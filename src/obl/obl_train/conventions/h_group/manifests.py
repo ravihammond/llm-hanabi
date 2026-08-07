@@ -45,6 +45,17 @@ from .contract import (
     NUM_IDENTITIES,
     empty_hsm_result,
 )
+from ._runtime_shapes import (
+    MAX_ACTIVE_WORK_WINDOW,
+    ProgramTable,
+    conditional_geometry_action_license_count,
+    correlated_duplicate_predicate_count,
+    guarded_clue_action_license_count,
+    guarded_clue_physical_predicate_set_count,
+    license_contribution_count,
+    root_action_license_count,
+    selected_action_license_count,
+)
 from .config import SemanticProfile
 from .identity import (
     CANONICAL_SEMANTIC_PROGRAM_ID,
@@ -54,102 +65,6 @@ from .identity import (
 MANIFEST_SCHEMA_VERSION = 3
 MANIFEST_DIGEST_ALGORITHM = "sha256"
 UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
-
-
-def license_contribution_count(hand_size: int) -> int:
-    """Return the ordinary DNF row bound for one action and classifier.
-
-    The rows contain Follow, focus Bad Touch, and one unary side-card Bad Touch
-    per slot. Correlated Good Touch duplicate pairs have a separate emission
-    domain so they do not multiply every classifier's dense carrier.
-
-    Args:
-        hand_size: Static hand size for the selected topology.
-
-    Returns:
-        Maximum ordinary action-license contributions per classifier.
-    """
-
-    return 2 + hand_size
-
-
-def correlated_duplicate_predicate_count(
-    num_players: int,
-    hand_size: int,
-) -> int:
-    """Return the observer-relative correlated-duplicate clause bound.
-
-    Args:
-        num_players: Number of players in the selected topology.
-        hand_size: Static hand size for the selected topology.
-
-    Returns:
-        Five clue-compatible identities for each canonical uncertain pair.
-        In two-player games the outer observer can only be the giver or clue
-        recipient, so only unordered same-hand pairs are reachable. With at
-        least three players, a recipient card can pair with every card in a
-        distinct outer observer's hidden hand.
-    """
-
-    if num_players == 2:
-        return 5 * hand_size * (hand_size - 1) // 2
-    return 5 * hand_size * hand_size
-
-
-def selected_action_license_count(num_players: int, hand_size: int) -> int:
-    """Return every exact license row needed for one selected action.
-
-    Args:
-        num_players: Number of players in the selected topology.
-        hand_size: Static hand size for the selected topology.
-
-    Returns:
-        Ordinary classifier rows, correlated Good Touch pair clauses, and the
-        guarded physical-semantic variants for one selected clue root.
-    """
-
-    return root_action_license_count(
-        num_players,
-        hand_size,
-    ) + conditional_geometry_action_license_count(hand_size)
-
-
-def root_action_license_count(num_players: int, hand_size: int) -> int:
-    """Return base exact rows compiled independently for one semantic root."""
-
-    return (
-        NUM_CLASSIFIERS * license_contribution_count(hand_size)
-        + correlated_duplicate_predicate_count(num_players, hand_size)
-        + guarded_clue_action_license_count(num_players)
-    )
-
-
-def conditional_geometry_action_license_count(hand_size: int) -> int:
-    """Return guarded assertion/retraction rows for one selected clue.
-
-    Each of at most ``hand_size`` surviving conditional obligations can alter
-    Follow and Violation truth independently for every classifier.
-    """
-
-    return hand_size * NUM_CLASSIFIERS * 2
-
-
-def guarded_clue_action_license_count(num_players: int) -> int:
-    """Return guarded license rows paired with one selected clue root."""
-
-    guarded_contributions = 3
-    return (
-        guarded_clue_physical_predicate_set_count(num_players)
-        * guarded_contributions
-    )
-
-
-def guarded_clue_physical_predicate_set_count(num_players: int) -> int:
-    """Return physical-set rows addressable from one selected clue root."""
-
-    clue_identity_lanes = 5
-    physical_semantic_variants = num_players + 1
-    return clue_identity_lanes * physical_semantic_variants
 
 
 def full_diagnostic_physical_predicate_set_count(
@@ -174,12 +89,6 @@ UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
 # Bound the reviewed family of request-specific full-diagnostic executables;
 # later histories retain one topology-wide capacity and executable identity.
 MAX_SPECIALIZED_HISTORY_BOUNDARY = 9
-# Work Arena width is a static XLA shape, not an unbounded runtime knob.  This
-# reviewed ceiling makes every compiled lane array part of capacity generation
-# and prevents an executable from allocating storage outside its manifest.
-MAX_ACTIVE_WORK_WINDOW = 32
-
-
 class OutputMode(str, Enum):
     """Static result materialization mode."""
 
@@ -234,30 +143,6 @@ class StaticExecutableKey:
     scheduler: SchedulerShape
     instrumentation_mode: InstrumentationMode
     capacity_manifest_id: str
-
-
-class ProgramTable(IntEnum):
-    """Typed Guarded Temporal Constraint Program tables."""
-
-    DECISIONS = 0
-    GUARDS = 1
-    KNOWLEDGE_FRAMES = 2
-    IDENTITY_RESTRICTIONS = 3
-    KNOWLEDGE_QUERIES = 4
-    CARDINALITIES = 5
-    FOCUSED_INTERPRETATIONS = 6
-    PLAY_CONNECTIONS = 7
-    PLAY_PREREQUISITES = 8
-    WITNESSES = 9
-    OBLIGATIONS = 10
-    PROGRESS = 11
-    ACTION_LICENSES = 12
-    SOURCES = 13
-    EVIDENCE_AVAILABILITY = 14
-    PROVENANCE = 15
-    OUTPUT_CONTRIBUTIONS = 16
-    PHYSICAL_PREDICATE_SETS = 17
-    PREDICATE_FORMULAS = 18
 
 
 class LoopDomain(IntEnum):

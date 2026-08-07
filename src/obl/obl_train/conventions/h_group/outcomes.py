@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -38,7 +39,8 @@ from .contract import (
     SelectedActionMode,
     empty_hsm_result,
 )
-from .manifests import CapacityManifest, OutputMode, generate_capacity_manifest
+if TYPE_CHECKING:
+    from .manifests import CapacityManifest, OutputMode
 
 
 def _manifest_digest(manifest: CapacityManifest) -> tuple[int, ...]:
@@ -52,6 +54,8 @@ def _generated_manifest_digests(
     output_mode: OutputMode,
 ) -> tuple[tuple[int, ...], ...]:
     """Return generated 256-bit manifest identities for topologies two to five."""
+
+    from .manifests import generate_capacity_manifest
 
     digests: list[tuple[int, ...]] = []
     for num_players in range(2, 6):
@@ -414,13 +418,14 @@ def _evaluation_failure(
     category: jnp.ndarray,
     failures: dict[str, jnp.ndarray],
     *,
-    output_mode: OutputMode,
+    output_mode: OutputMode | None,
     capacity_manifest: CapacityManifest | None = None,
     include_manifest_identity: bool = True,
 ) -> HSMEvaluationFailure:
     """Build the shared fixed-shape failure payload for either output mode."""
 
     if include_manifest_identity:
+        assert output_mode is not None
         topology_id, manifest_id = _failure_static_identity(
             request,
             output_mode=output_mode,
@@ -653,6 +658,8 @@ def full_diagnostic_outcome(
         A fixed-shape mutually exclusive full-diagnostic outcome.
     """
 
+    from .manifests import OutputMode
+
     result = computation.result.replace(
         capacity_diagnostics=computation.result.capacity_diagnostics.replace(
             within_proven_capacity=(
@@ -724,6 +731,8 @@ def selected_action_outcome(
         A fixed-shape mutually exclusive selected-action outcome.
     """
 
+    from .manifests import OutputMode
+
     result_valid, result_category, failures = _outcome_status(result, request)
     action_id = selected_action_id.astype(jnp.int32)
     safe_action_id = jnp.clip(action_id, 0, request.legal_action_mask.size - 1)
@@ -788,7 +797,18 @@ def profiled_catalogue_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
-    """Validate an all-action profiler result without selecting an action."""
+    """Validate an all-action profiler result without manifest identity.
+
+    Retained profiler failures publish topology and structural defects but keep
+    the obsolete diagnostic manifest digest at canonical zero padding.
+
+    Args:
+        result: Complete action-catalogue semantic result candidate.
+        request: Observer-relative coordinate that produced the candidate.
+
+    Returns:
+        The success flag and complete command-owned failure padding.
+    """
 
     result_valid, result_category, failures = _outcome_status(result, request)
     failure = _evaluation_failure(
@@ -796,7 +816,7 @@ def profiled_catalogue_status(
         request,
         result_category,
         failures,
-        output_mode=OutputMode.SELECTED_ACTION,
+        output_mode=None,
         include_manifest_identity=False,
     )
     return result_valid, failure
@@ -809,7 +829,17 @@ def profiled_catalogue_preflight_failure(
     defect: jnp.ndarray,
     topology_id: jnp.ndarray,
 ) -> HSMEvaluationFailure:
-    """Return a typed catalogue failure without inventing a selected action."""
+    """Return a typed catalogue failure without a selected action or manifest.
+
+    Args:
+        generation_id: Archive Generation rejected before semantic solving.
+        request: Complete profiler evaluation coordinate.
+        defect: Canonical primary preflight defect.
+        topology_id: Actual archive topology independent of request data.
+
+    Returns:
+        A complete failure with zeroed manifest identity and semantic payload.
+    """
 
     result = empty_hsm_result(
         generation_id=generation_id,
@@ -871,6 +901,8 @@ def structural_preflight_failure_outcome(
     Returns:
         A fixed-shape structural failure with no active semantic payload.
     """
+
+    from .manifests import OutputMode
 
     result = empty_hsm_result(
         generation_id=generation_id,

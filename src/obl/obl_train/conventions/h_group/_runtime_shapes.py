@@ -9,18 +9,15 @@ digests remain offline diagnostics.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntEnum
 from functools import lru_cache
 
-from .manifests import (
-    CacheCapacities,
-    CompilerCapacityManifest,
-    CorrectnessCapacities,
-    ProgramTable,
-    SolverCapacityManifest,
-    StaticHistoryClass,
-    TopologyShape,
-)
+from .contract import NUM_CLASSIFIERS
+
+
+# This is a reviewed static XLA-shape ceiling, not a runtime tuning knob. It
+# keeps every compiled lane array inside the proof-derived executable capacity.
+MAX_ACTIVE_WORK_WINDOW = 32
 
 
 class RetainedProjection(str, Enum):
@@ -30,16 +27,101 @@ class RetainedProjection(str, Enum):
     PROFILER = "profiler"
 
 
+class ProgramTable(IntEnum):
+    """Typed Guarded Temporal Constraint Program table ordering."""
+
+    DECISIONS = 0
+    GUARDS = 1
+    KNOWLEDGE_FRAMES = 2
+    IDENTITY_RESTRICTIONS = 3
+    KNOWLEDGE_QUERIES = 4
+    CARDINALITIES = 5
+    FOCUSED_INTERPRETATIONS = 6
+    PLAY_CONNECTIONS = 7
+    PLAY_PREREQUISITES = 8
+    WITNESSES = 9
+    OBLIGATIONS = 10
+    PROGRESS = 11
+    ACTION_LICENSES = 12
+    SOURCES = 13
+    EVIDENCE_AVAILABILITY = 14
+    PROVENANCE = 15
+    OUTPUT_CONTRIBUTIONS = 16
+    PHYSICAL_PREDICATE_SETS = 17
+    PREDICATE_FORMULAS = 18
+
+
+@dataclass(frozen=True)
+class TopologyShape:
+    """Static standard-Hanabi geometry for one retained executable.
+
+    Attributes:
+        num_players: Number of players in the selected topology.
+        hand_size: HSM Hand Slots per player.
+        action_count: Canonical Action IDs including NOOP.
+        max_transitions: Reachable maximum accepted Canonical Transitions.
+        max_boundaries: Reachable maximum Replay Boundaries.
+    """
+
+    num_players: int
+    hand_size: int
+    action_count: int
+    max_transitions: int
+    max_boundaries: int
+
+
+@dataclass(frozen=True)
+class StaticHistoryShape:
+    """Topology-wide Replay Boundary bounds for retained execution.
+
+    Attributes:
+        target_bound: Greatest target Replay Boundary in the executable.
+        evidence_bound: Greatest evidence Replay Boundary in the executable.
+    """
+
+    target_bound: int
+    evidence_bound: int
+
+
+@dataclass(frozen=True)
+class CompilerShape:
+    """Generated compiler row capacities in :class:`ProgramTable` order.
+
+    Attributes:
+        table_rows: Per-table row capacities covering every emission domain.
+    """
+
+    table_rows: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class CacheShape:
+    """Performance-only caches whose zero widths select exact uncached work.
+
+    Attributes:
+        knowledge_queries: Exact-query cache rows.
+        merges: Residual-merge cache rows.
+    """
+
+    knowledge_queries: int = 0
+    merges: int = 0
+
+
 @dataclass(frozen=True)
 class RuntimeShape:
-    """Correctness-bearing shapes needed by retained execution only."""
+    """Correctness-bearing shapes needed by retained execution only.
+
+    Attributes:
+        topology: Static standard-Hanabi geometry.
+        history: Topology-wide Replay Boundary bounds.
+        compiler: Generated Guarded Temporal Constraint Program row capacities.
+        caches: Optional exact-work cache widths.
+    """
 
     topology: TopologyShape
-    history: StaticHistoryClass
-    compiler: CompilerCapacityManifest
-    solver: SolverCapacityManifest
-    correctness: CorrectnessCapacities
-    caches: CacheCapacities
+    history: StaticHistoryShape
+    compiler: CompilerShape
+    caches: CacheShape
 
 
 _TOPOLOGIES = {
@@ -49,8 +131,8 @@ _TOPOLOGIES = {
     5: (4, 49, 72),
 }
 
-# Generated row constants are ordered by ProgramTable. They contain no proof
-# prose or diagnostic payload and are checked against the offline generator.
+# The offline generator emits row constants in ProgramTable order. Retained
+# constants contain no proof prose, byte accounting, or diagnostic payload.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (
         1474, 99, 720, 40995, 1, 2250, 1, 445, 1780, 1, 5, 1, 14715, 89, 1, 4,
@@ -86,36 +168,128 @@ _COMPILER_ROWS = {
     ),
 }
 
-_SOLVER_ROWS = {
-    (2, RetainedProjection.SELECTED): (
-        1474, 64475, 1475, 1475, 61860, 50, 25, 1250, 64474, 8,
-    ),
-    (2, RetainedProjection.PROFILER): (
-        1474, 286749, 1475, 1475, 145079, 50, 25, 1250, 214749, 2985,
-    ),
-    (3, RetainedProjection.SELECTED): (
-        1330, 83398, 1331, 1331, 80016, 50, 25, 1250, 83397, 8,
-    ),
-    (3, RetainedProjection.PROFILER): (
-        1330, 372209, 1331, 1331, 190998, 50, 25, 1250, 275009, 2879,
-    ),
-    (4, RetainedProjection.SELECTED): (
-        1156, 96755, 1157, 1157, 92340, 50, 25, 1250, 96754, 8,
-    ),
-    (4, RetainedProjection.PROFILER): (
-        1156, 470023, 1157, 1157, 233788, 50, 25, 1250, 342023, 2710,
-    ),
-    (5, RetainedProjection.SELECTED): (
-        1058, 106782, 1059, 1059, 101552, 50, 25, 1250, 106781, 8,
-    ),
-    (5, RetainedProjection.PROFILER): (
-        1058, 521440, 1059, 1059, 262427, 50, 25, 1250, 375440, 2673,
-    ),
-}
 
+def license_contribution_count(hand_size: int) -> int:
+    """Return ordinary action-license rows per classifier and action.
+
+    Args:
+        hand_size: Static HSM Hand Slot count for the topology.
+
+    Returns:
+        Follow, focus Bad Touch, and one side-card row per HSM Hand Slot.
+    """
+
+    return 2 + hand_size
+
+
+def correlated_duplicate_predicate_count(
+    num_players: int,
+    hand_size: int,
+) -> int:
+    """Return the observer-relative correlated-duplicate clause bound.
+
+    Two-player observers can see only unordered same-hand pairs. With three or
+    more players, a recipient card can pair with every card in a distinct
+    outer observer's hidden hand.
+
+    Args:
+        num_players: Static player count for the topology.
+        hand_size: Static HSM Hand Slot count for the topology.
+
+    Returns:
+        Five clue-compatible identities for each reachable uncertain pair.
+    """
+
+    if num_players == 2:
+        return 5 * hand_size * (hand_size - 1) // 2
+    return 5 * hand_size * hand_size
+
+
+def guarded_clue_physical_predicate_set_count(num_players: int) -> int:
+    """Return physical-set rows addressable from one selected clue root.
+
+    Args:
+        num_players: Static player count for the topology.
+
+    Returns:
+        Five clue-identity lanes across every physical-semantic variant.
+    """
+
+    return 5 * (num_players + 1)
+
+
+def guarded_clue_action_license_count(num_players: int) -> int:
+    """Return guarded license rows paired with one selected clue root.
+
+    Args:
+        num_players: Static player count for the topology.
+
+    Returns:
+        Three guarded contributions per reachable physical predicate set.
+    """
+
+    return guarded_clue_physical_predicate_set_count(num_players) * 3
+
+
+def conditional_geometry_action_license_count(hand_size: int) -> int:
+    """Return guarded assertion and retraction rows for one selected clue.
+
+    Args:
+        hand_size: Static HSM Hand Slot count for the topology.
+
+    Returns:
+        Two hierarchy outcomes per classifier and surviving obligation.
+    """
+
+    return hand_size * NUM_CLASSIFIERS * 2
+
+
+def root_action_license_count(num_players: int, hand_size: int) -> int:
+    """Return base exact rows compiled for one semantic root.
+
+    Args:
+        num_players: Static player count for the topology.
+        hand_size: Static HSM Hand Slot count for the topology.
+
+    Returns:
+        Ordinary, correlated Good Touch, and guarded clue license rows.
+    """
+
+    return (
+        NUM_CLASSIFIERS * license_contribution_count(hand_size)
+        + correlated_duplicate_predicate_count(num_players, hand_size)
+        + guarded_clue_action_license_count(num_players)
+    )
+
+
+def selected_action_license_count(num_players: int, hand_size: int) -> int:
+    """Return every exact license row needed for one selected action.
+
+    Args:
+        num_players: Static player count for the topology.
+        hand_size: Static HSM Hand Slot count for the topology.
+
+    Returns:
+        Root rows plus conditional geometry assertion and retraction rows.
+    """
+
+    return root_action_license_count(
+        num_players,
+        hand_size,
+    ) + conditional_geometry_action_license_count(hand_size)
 
 def standard_topology_shape(num_players: int) -> TopologyShape:
-    """Derive standard Hanabi geometry without consulting a manifest."""
+    """Derive standard Hanabi geometry without diagnostic manifest code.
+
+    Args:
+        num_players: Supported standard-Hanabi player count from two to five.
+
+    Returns:
+        Static hand, action, transition, and Replay Boundary geometry.
+
+    Raises:
+        ValueError: If ``num_players`` is outside the supported range.
+    """
 
     try:
         hand_size, action_count, max_transitions = _TOPOLOGIES[num_players]
@@ -130,90 +304,36 @@ def standard_topology_shape(num_players: int) -> TopologyShape:
     )
 
 
-def _correctness(
-    compiler: CompilerCapacityManifest,
-    solver: SolverCapacityManifest,
-) -> CorrectnessCapacities:
-    """Derive retained storage from fixed program and solver row maxima."""
-
-    rows = compiler.table_rows
-    formula_rows = rows[ProgramTable.PREDICATE_FORMULAS]
-    formula_edges = 2 * formula_rows
-    provenance_edges = 4 * rows[ProgramTable.PROVENANCE]
-    query_rows = 2 * rows[ProgramTable.KNOWLEDGE_QUERIES]
-    slice_rows = sum(rows)
-    work_width = 32
-    return CorrectnessCapacities(
-        formula_rows=formula_rows,
-        formula_edges=formula_edges,
-        provenance_edges=provenance_edges,
-        dependency_edges=query_rows + formula_edges + provenance_edges,
-        slice_rows=slice_rows,
-        propagation_rows=solver.propagation_queue_slots,
-        mutable_state_cells=solver.trail_entries,
-        trail_entries=solver.trail_entries,
-        query_rows=query_rows,
-        continuation_frames=(
-            solver.dfs_frames + query_rows + rows[ProgramTable.PLAY_CONNECTIONS]
-        ),
-        work_arena_active=work_width,
-        work_arena_base_depth=work_width,
-        work_arena_depth=work_width,
-        work_arena_decision_domains=work_width * solver.decision_domains,
-        work_arena_guard_status=work_width * rows[ProgramTable.GUARDS],
-        work_arena_consistent=work_width,
-        work_arena_cursor=work_width * solver.decision_domains,
-        work_arena_trail_domain=work_width * solver.decision_domains,
-        work_arena_peak_active=1,
-        work_arena_fork_count=1,
-        work_arena_backpressure_count=1,
-        solver_rows=sum(_solver_rows_by_field(solver)),
-        guard_rows=rows[ProgramTable.GUARDS],
-        symbolic_diagnosis_guards=0,
-        full_signatures=0,
-        diagnoses=0,
-        materialized_diagnoses=0,
-        guard_clauses_per_diagnosis=0,
-        consensus_rows=0,
-        diagnostic_payload_rows=0,
-        result_rows=(
-            rows[ProgramTable.ACTION_LICENSES]
-            + rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
-        ),
-        core_rows=slice_rows + formula_edges + provenance_edges,
-        invariant_rows=68,
-    )
-
-
-def _solver_rows_by_field(solver: SolverCapacityManifest) -> tuple[int, ...]:
-    """Return solver row values in their generated schema order."""
-
-    return tuple(getattr(solver, field) for field in solver.__dataclass_fields__)
-
-
 @lru_cache(maxsize=8)
 def retained_runtime_shape(
     num_players: int,
     projection: RetainedProjection,
 ) -> RuntimeShape:
-    """Return the private generated shape for one retained specialization."""
+    """Return the private generated shape for one retained specialization.
+
+    Args:
+        num_players: Supported standard-Hanabi player count from two to five.
+        projection: Compile-time selected-action or profiler projection family.
+
+    Returns:
+        Compact runtime geometry and generated compiler row capacities.
+
+    Raises:
+        ValueError: If the topology or projection family is unsupported.
+    """
 
     if not isinstance(projection, RetainedProjection):
         raise ValueError("projection must be a retained compile-time family")
     topology = standard_topology_shape(num_players)
     key = (num_players, projection)
-    compiler = CompilerCapacityManifest(table_rows=_COMPILER_ROWS[key])
-    solver = SolverCapacityManifest(*_SOLVER_ROWS[key])
-    history = StaticHistoryClass(
+    compiler = CompilerShape(table_rows=_COMPILER_ROWS[key])
+    history = StaticHistoryShape(
         target_bound=topology.max_transitions,
         evidence_bound=topology.max_transitions,
-        specialized=False,
     )
     return RuntimeShape(
         topology=topology,
         history=history,
         compiler=compiler,
-        solver=solver,
-        correctness=_correctness(compiler, solver),
-        caches=CacheCapacities(),
+        caches=CacheShape(),
     )

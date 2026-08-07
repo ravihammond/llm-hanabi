@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from flax import struct
 import jax
@@ -84,9 +84,7 @@ from .contract import (
     SolverDiagnostics,
     empty_hsm_result,
 )
-from .manifests import (
-    CapacityManifest,
-    CorrectnessCapacities,
+from ._runtime_shapes import (
     ProgramTable,
     correlated_duplicate_predicate_count,
     guarded_clue_physical_predicate_set_count,
@@ -94,6 +92,9 @@ from .manifests import (
     root_action_license_count,
     selected_action_license_count,
 )
+
+if TYPE_CHECKING:
+    from .manifests import CapacityManifest, CorrectnessCapacities
 from .program import (
     ActionLicenseTable,
     CardinalityTable,
@@ -8247,7 +8248,7 @@ def _aggregate_projected_action_semantics(
     *,
     materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
-    correctness_capacities: CorrectnessCapacities,
+    correctness_capacities: CorrectnessCapacities | None = None,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     current_license_capacity: int | None = None,
@@ -10142,16 +10143,25 @@ def _aggregate_projected_action_semantics(
         sources=sources,
         output_contributions=outputs,
     )
-    exact_solver_arguments = {
-        "frame_id": exact_frame_id,
-        "diagnosis_capacity": max(
+    if materialize_diagnoses:
+        assert correctness_capacities is not None
+        diagnosis_capacity = max(
             correctness_capacities.materialized_diagnoses,
             1,
-        ),
-        "diagnosis_guard_clause_capacity": max(
+        )
+        diagnosis_guard_capacity = max(
             correctness_capacities.guard_clauses_per_diagnosis,
             1,
-        ),
+        )
+    else:
+        # Diagnosis-free projections stream semantic support and need only the
+        # solver's structural scalar padding, never diagnostic capacity state.
+        diagnosis_capacity = 1
+        diagnosis_guard_capacity = 1
+    exact_solver_arguments = {
+        "frame_id": exact_frame_id,
+        "diagnosis_capacity": diagnosis_capacity,
+        "diagnosis_guard_clause_capacity": diagnosis_guard_capacity,
         "merge_cache_capacity": merge_cache_capacity,
         "knowledge_cache_capacity": knowledge_cache_capacity,
     }
@@ -11065,7 +11075,7 @@ def _project_compiled_knowledge(
     multi_root: CompiledMultiRootSemantics,
     *,
     materialize_diagnoses: bool,
-    correctness_capacities: CorrectnessCapacities,
+    correctness_capacities: CorrectnessCapacities | None = None,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
@@ -11091,7 +11101,7 @@ def _project_compiled_knowledge(
         compilation: Chronological Knowledge compilation for the request.
         multi_root: Multi-root semantic program and bounded root structures.
         materialize_diagnoses: Whether to retain full correlated diagnoses.
-        correctness_capacities: Correctness-bearing result materialization bounds.
+        correctness_capacities: Full-diagnostic result materialization bounds.
         selected_action_id: Optional Canonical Action ID for projection mode.
         merge_cache_capacity: Request-local completed-state rows.
         knowledge_cache_capacity: Request-local exact-knowledge cache rows.
@@ -11367,7 +11377,6 @@ def project_compiled_knowledge(
         knowledge_queries_enabled=False,
         historical_license_row_capacity=selected_license_capacity,
         historical_physical_predicate_width=manifest.topology.hand_size,
-        correctness_capacities=manifest.correctness,
         mistaken_iteration_bound=manifest.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=manifest.topology.hand_size,
@@ -11403,7 +11412,6 @@ def project_profiled_catalogue_knowledge(
         knowledge_queries_enabled=False,
         historical_license_row_capacity=selected_license_capacity,
         historical_physical_predicate_width=manifest.topology.hand_size,
-        correctness_capacities=manifest.correctness,
         mistaken_iteration_bound=manifest.history.target_bound,
     )
     assert isinstance(result, HSMResult)

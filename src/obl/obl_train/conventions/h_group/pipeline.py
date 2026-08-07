@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 
 if TYPE_CHECKING:
+    from ._runtime_shapes import RuntimeShape
     from .archive import HSMArchiveState, ObserverReplayProjection
     from ._shared_core.boundary import BoundaryPlan
     from .compiler import (
@@ -221,7 +222,7 @@ def _project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
 ) -> ObserverReplayProjection:
     from .archive import project_observer_replay
 
@@ -234,7 +235,7 @@ def _prepare_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
 ) -> BoundaryPlan:
     """Prepare literal and grounded semantics once for either workflow."""
 
@@ -249,7 +250,7 @@ def _compile_chronological_knowledge(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
     knowledge_queries_enabled: bool = True,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
     """Compile chronological knowledge and its structural defect."""
@@ -273,7 +274,7 @@ def _compile_boundary_zero_chronological_knowledge(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
     """Compile Boundary 0 from the workflow's once-prepared boundary."""
 
@@ -297,7 +298,7 @@ def _compile_multi_root_semantics(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray | None = None,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
     """Compile multi-root semantics and its structural defect.
 
@@ -310,7 +311,7 @@ def _compile_multi_root_semantics(
         compile_multi_root_semantics,
         compiled_program_invariant_defect,
     )
-    from .manifests import selected_action_license_count
+    from ._runtime_shapes import selected_action_license_count
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         multi_root = compile_multi_root_semantics(
@@ -335,7 +336,7 @@ def _compile_boundary_zero_semantics(
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: CapacityManifest | RuntimeShape,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
     """Compile Boundary-0 semantics from the once-prepared boundary."""
 
@@ -364,7 +365,7 @@ def _current_root_action_license_capacity(
     """Return the request-local exact license bound for the current root."""
 
     from .contract import MAX_ACTIONS, NUM_CLASSIFIERS
-    from .manifests import (
+    from ._runtime_shapes import (
         conditional_geometry_action_license_count,
         correlated_duplicate_predicate_count,
         guarded_clue_action_license_count,
@@ -405,10 +406,8 @@ def _bind_full_diagnostic_exact_operation(
 
     hand_size = capacity_manifest.topology.hand_size
     from .contract import MAX_ACTIONS
-    from .manifests import (
-        ProgramTable,
-        full_diagnostic_physical_predicate_set_count,
-    )
+    from ._runtime_shapes import ProgramTable
+    from .manifests import full_diagnostic_physical_predicate_set_count
 
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
     legal_clue_count = int(
@@ -541,7 +540,7 @@ def _solve_and_project_selected_action(
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: RuntimeShape,
 ) -> FollowViolation:
     """Solve once and return the minimal selected-action outcome."""
 
@@ -572,7 +571,7 @@ def _solve_and_project_profiled_catalogue(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     *,
-    capacity_manifest: CapacityManifest,
+    capacity_manifest: RuntimeShape,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
     """Solve and retain the complete profiler catalogue without a selection.
@@ -942,7 +941,7 @@ def evaluate_profiled_catalogue_jax(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     *,
-    runtime_shape: Any,
+    runtime_shape: RuntimeShape,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
@@ -1072,7 +1071,7 @@ def _evaluate_selected_action_computation_jax(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
-    runtime_shape: Any,
+    runtime_shape: RuntimeShape,
 ) -> FollowViolation:
     """Compose one fixed-capacity selected-action HSM as pure JAX.
 
@@ -1134,9 +1133,19 @@ def evaluate_selected_action_jax(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
-    runtime_shape: Any,
+    runtime_shape: RuntimeShape,
 ) -> FollowViolation:
-    """Return the width-one training projection."""
+    """Return the width-one selected-action training projection.
+
+    Args:
+        archive: HSM Archive State at the pre-action Replay Boundary.
+        request: Observer-relative coordinate for the selected action.
+        selected_action_id: Authority-legal Canonical Action ID to classify.
+        runtime_shape: Private topology-derived selected-action layout.
+
+    Returns:
+        The hierarchy-resolved Follow and Violation pair.
+    """
 
     return _evaluate_selected_action_computation_jax(
         archive,

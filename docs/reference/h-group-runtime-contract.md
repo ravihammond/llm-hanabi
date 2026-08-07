@@ -61,7 +61,8 @@ existential reduction and cannot become Follow by vacuous truth.
 Runtime execution selects one private numeric shape from player count and the
 compile-time projection family. It does not generate, hash, validate, or carry
 a diagnostic capacity manifest. The offline generator remains the independent
-proof oracle and tests require every retained numeric row to equal it.
+proof oracle; tests cover every topology and retained projection family without
+freezing private allocator rows or buffer layout as a behavioral contract.
 The same bounds cover the static default-off MCVP option because it changes
 rule truth, not any emission domain or retained schema axis.
 

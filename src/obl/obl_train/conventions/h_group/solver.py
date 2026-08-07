@@ -27,7 +27,7 @@ from .contract import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from .identity import canonical_semantic_program_digest
-from .manifests import MAX_ACTIVE_WORK_WINDOW
+from ._runtime_shapes import MAX_ACTIVE_WORK_WINDOW
 from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,
