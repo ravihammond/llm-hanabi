@@ -702,6 +702,32 @@ class HSMProfileTelemetry:
     optionally annotates a separately evaluated policy proposal. It
     deliberately contains no selected-action HSM outcome, HSM Diagnosis rows,
     or correlated physical worlds.
+
+    Attributes:
+        semantic_result_valid: Whether the profiler semantic result completed.
+        failure_category: Command-owned category for an unsuccessful result.
+        failure_phase: Command-owned phase for an unsuccessful result.
+        outer_observer_seat: Player whose observer-relative view was evaluated.
+        historical_actor_frames: Historical actor knowledge frames evaluated.
+        independent_outer_perspective_evaluations: Outer-observer evaluations.
+        training_hierarchy_worlds_visited: Semantic branches training would
+            visit across the legal catalogue before each pair became final.
+        profiler_hierarchy_worlds_visited: Semantic branches exhaustively
+            evaluated by the profiler across the legal catalogue.
+        program: Bounded program-shape statistics from the same computation.
+        search: Bounded aggregate search statistics from the same computation.
+        decisions: Optional bounded per-decision work ledger.
+        game_state: Public authority state at the inspected Replay Boundary.
+        policy_action_valid: Whether a separate policy proposal is present.
+        policy_action_id: Canonical Action ID of that policy proposal.
+        legal_action_mask: Authority-legal actions at the inspected boundary.
+        action_classification: Hierarchy-resolved legal-action catalogue.
+        rule_candidate_mask: Rules compiled for each candidate action.
+        mistaken_actions: Universally proven historical Mistaken Actions.
+        diagnostic_capacity_used: Legacy bounded diagnostic capacity usage.
+        card_notes: Observer-relative notes for the acting player's hand.
+        modeled_self_beliefs: Observer-relative modeled beliefs for all players.
+        capacity_diagnostics: Fixed-capacity usage and overflow evidence.
     """
 
     semantic_result_valid: jnp.ndarray
@@ -710,6 +736,8 @@ class HSMProfileTelemetry:
     outer_observer_seat: jnp.ndarray
     historical_actor_frames: jnp.ndarray
     independent_outer_perspective_evaluations: jnp.ndarray
+    training_hierarchy_worlds_visited: jnp.ndarray
+    profiler_hierarchy_worlds_visited: jnp.ndarray
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger
@@ -1441,6 +1469,8 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
         outer_observer_seat=jnp.asarray(NULL_PLAYER_ID, dtype=jnp.int8),
         historical_actor_frames=jnp.asarray(0, dtype=jnp.int16),
         independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
+        training_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+        profiler_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
         program=HSMProfileProgramStatistics(
             historical_roots=scalar,
             current_roots=scalar,

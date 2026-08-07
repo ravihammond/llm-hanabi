@@ -249,8 +249,9 @@ def test_false_application_and_physical_witness_match_both_projections() -> None
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
     deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
-    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    adapter = h_group.JAXMARLHSMAdapter(implementation)
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
     history = adapter.initialize_history(
         generation_id=199,
         deck_order=deck,
@@ -315,9 +316,8 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    adapter = h_group.JAXMARLHSMAdapter(
-        h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    )
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=197,
         deck_order=deck,
@@ -459,3 +459,7 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
         action for action in structured["hsm"]["actions"] if action["action_id"] == 5
     )
     assert selected == {"action_id": 5, "follows": False, "violates": True}
+    assert all(
+        not (action["follows"] and action["violates"])
+        for action in structured["hsm"]["actions"]
+    )

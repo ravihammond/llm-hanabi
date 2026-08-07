@@ -576,20 +576,22 @@ def _solve_and_project_selected_action(
                 capacity_manifest,
             )
         )
-        classification = (
-            project_profiler_catalogue(
+        hierarchy_work = None
+        if profile_all_actions:
+            catalogue = project_profiler_catalogue(
                 boundary,
                 request,
                 result.action_classification,
             )
-            if profile_all_actions
-            else project_selected_action(
+            classification = catalogue.classification
+            hierarchy_work = catalogue.hierarchy_work
+        else:
+            classification = project_selected_action(
                 boundary,
                 request,
                 selected_action_id,
                 result.action_classification,
             )
-        )
         result = result.replace(action_classification=classification)
         outcome = selected_action_outcome(
             result,
@@ -604,6 +606,7 @@ def _solve_and_project_selected_action(
             boundary.replay,
             success_valid=outcome.success_valid,
             failure=outcome.failure,
+            hierarchy_work=hierarchy_work,
         )
         return HSMProfiledSelectedActionComputation(
             outcome=outcome,
@@ -637,13 +640,12 @@ def _solve_and_project_profiled_catalogue(
             multi_root,
             capacity_manifest,
         )
-        result = result.replace(
-            action_classification=project_profiler_catalogue(
-                boundary,
-                request,
-                result.action_classification,
-            )
+        catalogue = project_profiler_catalogue(
+            boundary,
+            request,
+            result.action_classification,
         )
+        result = result.replace(action_classification=catalogue.classification)
         result, modeled_self_beliefs = project_modeled_self_beliefs(
             boundary.replay,
             request,
@@ -663,6 +665,7 @@ def _solve_and_project_profiled_catalogue(
             modeled_self_beliefs,
             success_valid=success_valid,
             failure=failure,
+            hierarchy_work=catalogue.hierarchy_work,
         )
         return HSMProfiledCatalogueComputation(
             success_valid=success_valid,
@@ -681,6 +684,7 @@ def _profile_telemetry_from_result(
     *,
     success_valid: jnp.ndarray,
     failure: Any,
+    hierarchy_work: Any | None = None,
 ) -> Any:
     """Project bounded profiler telemetry from the already-computed HSM Result."""
 
@@ -690,10 +694,16 @@ def _profile_telemetry_from_result(
         HSMProfileCounter,
         empty_hsm_profile_telemetry,
     )
+    from ._shared_core.analyzer import HierarchyWork
     from .program import KnowledgeFrameKind
     from .solver import profile_decision_coordinates
 
     telemetry = empty_hsm_profile_telemetry()
+    if hierarchy_work is None:
+        hierarchy_work = HierarchyWork(
+            training_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+            profiler_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+        )
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
     program = multi_root.program
@@ -907,6 +917,8 @@ def _profile_telemetry_from_result(
             dtype=jnp.int16,
         ),
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
+        training_hierarchy_worlds_visited=hierarchy_work.training_worlds_visited,
+        profiler_hierarchy_worlds_visited=hierarchy_work.profiler_worlds_visited,
         program=telemetry.program.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=jnp.sum(current_roots, dtype=jnp.int32),
