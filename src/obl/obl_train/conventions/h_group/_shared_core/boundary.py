@@ -303,7 +303,6 @@ def prepare_boundary(
             cell_valid=cell_valid,
             remaining_identity_counts=remaining_counts,
             cardinalities=CardinalityRelations(
-                valid=jnp.ones((NUM_IDENTITIES,), dtype=jnp.bool_),
                 cell_membership=jnp.broadcast_to(
                     cell_valid[None, :],
                     (NUM_IDENTITIES, MAX_HAND_SIZE),

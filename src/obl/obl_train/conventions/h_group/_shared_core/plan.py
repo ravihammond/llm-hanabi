@@ -11,7 +11,7 @@ from enum import IntEnum
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import HSMEvaluationRequest, MAX_HAND_SIZE
+from ..contract import ActionKind, HSMEvaluationRequest, MAX_HAND_SIZE
 from .boundary import BoundaryPlan
 from .physical import PhysicalDomains
 
@@ -33,47 +33,36 @@ class ConventionApplicationState(IntEnum):
 
 @struct.dataclass
 class ConventionApplicationProgram:
-    """World-local meanings guarded by canonical physical queries.
+    """World-local meanings guarded by canonical physical conditions.
+
+    All emitted rows are structurally present; fixed array shape is their sole
+    validity representation.
 
     Attributes:
-        valid: Structurally present Convention Application rows.
-        query_ids: Knowledge-query row supplying each application's guard.
-        query_values: Boolean query outcome that makes each application true.
+        condition_ids: Condition row supplying each application's guard.
+        condition_values: Boolean condition outcome making each application true.
     """
 
-    valid: jnp.ndarray
-    query_ids: jnp.ndarray
-    query_values: jnp.ndarray
+    condition_ids: jnp.ndarray
+    condition_values: jnp.ndarray
 
 
 @struct.dataclass
 class MeaningConstraints:
     """Rule-justified multiplicity bounds over Convention Applications.
 
+    All emitted rows are structurally present; fixed array shape is their sole
+    validity representation.
+
     Attributes:
-        valid: Structurally present constraint rows.
         application_membership: Convention Applications counted by each row.
         minimum_counts: Inclusive minimum number of true member applications.
         maximum_counts: Inclusive maximum number of true member applications.
     """
 
-    valid: jnp.ndarray
     application_membership: jnp.ndarray
     minimum_counts: jnp.ndarray
     maximum_counts: jnp.ndarray
-
-
-@struct.dataclass
-class JustificationFormula:
-    """Canonical application-leaf formulas in topological node order.
-
-    Attributes:
-        valid: Structurally present formula nodes.
-        application_ids: Convention Application row referenced by each leaf.
-    """
-
-    valid: jnp.ndarray
-    application_ids: jnp.ndarray
 
 
 @struct.dataclass
@@ -100,32 +89,24 @@ class SolverPlan:
 
     Attributes:
         active: Whether the migrated current-action family owns this legal action.
-        is_play: Whether the candidate is a current-hand play.
-        is_discard: Whether the candidate is a current-hand discard.
-        slot: Canonical HSM Hand Slot selected by the action.
-        exhaustive_training: Whether classification needs support for every hand
-            cell rather than the play rule's first immutable Violation witness.
+        action_kind: Compact current-hand Play or Discard geometry.
         physical: Exact domains and indistinguishable-copy multiplicities for
             every active card cell.
-        query_cells: Symbolic cells addressed by exact knowledge queries.
-        query_identity_masks: Identity predicates for those queries.
+        condition_cells: Symbolic cells addressed by canonical conditions. The
+            first row is also the selected HSM Hand Slot for this action family.
+        condition_identity_masks: Identity predicates for those conditions.
         applications: Complementary world-local Convention Applications.
         meaning_constraints: Rule bounds over simultaneously true meanings.
-        justifications: Canonical acyclic formula leaves used by classification.
         execution: Precompiled search, relevance, incidence, and dependency order.
     """
 
     active: jnp.ndarray
-    is_play: jnp.ndarray
-    is_discard: jnp.ndarray
-    slot: jnp.ndarray
-    exhaustive_training: jnp.ndarray
+    action_kind: jnp.ndarray
     physical: PhysicalDomains
-    query_cells: jnp.ndarray
-    query_identity_masks: jnp.ndarray
+    condition_cells: jnp.ndarray
+    condition_identity_masks: jnp.ndarray
     applications: ConventionApplicationProgram
     meaning_constraints: MeaningConstraints
-    justifications: JustificationFormula
     execution: ExecutionSlices
 
 
@@ -138,9 +119,9 @@ def compile_action(
 
     The current tracer compiles one playable- or Trash-identity query,
     complementary Convention Applications, their exact-one Meaning Constraint,
-    canonical justification leaves, and the execution topology that consumes
-    those rows. ``active`` is false unless the action is a migrated legal play
-    or discard; inactive plans retain the same static array shapes.
+    and the execution topology that consumes those rows. ``active`` is false
+    unless the action is a migrated legal play or discard; inactive plans
+    retain the same static array shapes.
 
     Args:
         boundary: Observer-relative physical domains and current hand geometry.
@@ -149,8 +130,8 @@ def compile_action(
 
     Returns:
         A fixed-shape SolverPlan containing one query row, two Convention
-        Application rows, one Meaning Constraint row, two justification leaves,
-        and their compiler-owned execution topology.
+        Application rows, one Meaning Constraint row, and their compiler-owned
+        execution topology.
     """
 
     action = action_id.astype(jnp.int32)
@@ -174,31 +155,26 @@ def compile_action(
     # UNRESOLVED; no padding or preferred meaning is involved.
     return SolverPlan(
         active=active,
-        is_play=is_play,
-        is_discard=is_discard,
-        slot=safe_slot.astype(jnp.int8),
-        exhaustive_training=is_discard,
+        action_kind=jnp.where(
+            is_play,
+            int(ActionKind.PLAY),
+            int(ActionKind.DISCARD),
+        ).astype(jnp.int8),
         physical=boundary.physical,
-        query_cells=safe_slot.astype(jnp.int8)[None],
-        query_identity_masks=jnp.where(
+        condition_cells=safe_slot.astype(jnp.int8)[None],
+        condition_identity_masks=jnp.where(
             is_play,
             boundary.playable_identity_mask,
             boundary.trash_identity_mask,
         ).astype(jnp.uint32)[None],
         applications=ConventionApplicationProgram(
-            valid=jnp.asarray([True, True], dtype=jnp.bool_),
-            query_ids=jnp.asarray([0, 0], dtype=jnp.int8),
-            query_values=jnp.asarray([True, False], dtype=jnp.bool_),
+            condition_ids=jnp.asarray([0, 0], dtype=jnp.int8),
+            condition_values=jnp.asarray([True, False], dtype=jnp.bool_),
         ),
         meaning_constraints=MeaningConstraints(
-            valid=jnp.asarray([True], dtype=jnp.bool_),
             application_membership=jnp.asarray([[True, True]], dtype=jnp.bool_),
             minimum_counts=jnp.asarray([1], dtype=jnp.int8),
             maximum_counts=jnp.asarray([1], dtype=jnp.int8),
-        ),
-        justifications=JustificationFormula(
-            valid=jnp.asarray([True, True], dtype=jnp.bool_),
-            application_ids=jnp.asarray([0, 1], dtype=jnp.int8),
         ),
         execution=ExecutionSlices(
             search_order=jnp.asarray([0], dtype=jnp.int8),

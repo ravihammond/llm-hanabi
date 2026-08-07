@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from ..contract import ActionKind, MAX_HAND_SIZE, NUM_IDENTITIES
 from .physical import matching_feasible, matching_solution
 from .plan import ConventionApplicationState, SolverPlan
 
@@ -89,12 +89,11 @@ def _propagate_cardinalities(
             definite = possible & ((current & ~relation_mask) == 0)
             possible_count = jnp.sum(possible, dtype=jnp.int8)
             definite_count = jnp.sum(definite, dtype=jnp.int8)
-            applies = relations.valid[row]
             row_consistent = (definite_count <= relations.maximum_counts[row]) & (
                 possible_count >= relations.minimum_counts[row]
             )
-            force_out = applies & (definite_count == relations.maximum_counts[row])
-            force_in = applies & (possible_count == relations.minimum_counts[row])
+            force_out = definite_count == relations.maximum_counts[row]
+            force_in = possible_count == relations.minimum_counts[row]
             uncertain = possible & ~definite
             narrowed = jnp.where(
                 uncertain & force_out,
@@ -106,11 +105,11 @@ def _propagate_cardinalities(
                 narrowed & relation_mask,
                 narrowed,
             )
-            return narrowed, consistent & (~applies | row_consistent)
+            return narrowed, consistent & row_consistent
 
         return jax.lax.fori_loop(
             0,
-            relations.valid.size,
+            relations.identity_masks.size,
             apply_relation,
             (domains, jnp.asarray(True, dtype=jnp.bool_)),
         )
@@ -215,7 +214,7 @@ def _fold_feasible_worlds(
     query_id = plan.execution.search_order[0].astype(jnp.int32)
     dependency_query_id = plan.execution.query_dependency_order[0].astype(jnp.int32)
     safe_query_cell = jnp.clip(
-        plan.query_cells[query_id].astype(jnp.int32), 0, MAX_HAND_SIZE - 1
+        plan.condition_cells[query_id].astype(jnp.int32), 0, MAX_HAND_SIZE - 1
     )
     query_valid = plan.physical.cell_valid[safe_query_cell]
 
@@ -237,10 +236,10 @@ def _fold_feasible_worlds(
         ) = state
         choice = choice_id == 1
         relevant_applications = plan.execution.relevance_closure[query_id]
-        active_applications = plan.applications.valid & relevant_applications
+        active_applications = relevant_applications
         application_values = jnp.where(
-            plan.applications.query_ids == dependency_query_id,
-            plan.applications.query_values == choice,
+            plan.applications.condition_ids == dependency_query_id,
+            plan.applications.condition_values == choice,
             False,
         )
         application_values &= active_applications
@@ -252,8 +251,7 @@ def _fold_feasible_worlds(
         )
         incident_constraints = plan.execution.constraint_incidence[query_id]
         meanings_hold = jnp.all(
-            ~plan.meaning_constraints.valid
-            | ~incident_constraints
+            ~incident_constraints
             | (
                 (true_counts >= plan.meaning_constraints.minimum_counts)
                 & (true_counts <= plan.meaning_constraints.maximum_counts)
@@ -261,8 +259,8 @@ def _fold_feasible_worlds(
         )
         semantic_domain = jnp.where(
             choice,
-            plan.query_identity_masks[query_id],
-            ~plan.query_identity_masks[query_id],
+            plan.condition_identity_masks[query_id],
+            ~plan.condition_identity_masks[query_id],
         )
         narrowed = plan.physical.identity_masks.at[safe_query_cell].set(
             plan.physical.identity_masks[safe_query_cell] & semantic_domain
@@ -309,8 +307,8 @@ def _fold_feasible_worlds(
         jnp.zeros_like(plan.physical.identity_masks),
         jnp.asarray(False, dtype=jnp.bool_),
         jnp.asarray(False, dtype=jnp.bool_),
-        jnp.zeros_like(plan.applications.valid),
-        jnp.zeros_like(plan.applications.valid),
+        jnp.zeros_like(plan.applications.condition_values),
+        jnp.zeros_like(plan.applications.condition_values),
         jnp.zeros((2,), dtype=jnp.bool_),
         jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
     )
@@ -322,7 +320,10 @@ def _fold_feasible_worlds(
         return (
             plan.active
             & (choice_id < 2)
-            & (plan.exhaustive_training | ~false_feasible)
+            & (
+                (plan.action_kind == int(ActionKind.DISCARD))
+                | ~false_feasible
+            )
         )
 
     def fold_choice(state: tuple[jnp.ndarray, ...]) -> tuple[jnp.ndarray, ...]:
@@ -388,22 +389,12 @@ def _fold_feasible_worlds(
             int(ConventionApplicationState.FALSE),
         ),
     ).astype(jnp.int8)
-    safe_application_ids = jnp.clip(
-        plan.justifications.application_ids.astype(jnp.int32),
-        0,
-        plan.applications.valid.size - 1,
-    )
-    justification_states = jnp.where(
-        plan.justifications.valid,
-        application_states[safe_application_ids],
-        jnp.int8(int(ConventionApplicationState.FALSE)),
-    )
     return WorldFold(
         feasible=feasible,
         supported_identity_masks=supported,
         query_possible=query_possible,
         query_known=query_known,
-        justification_states=justification_states,
+        justification_states=application_states,
         worlds_visited=worlds_visited,
         witness_valid=witness_valid,
         witness_identities=witnesses,
