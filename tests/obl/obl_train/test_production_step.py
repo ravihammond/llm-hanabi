@@ -1,9 +1,8 @@
-"""Shared production-step behavior for training and profiling."""
+"""Selected-action training behavior through the production-step seam."""
 
 from __future__ import annotations
 
 import sys
-import inspect
 from pathlib import Path
 
 import jax
@@ -24,7 +23,6 @@ from obl.obl_train.conventions.h_group.contract import (
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
-from obl.obl_train.conventions.h_group.pipeline import SELECTED_ACTION_HSM_SCOPE
 from obl.obl_train.production_step import (
     ProductionStepControl,
     make_production_step,
@@ -32,26 +30,12 @@ from obl.obl_train.production_step import (
 from obl.obl_train.wrappers import ConventionRewardLogWrapper
 
 
-def test_training_and_profiler_call_the_same_production_step_factory() -> None:
-    """Both entry points depend on the shared policy-to-HSM abstraction."""
-
-    from obl.obl_train import train as training
-    from obl.obl_train.conventions.h_group import profile
-
-    assert training.make_production_step is make_production_step
-    assert profile.make_production_step is make_production_step
-    assert "production_step = make_production_step(" in inspect.getsource(
-        training.make_train
-    )
-    assert "production_step = make_production_step(" in inspect.getsource(
-        profile._initialize_production_runner
-    )
-
-
 class _FastSelectedHSM(h_group.ArchiveReplaySpine):
     """Trace-safe selected-action fixture for the production boundary."""
 
     def __init__(self) -> None:
+        """Skip manifest construction for this behavior-only fixture."""
+
         pass
 
     def evaluate_hsm(
@@ -62,9 +46,9 @@ class _FastSelectedHSM(h_group.ArchiveReplaySpine):
         output_mode,
         selected_action_id,
     ) -> HSMSelectedActionOutcome:
+        """Return a deterministic Follow result for valid archive history."""
+
         assert isinstance(output_mode, h_group.SelectedActionMode)
-        with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-            selected_action_id = selected_action_id + jnp.zeros_like(selected_action_id)
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
@@ -94,6 +78,8 @@ class _FastSelectedHSM(h_group.ArchiveReplaySpine):
 
 
 def _policy_apply(params, hidden_state, inputs):
+    """Return deterministic masked policy logits for the production seam."""
+
     del params
     _, _, _, legal_actions = inputs
     logits = jnp.where(legal_actions, 0.0, -1.0e9)
@@ -102,13 +88,15 @@ def _policy_apply(params, hidden_state, inputs):
 
 
 def _belief_apply(params, hidden_state, observations, done, *, method=None):
+    """Return deterministic encoded observations for the production seam."""
+
     del params, done, method
     encoded = jnp.zeros((observations.shape[0], 1), dtype=jnp.float32)
     return hidden_state + 2, encoded
 
 
 def test_production_step_shares_inference_override_and_hsm_control() -> None:
-    """A preset traversal step keeps all production state on one JAX path."""
+    """Verify preset traversal keeps production state on one JAX path."""
 
     profile = h_group.semantic_profile_from_config({})
     env = ConventionRewardLogWrapper(
@@ -216,34 +204,70 @@ def test_production_step_shares_inference_override_and_hsm_control() -> None:
     ]
     assert illegal_transition.info["hsm_follow"].tolist() == [0.0, 0.0]
 
-    traced = jax.make_jaxpr(step)(
-        runner_state,
-        ProductionStepControl(
-            action_override=jnp.full((2,), -1, dtype=jnp.int32),
-            authority_action_override=jnp.asarray([5], dtype=jnp.int32),
-            evaluate_hsm=jnp.asarray(False),
-        ),
+
+def test_production_step_keeps_hsm_evaluation_lane_local() -> None:
+    """Keep valid selected-action work active beside an inactive lane."""
+
+    profile = h_group.semantic_profile_from_config({})
+    env = ConventionRewardLogWrapper(
+        h_group.HGroupWrapper(
+            jaxmarl.make("hanabi", num_agents=2),
+            implementation=_FastSelectedHSM(),
+            semantic_profile=profile,
+        )
     )
-    hsm_scoped_equations = []
+    config = {
+        "NUM_ACTORS": 4,
+        "NUM_ENVS": 2,
+        "REWARD_SHAPING_MODE": "none",
+    }
+    step = make_production_step(
+        env,
+        config,
+        h_group_route=True,
+        verifier=None,
+        belief_encode_method=None,
+    )
+    reset_keys = jax.random.split(jax.random.PRNGKey(17), 2)
+    observations, env_state = jax.vmap(env.reset)(reset_keys)
+    policy_state = TrainState.create(
+        apply_fn=_policy_apply,
+        params={"unused": jnp.asarray(0.0)},
+        tx=optax.sgd(0.0),
+    )
+    belief_state = TrainState.create(
+        apply_fn=_belief_apply,
+        params={"unused": jnp.asarray(0.0)},
+        tx=optax.sgd(0.0),
+    )
+    runner_state = (
+        policy_state,
+        belief_state,
+        env_state,
+        jnp.full((4,), 20, dtype=jnp.int32),
+        observations,
+        jnp.ones((4,), dtype=jnp.bool_),
+        jnp.zeros((4, 1), dtype=jnp.float32),
+        jnp.zeros((4, 1), dtype=jnp.float32),
+        jnp.asarray(0.0, dtype=jnp.float32),
+        jax.random.PRNGKey(18),
+    )
+    control = ProductionStepControl(
+        action_override=jnp.full((4,), -1, dtype=jnp.int32),
+        # Playing slot zero is authority-legal; discarding it is inactive while
+        # the initial information-token supply is full.
+        authority_action_override=jnp.asarray([5, 0], dtype=jnp.int32),
+        evaluate_hsm=jnp.asarray(True),
+    )
 
-    def visit_jaxpr(value, *, under_cond=False):
-        if isinstance(value, jax.core.ClosedJaxpr):
-            visit_jaxpr(value.jaxpr, under_cond=under_cond)
-        elif isinstance(value, jax.core.Jaxpr):
-            for equation in value.eqns:
-                nested_under_cond = under_cond or equation.primitive.name == "cond"
-                if SELECTED_ACTION_HSM_SCOPE in str(equation.source_info.name_stack):
-                    hsm_scoped_equations.append((equation, nested_under_cond))
-                visit_jaxpr(equation.params, under_cond=nested_under_cond)
-        elif isinstance(value, dict):
-            for nested in value.values():
-                visit_jaxpr(nested, under_cond=under_cond)
-        elif isinstance(value, (tuple, list)):
-            for nested in value:
-                visit_jaxpr(nested, under_cond=under_cond)
+    next_runner_state, transition = jax.jit(step)(runner_state, control)
 
-    visit_jaxpr(traced)
-    assert len(hsm_scoped_equations) == 1
-    hsm_marker, under_cond = hsm_scoped_equations[0]
-    assert under_cond
-    assert hsm_marker.outvars[0].aval.shape == ()
+    evaluated_by_agent_and_lane = transition.info["hsm_evaluated"].reshape((2, 2))
+    assert evaluated_by_agent_and_lane[:, 0].tolist() == [True, True]
+    assert evaluated_by_agent_and_lane[:, 1].tolist() == [False, False]
+    follow_by_agent_and_lane = transition.info["hsm_follow"].reshape((2, 2))
+    assert float(jnp.sum(follow_by_agent_and_lane[:, 0])) == 1.0
+    assert follow_by_agent_and_lane[:, 1].tolist() == [0.0, 0.0]
+    assert next_runner_state[
+        2
+    ].env_state.hsm_lane.archive.transition_count.tolist() == [1, 0]

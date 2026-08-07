@@ -2483,7 +2483,7 @@ def test_real_installed_boundary_zero_profile(
     num_players: int,
     hand_size: int,
 ) -> None:
-    """The installed pure-JAX profiler renders each topology's legal actions."""
+    """Verify that the profiler derives action geometry from topology."""
 
     json_output = tmp_path / "profile.json"
     completed = subprocess.run(
@@ -2539,6 +2539,23 @@ def test_real_installed_boundary_zero_profile(
             line,
         )
     ]
+    action_id_matches = [re.search(r"\((\d+)\)", line) for line in action_headers]
+    assert all(match is not None for match in action_id_matches)
+    action_ids = [int(match.group(1)) for match in action_id_matches if match]
+    # Canonical actions are discard and play hand-slot blocks, followed by ten
+    # clues per peer. NOOP terminates the topology; the fixed-axis tail is padding.
+    action_count = 2 * hand_size + 10 * (num_players - 1) + 1
+    noop_action_id = action_count - 1
+    play_action_ids = {
+        action_id
+        for line, action_id in zip(action_headers, action_ids, strict=True)
+        if line.startswith("Play card")
+    }
+    assert play_action_ids == set(range(hand_size, 2 * hand_size))
+    assert all(0 <= action_id < noop_action_id for action_id in action_ids)
+    assert noop_action_id not in action_ids
+    if num_players > 2:
+        assert any(action_id > 20 for action_id in action_ids)
     assert any(
         line.startswith("Clue ") and " to Bob " in line
         for line in action_headers
@@ -2563,7 +2580,7 @@ def test_real_installed_boundary_zero_profile(
         assert lines[duplicate_clue_index + 4] == (
             "  Checks: Good Touch ✗, Save Principle ✗"
         )
-    for header in legal_headers:
+    for header in action_headers:
         detail = lines[lines.index(header) + 1]
         if header.startswith("Discard card"):
             assert detail.startswith("  Target: ")
@@ -2582,6 +2599,6 @@ def test_real_installed_boundary_zero_profile(
     assert structured["coordinates"]["replay_boundary"] == 0
     assert (
         structured["hsm"]["search"]["exact_solver_invocations"]
-        == len(legal_headers)
+        == len(action_headers)
     )
     assert "_mask" not in completed.stdout
