@@ -6,29 +6,12 @@ keeps the boundary's one canonical physical-domain and multiplicity invariant.
 
 from __future__ import annotations
 
-from enum import IntEnum
-
 import jax.numpy as jnp
 from flax import struct
 
 from ..contract import ActionKind, HSMEvaluationRequest, MAX_HAND_SIZE
 from .boundary import BoundaryPlan
 from .physical import PhysicalDomains
-
-
-class ConventionApplicationState(IntEnum):
-    """The aggregate Convention Application State across feasible worlds.
-
-    Attributes:
-        UNRESOLVED: The application is true in some feasible worlds and false
-            in others.
-        FALSE: The application is false in every feasible world.
-        TRUE: The application is true in every feasible world.
-    """
-
-    UNRESOLVED = 0
-    FALSE = 1
-    TRUE = 2
 
 
 @struct.dataclass
@@ -89,7 +72,9 @@ class SolverPlan:
 
     Attributes:
         active: Whether the migrated current-action family owns this legal action.
-        action_kind: Compact current-hand Play or Discard geometry.
+        action_kind: Compact current-hand Play or Discard geometry. Meaningful
+            only when ``active``; inactive rows may contain either kind and all
+            consumers must mask them with ``active``.
         physical: Exact domains and indistinguishable-copy multiplicities for
             every active card cell.
         condition_cells: Symbolic cells addressed by canonical conditions. The

@@ -13,7 +13,7 @@ from flax import struct
 
 from ..contract import ActionKind, MAX_HAND_SIZE, NUM_IDENTITIES
 from .physical import matching_feasible, matching_solution
-from .plan import ConventionApplicationState, SolverPlan
+from .plan import SolverPlan
 
 
 @struct.dataclass
@@ -27,8 +27,6 @@ class WorldFold:
         query_possible: Whether the query holds in any feasible assignment.
         query_known: Whether the query holds in every assignment of a nonempty
             feasible set.
-        justification_states: Application states projected through canonical
-            Justification Formula leaves.
         worlds_visited: Number of semantic branches whose physical feasibility
             was evaluated by this projection.
         witness_valid: Whether each false/true semantic choice has an exact
@@ -41,7 +39,6 @@ class WorldFold:
     supported_identity_masks: jnp.ndarray
     query_possible: jnp.ndarray
     query_known: jnp.ndarray
-    justification_states: jnp.ndarray
     worlds_visited: jnp.ndarray
     witness_valid: jnp.ndarray
     witness_identities: jnp.ndarray
@@ -207,8 +204,8 @@ def _fold_feasible_worlds(
         exhaustive: Whether to continue after Violation is already immutable.
 
     Returns:
-        Exact feasibility, support, query reductions, Justification Formula
-        states, and at most one physical witness for each semantic branch.
+        Exact feasibility, support, query reductions, and at most one physical
+        witness for each semantic branch.
     """
 
     query_id = plan.execution.search_order[0].astype(jnp.int32)
@@ -229,8 +226,6 @@ def _fold_feasible_worlds(
             supported_union,
             query_possible,
             false_feasible,
-            application_any_true,
-            application_any_false,
             witness_valid,
             witnesses,
         ) = state
@@ -295,9 +290,6 @@ def _fold_feasible_worlds(
             supported_union,
             query_possible | (world_feasible & choice),
             false_feasible | (world_feasible & ~choice),
-            application_any_true | (world_feasible & application_values),
-            application_any_false
-            | (world_feasible & active_applications & ~application_values),
             witness_valid,
             witnesses,
         )
@@ -307,8 +299,6 @@ def _fold_feasible_worlds(
         jnp.zeros_like(plan.physical.identity_masks),
         jnp.asarray(False, dtype=jnp.bool_),
         jnp.asarray(False, dtype=jnp.bool_),
-        jnp.zeros_like(plan.applications.condition_values),
-        jnp.zeros_like(plan.applications.condition_values),
         jnp.zeros((2,), dtype=jnp.bool_),
         jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
     )
@@ -361,8 +351,6 @@ def _fold_feasible_worlds(
         supported,
         query_possible,
         false_feasible,
-        application_any_true,
-        application_any_false,
         witness_valid,
         witnesses,
     ) = fold_state
@@ -380,21 +368,11 @@ def _fold_feasible_worlds(
         )
 
     query_known = feasible & ~false_feasible
-    application_states = jnp.where(
-        application_any_true & application_any_false,
-        int(ConventionApplicationState.UNRESOLVED),
-        jnp.where(
-            application_any_true,
-            int(ConventionApplicationState.TRUE),
-            int(ConventionApplicationState.FALSE),
-        ),
-    ).astype(jnp.int8)
     return WorldFold(
         feasible=feasible,
         supported_identity_masks=supported,
         query_possible=query_possible,
         query_known=query_known,
-        justification_states=application_states,
         worlds_visited=worlds_visited,
         witness_valid=witness_valid,
         witness_identities=witnesses,
