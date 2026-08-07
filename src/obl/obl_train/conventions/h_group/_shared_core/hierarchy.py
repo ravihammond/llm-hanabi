@@ -10,7 +10,12 @@ from ..contract import ActionClassification
 
 @struct.dataclass
 class HierarchyResult:
-    """Exactly one hierarchy-resolved Follow/Violation pair."""
+    """A hierarchy-resolved Follow/Violation pair.
+
+    Attributes:
+        follow: Whether at least one Follow fact survives violation precedence.
+        violation: Whether any Violation fact applies.
+    """
 
     follow: jnp.ndarray
     violation: jnp.ndarray
@@ -24,6 +29,13 @@ def reduce_hierarchy(
 
     Empty rule axes reduce to neither. A Violation suppresses every Follow,
     including an otherwise valid Follow contributed by a different rule.
+
+    Args:
+        rule_follow: Follow facts with the rule axis first.
+        rule_violation: Violation facts with the rule axis first.
+
+    Returns:
+        The hierarchy-resolved pair over every non-rule axis.
     """
 
     violation = jnp.any(rule_violation, axis=0)
@@ -36,7 +48,16 @@ def project_action_hierarchy(
     rule_follow: jnp.ndarray,
     rule_violation: jnp.ndarray,
 ) -> ActionClassification:
-    """Store the sole reducer's pair on the retained action table."""
+    """Store the sole reducer's pair on the retained action table.
+
+    Args:
+        classification: Existing classification metadata and evidence.
+        rule_follow: Per-rule Follow facts for every action.
+        rule_violation: Per-rule Violation facts for every action.
+
+    Returns:
+        The classification with rule facts and final hierarchy masks replaced.
+    """
 
     hierarchy = reduce_hierarchy(rule_follow, rule_violation)
     return classification.replace(

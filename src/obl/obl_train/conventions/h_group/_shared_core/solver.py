@@ -52,6 +52,21 @@ class WorldFold:
     witness_identities: jnp.ndarray
 
 
+@struct.dataclass
+class TrainingWorldFold:
+    """Minimal semantic facts retained by selected-action training.
+
+    Attributes:
+        feasible: Whether at least one semantic branch is physically feasible.
+        false_feasible: Whether the non-playable semantic branch is feasible.
+        worlds_visited: Number of branches visited before the pair became final.
+    """
+
+    feasible: jnp.ndarray
+    false_feasible: jnp.ndarray
+    worlds_visited: jnp.ndarray
+
+
 def _matching_reachability(
     identity_masks: jnp.ndarray,
     cell_valid: jnp.ndarray,
@@ -340,7 +355,11 @@ def _supported_identity_masks(
     return supported, feasible
 
 
-def _fold_feasible_worlds(plan: SolverPlan, *, exhaustive: bool) -> WorldFold:
+def _fold_feasible_worlds(
+    plan: SolverPlan,
+    *,
+    exhaustive: bool,
+) -> WorldFold | TrainingWorldFold:
     """Stream correlated semantic choices and physical witnesses into facts.
 
     The leading witness axis is ordered as query-false, then query-true.
@@ -506,6 +525,17 @@ def _fold_feasible_worlds(plan: SolverPlan, *, exhaustive: bool) -> WorldFold:
         witness_valid,
         witnesses,
     ) = fold_state
+    if not exhaustive:
+        # The false branch is visited first because one feasible non-playable
+        # world makes Violation immutable. Training retains only the facts that
+        # determine its public pair; exhaustive support and witnesses belong to
+        # the profiler projection.
+        return TrainingWorldFold(
+            feasible=feasible,
+            false_feasible=false_feasible,
+            worlds_visited=worlds_visited,
+        )
+
     query_known = feasible & ~false_feasible
     application_states = jnp.where(
         application_any_true & application_any_false,
@@ -538,13 +568,27 @@ def _fold_feasible_worlds(plan: SolverPlan, *, exhaustive: bool) -> WorldFold:
     )
 
 
-def fold_training_worlds(plan: SolverPlan) -> WorldFold:
-    """Fold only until the selected-action pair is mathematically final."""
+def fold_training_worlds(plan: SolverPlan) -> TrainingWorldFold:
+    """Fold only until the selected-action pair is mathematically final.
+
+    Args:
+        plan: Action-local physical and semantic program.
+
+    Returns:
+        Only the semantic facts needed by the selected-action hierarchy.
+    """
 
     return _fold_feasible_worlds(plan, exhaustive=False)
 
 
 def fold_profiler_worlds(plan: SolverPlan) -> WorldFold:
-    """Exhaust every semantic branch needed by profiler-owned evidence."""
+    """Exhaust every semantic branch needed by profiler-owned evidence.
+
+    Args:
+        plan: Action-local physical and semantic program.
+
+    Returns:
+        Exhaustive semantic facts, physical support, and bounded witnesses.
+    """
 
     return _fold_feasible_worlds(plan, exhaustive=True)

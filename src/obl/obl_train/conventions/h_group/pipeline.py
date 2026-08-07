@@ -576,7 +576,7 @@ def _solve_and_project_selected_action(
                 capacity_manifest,
             )
         )
-        hierarchy_worlds_visited = None
+        hierarchy_work = None
         if profile_all_actions:
             catalogue = project_profiler_catalogue(
                 boundary,
@@ -584,10 +584,7 @@ def _solve_and_project_selected_action(
                 result.action_classification,
             )
             classification = catalogue.classification
-            hierarchy_worlds_visited = (
-                catalogue.training_worlds_visited,
-                catalogue.profiler_worlds_visited,
-            )
+            hierarchy_work = catalogue.hierarchy_work
         else:
             classification = project_selected_action(
                 boundary,
@@ -609,7 +606,7 @@ def _solve_and_project_selected_action(
             boundary.replay,
             success_valid=outcome.success_valid,
             failure=outcome.failure,
-            hierarchy_worlds_visited=hierarchy_worlds_visited,
+            hierarchy_work=hierarchy_work,
         )
         return HSMProfiledSelectedActionComputation(
             outcome=outcome,
@@ -668,10 +665,7 @@ def _solve_and_project_profiled_catalogue(
             modeled_self_beliefs,
             success_valid=success_valid,
             failure=failure,
-            hierarchy_worlds_visited=(
-                catalogue.training_worlds_visited,
-                catalogue.profiler_worlds_visited,
-            ),
+            hierarchy_work=catalogue.hierarchy_work,
         )
         return HSMProfiledCatalogueComputation(
             success_valid=success_valid,
@@ -690,7 +684,7 @@ def _profile_telemetry_from_result(
     *,
     success_valid: jnp.ndarray,
     failure: Any,
-    hierarchy_worlds_visited: tuple[jnp.ndarray, jnp.ndarray] | None = None,
+    hierarchy_work: Any | None = None,
 ) -> Any:
     """Project bounded profiler telemetry from the already-computed HSM Result."""
 
@@ -700,14 +694,15 @@ def _profile_telemetry_from_result(
         HSMProfileCounter,
         empty_hsm_profile_telemetry,
     )
+    from ._shared_core.analyzer import HierarchyWork
     from .program import KnowledgeFrameKind
     from .solver import profile_decision_coordinates
 
     telemetry = empty_hsm_profile_telemetry()
-    if hierarchy_worlds_visited is None:
-        hierarchy_worlds_visited = (
-            jnp.asarray(0, dtype=jnp.int32),
-            jnp.asarray(0, dtype=jnp.int32),
+    if hierarchy_work is None:
+        hierarchy_work = HierarchyWork(
+            training_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+            profiler_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
         )
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
@@ -922,8 +917,8 @@ def _profile_telemetry_from_result(
             dtype=jnp.int16,
         ),
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
-        training_hierarchy_worlds_visited=hierarchy_worlds_visited[0],
-        profiler_hierarchy_worlds_visited=hierarchy_worlds_visited[1],
+        training_hierarchy_worlds_visited=hierarchy_work.training_worlds_visited,
+        profiler_hierarchy_worlds_visited=hierarchy_work.profiler_worlds_visited,
         program=telemetry.program.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=jnp.sum(current_roots, dtype=jnp.int32),
