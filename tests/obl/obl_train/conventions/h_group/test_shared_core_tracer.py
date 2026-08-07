@@ -103,7 +103,7 @@ def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
 
 @pytest.mark.jax
 def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
-    """Classify an authority-legal blind play as a training violation."""
+    """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
 
     adapter = h_group.JAXMARLHSMAdapter(
         h_group.ArchiveReplaySpine(selected_action_num_players=2)
@@ -133,7 +133,7 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
 
 @pytest.mark.jax
 def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> None:
-    """Preserve the selected card's copy while solving its grounded identity."""
+    """Reduce a FALSE playable application without losing feasibility."""
 
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
@@ -196,7 +196,7 @@ def test_boundary_zero_matching_case_is_known_playable_in_oracle() -> None:
 
 @pytest.mark.jax
 def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
-    """Training observes exact support instead of the local focus domain."""
+    """Reduce a TRUE playable application from exact matching support."""
 
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
@@ -240,8 +240,8 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
 
 @pytest.mark.jax
-def test_semantic_choice_and_physical_witness_match_both_projections() -> None:
-    """Keep the semantic/physical correlation equal in both projections."""
+def test_false_application_and_physical_witness_match_both_projections() -> None:
+    """Keep FALSE application semantics equal in both workflow projections."""
 
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))

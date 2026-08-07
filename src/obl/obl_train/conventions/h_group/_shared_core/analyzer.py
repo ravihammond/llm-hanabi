@@ -19,7 +19,7 @@ from ..contract import (
     HSMEvaluationRequest,
 )
 from .boundary import BoundaryPlan
-from .plan import compile_action
+from .plan import ApplicationState, compile_action
 from .solver import fold_feasible_worlds
 
 
@@ -57,8 +57,11 @@ def _analyze_boundary_action(
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_feasible_worlds(plan)
-    follow = plan.active & worlds.query_known
-    violation = plan.active & worlds.feasible & ~worlds.query_known
+    playable_state = worlds.justification_states[0]
+    follow = plan.active & (playable_state == int(ApplicationState.TRUE))
+    violation = plan.active & worlds.feasible & (
+        playable_state != int(ApplicationState.TRUE)
+    )
     return Classification(
         active=plan.active,
         follow=follow,
