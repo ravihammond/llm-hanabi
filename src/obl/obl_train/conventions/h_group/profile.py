@@ -29,7 +29,6 @@ from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
 )
-from . import api
 from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
 from .config import semantic_profile_from_config
 from .contract import (
@@ -226,12 +225,11 @@ def _seconds(start_ns: int, end_ns: int) -> float:
 
 def _initialize_profile_environment(
     config: ProfileConfig,
-    implementation: api.HSMProfileImplementation[Any] | None,
-) -> tuple[Any, api.HSMProfileImplementation[Any], _ProfileStepState]:
+) -> tuple[Any, ArchiveReplaySpine, _ProfileStepState]:
     """Initialize one raw Hanabi authority and canonical archive lane."""
 
     authority = jaxmarl.make("hanabi", num_agents=config.num_players)
-    hsm = implementation or ArchiveReplaySpine(
+    hsm = ArchiveReplaySpine(
         selected_action_num_players=config.num_players
     )
     reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
@@ -273,7 +271,7 @@ def _acting_legal_actions(
 
 def _make_replay_scan(
     environment: Any,
-    implementation: api.HSMProfileImplementation[Any],
+    implementation: ArchiveReplaySpine,
 ) -> Callable[[_ProfileStepState, jnp.ndarray], tuple[_ProfileStepState, Any]]:
     """Build the canonical raw-authority preset replay scan.
 
@@ -369,7 +367,7 @@ def _make_replay_scan(
 
 def _make_boundary_inspection(
     environment: Any,
-    implementation: api.HSMProfileImplementation[Any],
+    implementation: ArchiveReplaySpine,
     *,
     semantic_profile: Any,
     include_decisions: bool,
@@ -1521,7 +1519,6 @@ def _finish_failure(
 def run_profile(
     config: ProfileConfig,
     *,
-    implementation: api.HSMProfileImplementation[Any] | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
     phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> ProfileRun:
@@ -1529,9 +1526,7 @@ def run_profile(
 
     started = clock_ns()
     phase_callback(ProfileWorkerPhase.STARTUP)
-    environment, hsm, profile_state = _initialize_profile_environment(
-        config, implementation
-    )
+    environment, hsm, profile_state = _initialize_profile_environment(config)
     startup_finished = clock_ns()
 
     phase_callback(ProfileWorkerPhase.PREPARATION)

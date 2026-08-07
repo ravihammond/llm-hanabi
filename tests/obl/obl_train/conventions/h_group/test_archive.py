@@ -6,8 +6,6 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group import api
 from obl.obl_train.conventions.h_group.archive import (
     ArchiveReplaySpine,
     CardZone,
@@ -26,13 +24,6 @@ from obl.obl_train.conventions.h_group.contract import (
 
 def _identity(color: int, rank: int) -> int:
     return color * 5 + rank
-
-
-def test_replay_spine_is_part_of_the_public_hsm_contract() -> None:
-    """Callers can select the canonical archive backend without a private import."""
-
-    assert h_group.ArchiveReplaySpine is ArchiveReplaySpine
-    assert h_group.ReplayBoundaryRef is ReplayBoundaryRef
 
 
 def _standard_deck() -> list[int]:
@@ -75,8 +66,7 @@ def _boundary_zero_game(num_players: int = 2) -> BoundaryZeroGame:
 def test_boundary_zero_assigns_contiguous_stable_cards_and_physical_state() -> None:
     """Boundary 0 is a complete game state with oldest cards in slot zero."""
 
-    archive = api.initialize_archive(
-        ArchiveReplaySpine(),
+    archive = ArchiveReplaySpine().initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -100,8 +90,7 @@ def test_boundary_zero_accepts_every_complete_standard_topology(
 ) -> None:
     """Every supported topology validates with its standard hand geometry."""
 
-    archive = api.initialize_archive(
-        ArchiveReplaySpine(),
+    archive = ArchiveReplaySpine().initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(num_players),
     )
@@ -117,8 +106,7 @@ def test_boundary_zero_initialization_runs_under_jit() -> None:
 
     implementation = ArchiveReplaySpine()
     compiled_initialize = jax.jit(
-        lambda generation_id, game: api.initialize_archive(
-            implementation,
+        lambda generation_id, game: implementation.initialize_archive(
             generation_id=generation_id,
             boundary_zero_game=game,
         )
@@ -138,13 +126,11 @@ def test_discard_derives_compaction_draw_and_public_consequences() -> None:
     """One minimal action advances directly to its complete post-boundary state."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
@@ -154,8 +140,7 @@ def test_discard_derives_compaction_draw_and_public_consequences() -> None:
             clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
@@ -184,15 +169,13 @@ def test_discard_at_maximum_information_tokens_is_rejected() -> None:
     """Only accepted standard-Hanabi actions enter the transition tape."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
 
     with pytest.raises(ValueError, match="maximum information tokens"):
-        api.record_transition(
-            implementation,
+        implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
@@ -221,8 +204,7 @@ def test_transition_fields_require_their_fixed_scalar_schema(
     """Malformed transition leaves terminate instead of being coerced."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -235,7 +217,7 @@ def test_transition_fields_require_their_fixed_scalar_schema(
     ).replace(**{field: value})
 
     with pytest.raises(ValueError, match="fixed scalar schema"):
-        api.record_transition(implementation, archive, transition)
+        implementation.record_transition(archive, transition)
 
     assert int(archive.transition_count) == 0
 
@@ -244,14 +226,12 @@ def test_clue_derives_touched_stable_cards_focus_and_token_change() -> None:
     """Clue consequences come from physical truth at the pre-boundary."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
 
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.REVEAL_RANK, dtype=jnp.uint8),
@@ -300,8 +280,7 @@ def test_transition_recording_runs_under_jit() -> None:
     """The real public transition reducer composes in compiled JAX code."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -324,13 +303,11 @@ def test_card_transition_recording_runs_under_jit() -> None:
     """Compiled replay derives card movement, draw, and counters."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
@@ -363,8 +340,7 @@ def test_archive_operations_compose_with_jax_batch_and_control_flow() -> None:
     game = _boundary_zero_game()
     generations = jnp.asarray((17, 18), dtype=jnp.uint32)
     batched = jax.vmap(
-        lambda generation_id: api.initialize_archive(
-            implementation,
+        lambda generation_id: implementation.initialize_archive(
             generation_id=generation_id,
             boundary_zero_game=game,
         )
@@ -420,13 +396,11 @@ def test_play_derives_success_board_change_reveal_and_replacement_draw() -> None
     """Play outcome is reconstructed from the pre-boundary fireworks state."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
@@ -437,8 +411,7 @@ def test_play_derives_success_board_change_reveal_and_replacement_draw() -> None
         ),
     )
 
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
@@ -463,8 +436,7 @@ def test_replay_boundary_requires_the_exact_generation_and_recorded_prefix() -> 
     """Persisted boundary coordinates cannot be clamped or reused by a game."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -502,8 +474,7 @@ def test_replay_boundary_lookup_runs_under_jit() -> None:
     """Generation-scoped physical lookup composes in compiled JAX code."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -522,8 +493,7 @@ def test_grounded_repairs_coalesce_and_accumulate_by_evidence_boundary() -> None
     """Dense repairs intersect allowances and union exclusions monotonically."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -539,8 +509,8 @@ def test_grounded_repairs_coalesce_and_accumulate_by_evidence_boundary() -> None
         excluded_identity_mask=jnp.asarray(1 << 3, dtype=jnp.uint32),
     )
 
-    archive = api.admit_grounded_repair(implementation, archive, first)
-    archive = api.admit_grounded_repair(implementation, archive, second)
+    archive = implementation.admit_grounded_repair(archive, first)
+    archive = implementation.admit_grounded_repair(archive, second)
 
     assert bool(archive.grounded_repair_valid[0, 0])
     assert int(archive.grounded_allowed_identity_mask[0, 0]) == 1 << 0
@@ -564,8 +534,7 @@ def test_grounded_repair_admission_runs_under_jit() -> None:
     """The dense Grounded Repair reducer composes in compiled JAX code."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -602,13 +571,11 @@ def test_invalid_grounded_facts_terminate_without_mutating_the_archive() -> None
     """Wrong generations, pre-birth facts, and contradictions are fatal."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
@@ -618,8 +585,7 @@ def test_invalid_grounded_facts_terminate_without_mutating_the_archive() -> None
             clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
-    archive = api.record_transition(
-        implementation,
+    archive = implementation.record_transition(
         archive,
         CanonicalTransition(
             action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
@@ -639,24 +605,21 @@ def test_invalid_grounded_facts_terminate_without_mutating_the_archive() -> None
     )
 
     with pytest.raises(ValueError, match="precede"):
-        api.admit_grounded_repair(
-            implementation,
+        implementation.admit_grounded_repair(
             archive,
             base_repair.replace(
                 available_from_boundary=jnp.asarray(1, dtype=jnp.int16)
             ),
         )
     with pytest.raises(ValueError, match="invalid identity mask"):
-        api.admit_grounded_repair(
-            implementation,
+        implementation.admit_grounded_repair(
             archive,
             base_repair.replace(
                 allowed_identity_mask=jnp.asarray(1 << 25, dtype=jnp.uint32)
             ),
         )
     with pytest.raises(ValueError, match="inconsistent empty domain"):
-        api.admit_grounded_repair(
-            implementation,
+        implementation.admit_grounded_repair(
             archive,
             base_repair.replace(
                 excluded_identity_mask=jnp.asarray(1 << 5, dtype=jnp.uint32)
@@ -671,8 +634,7 @@ def test_last_draw_starts_one_final_turn_per_player_before_terminal() -> None:
     """Deck exhaustion records the complete terminal action before stopping."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -683,8 +645,7 @@ def test_last_draw_starts_one_final_turn_per_player_before_terminal() -> None:
         target = (actor + 1) % 2
         target_card = int(archive.hand_card_ids[pre_boundary, target, 0])
         clue_rank = int(archive.card_identity[target_card]) % 5
-        archive = api.record_transition(
-            implementation,
+        archive = implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.REVEAL_RANK, dtype=jnp.uint8),
@@ -697,8 +658,7 @@ def test_last_draw_starts_one_final_turn_per_player_before_terminal() -> None:
         pre_boundary = int(archive.transition_count)
         actor = int(archive.current_player[pre_boundary])
         card_id = int(archive.hand_card_ids[pre_boundary, actor, 0])
-        archive = api.record_transition(
-            implementation,
+        archive = implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
@@ -718,8 +678,7 @@ def test_last_draw_starts_one_final_turn_per_player_before_terminal() -> None:
     assert bool(archive.terminal_deck_exhausted[82])
     assert int(archive.transition_card_id[81]) >= 0
     with pytest.raises(ValueError, match="terminal"):
-        api.record_transition(
-            implementation,
+        implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
@@ -735,15 +694,13 @@ def test_failed_plays_derive_discard_and_life_terminal_condition() -> None:
     """A third failed play records its reveal and then terminates the archive."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
 
     for card_id in (5, 3, 6):
-        archive = api.record_transition(
-            implementation,
+        archive = implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
@@ -760,8 +717,7 @@ def test_failed_plays_derive_discard_and_life_terminal_condition() -> None:
     assert bool(archive.terminal_life_exhausted[3])
     assert int(archive.card_zone[3, 6]) == int(CardZone.DISCARD)
 
-    replacement = api.initialize_archive(
-        implementation,
+    replacement = implementation.initialize_archive(
         generation_id=jnp.asarray(18, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -777,8 +733,7 @@ def test_final_transition_and_dense_repair_cells_are_usable() -> None:
     """The 89th transition succeeds and the 90th exceeds the shared bound."""
 
     implementation = ArchiveReplaySpine()
-    archive = api.initialize_archive(
-        implementation,
+    archive = implementation.initialize_archive(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
@@ -815,12 +770,12 @@ def test_final_transition_and_dense_repair_cells_are_usable() -> None:
         clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
     )
 
-    archive = api.record_transition(implementation, archive, transition)
+    archive = implementation.record_transition(archive, transition)
 
     assert int(archive.transition_count) == 89
     assert bool(archive.boundary_valid[89])
     with pytest.raises(ValueError, match="capacity exhausted"):
-        api.record_transition(implementation, archive, transition)
+        implementation.record_transition(archive, transition)
 
     repair = GroundedRepair(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
@@ -829,7 +784,7 @@ def test_final_transition_and_dense_repair_cells_are_usable() -> None:
         allowed_identity_mask=jnp.asarray(1, dtype=jnp.uint32),
         excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
     )
-    archive = api.admit_grounded_repair(implementation, archive, repair)
+    archive = implementation.admit_grounded_repair(archive, repair)
 
     assert bool(archive.grounded_repair_valid[89, 0])
 
@@ -847,13 +802,11 @@ def test_replaying_the_same_game_and_prefix_is_leafwise_deterministic() -> None:
     )
 
     def replay() -> h_group.HSMArchiveState:
-        archive = api.initialize_archive(
-            implementation,
+        archive = implementation.initialize_archive(
             generation_id=jnp.asarray(17, dtype=jnp.uint32),
             boundary_zero_game=_boundary_zero_game(),
         )
-        archive = api.record_transition(
-            implementation,
+        archive = implementation.record_transition(
             archive,
             CanonicalTransition(
                 action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
@@ -863,7 +816,7 @@ def test_replaying_the_same_game_and_prefix_is_leafwise_deterministic() -> None:
                 clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
             ),
         )
-        return api.record_transition(implementation, archive, transition)
+        return implementation.record_transition(archive, transition)
 
     left_leaves = jax.tree_util.tree_leaves(replay())
     right_leaves = jax.tree_util.tree_leaves(replay())

@@ -21,27 +21,19 @@ from .contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     FollowViolation,
-    FullDiagnosticMode,
     GroundedRepair,
     HSMEvaluationRequest,
-    HSMFullDiagnosticOutcome,
     HSMInvariantDefect,
     HSMProfiledCatalogueComputation,
-    HSMSelectedActionOutcome,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
-    SelectedActionMode,
     ActionKind,
 )
 from .focused_clues import select_focus_slot
-from .outcomes import (
-    profiled_catalogue_preflight_failure,
-    structural_preflight_failure_outcome,
-)
+from .outcomes import profiled_catalogue_preflight_failure
 
 if TYPE_CHECKING:
     from .config import SemanticProfile
-    from .pipeline import HSMStageExecution
 
 
 def generation_id_from_game_seed_key(game_seed_key: jnp.ndarray) -> jnp.ndarray:
@@ -489,16 +481,12 @@ class ArchiveReplaySpine:
     def __init__(
         self,
         *,
-        stage_executor: HSMStageExecution | None = None,
         selected_action_num_players: int | None = None,
         semantic_profile: SemanticProfile | None = None,
     ) -> None:
         """Initialize the replay spine with the shared stage lifecycle.
 
         Args:
-            stage_executor: Optional executor for canonical full-diagnostic
-                stages. A fresh non-caching executor is created lazily when
-                omitted.
             selected_action_num_players: Optional static topology for directly
                 traced selected-action evaluation. Concrete eager evaluations
                 infer the archive topology when this is omitted.
@@ -507,7 +495,6 @@ class ArchiveReplaySpine:
 
         from .manifests import generate_fixed_selected_action_manifest
 
-        self._stage_executor = stage_executor
         if semantic_profile is None:
             from .config import semantic_profile_from_config
 
@@ -1578,215 +1565,6 @@ class ArchiveReplaySpine:
         allowed = archive.grounded_allowed_identity_mask[reference.boundary, card_id]
         excluded = archive.grounded_excluded_identity_mask[reference.boundary, card_id]
         return jnp.where(valid, allowed & ~excluded & full_domain, full_domain)
-
-    def evaluate_hsm(
-        self,
-        archive: HSMArchiveState,
-        request: HSMEvaluationRequest,
-        *,
-        output_mode: FullDiagnosticMode | SelectedActionMode,
-        selected_action_id: jnp.ndarray | None,
-    ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-        """Evaluate one request through its canonical static output path.
-
-        Args:
-            archive: Archive selected for semantic evaluation.
-            request: Complete observer-relative evaluation coordinate.
-            output_mode: Static output contract compiled for this evaluation.
-            selected_action_id: Selected Canonical Action ID for projection mode.
-        Returns:
-            Fixed-shape success-or-failure outcome. Selected-action evaluation
-            is one pure-JAX composition; full diagnostics retain their
-            separately observed host stages.
-
-        Raises:
-            ValueError: If request arrays violate the fixed compiled schema.
-            TypeError: If selected-action evaluation is traced without a
-                configured static topology.
-        """
-
-        from .manifests import (
-            OutputMode,
-            generate_capacity_manifest,
-            generate_fixed_selected_action_manifest,
-        )
-
-        if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
-            request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
-        ):
-            raise ValueError("legal action mask violates its fixed schema")
-        scalar_schema = (
-            (request.target_boundary, jnp.dtype(jnp.int16)),
-            (request.evidence_boundary, jnp.dtype(jnp.int16)),
-            (request.perspective_player, jnp.dtype(jnp.int8)),
-            (request.action_count, jnp.dtype(jnp.int8)),
-            (request.noop_action_id, jnp.dtype(jnp.int8)),
-        )
-        if any(
-            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
-        ):
-            raise ValueError("evaluation request violates its fixed scalar schema")
-        selected_capacity_manifest = None
-        if isinstance(output_mode, SelectedActionMode):
-            if selected_action_id is None:
-                raise ValueError("selected-action mode requires a selected action ID")
-            selected_capacity_manifest = self._selected_action_manifest
-            if selected_capacity_manifest is None:
-                if isinstance(archive.num_players, jax.core.Tracer):
-                    raise TypeError(
-                        "traced selected-action evaluation requires "
-                        "selected_action_num_players to configure a static topology"
-                    )
-                selected_capacity_manifest = generate_fixed_selected_action_manifest(
-                    int(archive.num_players)
-                )
-            manifest_output_mode = OutputMode.SELECTED_ACTION
-            max_transitions = jnp.asarray(
-                selected_capacity_manifest.topology.max_transitions,
-                dtype=jnp.int16,
-            )
-            topology_supported = archive.num_players == jnp.asarray(
-                selected_capacity_manifest.topology.num_players,
-                dtype=archive.num_players.dtype,
-            )
-        else:
-            manifest_output_mode = OutputMode.FULL_DIAGNOSTIC
-            reachable_bounds = jnp.asarray(
-                tuple(
-                    generate_capacity_manifest(
-                        players,
-                        output_mode=manifest_output_mode,
-                    ).topology.max_transitions
-                    for players in range(2, 6)
-                ),
-                dtype=jnp.int16,
-            )
-            max_transitions = jnp.select(
-                (
-                    archive.num_players == 2,
-                    archive.num_players == 3,
-                    archive.num_players == 4,
-                    archive.num_players == 5,
-                ),
-                tuple(reachable_bounds),
-                default=jnp.asarray(-1, dtype=jnp.int16),
-            )
-            topology_supported = max_transitions >= 0
-        expected_action_count = (
-            2 * archive.hand_size + 10 * (archive.num_players - 1) + 1
-        ).astype(jnp.int8)
-        coordinate_valid = (
-            (request.target_boundary >= 0)
-            & (request.evidence_boundary >= request.target_boundary)
-            & (request.evidence_boundary <= archive.transition_count)
-            & (request.perspective_player >= 0)
-            & (request.perspective_player < archive.num_players)
-        )
-        manifest_matches = (request.action_count == expected_action_count) & (
-            request.noop_action_id == request.action_count - 1
-        )
-        within_capacity = (request.evidence_boundary <= max_transitions) & (
-            request.target_boundary <= max_transitions
-        )
-        preflight_valid = (
-            topology_supported & coordinate_valid & manifest_matches & within_capacity
-        )
-        preflight_defect = jnp.where(
-            ~topology_supported,
-            int(HSMInvariantDefect.UNSUPPORTED_TOPOLOGY),
-            jnp.where(
-                ~coordinate_valid,
-                int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
-                jnp.where(
-                    ~manifest_matches,
-                    int(HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH),
-                    int(HSMInvariantDefect.CAPACITY_EXCEEDED),
-                ),
-            ),
-        ).astype(jnp.uint8)
-
-        def reject_preflight(
-            _: None,
-        ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-            return structural_preflight_failure_outcome(
-                generation_id=archive.generation_id,
-                request=request,
-                output_mode=output_mode,
-                selected_action_id=selected_action_id,
-                defect=preflight_defect,
-                topology_id=archive.num_players,
-            )
-
-        if isinstance(output_mode, SelectedActionMode):
-            from .pipeline import evaluate_selected_action_jax
-
-            assert selected_action_id is not None
-            assert selected_capacity_manifest is not None
-            capacity_manifest = selected_capacity_manifest
-
-            def reject_selected_preflight(
-                _: None,
-            ) -> HSMSelectedActionOutcome:
-                outcome = structural_preflight_failure_outcome(
-                    generation_id=archive.generation_id,
-                    request=request,
-                    output_mode=output_mode,
-                    selected_action_id=selected_action_id,
-                    defect=preflight_defect,
-                    topology_id=archive.num_players,
-                    capacity_manifest=capacity_manifest,
-                )
-                assert isinstance(outcome, HSMSelectedActionOutcome)
-                return outcome
-
-            def evaluate_selected(
-                _: None,
-            ) -> HSMSelectedActionOutcome:
-                return evaluate_selected_action_jax(
-                    archive,
-                    request,
-                    selected_action_id,
-                    capacity_manifest=capacity_manifest,
-                )
-
-            if isinstance(preflight_valid, jax.core.Tracer):
-                return jax.lax.cond(
-                    preflight_valid,
-                    evaluate_selected,
-                    reject_selected_preflight,
-                    operand=None,
-                )
-            if not bool(preflight_valid):
-                return reject_selected_preflight(None)
-            return evaluate_selected(None)
-
-        if isinstance(preflight_valid, jax.core.Tracer):
-            raise TypeError(
-                "full diagnostics own four host-orchestrated stage executables "
-                "and cannot be enclosed in one outer JAX transformation"
-            )
-        if not bool(preflight_valid):
-            return reject_preflight(None)
-        from .pipeline import HSMStageExecutor, evaluate_hsm_staged
-
-        capacity_manifest = generate_capacity_manifest(
-            int(archive.num_players),
-            output_mode=manifest_output_mode,
-            target_boundary=int(request.target_boundary),
-            evidence_boundary=int(request.evidence_boundary),
-        )
-        executor = self._stage_executor
-        if executor is None:
-            executor = HSMStageExecutor()
-            self._stage_executor = executor
-        return evaluate_hsm_staged(
-            archive,
-            request,
-            output_mode=output_mode,
-            selected_action_id=selected_action_id,
-            executor=executor,
-            capacity_manifest=capacity_manifest,
-        )
 
     def evaluate_hsm_profiled_catalogue(
         self,

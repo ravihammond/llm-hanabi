@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from typing import Any, Union
 
-from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import HGroupRuntime
+from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
@@ -176,9 +177,9 @@ def get_convention_runtime(
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
             route=CANONICAL_H_GROUP,
         )
-        semantic_profile = h_group.semantic_profile_from_config(config)
+        semantic_profile = semantic_profile_from_config(config)
         return HGroupRuntime(
-            implementation=h_group.ArchiveReplaySpine(
+            implementation=ArchiveReplaySpine(
                 selected_action_num_players=int(
                     config.get("ENV_KWARGS", {}).get("num_agents", 2)
                 ),

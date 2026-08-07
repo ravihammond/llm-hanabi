@@ -38,7 +38,7 @@ from constraints.adaptive import (
     reward_shaping_mode,
 )
 from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
-from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.wrapper import HGroupWrapper
 from obl.obl_train.production_step import (
     ProductionStepControl,
     make_production_step,
@@ -94,7 +94,7 @@ def make_train(config, run_name, wandb_run_name):
         num_convs = 1
         verifier = None
         config["CONVENTIONS_STR"] = list(convention_runtime.labels)
-        env = h_group.HGroupWrapper(
+        env = HGroupWrapper(
             env,
             implementation=convention_runtime.implementation,
         )

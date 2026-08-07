@@ -18,6 +18,7 @@ if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from conventions.utils import (
     HGroupRuntime,
     get_convention_runtime,
@@ -27,11 +28,35 @@ from conventions.utils import (
 
 
 def test_canonical_h_group_package_owns_public_integration_names() -> None:
-    """The canonical package is the sole responsibility-named H-Group surface."""
+    """The package root exposes only the durable training contract."""
 
-    assert h_group.HGroupWrapper.__name__ == "HGroupWrapper"
-    assert h_group.HGroupWrapperState.__name__ == "HGroupWrapperState"
+    assert h_group.__all__ == ["FollowViolation", "HGroupRuntime"]
+    assert h_group.FollowViolation.__name__ == "FollowViolation"
     assert HGroupRuntime.__name__ == "HGroupRuntime"
+    for removed_name in (
+        "FullDiagnosticMode",
+        "api",
+        "HSMResult",
+        "SelectedActionMode",
+        "evaluate_full_diagnostic",
+        "evaluate_hsm",
+        "evaluate_selected_action",
+    ):
+        assert not hasattr(h_group, removed_name)
+
+
+def test_installed_hsm_profiler_remains_an_independent_process_interface() -> None:
+    """The profiler command remains callable without a root evaluator import."""
+
+    completed = subprocess.run(
+        ("hsm-profiler", "--help"),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0
+    assert "--json-output" in completed.stdout
 
 
 def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None:
@@ -44,8 +69,6 @@ def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None
     assert not hasattr(h_group, "HSMResultCacheIdentity")
     assert "solve_exact_program" not in h_group.__all__
     assert "query_cache_lookup" not in h_group.__all__
-    assert not hasattr(h_group.JAXMARLHSMAdapter, "evaluate")
-    assert not hasattr(h_group.HanabiLiveHSMAdapter, "evaluate")
 
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
@@ -79,7 +102,7 @@ def test_canonical_h_group_routes_to_complete_hsm() -> None:
     )
 
     assert isinstance(runtime, HGroupRuntime)
-    assert isinstance(runtime.implementation, h_group.ArchiveReplaySpine)
+    assert isinstance(runtime.implementation, ArchiveReplaySpine)
     assert int(runtime.semantic_profile.profile_id) == 2
     assert runtime.labels == ("HSM",)
 

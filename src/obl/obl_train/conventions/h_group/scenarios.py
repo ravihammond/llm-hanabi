@@ -8,13 +8,6 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .api import (
-    HSMImplementation,
-    evaluate_full_diagnostic,
-    initialize_archive,
-    record_transition,
-)
-from .outcomes import require_full_diagnostic_success
 from .contract import (
     MAX_TRANSITIONS,
     NULL_CARD_ID,
@@ -177,52 +170,3 @@ def assert_hsm_results_equal(actual: HSMResult, expected: HSMResult) -> None:
             raise AssertionError(
                 f"HSM Result differs at {path}: {actual_leaf!r} != {expected_leaf!r}"
             )
-
-
-def run_scenario(
-    implementation: HSMImplementation,
-    scenario: ChronologicalScenario,
-) -> HSMResult:
-    """Run one chronological scenario solely through public HSM operations.
-
-    Args:
-        implementation: HSM backend exercised by the scenario.
-        scenario: Boundary-0 game, chronological history, and expected result.
-
-    Returns:
-        The backend's complete HSM Result after successful comparison.
-
-    Raises:
-        AssertionError: If the actual result differs from the expected result.
-    """
-
-    archive = initialize_archive(
-        implementation,
-        generation_id=scenario.generation_id,
-        boundary_zero_game=scenario.boundary_zero_game,
-    )
-    for index in range(int(scenario.transitions.count)):
-        archive = record_transition(
-            implementation,
-            archive,
-            scenario.transitions.transition_at(index),
-        )
-
-    request = scenario.request
-    outcome = evaluate_full_diagnostic(
-        implementation,
-        archive,
-        target_boundary=request.target_boundary,
-        evidence_boundary=request.evidence_boundary,
-        perspective_player=request.perspective_player,
-        action_count=request.action_count,
-        noop_action_id=request.noop_action_id,
-        legal_action_mask=request.legal_action_mask,
-        semantic_profile=request.semantic_profile,
-    )
-    actual = require_full_diagnostic_success(
-        outcome,
-        consumer="chronological HSM scenario",
-    )
-    assert_hsm_results_equal(actual, scenario.expected_result)
-    return actual
