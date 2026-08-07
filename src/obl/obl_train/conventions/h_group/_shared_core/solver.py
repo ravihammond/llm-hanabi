@@ -15,10 +15,9 @@ from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
 from .plan import SolverPlan
 
 _CELL_SUBSET_COUNT = 1 << MAX_HAND_SIZE
-_CELL_SUBSETS = jnp.arange(_CELL_SUBSET_COUNT, dtype=jnp.uint8)
-_CELL_SUBSET_SIZES = jnp.asarray(
-    tuple(subset.bit_count() for subset in range(_CELL_SUBSET_COUNT)),
-    dtype=jnp.int8,
+_CELL_SUBSETS = tuple(range(_CELL_SUBSET_COUNT))
+_CELL_SUBSET_SIZES = tuple(
+    subset.bit_count() for subset in range(_CELL_SUBSET_COUNT)
 )
 
 
@@ -33,21 +32,29 @@ class WorldFold:
         query_possible: Whether the query holds in any feasible assignment.
         query_known: Whether the query holds in every assignment of a nonempty
             feasible set.
+        witness_valid: Whether each false/true semantic choice has an exact
+            physical witness.
+        witness_identities: One exact normalized identity assignment for each
+            feasible false/true semantic choice. Invalid cells remain ``-1``.
     """
 
     feasible: jnp.ndarray
     supported_identity_masks: jnp.ndarray
     query_possible: jnp.ndarray
     query_known: jnp.ndarray
+    witness_valid: jnp.ndarray
+    witness_identities: jnp.ndarray
 
 
-def _matching_feasible(
+def _matching_reachability(
     identity_masks: jnp.ndarray,
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return whether one complete identity-capacity matching exists."""
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Return final feasibility and the matching traversal history."""
 
+    cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
+    cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.asarray(1, dtype=jnp.uint32), identity_axis)
     cell_bits = jnp.left_shift(
@@ -64,8 +71,8 @@ def _matching_feasible(
         axis=0,
         dtype=jnp.uint8,
     )
-    state_axis = _CELL_SUBSETS[:, None]
-    chosen_axis = _CELL_SUBSETS[None, :]
+    state_axis = cell_subsets[:, None]
+    chosen_axis = cell_subsets[None, :]
     disjoint = (state_axis & chosen_axis) == 0
     target_states = state_axis | chosen_axis
 
@@ -75,12 +82,12 @@ def _matching_feasible(
     def assign_identity(
         reachable: jnp.ndarray,
         inputs: tuple[jnp.ndarray, ...],
-    ) -> tuple[jnp.ndarray, None]:
+    ) -> tuple[jnp.ndarray, jnp.ndarray]:
         """Advance reachable assigned-cell subsets for one identity."""
 
         eligible, copies = inputs
         chosen_allowed = ((chosen_axis & ~eligible) == 0) & (
-            _CELL_SUBSET_SIZES[None, :] <= copies
+            cell_subset_sizes[None, :] <= copies
         )
         transitions = reachable[:, None] & disjoint & chosen_allowed
         next_reachable = (
@@ -89,18 +96,100 @@ def _matching_feasible(
             .max(transitions.reshape(-1).astype(jnp.uint8))
             .astype(jnp.bool_)
         )
-        return next_reachable, None
+        return next_reachable, next_reachable
 
-    reachable, _ = jax.lax.scan(
+    initial = jnp.arange(_CELL_SUBSET_COUNT, dtype=jnp.uint8) == 0
+    reachable, reachable_steps = jax.lax.scan(
         assign_identity,
-        jnp.arange(_CELL_SUBSET_COUNT, dtype=jnp.uint8) == 0,
+        initial,
         (eligible_cells, remaining_identity_counts),
     )
     required_cells = jnp.sum(
         jnp.where(cell_valid, cell_bits, jnp.uint8(0)),
         dtype=jnp.uint8,
     )
-    return reachable[required_cells]
+    feasible = reachable[required_cells]
+    reachable_prefix = jnp.concatenate((initial[None, :], reachable_steps), axis=0)
+    return feasible, reachable_prefix, eligible_cells, required_cells
+
+
+def _matching_solution(
+    identity_masks: jnp.ndarray,
+    cell_valid: jnp.ndarray,
+    remaining_identity_counts: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return feasibility and one witness from one matching traversal."""
+
+    feasible, reachable_prefix, eligible_cells, required_cells = (
+        _matching_reachability(
+            identity_masks,
+            cell_valid,
+            remaining_identity_counts,
+        )
+    )
+    cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
+    cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
+
+    def recover_identity(
+        reverse_offset: jnp.ndarray,
+        state: tuple[jnp.ndarray, jnp.ndarray],
+    ) -> tuple[jnp.ndarray, jnp.ndarray]:
+        """Recover the canonical predecessor subset for one identity."""
+
+        assigned_cells, witness = state
+        identity = NUM_IDENTITIES - 1 - reverse_offset
+        eligible = eligible_cells[identity]
+        copies = remaining_identity_counts[identity]
+        chosen = cell_subsets
+        chosen_is_subset = (chosen & ~assigned_cells) == 0
+        chosen_allowed = ((chosen & ~eligible) == 0) & (
+            cell_subset_sizes <= copies
+        )
+        predecessor = assigned_cells & ~chosen
+        candidate = (
+            chosen_is_subset
+            & chosen_allowed
+            & reachable_prefix[identity, predecessor]
+        )
+        selected = jnp.argmax(candidate).astype(jnp.uint8)
+        cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8)
+        selected_cells = (
+            selected
+            & jnp.left_shift(jnp.uint8(1), cell_axis)
+        ) != 0
+        witness = jnp.where(
+            selected_cells,
+            identity.astype(jnp.int8),
+            witness,
+        )
+        return predecessor[selected], witness
+
+    _, witness = jax.lax.fori_loop(
+        0,
+        NUM_IDENTITIES,
+        recover_identity,
+        (
+            required_cells,
+            jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int8),
+        ),
+    )
+    witness = jnp.where(feasible & cell_valid, witness, jnp.int8(-1))
+    return feasible, witness
+
+
+def _matching_feasible(
+    identity_masks: jnp.ndarray,
+    cell_valid: jnp.ndarray,
+    remaining_identity_counts: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether one complete identity-capacity matching exists."""
+
+    feasible, _, _, _ = _matching_reachability(
+        identity_masks,
+        cell_valid,
+        remaining_identity_counts,
+    )
+    return feasible
 
 
 def _propagate_cardinalities(
@@ -228,32 +317,96 @@ def _supported_identity_masks(
 
 
 def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
-    """Fold exact support and knowledge without distinguishable-copy worlds."""
+    """Stream correlated semantic choices and physical witnesses into facts."""
 
-    domains, cardinalities_hold = _propagate_cardinalities(
-        plan.physical.identity_masks,
-        plan,
-    )
-    supported, matching_holds = _supported_identity_masks(domains, plan)
-    feasible = (
-        plan.active
-        & plan.physical.fixed_evidence_feasible
-        & cardinalities_hold
-        & matching_holds
-    )
-    supported = jnp.where(feasible, supported, jnp.uint32(0))
     safe_query_cell = jnp.clip(plan.query_cell, 0, MAX_HAND_SIZE - 1)
-    query_domain = supported[safe_query_cell]
     query_valid = plan.physical.cell_valid[safe_query_cell]
-    query_possible = (
-        feasible & query_valid & ((query_domain & plan.query_identity_mask) != 0)
+    choice_axis = jnp.arange(2, dtype=jnp.int8)
+
+    def visit_choice(
+        state: tuple[jnp.ndarray, ...],
+        choice_id: jnp.ndarray,
+    ) -> tuple[tuple[jnp.ndarray, ...], None]:
+        """Narrow, propagate, solve, and fold one semantic CSP decision."""
+
+        (
+            any_feasible,
+            all_supported,
+            possible,
+            false_feasible,
+            witness_valid,
+            witnesses,
+        ) = state
+        choice = choice_id == 1
+        semantic_domain = jnp.where(
+            choice,
+            plan.query_identity_mask,
+            ~plan.query_identity_mask,
+        )
+        narrowed = plan.physical.identity_masks.at[safe_query_cell].set(
+            plan.physical.identity_masks[safe_query_cell] & semantic_domain
+        )
+        narrowed, cardinalities_hold = _propagate_cardinalities(narrowed, plan)
+        supported, support_holds = _supported_identity_masks(narrowed, plan)
+        witness_holds, witness = _matching_solution(
+            supported,
+            plan.physical.cell_valid,
+            plan.physical.remaining_identity_counts,
+        )
+        world_feasible = (
+            plan.active
+            & plan.physical.fixed_evidence_feasible
+            & query_valid
+            & cardinalities_hold
+            & support_holds
+            & witness_holds
+        )
+        all_supported |= jnp.where(
+            world_feasible,
+            supported,
+            jnp.uint32(0),
+        )
+        witness_valid = witness_valid.at[choice_id].set(world_feasible)
+        witnesses = witnesses.at[choice_id].set(
+            jnp.where(world_feasible, witness, jnp.int8(-1))
+        )
+        return (
+            (
+                any_feasible | world_feasible,
+                all_supported,
+                possible | (world_feasible & choice),
+                false_feasible | (world_feasible & ~choice),
+                witness_valid,
+                witnesses,
+            ),
+            None,
+        )
+
+    (
+        feasible,
+        supported,
+        query_possible,
+        false_feasible,
+        witness_valid,
+        witnesses,
+    ), _ = jax.lax.scan(
+        visit_choice,
+        (
+            jnp.asarray(False, dtype=jnp.bool_),
+            jnp.zeros_like(plan.physical.identity_masks),
+            jnp.asarray(False, dtype=jnp.bool_),
+            jnp.asarray(False, dtype=jnp.bool_),
+            jnp.zeros((2,), dtype=jnp.bool_),
+            jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
+        ),
+        choice_axis,
     )
-    query_known = (
-        feasible & query_valid & ((query_domain & ~plan.query_identity_mask) == 0)
-    )
+    query_known = feasible & ~false_feasible
     return WorldFold(
         feasible=feasible,
         supported_identity_masks=supported,
         query_possible=query_possible,
         query_known=query_known,
+        witness_valid=witness_valid,
+        witness_identities=witnesses,
     )

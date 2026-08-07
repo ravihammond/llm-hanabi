@@ -240,6 +240,56 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
 
 @pytest.mark.jax
+def test_semantic_choice_and_physical_witness_stay_correlated_in_training() -> None:
+    """Three red-one witnesses rule out the playable semantic choice."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=199,
+        deck_order=deck,
+        num_players=2,
+        source_id="semantic-physical-correlation",
+    )
+    restrictions = (
+        (0, (1 << 0) | (1 << 4)),
+        (1, 1 << 0),
+        (2, 1 << 0),
+        (3, 1 << 0),
+    )
+    for card_id, allowed in restrictions:
+        history = adapter.admit_grounded_repair(
+            history,
+            h_group.GroundedRepair(
+                generation_id=jnp.asarray(199, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    selected = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=5,
+    )
+    assert bool(selected.success_valid)
+    assert not bool(selected.success.final_follow)
+    assert bool(selected.success.final_violation)
+
+
+@pytest.mark.jax
 def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     """Reject jointly impossible domains despite nonempty local masks."""
 
