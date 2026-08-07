@@ -620,7 +620,6 @@ def _solve_and_project_profiled_catalogue(
         success_valid, failure = profiled_catalogue_status(
             result,
             request,
-            capacity_manifest=capacity_manifest,
         )
         telemetry = _profile_telemetry_from_result(
             result,
@@ -943,7 +942,7 @@ def evaluate_profiled_catalogue_jax(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest,
+    runtime_shape: Any,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
@@ -951,7 +950,7 @@ def evaluate_profiled_catalogue_jax(
     Args:
         archive: Canonical archive at the inspected Replay Boundary.
         request: Observer-relative catalogue coordinate and legal-action mask.
-        capacity_manifest: Static topology-specific capacity contract.
+        runtime_shape: Private topology-derived profiler layout.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
@@ -989,7 +988,6 @@ def evaluate_profiled_catalogue_jax(
             request=request,
             defect=published_defect,
             topology_id=archive.num_players,
-            capacity_manifest=capacity_manifest,
         )
         telemetry = empty_hsm_profile_telemetry(
             include_decisions=include_decisions
@@ -1013,17 +1011,17 @@ def evaluate_profiled_catalogue_jax(
         projection = _project_observer_replay(
             archive,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
         boundary = _prepare_boundary(
             projection,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
         compilation, chronological_defect = _compile_chronological_knowledge(
             boundary,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
@@ -1033,7 +1031,7 @@ def evaluate_profiled_catalogue_jax(
                 compilation,
                 request,
                 selected_action_id=None,
-                capacity_manifest=capacity_manifest,
+                capacity_manifest=runtime_shape,
             )
 
             def solve(_: None) -> HSMProfiledCatalogueComputation:
@@ -1042,7 +1040,7 @@ def evaluate_profiled_catalogue_jax(
                     request,
                     compilation,
                     multi_root,
-                    capacity_manifest=capacity_manifest,
+                    capacity_manifest=runtime_shape,
                     include_decisions=include_decisions,
                 )
 
@@ -1074,7 +1072,7 @@ def _evaluate_selected_action_computation_jax(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
-    capacity_manifest: CapacityManifest,
+    runtime_shape: Any,
 ) -> FollowViolation:
     """Compose one fixed-capacity selected-action HSM as pure JAX.
 
@@ -1087,35 +1085,30 @@ def _evaluate_selected_action_computation_jax(
         archive: Fixed-shape HSM Archive State.
         request: Runtime evaluation coordinate, including Replay Boundary.
         selected_action_id: Runtime Canonical Action ID to classify.
-        capacity_manifest: Static fixed-capacity selected-action layout.
+        runtime_shape: Private topology-derived selected-action layout.
 
     Returns:
         The selected action's hierarchy-resolved Follow and Violation pair.
 
-    Raises:
-        ValueError: If the manifest does not describe selected-action output.
     """
 
     from .contract import FollowViolation
-    from .manifests import OutputMode
-    if capacity_manifest.output_mode is not OutputMode.SELECTED_ACTION:
-        raise ValueError("pure-JAX selected-action evaluation requires its manifest")
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
         projection = _project_observer_replay(
             archive,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
         boundary = _prepare_boundary(
             projection,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
         compilation, _ = _compile_chronological_knowledge(
             boundary,
             request,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
@@ -1124,7 +1117,7 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             request,
             selected_action_id,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
         return _solve_and_project_selected_action(
             boundary,
@@ -1132,7 +1125,7 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             multi_root,
             selected_action_id,
-            capacity_manifest=capacity_manifest,
+            capacity_manifest=runtime_shape,
         )
 
 
@@ -1141,7 +1134,7 @@ def evaluate_selected_action_jax(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
-    capacity_manifest: CapacityManifest,
+    runtime_shape: Any,
 ) -> FollowViolation:
     """Return the width-one training projection."""
 
@@ -1149,7 +1142,7 @@ def evaluate_selected_action_jax(
         archive,
         request,
         selected_action_id,
-        capacity_manifest=capacity_manifest,
+        runtime_shape=runtime_shape,
     )
 
 

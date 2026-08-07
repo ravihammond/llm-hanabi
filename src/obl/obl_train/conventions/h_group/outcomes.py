@@ -67,7 +67,14 @@ def _failure_static_identity(
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Derive topology and generated capacity-manifest identity under JIT."""
 
-    action_count = request.action_count.astype(jnp.int16)
+    topology_id = _topology_id_from_action_count(request.action_count)
+    return _failure_identity_for_topology(topology_id, output_mode=output_mode)
+
+
+def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:
+    """Derive the supported topology ID from canonical action geometry."""
+
+    action_count = action_count.astype(jnp.int16)
     topology_id = jnp.select(
         (
             action_count == 21,
@@ -83,7 +90,7 @@ def _failure_static_identity(
         ),
         default=jnp.asarray(0, dtype=jnp.uint8),
     )
-    return _failure_identity_for_topology(topology_id, output_mode=output_mode)
+    return topology_id
 
 
 def _failure_identity_for_topology(
@@ -409,14 +416,19 @@ def _evaluation_failure(
     *,
     output_mode: OutputMode,
     capacity_manifest: CapacityManifest | None = None,
+    include_manifest_identity: bool = True,
 ) -> HSMEvaluationFailure:
     """Build the shared fixed-shape failure payload for either output mode."""
 
-    topology_id, manifest_id = _failure_static_identity(
-        request,
-        output_mode=output_mode,
-    )
-    if capacity_manifest is not None:
+    if include_manifest_identity:
+        topology_id, manifest_id = _failure_static_identity(
+            request,
+            output_mode=output_mode,
+        )
+    else:
+        topology_id = _topology_id_from_action_count(request.action_count)
+        manifest_id = jnp.zeros((32,), dtype=jnp.uint8)
+    if include_manifest_identity and capacity_manifest is not None:
         manifest_id = jnp.asarray(
             _manifest_digest(capacity_manifest),
             dtype=jnp.uint8,
@@ -775,8 +787,6 @@ def selected_action_outcome(
 def profiled_catalogue_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
-    *,
-    capacity_manifest: CapacityManifest,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
     """Validate an all-action profiler result without selecting an action."""
 
@@ -787,7 +797,7 @@ def profiled_catalogue_status(
         result_category,
         failures,
         output_mode=OutputMode.SELECTED_ACTION,
-        capacity_manifest=capacity_manifest,
+        include_manifest_identity=False,
     )
     return result_valid, failure
 
@@ -798,7 +808,6 @@ def profiled_catalogue_preflight_failure(
     request: HSMEvaluationRequest,
     defect: jnp.ndarray,
     topology_id: jnp.ndarray,
-    capacity_manifest: CapacityManifest,
 ) -> HSMEvaluationFailure:
     """Return a typed catalogue failure without inventing a selected action."""
 
@@ -814,16 +823,8 @@ def profiled_catalogue_preflight_failure(
     _, failure = profiled_catalogue_status(
         result,
         request,
-        capacity_manifest=capacity_manifest,
     )
-    actual_topology, manifest_id = _failure_identity_for_topology(
-        topology_id,
-        output_mode=OutputMode.SELECTED_ACTION,
-    )
-    manifest_id = jnp.asarray(
-        _manifest_digest(capacity_manifest),
-        dtype=jnp.uint8,
-    )
+    actual_topology = topology_id.astype(jnp.uint8)
     report = failure.invariant_failure
     valid = jnp.zeros_like(report.valid).at[0].set(True)
     int16_padding = jnp.full_like(report.transition_index, -1)
@@ -840,7 +841,7 @@ def profiled_catalogue_preflight_failure(
     )
     return failure.replace(
         topology_id=actual_topology,
-        capacity_manifest_id=manifest_id,
+        capacity_manifest_id=jnp.zeros_like(failure.capacity_manifest_id),
         invariant_failure=report,
     )
 
