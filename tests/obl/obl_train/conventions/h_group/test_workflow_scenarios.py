@@ -14,9 +14,12 @@ import jaxmarl
 import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.config import (
+    SemanticProfile,
+    semantic_profile_from_config,
+)
 from obl.obl_train.conventions.h_group.contract import (
     FollowViolation,
     GroundedRepair,
@@ -180,9 +183,31 @@ def _evaluate_selected_action(
     perspective_player: int,
     legal_action_mask: jnp.ndarray,
     selected_action_id: int,
-    semantic_profile=None,
+    semantic_profile: SemanticProfile | None = None,
 ) -> FollowViolation:
-    """Classify one scenario through the selected-action training seam."""
+    """Classify one explicitly coordinated scenario through training.
+
+    The retained training seam trusts its authority-owned inputs, so this
+    test helper asserts that the scenario names the archive's current Replay
+    Boundary, acting player, and an authority-legal selected action before it
+    invokes that seam.
+
+    Args:
+        history: Authority-normalized history at the classification boundary.
+        target_boundary: Replay Boundary the scenario asks to classify.
+        evidence_boundary: Latest boundary whose evidence the scenario permits.
+        perspective_player: Acting player whose selected action is classified.
+        legal_action_mask: Authority-legal actions at the Replay Boundary.
+        selected_action_id: Authority-selected Canonical Action ID.
+        semantic_profile: Static Level-1 semantic configuration, or the default.
+
+    Returns:
+        The selected action's Follow and Violation classification.
+
+    Raises:
+        AssertionError: If the scenario coordinates do not describe the current
+            trusted selected-action training input.
+    """
 
     boundary = int(history.archive.transition_count)
     assert target_boundary == evidence_boundary == boundary
