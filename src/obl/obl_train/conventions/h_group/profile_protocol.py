@@ -1,11 +1,17 @@
-"""Private bounded wire contract for the HSM profiler worker boundary."""
+"""Define the private bounded wire contract for the profiler worker.
+
+The same-version parent and worker exchange length-prefixed JSON frames through
+one inherited binary pipe. This module owns the recognized frame and payload
+types, bounded encoder/decoder, and flush-safe writer; it intentionally exposes
+no public compatibility promise outside the installed profiler command.
+"""
 
 from __future__ import annotations
 
 import json
 import struct
-from enum import IntEnum
-from typing import Any
+from enum import Enum, IntEnum
+from typing import Any, BinaryIO
 
 PROTOCOL_VERSION = 4
 PROTOCOL_FD_ENV = "HSM_PROFILER_PROTOCOL_FD"
@@ -24,8 +30,44 @@ class ProtocolFrameKind(IntEnum):
     TERMINAL = 2
 
 
+class ProfileWorkerPhase(Enum):
+    """A machine-readable phase emitted by the profiler worker."""
+
+    STARTUP = "startup"
+    PREPARATION = "preparation"
+    LOWERING = "lowering"
+    COMPILATION = "compilation"
+    BOUNDARY_ADVANCEMENT = "boundary_advancement"
+    TARGET_DISPATCH = "target_dispatch"
+    TARGET_SYNCHRONIZATION = "target_synchronization"
+    REPORT_MATERIALIZATION = "report_materialization"
+
+
+class ProfileWorkerFailureKind(Enum):
+    """A terminal failure category understood by the parent command."""
+
+    HSM_EVALUATION = "hsm_evaluation"
+    RUN_FAILURE = "run_failure"
+    UNEXPECTED_EXCEPTION = "unexpected_exception"
+    UNEXPECTED_EXIT = "unexpected_exit"
+    MALFORMED_PROTOCOL = "malformed_protocol"
+    RESOURCE_LIMIT = "resource_limit"
+
+
 def encode_frame(kind: ProtocolFrameKind, payload: dict[str, Any]) -> bytes:
-    """Encode one bounded protocol frame for the worker-owned pipe."""
+    """Encode one bounded protocol frame for the worker-owned pipe.
+
+    Args:
+        kind: Recognized frame kind for the payload.
+        payload: JSON-compatible same-version message fields.
+
+    Returns:
+        A complete header and UTF-8 JSON payload ready for one pipe write.
+
+    Raises:
+        TypeError: If the payload is not JSON serializable.
+        ValueError: If the encoded payload exceeds the protocol bound.
+    """
 
     encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_DECODED_PAYLOAD_BYTES:
@@ -42,7 +84,17 @@ def encode_frame(kind: ProtocolFrameKind, payload: dict[str, Any]) -> bytes:
 
 
 def decode_header(header: bytes) -> tuple[ProtocolFrameKind, int]:
-    """Recognize one fixed frame header without materializing its payload."""
+    """Recognize one fixed frame header without materializing its payload.
+
+    Args:
+        header: Exactly one fixed-width frame header.
+
+    Returns:
+        The recognized frame kind and bounded payload byte count.
+
+    Raises:
+        ValueError: If the header is incomplete, unknown, or oversized.
+    """
 
     if len(header) != FRAME_HEADER_BYTES:
         raise ValueError("profiler protocol frame header is incomplete")
@@ -52,9 +104,77 @@ def decode_header(header: bytes) -> tuple[ProtocolFrameKind, int]:
     try:
         kind = ProtocolFrameKind(raw_kind)
     except ValueError as error:
-        raise ValueError("profiler protocol message kind is not recognized") from error
+        raise ValueError(
+            "profiler protocol message kind is not recognized"
+        ) from error
     if FRAME_HEADER_BYTES + payload_bytes > MAX_FRAME_BYTES:
         raise ValueError("profiler protocol frame exceeds its size bound")
     if payload_bytes > MAX_DECODED_PAYLOAD_BYTES:
         raise ValueError("profiler protocol payload exceeds its size bound")
     return kind, payload_bytes
+
+
+def decode_payload(payload: bytes | bytearray) -> dict[str, Any]:
+    """Decode one bounded JSON object without validating report semantics.
+
+    Args:
+        payload: Payload bytes whose size was already accepted by
+            ``decode_header``.
+
+    Returns:
+        The top-level same-version protocol mapping.
+
+    Raises:
+        ValueError: If the bytes are not a structurally decodable JSON object.
+    """
+
+    try:
+        message = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("worker emitted malformed JSON") from error
+    if not isinstance(message, dict):
+        raise ValueError("worker emitted a malformed protocol payload")
+    return message
+
+
+class _ProtocolWriter:
+    """Write flush-safe frames to one caller-owned worker protocol pipe.
+
+    The writer never closes the binary stream. Its caller owns stream lifetime
+    and ensures that exactly one of ``success`` or ``failure`` terminates the
+    phase sequence before the operating-system process exit.
+    """
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+
+    def _write(
+        self,
+        kind: ProtocolFrameKind,
+        payload: dict[str, Any],
+    ) -> None:
+        """Write and flush one complete bounded frame."""
+
+        self._stream.write(encode_frame(kind, payload))
+        self._stream.flush()
+
+    def phase(self, phase: ProfileWorkerPhase) -> None:
+        """Publish one monotonic worker phase."""
+
+        self._write(ProtocolFrameKind.PHASE, {"phase": phase.value})
+
+    def success(self, **payload: Any) -> None:
+        """Publish the worker's sole successful terminal envelope."""
+
+        self._write(
+            ProtocolFrameKind.TERMINAL,
+            {"outcome": "success", **payload},
+        )
+
+    def failure(self, **payload: Any) -> None:
+        """Publish the worker's sole failed terminal envelope."""
+
+        self._write(
+            ProtocolFrameKind.TERMINAL,
+            {"outcome": "failure", **payload},
+        )

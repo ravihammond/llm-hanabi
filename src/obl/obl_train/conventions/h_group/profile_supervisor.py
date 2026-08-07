@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import queue
@@ -13,36 +12,28 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any, BinaryIO, Sequence, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, Sequence, TextIO
 
 import psutil
 
 from .profile_protocol import (
     FRAME_HEADER_BYTES,
     PROTOCOL_FD_ENV,
+    ProfileWorkerFailureKind,
+    ProfileWorkerPhase,
     ProtocolFrameKind,
     decode_header,
+    decode_payload,
 )
+
+if TYPE_CHECKING:
+    from .profile import ProfileConfig
 
 DEFAULT_MEMORY_LIMIT_BYTES = 8 * 1024**3
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
 DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
-
-
-class ProfileWorkerPhase(Enum):
-    """Machine-readable phases emitted by an HSM profiler worker."""
-
-    STARTUP = "startup"
-    PREPARATION = "preparation"
-    LOWERING = "lowering"
-    COMPILATION = "compilation"
-    BOUNDARY_ADVANCEMENT = "boundary_advancement"
-    TARGET_DISPATCH = "target_dispatch"
-    TARGET_SYNCHRONIZATION = "target_synchronization"
-    REPORT_MATERIALIZATION = "report_materialization"
 
 
 _PHASE_DISPLAY_NAMES = {
@@ -92,17 +83,6 @@ _HSM_SEARCH_COUNTER_KEYS = (
     "decision_choice_attempts",
     "semantic_cells_verified",
 )
-
-
-class ProfileWorkerFailureKind(Enum):
-    """Typed terminal failures understood by the parent command."""
-
-    HSM_EVALUATION = "hsm_evaluation"
-    RUN_FAILURE = "run_failure"
-    UNEXPECTED_EXCEPTION = "unexpected_exception"
-    UNEXPECTED_EXIT = "unexpected_exit"
-    MALFORMED_PROTOCOL = "malformed_protocol"
-    RESOURCE_LIMIT = "resource_limit"
 
 
 @dataclass(frozen=True)
@@ -277,62 +257,29 @@ class _ProtocolError(ValueError):
     """A worker message violated the profiler protocol."""
 
 
-def _validated_timings(
-    message: dict[str, Any],
-    *,
-    require_complete: bool,
-) -> dict[str, float | None]:
-    """Return bounded authoritative timings from a terminal message."""
+def _terminal_mapping(message: dict[str, Any], name: str) -> dict[str, Any]:
+    """Return one optional same-version mapping without field revalidation.
 
-    timings = message.get("timings")
-    if not isinstance(timings, dict):
-        if require_complete:
-            raise _ProtocolError("worker result omitted authoritative timing rows")
-        raise _ProtocolError("worker failure timings are malformed")
-    keys = set(timings)
-    expected_keys = set(_PROFILE_TIMING_KEYS)
-    if require_complete and keys != expected_keys:
-        raise _ProtocolError("worker result omitted authoritative timing rows")
-    if not keys <= expected_keys:
-        raise _ProtocolError("worker terminal timings contain unknown rows")
-    if any(
-        not isinstance(name, str)
-        or (
-            elapsed is not None
-            and (
-                isinstance(elapsed, bool)
-                or not isinstance(elapsed, (int, float))
-                or not math.isfinite(elapsed)
-                or elapsed < 0
-            )
-        )
-        for name, elapsed in timings.items()
-    ):
-        raise _ProtocolError("worker terminal timings are malformed")
-    if require_complete and any(elapsed is None for elapsed in timings.values()):
-        raise _ProtocolError("worker result omitted authoritative timing rows")
-    return {
-        name: None if elapsed is None else float(elapsed)
-        for name, elapsed in timings.items()
-    }
+    The worker and parent ship together, so transport checks only the container
+    shape needed by live progress. The command-owned report layer remains the
+    authority for timing and counter semantics.
+    """
 
-
-def _validated_hsm_search_counters(message: dict[str, Any]) -> dict[str, int]:
-    """Return the authoritative post-synchronization counter projection."""
-
-    counters = message.get("hsm_search_counters")
-    if not isinstance(counters, dict) or set(counters) != set(_HSM_SEARCH_COUNTER_KEYS):
-        raise _ProtocolError("worker result omitted authoritative HSM search counters")
-    if any(
-        isinstance(value, bool) or not isinstance(value, int) or value < 0
-        for value in counters.values()
-    ):
-        raise _ProtocolError("worker HSM search counters are malformed")
-    return {name: int(counters[name]) for name in _HSM_SEARCH_COUNTER_KEYS}
+    value = message.get(name, {})
+    return value if isinstance(value, dict) else {}
 
 
 def _validated_failure_result(message: dict[str, Any]) -> dict[str, Any]:
-    """Validate only the failure report boundary and its privacy invariant."""
+    """Check only the failure discriminator and unavailable-result invariant.
+
+    Returns:
+        The command-owned structured failure, or an empty mapping when the
+        worker failed before it could construct one.
+
+    Raises:
+        _ProtocolError: If the failure shape is ambiguous or publishes beliefs
+            or classifications that are unavailable on failed profiling.
+    """
 
     structured_result = message.get("structured_result", {})
     if not isinstance(structured_result, dict):
@@ -348,13 +295,16 @@ def _validated_failure_result(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read_message(payload: bytes | bytearray) -> dict[str, Any]:
+    """Decode one bounded JSON object or report malformed structure.
+
+    Raises:
+        _ProtocolError: If the bounded payload is not a JSON object.
+    """
+
     try:
-        message = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise _ProtocolError("worker emitted malformed JSON") from error
-    if not isinstance(message, dict):
-        raise _ProtocolError("worker emitted a malformed protocol payload")
-    return message
+        return decode_payload(payload)
+    except ValueError as error:
+        raise _ProtocolError(str(error)) from error
 
 
 def _close_descriptors(*descriptors: int) -> None:
@@ -368,7 +318,14 @@ def _close_descriptors(*descriptors: int) -> None:
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytearray:
-    """Read one already-bounded field or fail on premature pipe closure."""
+    """Read one already-bounded field or fail on premature pipe closure.
+
+    The caller must validate ``size`` before entry because this function
+    allocates the complete destination buffer once.
+
+    Raises:
+        _ProtocolError: If the worker closes the pipe before ``size`` bytes.
+    """
 
     payload = bytearray(size)
     view = memoryview(payload)
@@ -386,7 +343,11 @@ def _queue_protocol_event(
     stop: threading.Event,
     event: tuple[str, Any],
 ) -> bool:
-    """Queue one event with backpressure until the supervisor stops reading."""
+    """Queue one event with backpressure until the supervisor stops reading.
+
+    Returns:
+        ``True`` after enqueueing, or ``False`` when shutdown wins the race.
+    """
 
     while not stop.is_set():
         try:
@@ -402,7 +363,12 @@ def _read_protocol(
     messages: queue.Queue[tuple[str, Any]],
     stop: threading.Event,
 ) -> None:
-    """Incrementally read bounded frames outside the sampling loop."""
+    """Incrementally read bounded frames outside the sampling loop.
+
+    The reader owns no process lifecycle. It blocks on the pipe, retains at
+    most one decoded frame while the bounded queue is full, and stops enqueueing
+    once ``stop`` is set. All parse failures become one ``error`` event.
+    """
 
     try:
         while True:
@@ -459,7 +425,16 @@ def _apply_message(
     message: dict[str, Any],
     state: _ProtocolState,
 ) -> str | None:
-    """Apply one protocol message to the parent-owned terminal state."""
+    """Apply one protocol message to the parent-owned terminal state.
+
+    The function mutates ``state`` only in protocol order: phases precede the
+    sole terminal envelope. It deliberately checks transport discriminators and
+    privacy, not the recursively nested command report semantics.
+
+    Raises:
+        _ProtocolError: If the message violates ordering, required terminal
+            presence, recognized discriminators, or failure privacy.
+    """
 
     if frame_kind is ProtocolFrameKind.PHASE:
         if state.terminal_received:
@@ -490,11 +465,11 @@ def _apply_message(
                     "worker result omitted the complete unified phase sequence"
                 )
             state.report = value
-            state.timings = _validated_timings(
+            state.timings = _terminal_mapping(message, "timings")
+            state.hsm_search_counters = _terminal_mapping(
                 message,
-                require_complete=True,
+                "hsm_search_counters",
             )
-            state.hsm_search_counters = _validated_hsm_search_counters(message)
             structured_result = message.get("structured_result", {})
             if not isinstance(structured_result, dict):
                 raise _ProtocolError("worker structured result is malformed")
@@ -513,10 +488,7 @@ def _apply_message(
             if not isinstance(value, str):
                 raise _ProtocolError("worker failure report is not text")
             state.report = value
-            state.timings = _validated_timings(
-                message,
-                require_complete=False,
-            )
+            state.timings = _terminal_mapping(message, "timings")
             state.structured_result = _validated_failure_result(message)
             return None
         raise _ProtocolError("worker terminal outcome is not recognized")
@@ -821,10 +793,6 @@ def _plain_protocol_issue(message: str) -> str:
         return "The calculation sent more than one final progress update."
     if "malformed JSON" in message or "malformed protocol payload" in message:
         return "A bounded progress-update payload could not be decoded."
-    if "authoritative timing rows" in message:
-        return "The completed run was missing timing measurements."
-    if "authoritative HSM search counters" in message:
-        return "The completed run was missing calculation totals."
     if "complete unified phase sequence" in message:
         return "The completed run skipped one or more progress steps."
     if "message kind" in message or "unsupported protocol message" in message:
@@ -971,7 +939,9 @@ class _LivePipeline:
             else:
                 self._transition(phase.value, elapsed_seconds)
         elif kind == "result":
-            counters = _validated_hsm_search_counters(message)
+            counters = _terminal_mapping(message, "hsm_search_counters")
+            if not all(name in counters for name in _HSM_SEARCH_COUNTER_KEYS):
+                return
             task = self._tasks["target_synchronization"]
             task.detail = (
                 "Convention calculations: available; "
@@ -1004,15 +974,16 @@ class _LivePipeline:
                     task.detail = None
                 task.visible = True
         synchronized = self._tasks["target_synchronization"]
-        synchronized.detail = (
-            "Convention calculations: available; "
-            "complete calculations: "
-            f"{hsm_search_counters['exact_solver_invocations']}; "
-            "possible values tried: "
-            f"{hsm_search_counters['decision_choice_attempts']}; "
-            "rule-and-card combinations proved possible: "
-            f"{hsm_search_counters['semantic_cells_verified']}"
-        )
+        if all(name in hsm_search_counters for name in _HSM_SEARCH_COUNTER_KEYS):
+            synchronized.detail = (
+                "Convention calculations: available; "
+                "complete calculations: "
+                f"{hsm_search_counters['exact_solver_invocations']}; "
+                "possible values tried: "
+                f"{hsm_search_counters['decision_choice_attempts']}; "
+                "rule-and-card combinations proved possible: "
+                f"{hsm_search_counters['semantic_cells_verified']}"
+            )
         self._render(elapsed_seconds)
         print("", file=self._stream, flush=True)
 
@@ -1207,7 +1178,7 @@ class _LivePipeline:
 
 
 def supervise_profile_worker(
-    command: Sequence[str],
+    config: ProfileConfig,
     *,
     memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
@@ -1225,7 +1196,7 @@ def supervise_profile_worker(
     from the returned terminal report.
 
     Args:
-        command: Worker executable and arguments.
+        config: Parsed coordinates and resource limits for the canonical worker.
         memory_limit_bytes: Maximum combined resident memory for the process tree.
         timeout_seconds: Whole-command wall-time ceiling.
         heartbeat_interval_seconds: Interval between standard-output progress rows.
@@ -1238,6 +1209,9 @@ def supervise_profile_worker(
         Complete parent-owned terminal state with privacy-safe reporting evidence.
     """
 
+    from .profile import _profile_worker_command
+
+    command = _profile_worker_command(config)
     started = time.monotonic() if command_started is None else command_started
     progress_stream = sys.stdout if progress_stream is None else progress_stream
     live_pipeline = _LivePipeline(progress_stream)
@@ -1276,7 +1250,7 @@ def supervise_profile_worker(
                 close_fds=True,
                 text=True,
             )
-        except OSError as error:
+        except OSError:
             _close_descriptors(read_fd, write_fd)
             live_pipeline.fail(time.monotonic() - started)
             return SupervisedProfileRun(

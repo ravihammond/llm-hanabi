@@ -8,8 +8,11 @@ import json
 import os
 from typing import TYPE_CHECKING, Any
 
-from .profile_protocol import PROTOCOL_FD_ENV, ProtocolFrameKind, encode_frame
-from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
+from .profile_protocol import (
+    PROTOCOL_FD_ENV,
+    ProfileWorkerFailureKind,
+    _ProtocolWriter,
+)
 
 if TYPE_CHECKING:
     from .profile import ProfileConfig
@@ -65,42 +68,14 @@ def decode_profile_config(encoded: str) -> ProfileConfig:
     )
 
 
-class _ProtocolWriter:
-    """Flush-safe structured output owned by one worker process."""
-
-    def __init__(self, stream: Any) -> None:
-        self._stream = stream
-
-    def _write(
-        self,
-        kind: ProtocolFrameKind,
-        payload: dict[str, Any],
-    ) -> None:
-        self._stream.write(encode_frame(kind, payload))
-        self._stream.flush()
-
-    def phase(self, phase: ProfileWorkerPhase) -> None:
-        self._write(ProtocolFrameKind.PHASE, {"phase": phase.value})
-
-    def success(self, **payload: Any) -> None:
-        """Write the worker's sole successful terminal envelope."""
-
-        self._write(
-            ProtocolFrameKind.TERMINAL,
-            {"outcome": "success", **payload},
-        )
-
-    def failure(self, **payload: Any) -> None:
-        """Write the worker's sole failed terminal envelope."""
-
-        self._write(
-            ProtocolFrameKind.TERMINAL,
-            {"outcome": "failure", **payload},
-        )
-
-
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
-    """Execute one profiler run and report it only through the worker pipe."""
+    """Execute one profiler run and report it only through the worker pipe.
+
+    Returns:
+        Zero after one terminal success envelope, or one after a terminal
+        failure or unexpected exception. If framing itself fails, the worker
+        still exits one even when it cannot publish the failure envelope.
+    """
 
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("config")
