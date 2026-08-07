@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -863,6 +864,40 @@ def test_live_pipeline_uses_all_established_spinner_frames(
         assert f"\033[34m{frame}\033[0m Preparing executable game logic" in text
 
 
+def test_rss_sampling_cadence_is_independent_of_terminal_animation(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Animation wakeups do not create additional process-tree RSS samples."""
+
+    worker = tmp_path / "sampling_worker.py"
+    worker.write_text("import time\ntime.sleep(0.66)\n", encoding="utf-8")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    interactive = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=_TtyStringIO(),
+        timeout_seconds=2.0,
+        sample_interval_seconds=0.2,
+    )
+    redirected = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=io.StringIO(),
+        timeout_seconds=2.0,
+        sample_interval_seconds=0.2,
+    )
+
+    interactive_samples = sum(
+        observation.sample_count for observation in interactive.phase_observations
+    )
+    redirected_samples = sum(
+        observation.sample_count for observation in redirected.phase_observations
+    )
+    assert interactive_samples == redirected_samples
+    assert 4 <= interactive_samples <= 5
+
+
 def test_redirected_pipeline_is_line_oriented(tmp_path, monkeypatch) -> None:
     """``TERM=dumb`` emits heartbeats without cursor control."""
 
@@ -924,30 +959,49 @@ def test_supervisor_enforces_wall_time_and_withholds_worker_errors(
     assert "Progress — Compiling the game logic —" in output.out
 
 
-def test_supervisor_enforces_combined_memory_ceiling(tmp_path) -> None:
-    """The worker process tree remains bounded by parent-owned RSS sampling."""
+def test_supervisor_bounds_noisy_worker_streams_during_capture(tmp_path) -> None:
+    """Noisy worker streams fail before parent memory can grow without bound."""
 
-    worker = tmp_path / "memory_worker.py"
+    worker = tmp_path / "noisy_worker.py"
     worker.write_text(
-        _worker_source(
-            "send({'kind': 'phase', 'phase': 'lowering'})",
-            "payload = bytearray(8 * 1024 * 1024)",
-            "time.sleep(60)",
+        "\n".join(
+            (
+                "import os",
+                "import time",
+                "chunk = b'x' * 65536",
+                "for _ in range(64):",
+                "    os.write(1, chunk)",
+                "    os.write(2, chunk)",
+                "time.sleep(60)",
+            )
         ),
         encoding="utf-8",
     )
 
     result = supervise_profile_worker(
         (sys.executable, str(worker)),
-        memory_limit_bytes=1,
         timeout_seconds=2.0,
         sample_interval_seconds=0.01,
         termination_grace_seconds=0.05,
     )
 
+    assert not result.success
     assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
-    assert "The command exceeded its memory limit." in result.report
-    assert "Memory limit: 1 bytes" in result.report
+    assert "output limit" in result.report
+    assert len(result.worker_stdout.encode()) <= 256 * 1024
+    assert len(result.worker_stderr.encode()) <= 256 * 1024
+
+
+def test_installed_command_exposes_sampled_rss_without_a_memory_ceiling() -> None:
+    """Sampled RSS is an observation, not a claim that spikes are impossible."""
+
+    with pytest.raises(SystemExit):
+        parse_profile_args(
+            ("--preset-actions", "", "--memory-limit-gib", "1")
+        )
+
+    config = parse_profile_args(("--preset-actions", ""))
+    assert not hasattr(config, "memory_limit_bytes")
 
 
 def test_supervisor_reaps_descendants_after_timeout(tmp_path) -> None:
@@ -1002,6 +1056,141 @@ def test_supervisor_reaps_descendants_after_timeout(tmp_path) -> None:
     assert "asked all calculation processes to stop" in result.report
     assert "confirmed that no calculation process remained" in result.report
     assert not psutil.pid_exists(child_pid)
+
+
+def test_supervisor_interrupt_reaps_owned_worker_process(tmp_path) -> None:
+    """Interrupting the supervisor cannot leave its owned worker alive."""
+
+    worker = tmp_path / "interrupt_worker.py"
+    worker_pid_path = tmp_path / "worker.pid"
+    harness = tmp_path / "supervisor_harness.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "from pathlib import Path",
+                "import sys",
+                "import time",
+                "Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    harness.write_text(
+        "\n".join(
+            (
+                "import sys",
+                "import signal",
+                "from unittest import mock",
+                "from obl.obl_train.conventions.h_group import profile",
+                (
+                    "from obl.obl_train.conventions.h_group.profile_supervisor "
+                    "import supervise_profile_worker"
+                ),
+                "config = profile.ProfileConfig(preset_action_ids=())",
+                "def interrupt(_signum, _frame):",
+                "    raise KeyboardInterrupt",
+                "signal.signal(signal.SIGTERM, interrupt)",
+                (
+                    "command = (sys.executable, sys.argv[1], sys.argv[2])"
+                ),
+                (
+                    "with mock.patch.object(profile, '_profile_worker_command', "
+                    "return_value=command):"
+                ),
+                (
+                    "    supervise_profile_worker(config, timeout_seconds=60, "
+                    "sample_interval_seconds=0.01, termination_grace_seconds=0.05)"
+                ),
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    supervisor = subprocess.Popen(
+        (sys.executable, str(harness), str(worker), str(worker_pid_path)),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    worker_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not worker_pid_path.exists():
+            time.sleep(0.01)
+        worker_pid = int(worker_pid_path.read_text(encoding="utf-8"))
+        os.kill(supervisor.pid, signal.SIGTERM)
+        supervisor.wait(timeout=5)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and psutil.pid_exists(worker_pid):
+            time.sleep(0.01)
+        assert not psutil.pid_exists(worker_pid)
+    finally:
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.wait()
+        if worker_pid is not None and psutil.pid_exists(worker_pid):
+            try:
+                os.killpg(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_supervisor_discovers_late_descendant_during_cleanup(tmp_path) -> None:
+    """A descendant spawned while stopping is found even after leaving the group."""
+
+    worker = tmp_path / "late_child_worker.py"
+    child_pid_path = tmp_path / "late_child.pid"
+    child_program = (
+        "import signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "time.sleep(60)"
+    )
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "from pathlib import Path",
+                "import signal",
+                "import subprocess",
+                "import sys",
+                "import time",
+                "def stop(_signum, _frame):",
+                (
+                    "    child = subprocess.Popen([sys.executable, '-c', "
+                    f"{child_program!r}], start_new_session=True)"
+                ),
+                (
+                    "    Path(sys.argv[1]).write_text(str(child.pid), "
+                    "encoding='utf-8')"
+                ),
+                "    time.sleep(0.1)",
+                "    raise SystemExit(0)",
+                "signal.signal(signal.SIGTERM, stop)",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    child_pid: int | None = None
+    try:
+        result = supervise_profile_worker(
+            (sys.executable, str(worker), str(child_pid_path)),
+            timeout_seconds=0.2,
+            sample_interval_seconds=0.01,
+            termination_grace_seconds=0.2,
+        )
+        child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+        assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+        assert not psutil.pid_exists(child_pid)
+    finally:
+        if child_pid is not None and psutil.pid_exists(child_pid):
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_worker_config_round_trip_preserves_preset_run_coordinates() -> None:
@@ -1480,8 +1669,18 @@ def test_installed_command_adds_parent_resources_to_success_envelope(
     )
     assert outcome["timings"]["rendering"] > _AUTHORITATIVE_TIMINGS["rendering"]
     assert outcome["resources"]["sampled_rss_bytes"] >= 0
+    assert outcome["resources"]["rss_measurement"] == (
+        "sampled_summed_process_tree"
+    )
+    assert outcome["resources"]["is_hard_peak_ceiling"] is False
     assert outcome["resources"]["sampled_process_count"] >= 0
     assert outcome["resources"]["sample_interval_seconds"] == 0.25
+    assert outcome["resources"]["maximum_sample_lateness_seconds"] >= 0
+    assert outcome["resources"]["supervisor_cpu_seconds"] >= 0
+    assert outcome["resources"]["cleanup_elapsed_seconds"] >= 0
+    assert outcome["resources"]["stream_capture_limit_bytes"] == 256 * 1024
+    assert outcome["resources"]["captured_stdout_bytes"] == 0
+    assert outcome["resources"]["captured_stderr_bytes"] == 0
     assert outcome["presentations"]["text"] == output.out
     assert output.err == ""
 
@@ -1723,12 +1922,11 @@ def test_installed_timeout_explains_resource_failure_in_plain_english(
     assert "The command exceeded its time limit." in output.err
     assert "Working on: Preparing the game state" in output.err
     assert "RESOURCE SAFETY" in output.err
+    assert "Highest sampled summed process-tree RSS:" in output.err
     assert "Progress — Preparing the game state" in output.out
     for internal_term in (
         "HSM",
         "phase=",
-        "process-tree",
-        "RSS",
         "worker",
         "boundary_advancement",
     ):
@@ -1773,13 +1971,13 @@ def test_installed_unexpected_error_withholds_code_details_in_plain_english(
     assert "Private details captured and withheld:" in output.err
     assert "private card identity" not in output.err
     assert "private traceback" not in output.err
+    assert "Highest sampled summed process-tree RSS:" in output.err
     for internal_term in (
         "HSM",
         "worker",
         "SecretImplementationError",
         "exception type",
         "observer-legal",
-        "process-tree",
     ):
         assert internal_term.lower() not in output.err.lower()
 
