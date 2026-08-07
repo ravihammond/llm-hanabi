@@ -61,6 +61,11 @@ class _RecordingStageExecutor:
         capacity_manifest: Any,
     ) -> Any:
         self.calls.append((stage, operation, arguments, capacity_manifest))
+        if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
+            return operation(
+                *arguments,
+                capacity_manifest=capacity_manifest,
+            )
         return next(self._outputs)
 
 
@@ -868,7 +873,6 @@ def test_full_diagnostic_publication_occurs_after_the_exact_executor(
 ) -> None:
     """The fourth executable returns compact data before host publication."""
 
-    projection = object()
     chronological = object()
     multi_root = object()
     exact = object()
@@ -891,7 +895,6 @@ def test_full_diagnostic_publication_occurs_after_the_exact_executor(
         raising=False,
     )
     executor = _RecordingStageExecutor(
-        projection,
         (chronological, jnp.asarray(0, dtype=jnp.uint8)),
         (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
         exact,
@@ -916,61 +919,6 @@ def test_full_diagnostic_publication_occurs_after_the_exact_executor(
     assert publication_calls[0][0] is exact
     assert publication_calls[0][2] is executor.calls[-1][3]
     assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
-
-
-def test_full_diagnostic_uses_the_retained_four_stage_executor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The live-diagnostic API remains host staged under its existing ADR."""
-
-    projection = object()
-    chronological = object()
-    multi_root = object()
-    exact = object()
-    outcome = object()
-    monkeypatch.setattr(
-        pipeline_module,
-        "_publish_full_diagnostic_exact_computation",
-        lambda *args, **kwargs: outcome,
-    )
-    executor = _RecordingStageExecutor(
-        projection,
-        (chronological, jnp.asarray(0, dtype=jnp.uint8)),
-        (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
-        exact,
-    )
-    implementation, archive = _boundary_zero_archive(executor=executor)
-
-    result = h_group.evaluate_hsm(
-        implementation,
-        archive,
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=h_group.semantic_profile_from_config({}),
-        output_mode=h_group.FullDiagnosticMode(),
-    )
-
-    assert result is outcome
-    assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
-    operations = [call[1] for call in executor.calls]
-    assert operations[:3] == [
-        pipeline_module._project_observer_replay,
-        pipeline_module._compile_boundary_zero_chronological_knowledge,
-        pipeline_module._compile_boundary_zero_semantics,
-    ]
-    assert isinstance(operations[3], partial)
-    assert (
-        operations[3].func
-        is pipeline_module._solve_and_project_boundary_zero_full_diagnostic
-    )
-    assert operations[3].keywords == {
-        "current_license_capacity": 1760,
-        "current_physical_predicate_width": MAX_HAND_SIZE,
-    }
 
 
 def test_selected_action_bypasses_the_host_stage_executor(

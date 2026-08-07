@@ -185,9 +185,15 @@ class HSMArchiveState:
         drawn_card_id: Derived replacement-card Stable Card ID.
         touched_card_mask: Derived clue-touch mask over Stable Card IDs.
         focus_card_id: Derived clue-focus Stable Card ID.
-        grounded_repair_valid: Validity of dense boundary/card repair cells.
-        grounded_allowed_identity_mask: Allowed identities in repair cells.
-        grounded_excluded_identity_mask: Excluded identities in repair cells.
+        grounded_repair_valid: Whether cumulative Grounded Repair evidence is
+            available by each boundary and Stable Card ID.
+        grounded_allowed_identity_mask: Cumulative grounded allowed identities.
+        grounded_excluded_identity_mask: Cumulative grounded excluded identities.
+        remembered_identity_mask_before: Physical identities remembered by each
+            observer Seat ID before every boundary.
+        literal_gotten_before: Cards touched by a clue before each boundary.
+        literal_identity_mask_before: Positive and negative clue domains by
+            boundary, clue-recipient Seat ID, and Stable Card ID.
     """
 
     generation_id: jnp.ndarray
@@ -232,6 +238,9 @@ class HSMArchiveState:
     grounded_repair_valid: jnp.ndarray
     grounded_allowed_identity_mask: jnp.ndarray
     grounded_excluded_identity_mask: jnp.ndarray
+    remembered_identity_mask_before: jnp.ndarray
+    literal_gotten_before: jnp.ndarray
+    literal_identity_mask_before: jnp.ndarray
 
 
 @struct.dataclass
@@ -272,9 +281,12 @@ class ObserverReplayProjection:
         play_successful: Public play consequences.
         touched_card_mask: Public clue-touch geometry.
         focus_card_id: Literal clue-focus Stable Card IDs.
-        grounded_repair_valid: Evidence-bounded Grounded Repair validity.
+        grounded_repair_valid: Evidence-bounded cumulative Grounded Repair validity.
         grounded_allowed_identity_mask: Grounded allowed identity domains.
         grounded_excluded_identity_mask: Grounded excluded identity domains.
+        remembered_identity_mask_before: Canonical remembered visible identities.
+        literal_gotten_before: Canonical clue-touch chronology.
+        literal_identity_mask_before: Canonical positive/negative clue domains.
     """
 
     generation_id: jnp.ndarray
@@ -308,6 +320,9 @@ class ObserverReplayProjection:
     grounded_repair_valid: jnp.ndarray
     grounded_allowed_identity_mask: jnp.ndarray
     grounded_excluded_identity_mask: jnp.ndarray
+    remembered_identity_mask_before: jnp.ndarray
+    literal_gotten_before: jnp.ndarray
+    literal_identity_mask_before: jnp.ndarray
 
 
 def project_observer_replay(
@@ -327,92 +342,29 @@ def project_observer_replay(
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
     transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
     boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
-    identity_bits = jnp.left_shift(
-        jnp.asarray(1, dtype=jnp.uint32), identity_axis.astype(jnp.uint32)
-    )
-
-    matches_clue = jnp.where(
-        archive.transition_clue_is_color[:, None],
-        identity_axis[None, :] // 5 == archive.transition_clue_value[:, None],
-        identity_axis[None, :] % 5 == archive.transition_clue_value[:, None],
-    )
-    clue_masks = jnp.bitwise_or.reduce(
-        jnp.where(matches_clue, identity_bits[None, :], jnp.uint32(0)),
-        axis=1,
-    )
-    event_allowed_masks = jnp.where(
-        archive.touched_card_mask,
-        clue_masks[:, None],
-        jnp.bitwise_xor(clue_masks, full_identity_mask)[:, None],
-    )
-    observer_hands = archive.hand_card_ids[transition_axis, request.perspective_player]
-    card_was_in_observer_hand = jnp.any(
-        observer_hands[:, :, None] == card_axis[None, None, :],
-        axis=1,
-    )
-    clue_to_observer = (
-        (transition_axis < request.evidence_boundary)
-        & (
-            (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
-            | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
-        )
-        & (archive.transition_target_player == request.perspective_player)
-    )
-    literal_domains = jnp.bitwise_and.reduce(
-        jnp.where(
-            clue_to_observer[:, None] & card_was_in_observer_hand,
-            event_allowed_masks,
-            full_identity_mask,
-        ),
-        axis=0,
-    )
+    literal_domains = archive.literal_identity_mask_before[
+        request.evidence_boundary, request.perspective_player
+    ]
 
     evidence_boundaries = boundary_axis <= request.evidence_boundary
-    born_by_boundary = (archive.card_birth_boundary[None, :] >= 0) & (
-        archive.card_birth_boundary[None, :] <= boundary_axis[:, None]
+    remembered_identity = archive.remembered_identity_mask_before[
+        request.evidence_boundary, request.perspective_player
+    ]
+    remembered_visible = remembered_identity != 0
+    grounded_valid = archive.grounded_repair_valid[request.evidence_boundary]
+    grounded_allowed = jnp.where(
+        grounded_valid,
+        archive.grounded_allowed_identity_mask[request.evidence_boundary],
+        full_identity_mask,
     )
-    visible_in_hand = (archive.card_zone == int(CardZone.HAND)) & (
-        archive.card_owner_seat != request.perspective_player
-    )
-    publicly_revealed = (archive.card_zone == int(CardZone.DISCARD)) | (
-        archive.card_zone == int(CardZone.FIREWORK)
-    )
-    remembered_visible = jnp.any(
-        evidence_boundaries[:, None]
-        & born_by_boundary
-        & (visible_in_hand | publicly_revealed),
-        axis=0,
-    )
-    physical_identity_masks = jnp.left_shift(
-        jnp.asarray(1, dtype=jnp.uint32),
-        archive.card_identity.astype(jnp.uint32),
-    )
-
-    repair_boundary_axis = boundary_axis[:, None]
-    applicable_repair = archive.grounded_repair_valid & (
-        repair_boundary_axis <= request.evidence_boundary
-    )
-    grounded_allowed = jnp.bitwise_and.reduce(
-        jnp.where(
-            applicable_repair,
-            archive.grounded_allowed_identity_mask,
-            full_identity_mask,
-        ),
-        axis=0,
-    )
-    grounded_excluded = jnp.bitwise_or.reduce(
-        jnp.where(
-            applicable_repair,
-            archive.grounded_excluded_identity_mask,
-            jnp.uint32(0),
-        ),
-        axis=0,
+    grounded_excluded = jnp.where(
+        grounded_valid,
+        archive.grounded_excluded_identity_mask[request.evidence_boundary],
+        jnp.uint32(0),
     )
     grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
     observer_domains = (
-        jnp.where(remembered_visible, physical_identity_masks, literal_domains)
+        jnp.where(remembered_visible, remembered_identity, literal_domains)
         & grounded_domains
     )
 
@@ -512,6 +464,19 @@ def project_observer_replay(
         grounded_excluded_identity_mask=jnp.where(
             repair_visible,
             archive.grounded_excluded_identity_mask,
+            jnp.uint32(0),
+        ),
+        remembered_identity_mask_before=jnp.where(
+            boundary_visible[:, None, None],
+            archive.remembered_identity_mask_before,
+            jnp.uint32(0),
+        ),
+        literal_gotten_before=jnp.where(
+            boundary_visible[:, None], archive.literal_gotten_before, False
+        ),
+        literal_identity_mask_before=jnp.where(
+            boundary_visible[:, None, None],
+            archive.literal_identity_mask_before,
             jnp.uint32(0),
         ),
     )
@@ -690,6 +655,20 @@ class ArchiveReplaySpine:
             hand_identity[identity_players, identity_slots],
             0,
         ).astype(jnp.uint8)
+        observer_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+        physical_identity_bits = jnp.left_shift(
+            jnp.asarray(1, dtype=jnp.uint32), identities.astype(jnp.uint32)
+        )
+        initially_visible = initially_born[None, :] & (
+            owners[0][None, :] != observer_axis[:, None]
+        )
+        remembered_identity = (
+            jnp.zeros(
+                (MAX_BOUNDARIES, MAX_PLAYERS, MAX_CARDS), dtype=jnp.uint32
+            )
+            .at[0]
+            .set(jnp.where(initially_visible, physical_identity_bits[None, :], 0))
+        )
 
         return HSMArchiveState(
             generation_id=generation_id,
@@ -753,6 +732,15 @@ class ArchiveReplaySpine:
             ),
             grounded_excluded_identity_mask=jnp.zeros(
                 (MAX_BOUNDARIES, MAX_CARDS), dtype=jnp.uint32
+            ),
+            remembered_identity_mask_before=remembered_identity,
+            literal_gotten_before=jnp.zeros(
+                (MAX_BOUNDARIES, MAX_CARDS), dtype=jnp.bool_
+            ),
+            literal_identity_mask_before=jnp.full(
+                (MAX_BOUNDARIES, MAX_PLAYERS, MAX_CARDS),
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
             ),
         )
 
@@ -1072,6 +1060,27 @@ class ArchiveReplaySpine:
         life_exhausted = life_tokens == 0
         fireworks_complete = jnp.all(fireworks[post] == 5)
         deck_exhausted = final_turns == 0
+        remembered_identity = archive.remembered_identity_mask_before.at[post].set(
+            archive.remembered_identity_mask_before[index]
+        )
+        revealed_bit = jnp.left_shift(jnp.uint32(1), revealed.astype(jnp.uint32))
+        remembered_identity = remembered_identity.at[post, :, card_id].set(
+            revealed_bit
+        )
+        observer_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+        draw_identity_bit = jnp.left_shift(
+            jnp.uint32(1), new_identity.astype(jnp.uint32)
+        )
+        draw_memory = jnp.where(
+            has_draw & (observer_axis != actor), draw_identity_bit, jnp.uint32(0)
+        )
+        remembered_identity = remembered_identity.at[post, :, safe_draw_id].set(
+            jnp.where(
+                has_draw,
+                draw_memory,
+                remembered_identity[post, :, safe_draw_id],
+            )
+        )
 
         return archive.replace(
             transition_count=post.astype(jnp.int16),
@@ -1132,6 +1141,15 @@ class ArchiveReplaySpine:
             ),
             play_successful=archive.play_successful.at[index].set(play_successful),
             drawn_card_id=archive.drawn_card_id.at[index].set(drawn_card_id),
+            remembered_identity_mask_before=remembered_identity,
+            literal_gotten_before=archive.literal_gotten_before.at[post].set(
+                archive.literal_gotten_before[index]
+            ),
+            literal_identity_mask_before=(
+                archive.literal_identity_mask_before.at[post].set(
+                    archive.literal_identity_mask_before[index]
+                )
+            ),
         )
 
     def _record_clue_jax(
@@ -1161,11 +1179,7 @@ class ArchiveReplaySpine:
             touched_slots[:, None] & (target_cards[:, None] == card_axis[None, :]),
             axis=0,
         )
-        transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
-        previously_touched_by_card = jnp.any(
-            archive.touched_card_mask & (transition_axis[:, None] < index),
-            axis=0,
-        )
+        previously_touched_by_card = archive.literal_gotten_before[index]
         previously_touched_slots = previously_touched_by_card[safe_cards] & (
             target_cards != NULL_CARD_ID
         )
@@ -1183,6 +1197,38 @@ class ArchiveReplaySpine:
             prior_final_turns,
         ).astype(jnp.int8)
         deck_exhausted = final_turns == 0
+        full_identity_mask = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+        identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+        clue_matches_identity = jnp.where(
+            transition.clue_is_color,
+            identity_axis // 5 == transition.clue_value,
+            identity_axis % 5 == transition.clue_value,
+        )
+        clue_identity_mask = jnp.bitwise_or.reduce(
+            jnp.where(
+                clue_matches_identity,
+                jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32)),
+                jnp.uint32(0),
+            )
+        )
+        event_allowed_mask = jnp.where(
+            touched,
+            clue_identity_mask,
+            jnp.bitwise_xor(clue_identity_mask, full_identity_mask),
+        )
+        target_card = jnp.any(
+            target_cards[:, None] == card_axis[None, :], axis=0
+        )
+        # A clue intersects every card in the recipient's current hand with
+        # either the named identity set or its complement. Other seats and
+        # cards keep their previously accumulated Literal Fact domains.
+        target_literal = archive.literal_identity_mask_before[index, target] & (
+            jnp.where(target_card, event_allowed_mask, full_identity_mask)
+        )
+        literal_identity = archive.literal_identity_mask_before.at[post].set(
+            archive.literal_identity_mask_before[index]
+        )
+        literal_identity = literal_identity.at[post, target].set(target_literal)
 
         return archive.replace(
             transition_count=post.astype(jnp.int16),
@@ -1234,6 +1280,15 @@ class ArchiveReplaySpine:
             transition_actor=archive.transition_actor.at[index].set(actor),
             touched_card_mask=archive.touched_card_mask.at[index].set(touched),
             focus_card_id=archive.focus_card_id.at[index].set(focus),
+            remembered_identity_mask_before=(
+                archive.remembered_identity_mask_before.at[post].set(
+                    archive.remembered_identity_mask_before[index]
+                )
+            ),
+            literal_gotten_before=archive.literal_gotten_before.at[post].set(
+                archive.literal_gotten_before[index] | touched
+            ),
+            literal_identity_mask_before=literal_identity,
         )
 
     def _record_clue(
@@ -1312,37 +1367,20 @@ class ArchiveReplaySpine:
             safe_card_id = jnp.clip(repair.card_id, 0, MAX_CARDS - 1)
             full_domain = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
             boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
-            prior_valid = archive.grounded_repair_valid[:, safe_card_id] & (
-                boundary_axis <= boundary
+            prior_valid = archive.grounded_repair_valid[safe_boundary, safe_card_id]
+            prior_allowed = jnp.where(
+                prior_valid,
+                archive.grounded_allowed_identity_mask[safe_boundary, safe_card_id],
+                full_domain,
             )
-            prior_allowed = jnp.bitwise_and.reduce(
-                jnp.where(
-                    prior_valid,
-                    archive.grounded_allowed_identity_mask[:, safe_card_id],
-                    full_domain,
-                )
+            prior_excluded = jnp.where(
+                prior_valid,
+                archive.grounded_excluded_identity_mask[safe_boundary, safe_card_id],
+                jnp.uint32(0),
             )
-            prior_excluded = jnp.bitwise_or.reduce(
-                jnp.where(
-                    prior_valid,
-                    archive.grounded_excluded_identity_mask[:, safe_card_id],
-                    jnp.asarray(0, dtype=jnp.uint32),
-                )
-            )
-            same_boundary = archive.grounded_repair_valid[safe_boundary, safe_card_id]
-            allowed = jnp.where(
-                same_boundary,
-                archive.grounded_allowed_identity_mask[safe_boundary, safe_card_id]
-                & repair.allowed_identity_mask,
-                repair.allowed_identity_mask,
-            )
-            excluded = jnp.where(
-                same_boundary,
-                archive.grounded_excluded_identity_mask[safe_boundary, safe_card_id]
-                | repair.excluded_identity_mask,
-                repair.excluded_identity_mask,
-            )
-            accumulated = prior_allowed & allowed & ~(prior_excluded | excluded)
+            allowed = prior_allowed & repair.allowed_identity_mask
+            excluded = prior_excluded | repair.excluded_identity_mask
+            accumulated = allowed & ~excluded & full_domain
             physical_identity_bit = jnp.left_shift(
                 jnp.asarray(1, dtype=jnp.uint32),
                 archive.card_identity[safe_card_id],
@@ -1361,19 +1399,36 @@ class ArchiveReplaySpine:
                 & (accumulated != 0)
                 & ((accumulated & physical_identity_bit) != 0)
             )
+            applicable = boundary_axis >= boundary
             repaired = archive.replace(
                 grounded_repair_valid=archive.grounded_repair_valid.at[
-                    safe_boundary, safe_card_id
-                ].set(True),
-                grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask.at[
-                    safe_boundary, safe_card_id
+                    :, safe_card_id
                 ].set(
-                    allowed
+                    archive.grounded_repair_valid[:, safe_card_id] | applicable
                 ),
-                grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask.at[
-                    safe_boundary, safe_card_id
-                ].set(
-                    excluded
+                grounded_allowed_identity_mask=(
+                    archive.grounded_allowed_identity_mask.at[:, safe_card_id].set(
+                        jnp.where(
+                            applicable,
+                            jnp.where(
+                                archive.grounded_repair_valid[:, safe_card_id],
+                                archive.grounded_allowed_identity_mask[:, safe_card_id],
+                                full_domain,
+                            )
+                            & repair.allowed_identity_mask,
+                            archive.grounded_allowed_identity_mask[:, safe_card_id],
+                        )
+                    )
+                ),
+                grounded_excluded_identity_mask=(
+                    archive.grounded_excluded_identity_mask.at[:, safe_card_id].set(
+                        jnp.where(
+                            applicable,
+                            archive.grounded_excluded_identity_mask[:, safe_card_id]
+                            | repair.excluded_identity_mask,
+                            archive.grounded_excluded_identity_mask[:, safe_card_id],
+                        )
+                    )
                 ),
             )
             return lax.cond(valid, lambda: repaired, lambda: archive)
@@ -1401,28 +1456,41 @@ class ArchiveReplaySpine:
             excluded |= int(archive.grounded_excluded_identity_mask[boundary, card_id])
 
         accumulated = allowed & ~excluded & full_domain
-        for earlier_boundary in range(boundary):
-            if bool(archive.grounded_repair_valid[earlier_boundary, card_id]):
-                accumulated &= int(
-                    archive.grounded_allowed_identity_mask[earlier_boundary, card_id]
-                )
-                accumulated &= ~int(
-                    archive.grounded_excluded_identity_mask[earlier_boundary, card_id]
-                )
         physical_identity_bit = 1 << int(archive.card_identity[card_id])
         if accumulated == 0 or not accumulated & physical_identity_bit:
             raise ValueError("Grounded Repair creates an inconsistent empty domain")
 
+        boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+        applicable = boundary_axis >= boundary
+        prior_valid = archive.grounded_repair_valid[:, card_id]
+        prior_allowed = jnp.where(
+            prior_valid,
+            archive.grounded_allowed_identity_mask[:, card_id],
+            jnp.uint32(full_domain),
+        )
         return archive.replace(
-            grounded_repair_valid=archive.grounded_repair_valid.at[
-                boundary, card_id
-            ].set(True),
-            grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask.at[
-                boundary, card_id
-            ].set(allowed),
-            grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask.at[
-                boundary, card_id
-            ].set(excluded),
+            grounded_repair_valid=archive.grounded_repair_valid.at[:, card_id].set(
+                prior_valid | applicable
+            ),
+            grounded_allowed_identity_mask=(
+                archive.grounded_allowed_identity_mask.at[:, card_id].set(
+                    jnp.where(
+                        applicable,
+                        prior_allowed & repair.allowed_identity_mask,
+                        archive.grounded_allowed_identity_mask[:, card_id],
+                    )
+                )
+            ),
+            grounded_excluded_identity_mask=(
+                archive.grounded_excluded_identity_mask.at[:, card_id].set(
+                    jnp.where(
+                        applicable,
+                        archive.grounded_excluded_identity_mask[:, card_id]
+                        | repair.excluded_identity_mask,
+                        archive.grounded_excluded_identity_mask[:, card_id],
+                    )
+                )
+            ),
         )
 
     def grounded_identity_domain(
@@ -1454,24 +1522,10 @@ class ArchiveReplaySpine:
         ):
             raise ValueError("Stable Card does not exist at the evidence boundary")
         full_domain = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
-        applicable = archive.grounded_repair_valid[:, card_id] & (
-            jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16) <= reference.boundary
-        )
-        allowed = jnp.bitwise_and.reduce(
-            jnp.where(
-                applicable,
-                archive.grounded_allowed_identity_mask[:, card_id],
-                full_domain,
-            )
-        )
-        excluded = jnp.bitwise_or.reduce(
-            jnp.where(
-                applicable,
-                archive.grounded_excluded_identity_mask[:, card_id],
-                jnp.asarray(0, dtype=jnp.uint32),
-            )
-        )
-        return allowed & ~excluded & full_domain
+        valid = archive.grounded_repair_valid[reference.boundary, card_id]
+        allowed = archive.grounded_allowed_identity_mask[reference.boundary, card_id]
+        excluded = archive.grounded_excluded_identity_mask[reference.boundary, card_id]
+        return jnp.where(valid, allowed & ~excluded & full_domain, full_domain)
 
     def evaluate_hsm(
         self,

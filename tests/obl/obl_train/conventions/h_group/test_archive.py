@@ -254,11 +254,11 @@ def test_clue_derives_touched_stable_cards_focus_and_token_change() -> None:
         implementation,
         archive,
         CanonicalTransition(
-            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            action_kind=jnp.asarray(ActionKind.REVEAL_RANK, dtype=jnp.uint8),
             card_id=jnp.asarray(-1, dtype=jnp.int8),
             target_player=jnp.asarray(0, dtype=jnp.int8),
             clue_value=jnp.asarray(0, dtype=jnp.int8),
-            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
         ),
     )
 
@@ -266,8 +266,8 @@ def test_clue_derives_touched_stable_cards_focus_and_token_change() -> None:
         True,
         True,
         True,
-        True,
-        True,
+        False,
+        False,
         False,
         False,
         False,
@@ -275,6 +275,22 @@ def test_clue_derives_touched_stable_cards_focus_and_token_change() -> None:
         False,
     ]
     assert int(archive.focus_card_id[0]) == 0
+    rank_one = sum(1 << identity for identity in range(0, 25, 5))
+    not_rank_one = ((1 << 25) - 1) ^ rank_one
+    assert archive.literal_gotten_before[1, :5].tolist() == [
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert archive.literal_identity_mask_before[1, 0, :5].tolist() == [
+        rank_one,
+        rank_one,
+        rank_one,
+        not_rank_one,
+        not_rank_one,
+    ]
     assert int(archive.information_tokens[1]) == 7
     assert int(archive.card_count) == 10
     assert int(archive.current_player[1]) == 0
