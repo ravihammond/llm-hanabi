@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from functools import partial
 from typing import Any
 
 import jax
@@ -423,23 +422,6 @@ def test_selected_opportunity_carrier_has_one_action_column() -> None:
     )
 
 
-def test_exact_multi_root_fold_visits_only_runtime_active_rows() -> None:
-    """Fixed root storage does not force work for every padded root slot."""
-
-    def retain(row_id, state):
-        row_sum, visit_count = state
-        return row_sum + row_id, visit_count + 1
-
-    row_sum, visit_count = h_group_solver._fold_active_rows(
-        jnp.asarray((False, True, False, True, False)),
-        retain,
-        (jnp.asarray(0), jnp.asarray(0)),
-    )
-
-    assert int(row_sum) == 4
-    assert int(visit_count) == 2
-
-
 @pytest.mark.parametrize(
     ("num_players", "guards", "action_licenses", "sources"),
     (
@@ -479,38 +461,6 @@ def test_good_touch_duplicate_licenses_have_a_dedicated_capacity_domain() -> Non
         + h_group_manifests.guarded_clue_action_license_count(3)
         + h_group_manifests.conditional_geometry_action_license_count(hand_size)
     )
-
-
-def test_historical_multi_root_solver_scans_one_action_license_domain() -> None:
-    """Each historical root scans only its single selected action's licenses."""
-
-    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    sentinel = object()
-
-    def recording_solver(*args: Any, **kwargs: Any) -> object:
-        calls.append((args, kwargs))
-        return sentinel
-
-    solver = h_group_compiler._bounded_historical_multi_root_solver(
-        recording_solver,
-        num_players=2,
-        hand_size=MAX_HAND_SIZE,
-    )
-
-    result = solver("program", root_valid="roots")
-
-    assert result is sentinel
-    assert calls == [
-        (
-            ("program",),
-            {
-                "root_valid": "roots",
-                "license_row_capacity": 158,
-                "physical_predicate_width": MAX_HAND_SIZE,
-                "physical_predicate_set_capacity": 15,
-            },
-        )
-    ]
 
 
 @pytest.mark.parametrize(

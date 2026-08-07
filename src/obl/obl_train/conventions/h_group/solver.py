@@ -18,7 +18,6 @@ from .contract import (
     MAX_CARDS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
-    MAX_HAND_SIZE,
     MAX_HSM_PROFILE_DECISIONS,
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
@@ -31,7 +30,6 @@ from .identity import canonical_semantic_program_digest
 from .manifests import MAX_ACTIVE_WORK_WINDOW
 from .program import (
     ActionLicenseTable,
-    DecisionKind,
     GuardedTemporalConstraintProgram,
     KnowledgeFrameKind,
     KnowledgeQueryKind,
@@ -116,21 +114,6 @@ class KnowledgeQueryCache:
     decision_domains: jnp.ndarray
     consistent: jnp.ndarray
     answer: jnp.ndarray
-
-
-@struct.dataclass
-class ResidualMergeCache:
-    """Collision-safe fixed-capacity keys for syntactic residual merging.
-
-    Attributes:
-        valid: Rows containing an exact residual key.
-        residual_hash: Fast hash used only to shortlist possible matches.
-        decision_domains: Complete future-relevant Decision domains.
-    """
-
-    valid: jnp.ndarray
-    residual_hash: jnp.ndarray
-    decision_domains: jnp.ndarray
 
 
 @struct.dataclass
@@ -430,22 +413,6 @@ class MultiRootExactSummary:
     universal_rule_violation_mask: jnp.ndarray
     within_capacity: jnp.ndarray
     knowledge_work: KnowledgeWorkCounts
-
-
-def empty_multi_root_exact_summary(root_valid: jnp.ndarray) -> MultiRootExactSummary:
-    """Return a shape-correct empty summary for a compiled root batch."""
-
-    return MultiRootExactSummary(
-        root_valid=root_valid,
-        satisfiable=jnp.zeros_like(root_valid),
-        universal_final_violation=jnp.zeros_like(root_valid),
-        universal_rule_violation_mask=jnp.zeros(
-            root_valid.shape + (NUM_CLASSIFIERS,),
-            dtype=jnp.bool_,
-        ),
-        within_capacity=jnp.asarray(True, dtype=jnp.bool_),
-        knowledge_work=empty_knowledge_work_counts(),
-    )
 
 
 @struct.dataclass
@@ -1849,30 +1816,6 @@ def empty_knowledge_work_cache(
     )
 
 
-def empty_residual_merge_cache(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    capacity: int,
-) -> ResidualMergeCache:
-    """Allocate an optional residual cache; zero disables merging.
-
-    Args:
-        program: Program whose Decision capacity determines exact-key shape.
-        capacity: Maximum number of cached residual keys.
-
-    Returns:
-        An empty fixed-capacity residual cache.
-    """
-
-    return ResidualMergeCache(
-        valid=jnp.zeros((capacity,), dtype=jnp.bool_),
-        residual_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        decision_domains=jnp.zeros(
-            (capacity, program.decisions.domain_mask.shape[0]), dtype=jnp.uint32
-        ),
-    )
-
-
 def _empty_completed_state_index(
     program: GuardedTemporalConstraintProgram,
     *,
@@ -2006,67 +1949,6 @@ def _empty_selected_completed_state_index(
             program,
             capacity=knowledge_cache_capacity,
         ),
-    )
-
-
-def residual_cache_lookup(
-    cache: ResidualMergeCache,
-    *,
-    residual_hash: jnp.ndarray,
-    decision_domains: jnp.ndarray,
-) -> jnp.ndarray:
-    """Accept a merge only after hash and every future field are equal.
-
-    Args:
-        cache: Fixed-capacity residual cache.
-        residual_hash: Hash of the future-relevant residual fields.
-        decision_domains: Complete future-relevant Decision domains.
-
-    Returns:
-        Whether an exactly equal residual key is already cached.
-    """
-
-    if cache.valid.shape[0] == 0:
-        return jnp.asarray(False)
-    matches = (
-        cache.valid
-        & (cache.residual_hash == residual_hash)
-        & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
-    )
-    return jnp.any(matches)
-
-
-def residual_cache_store(
-    cache: ResidualMergeCache,
-    *,
-    residual_hash: jnp.ndarray,
-    decision_domains: jnp.ndarray,
-) -> ResidualMergeCache:
-    """Store one exact residual key, or continue unchanged when full.
-
-    Args:
-        cache: Fixed-capacity residual cache.
-        residual_hash: Hash of the future-relevant residual fields.
-        decision_domains: Complete future-relevant Decision domains.
-
-    Returns:
-        Updated cache, or the original cache when it is full or disabled.
-    """
-
-    if cache.valid.shape[0] == 0:
-        return cache
-    free = ~cache.valid
-    has_free = jnp.any(free)
-    row = jnp.argmax(free).astype(jnp.int32)
-    return lax.cond(
-        has_free,
-        lambda value: value.replace(
-            valid=value.valid.at[row].set(True),
-            residual_hash=value.residual_hash.at[row].set(residual_hash),
-            decision_domains=value.decision_domains.at[row].set(decision_domains),
-        ),
-        lambda value: value,
-        cache,
     )
 
 
@@ -3984,150 +3866,6 @@ def solve_knowledge_queries(
         empty_knowledge_work_cache(program, capacity=0),
     )
     return solved
-
-
-def validate_query_dependencies(
-    program: GuardedTemporalConstraintProgram,
-) -> None:
-    """Reject cycles in complete exact-query frame dependencies.
-
-    This is a compile-time invariant check. Runtime solving remains pure JAX
-    and assumes the compiler has supplied an acyclic dependency graph.
-
-    Args:
-        program: Compiled Guarded Temporal Constraint Program to validate.
-
-    Raises:
-        ValueError: If query result ownership is ambiguous or cyclic.
-    """
-
-    queries = program.knowledge_queries
-    query_count = int(queries.count)
-    valid = np.asarray(queries.valid[:query_count], dtype=bool)
-    results = np.asarray(queries.result_decision_id[:query_count], dtype=np.int32)
-    guard_decisions = np.asarray(program.guards.decision_id, dtype=np.int32)
-    producers: dict[int, int] = {}
-    for query_id in range(query_count):
-        if not valid[query_id]:
-            continue
-        decision_id = int(results[query_id])
-        if decision_id in producers:
-            raise ValueError("exact query result decision has multiple producers")
-        producers[decision_id] = query_id
-
-    dependencies: list[list[int]] = [[] for _ in range(query_count)]
-
-    def dependency_decisions(query_id: int) -> set[int]:
-        """Collect decisions consumed by one query's complete frame subsolve."""
-
-        frame_id = int(queries.frame_id[query_id])
-        queried_card = int(queries.card_id[query_id])
-        decisions: set[int] = set()
-        visited_provenance: set[int] = set()
-
-        def add_decision(decision_id: int) -> None:
-            if decision_id >= 0:
-                decisions.add(decision_id)
-
-        def add_guard(guard_id: int) -> None:
-            if guard_id >= 0:
-                add_decision(int(guard_decisions[guard_id]))
-                add_source(int(program.guards.source_id[guard_id]))
-
-        def add_provenance(provenance_id: int) -> None:
-            if provenance_id < 0 or provenance_id in visited_provenance:
-                return
-            visited_provenance.add(provenance_id)
-            row = program.provenance
-            add_guard(int(row.guard_id[provenance_id]))
-            add_source(int(row.source_id[provenance_id]))
-            add_decision(int(row.inherited_decision_id[provenance_id]))
-            add_evidence(int(row.evidence_id[provenance_id]))
-            parent_count = int(row.parent_count[provenance_id])
-            for parent_id in np.asarray(
-                row.parent_ids[provenance_id, :parent_count], dtype=np.int32
-            ):
-                add_provenance(int(parent_id))
-
-        def add_source(source_id: int) -> None:
-            if source_id < 0:
-                return
-            add_provenance(int(program.sources.provenance_id[source_id]))
-
-        def add_evidence(evidence_id: int) -> None:
-            if evidence_id < 0:
-                return
-            row = program.evidence_availability
-            add_guard(int(row.guard_id[evidence_id]))
-            add_source(int(row.source_id[evidence_id]))
-            add_provenance(int(row.provenance_id[evidence_id]))
-
-        add_guard(int(queries.guard_id[query_id]))
-        add_source(int(queries.source_id[query_id]))
-
-        relevant_cards = {queried_card}
-        restrictions = program.identity_restrictions
-        for row_id in np.flatnonzero(np.asarray(restrictions.valid, dtype=bool)):
-            if int(restrictions.frame_id[row_id]) != frame_id:
-                continue
-            relevant_cards.add(int(restrictions.card_id[row_id]))
-            add_guard(int(restrictions.guard_id[row_id]))
-            add_source(int(restrictions.source_id[row_id]))
-            add_evidence(int(restrictions.evidence_id[row_id]))
-
-        cardinalities = program.cardinalities
-        for row_id in np.flatnonzero(np.asarray(cardinalities.valid, dtype=bool)):
-            if int(cardinalities.frame_id[row_id]) == frame_id:
-                add_guard(int(cardinalities.guard_id[row_id]))
-                add_source(int(cardinalities.source_id[row_id]))
-
-        relation_specs = (
-            (program.play_connections, "focus_card_id", "identity_decision_id", None),
-            (program.play_prerequisites, "card_id", "identity_decision_id", None),
-            (program.witnesses, "card_id", "identity_decision_id", "provenance_id"),
-        )
-        for table, card_field, decision_field, provenance_field in relation_specs:
-            table_cards = getattr(table, card_field)
-            for row_id in np.flatnonzero(np.asarray(table.valid, dtype=bool)):
-                if int(table_cards[row_id]) not in relevant_cards:
-                    continue
-                add_guard(int(table.guard_id[row_id]))
-                add_source(int(table.source_id[row_id]))
-                add_decision(int(getattr(table, decision_field)[row_id]))
-                if provenance_field is not None:
-                    add_provenance(int(getattr(table, provenance_field)[row_id]))
-        return decisions
-
-    for query_id in range(query_count):
-        if not valid[query_id]:
-            continue
-        dependencies[query_id].extend(
-            producer
-            for decision_id in dependency_decisions(query_id)
-            if (producer := producers.get(decision_id)) is not None
-        )
-
-    colors = [0] * query_count
-
-    def visit(query_id: int) -> None:
-        if colors[query_id] == 1:
-            raise ValueError("exact query dependency cycle")
-        if colors[query_id] == 2:
-            return
-        colors[query_id] = 1
-        for dependency in dependencies[query_id]:
-            visit(dependency)
-        colors[query_id] = 2
-
-    for query_id in range(query_count):
-        if valid[query_id]:
-            visit(query_id)
-
-    for query_id, query_dependencies in enumerate(dependencies):
-        if valid[query_id] and any(
-            dependency >= query_id for dependency in query_dependencies
-        ):
-            raise ValueError("exact query dependencies must precede their consumers")
 
 
 def _singleton_frame_assignment_holds(
@@ -8430,17 +8168,6 @@ def _fold_row_ids(
         lambda offset, state: body(row_ids[offset], state),
         initial,
     )
-
-
-def _fold_active_rows(
-    valid: jnp.ndarray,
-    body: Callable[[jnp.ndarray, Any], Any],
-    initial: Any,
-) -> Any:
-    """Fold a fixed-capacity table without visiting its padding rows."""
-
-    row_ids, row_count = _active_row_ids(valid)
-    return _fold_row_ids(row_ids, row_count, body, initial)
 
 
 def _program_without_disabled_sources(
