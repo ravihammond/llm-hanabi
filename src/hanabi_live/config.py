@@ -12,13 +12,11 @@ import yaml
 
 from llm_hanabi.game_seed_contract import MAX_GAME_SEED
 
-from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
 from hanabi_live.layout import (
     SeededInitialLayout,
     seeded_initial_layout_from_mapping,
     validate_seeded_initial_layout,
 )
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 
 SUPPORTED_MODES = {"single_game", "pregame_table"}
 IDENTITY_DISPLAY_MODES = {"anonymous", "seat_names", "show_display_names"}
@@ -40,7 +38,6 @@ players:
   - human:
       location: remote
       name: Alicia
-      hsm_debug: own_perspective
   - random
   - random:
       name: Random Bot
@@ -116,6 +113,13 @@ def resolve_play_config(
         raise _players_config_error(
             "Legacy play config key `roster` is not supported; use `players`."
         )
+    if {
+        "hsm",
+        "hsm_debug_spectator",
+        "hsm_debug_spectator_physical_truth",
+        "hsm_diagnostics",
+    } & mutable_config.keys():
+        raise ConfigError("Hanabi.live HSM debug is unavailable.")
 
     mode = mutable_config.get("mode")
     if mode not in SUPPORTED_MODES:
@@ -165,67 +169,6 @@ def resolve_play_config(
         raise ConfigError("unified must be a boolean.")
     if unified:
         resolved["unified"] = True
-    hsm_debug_spectator = mutable_config.get("hsm_debug_spectator", False)
-    if not isinstance(hsm_debug_spectator, bool):
-        raise ConfigError("hsm_debug_spectator must be a boolean.")
-    spectator_physical_truth = mutable_config.get(
-        "hsm_debug_spectator_physical_truth",
-        False,
-    )
-    if not isinstance(spectator_physical_truth, bool):
-        raise ConfigError("hsm_debug_spectator_physical_truth must be a boolean.")
-    if spectator_physical_truth and not hsm_debug_spectator:
-        raise ConfigError(
-            "hsm_debug_spectator_physical_truth requires hsm_debug_spectator."
-        )
-    if hsm_debug_spectator:
-        resolved["hsm_debug_spectator"] = {
-            "identity": "hsm_debug_spectator",
-            "capability": "switchable",
-            **({"physical_truth_grant": True} if spectator_physical_truth else {}),
-        }
-    raw_hsm_diagnostics = mutable_config.get("hsm_diagnostics")
-    if raw_hsm_diagnostics is not None:
-        if not isinstance(raw_hsm_diagnostics, Mapping):
-            raise ConfigError("hsm_diagnostics must be a mapping.")
-        unknown = set(raw_hsm_diagnostics) - {"retain", "retention_dir"}
-        if unknown:
-            raise ConfigError(
-                f"hsm_diagnostics has unsupported settings: {sorted(unknown)}."
-            )
-        retain = raw_hsm_diagnostics.get("retain", False)
-        if not isinstance(retain, bool):
-            raise ConfigError("hsm_diagnostics.retain must be a boolean.")
-        retention_dir = raw_hsm_diagnostics.get("retention_dir")
-        if retain and (not isinstance(retention_dir, str) or not retention_dir):
-            raise ConfigError(
-                "hsm_diagnostics.retention_dir is required when retain is true."
-            )
-        if not retain and retention_dir is not None:
-            raise ConfigError(
-                "hsm_diagnostics.retention_dir requires retain to be true."
-            )
-        resolved["hsm_diagnostics"] = {
-            "retain": retain,
-            **({"retention_dir": retention_dir} if retain else {}),
-        }
-    hsm_viewer_enabled = hsm_debug_spectator or any(
-        player.get("hsm_debug_capability") is not None for player in roster_players
-    )
-    hsm_enabled = hsm_viewer_enabled or raw_hsm_diagnostics is not None
-    if hsm_enabled and len(roster_players) > 5:
-        raise ConfigError("HSM diagnostics support two to five players.")
-    if hsm_viewer_enabled and mode != "single_game":
-        raise ConfigError("HSM Debug is only supported in single_game mode.")
-    if hsm_viewer_enabled:
-        raw_hsm = mutable_config.get("hsm", {})
-        if not isinstance(raw_hsm, Mapping):
-            raise ConfigError("hsm must be a mapping.")
-        try:
-            semantic_profile = semantic_profile_from_config(raw_hsm)
-        except ValueError as exc:
-            raise ConfigError(f"hsm configuration is invalid: {exc}") from exc
-        resolved["hsm_semantic_profile_id"] = int(semantic_profile.profile_id)
     raw_layout = mutable_config.get("seeded_initial_layout")
     if raw_layout is not None:
         if mode != "single_game":
@@ -566,12 +509,12 @@ def _resolve_human_player(
     elif isinstance(raw_settings, str):
         location = raw_settings
     elif isinstance(raw_settings, Mapping):
+        if {"hsm_debug", "hsm_physical_truth"} & raw_settings.keys():
+            raise _players_config_error("Hanabi.live HSM debug is unavailable.")
         _reject_unknown_player_settings(
             raw_settings,
             allowed={
                 "location",
-                "hsm_debug",
-                "hsm_physical_truth",
                 "required_seat",
             },
             field_name=f"players.{roster_index}.human",
@@ -585,39 +528,12 @@ def _resolve_human_player(
         raise _players_config_error(
             f"players.{roster_index}.human must be local or remote."
         )
-    capability = (
-        raw_settings.get("hsm_debug", "none")
-        if isinstance(raw_settings, Mapping)
-        else "none"
-    )
-    physical_truth = (
-        raw_settings.get("hsm_physical_truth", False)
-        if isinstance(raw_settings, Mapping)
-        else False
-    )
-    if not isinstance(physical_truth, bool):
-        raise _players_config_error(
-            f"players.{roster_index}.human.hsm_physical_truth must be a boolean."
-        )
-    if capability not in HSM_DEBUG_CAPABILITIES:
-        raise _players_config_error(
-            f"players.{roster_index}.human.hsm_debug must be none, "
-            "own_perspective, or switchable."
-        )
-    if physical_truth and capability == "none":
-        raise _players_config_error(
-            f"players.{roster_index}.human.hsm_physical_truth requires hsm_debug."
-        )
     player = {
         **base_player,
         "type": "human",
         "location": location,
         "runtime": {"kind": "human", "location": location},
     }
-    if capability != "none":
-        player["hsm_debug_capability"] = capability
-    if physical_truth:
-        player["hsm_physical_truth_grant"] = True
     if isinstance(raw_settings, Mapping) and "required_seat" in raw_settings:
         player["required_seat"] = _coerce_non_negative_int(
             raw_settings["required_seat"],

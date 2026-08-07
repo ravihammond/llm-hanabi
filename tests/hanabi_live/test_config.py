@@ -800,188 +800,34 @@ def test_config_rejects_game_seed_coordinates_outside_uint32() -> None:
         )
 
 
-def test_config_resolves_run_scoped_hsm_debug_capabilities() -> None:
-    resolved = resolve_play_config(
-        {
-            "mode": "single_game",
-            "game": {"seed": 1},
-            "hsm_debug_spectator": True,
-            "players": [
-                {"human": {"hsm_debug": "own_perspective"}},
-                {
-                    "human": {
-                        "location": "remote",
-                        "hsm_debug": "switchable",
-                    }
-                },
-            ],
-        }
-    )
-
-    assert [
-        player["hsm_debug_capability"] for player in resolved["roster_players"]
-    ] == ["own_perspective", "switchable"]
-    assert resolved["hsm_debug_spectator"] == {
-        "identity": "hsm_debug_spectator",
-        "capability": "switchable",
-    }
-    assert resolved["hsm_semantic_profile_id"] == 1
-
-
-def test_config_resolves_physical_truth_as_an_independent_debug_grant() -> None:
-    resolved = resolve_play_config(
-        {
-            "mode": "single_game",
-            "game": {"seed": 1},
-            "hsm_debug_spectator": True,
-            "hsm_debug_spectator_physical_truth": True,
-            "players": [
-                {
-                    "human": {
-                        "hsm_debug": "switchable",
-                        "hsm_physical_truth": True,
-                    }
-                },
-                {"human": {"hsm_debug": "switchable"}},
-            ],
-        }
-    )
-
-    assert resolved["roster_players"][0]["hsm_physical_truth_grant"] is True
-    assert resolved["roster_players"][1].get("hsm_physical_truth_grant", False) is False
-    assert resolved["hsm_debug_spectator"] == {
-        "identity": "hsm_debug_spectator",
-        "capability": "switchable",
-        "physical_truth_grant": True,
-    }
-    assert resolved["hsm_semantic_profile_id"] == 1
-
-
 @pytest.mark.parametrize(
-    ("config_update", "expected"),
+    "config_update",
     [
-        (
-            {"hsm_debug_spectator_physical_truth": "yes"},
-            "hsm_debug_spectator_physical_truth must be a boolean",
-        ),
-        (
-            {"hsm_debug_spectator_physical_truth": True},
-            "requires hsm_debug_spectator",
-        ),
-        (
-            {
-                "players": [
-                    {"human": {"hsm_debug": "switchable"}},
-                    {"human": {"hsm_physical_truth": "yes"}},
-                ]
-            },
-            "hsm_physical_truth must be a boolean",
-        ),
-        (
-            {
-                "players": [
-                    {"human": {"hsm_debug": "switchable"}},
-                    {"human": {"hsm_physical_truth": True}},
-                ]
-            },
-            "hsm_physical_truth requires hsm_debug",
-        ),
-    ],
-)
-def test_config_rejects_invalid_or_unbound_physical_truth_grants(
-    config_update, expected
-) -> None:
-    config = {
-        "mode": "single_game",
-        "game": {"seed": 1},
-        "players": [
-            {"human": {"hsm_debug": "switchable"}},
-            {"human": {"hsm_debug": "switchable"}},
-        ],
-        **config_update,
-    }
-
-    with pytest.raises(ConfigError, match=expected):
-        resolve_play_config(config)
-
-
-def test_config_rejects_hsm_debug_authority_for_bots_or_unknown_capabilities() -> None:
-    for player, expected in [
-        ({"random": {"hsm_debug": "switchable"}}, "does not accept settings"),
-        (
-            {"human": {"hsm_debug": "administrator"}},
-            "hsm_debug must be none, own_perspective, or switchable",
-        ),
-    ]:
-        with pytest.raises(ConfigError, match=expected):
-            resolve_play_config(
-                {
-                    "mode": "single_game",
-                    "game": {"seed": 1},
-                    "players": ["human", player],
-                }
-            )
-
-
-def test_config_resolves_separate_optional_hsm_diagnostic_retention() -> None:
-    resolved = resolve_play_config(
+        {"hsm_debug_spectator": True},
+        {"hsm_debug_spectator_physical_truth": True},
+        {"hsm_diagnostics": {"retain": False}},
+        {"hsm": {}},
         {
-            "mode": "single_game",
-            "game": {"seed": 1},
-            "hsm_diagnostics": {
-                "retain": True,
-                "retention_dir": "/research/hsm-diagnostics",
-            },
             "players": [
                 {"human": {"hsm_debug": "own_perspective"}},
                 "random",
-            ],
-        }
-    )
-
-    assert resolved["hsm_diagnostics"] == {
-        "retain": True,
-        "retention_dir": "/research/hsm-diagnostics",
+            ]
+        },
+        {
+            "players": [
+                {"human": {"hsm_physical_truth": True}},
+                "random",
+            ]
+        },
+    ],
+)
+def test_config_rejects_unavailable_hsm_debug(config_update) -> None:
+    config = {
+        "mode": "single_game",
+        "game": {"seed": 1},
+        "players": ["human", "random"],
+        **config_update,
     }
 
-    with pytest.raises(ConfigError, match="retention_dir is required"):
-        resolve_play_config(
-            {
-                "mode": "single_game",
-                "game": {"seed": 1},
-                "hsm_diagnostics": {"retain": True},
-                "players": ["human", "random"],
-            }
-        )
-
-
-def test_config_rejects_hsm_debug_for_six_player_live_variants() -> None:
-    with pytest.raises(ConfigError, match="HSM diagnostics support two to five"):
-        resolve_play_config(
-            {
-                "mode": "single_game",
-                "game": {"seed": 1},
-                "players": [
-                    {"human": {"hsm_debug": "own_perspective"}},
-                    "random",
-                    "random",
-                    "random",
-                    "random",
-                    "random",
-                ],
-            }
-        )
-
-
-def test_config_rejects_hsm_debug_in_pregame_table_mode() -> None:
-    with pytest.raises(ConfigError, match="only supported in single_game"):
-        resolve_play_config(
-            {
-                "mode": "pregame_table",
-                "game": {"seed": 1},
-                "players": [
-                    {"human": {"hsm_debug": "own_perspective"}},
-                    "random",
-                ],
-            }
-        )
+    with pytest.raises(ConfigError, match="Hanabi.live HSM debug is unavailable"):
+        resolve_play_config(config)

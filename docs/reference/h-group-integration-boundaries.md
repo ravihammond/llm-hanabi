@@ -49,11 +49,12 @@ Hanabi.live remains Game Authority for live play. The fast normal-session CLI
 smoke imports the play route, starts the stack boundary, creates a Single Game,
 submits an accepted random-bot action, writes the resulting Saved Replay, and
 shuts down with HSM debug disabled. The opt-in Compose browser smoke additionally
-creates and joins a real game, observes progress, and advances it. Issue #194
-must preserve import, start, join, accepted-action progression, and shutdown
-when diagnostic modules are absent. The ordinary route will not import,
-construct, poll, cache, or update HSM diagnostics. HSM live debug itself is
-disconnected and unsupported; it is not replaced by a compatibility mode.
+creates and joins a real game, observes progress, and advances it. The normal
+route imports, starts, joins, advances, and shuts down when diagnostic modules
+are absent. It does not import, construct, poll, cache, or update HSM
+diagnostics. Live configurations that request HSM debug are rejected as
+unavailable; no compatibility calculation mode replaces the disconnected
+pathway.
 
 ## Willflame boundary
 
