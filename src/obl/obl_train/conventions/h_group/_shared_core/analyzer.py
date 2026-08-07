@@ -1,9 +1,10 @@
-"""Analyze migrated current play and discard behavior in both projections.
+"""Analyze migrated current actions through both retained projections.
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update current play, Trash-before-chop, and Early Game behavior. Prompt,
-Finesse, and clue-derived history remain owned by later migration tickets.
+update direct focused clues, Good Touch, Save Principle, static MCVP, current
+play, Trash-before-chop, and Early Game behavior. Prompt/Finesse response and
+waiting-connection advancement remain owned by later migration tickets.
 """
 
 from __future__ import annotations
@@ -345,7 +346,12 @@ def _project_current_action_facts(
     analyzed: CurrentActionFacts,
     action_id: jnp.ndarray | None = None,
 ) -> ActionClassification:
-    """Install current-action facts and run the sole hierarchy reducer.
+    """Install migrated facts and run the sole hierarchy reducer.
+
+    Direct-clue rows already contain the immutable Post-Clue Projection's
+    semantic facts. Reaching this function is their only final-classification
+    route: selected training and the profiler catalogue both reduce those same
+    rows here, after current play/discard facts have been installed.
 
     Args:
         classification: Retained action rows and evidence to update.
@@ -401,10 +407,29 @@ def _project_current_action_facts(
             evidence = evidence.at[action_id, column].set(
                 jnp.where(analyzed.active, value, evidence[action_id, column])
             )
-    return project_action_hierarchy(
+    reduced = project_action_hierarchy(
         classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
         rule_violation,
+    )
+    # Waiting Play and Prompt/Finesse ownership are migrated separately. Keep
+    # their existing final headers while this slice reduces direct clue facts.
+    deferred_connection = (
+        classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_WAITING)]
+        | classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_PROMPT)]
+        | classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_FINESSE)]
+    )
+    return reduced.replace(
+        final_follow_mask=jnp.where(
+            deferred_connection,
+            classification.final_follow_mask,
+            reduced.final_follow_mask,
+        ),
+        final_violation_mask=jnp.where(
+            deferred_connection,
+            classification.final_violation_mask,
+            reduced.final_violation_mask,
+        ),
     )
 
 

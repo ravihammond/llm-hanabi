@@ -619,6 +619,98 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
 
 
 @pytest.mark.jax
+def test_direct_clue_rules_share_selected_action_projection() -> None:
+    """Classify direct Play, side Bad Touch, and focused Save through training."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+
+    def classify(
+        dealt_identities: tuple[int, ...],
+        action_id: int,
+    ) -> tuple[bool, bool]:
+        """Classify one worked authority-legal direct clue."""
+
+        history = adapter.initialize_history(
+            generation_id=203,
+            deck_order=_deck_with_prefix(dealt_identities),
+            num_players=2,
+            source_id="direct-clue-migration",
+        )
+        archive_before = history.archive
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=0,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[action_id]
+            .set(True),
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=action_id,
+        )
+
+        assert bool(outcome.success_valid)
+        assert history.archive is archive_before
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    # The giver's hidden hand differs while the recipient-visible clue facts do
+    # not; observer-equivalent hidden truth cannot change the direct Play clue.
+    assert classify((5, 6, 7, 8, 9, 1, 2, 5, 3, 4), 15) == (True, False)
+    assert classify((10, 11, 12, 13, 14, 1, 2, 5, 3, 4), 15) == (True, False)
+    # Two newly touched copies make Good Touch independently violating even
+    # though the focus retains a direct Play meaning.
+    assert classify((10, 11, 12, 13, 14, 5, 5, 6, 7, 8), 15) == (False, True)
+    # An unplayable chop 5 is protected by its exact focused rank clue.
+    assert classify((5, 6, 7, 8, 9, 4, 5, 6, 7, 8), 19) == (True, False)
+
+
+@pytest.mark.jax
+def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
+    """Keep Tempo legal by default and let only static MCVP reject it."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=203,
+        deck_order=_deck_with_prefix((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
+        num_players=2,
+        source_id="direct-clue-static-mcvp",
+    )
+    history = adapter.record_action(history, action_id=15)
+    history = adapter.record_action(history, action_id=15)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
+
+    def classify(mcvp_enabled: bool) -> tuple[bool, bool]:
+        """Classify the same Tempo clue under one static semantic profile."""
+
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=2,
+            evidence_boundary=2,
+            perspective_player=0,
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config(
+                {"HSM_ENABLE_MCVP": mcvp_enabled}
+            ),
+            selected_action_id=15,
+        )
+        assert bool(outcome.success_valid)
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    assert classify(False) == (True, False)
+    assert classify(True) == (False, True)
+
+
+@pytest.mark.jax
 def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
     """Keep Early Game after exact support identifies an untouched Trash card."""
 
@@ -759,6 +851,78 @@ def test_post_opening_chop_discard_matches_installed_profiler(
             "follows": bool(training.success.final_follow),
             "violates": bool(training.success.final_violation),
         } == profiled
+
+
+@pytest.mark.jax
+def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
+    """Publish the same direct Play clue from both durable workflow seams."""
+
+    json_output = tmp_path / "direct-clue-migration.json"
+    completed = subprocess.run(
+        (
+            "uv",
+            "run",
+            "hsm-profiler",
+            "--seed",
+            "0",
+            "--turn",
+            "1",
+            "--preset-actions",
+            "10",
+            "--num-players",
+            "2",
+            "--json-output",
+            str(json_output),
+            "--timeout-seconds",
+            "300",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=310,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    profiled = next(
+        action for action in structured["hsm"]["actions"] if action["action_id"] == 15
+    )
+    assert profiled == {"action_id": 15, "follows": True, "violates": False}
+
+    deck, first_player = _seed_zero_deck()
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=203,
+        deck_order=deck,
+        num_players=2,
+        source_id="direct-clue-profiler-parity",
+        first_player=first_player,
+    )
+    history = adapter.record_action(history, action_id=10)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in structured["hsm"]["actions"]],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    training = adapter.evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=15,
+    )
+
+    assert bool(training.success_valid)
+    assert {
+        "action_id": 15,
+        "follows": bool(training.success.final_follow),
+        "violates": bool(training.success.final_violation),
+    } == profiled
 
 
 @pytest.mark.jax
