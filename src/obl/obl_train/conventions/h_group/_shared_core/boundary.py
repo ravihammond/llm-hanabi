@@ -23,7 +23,7 @@ from ..focused_clues import select_chop_slot
 from .physical import (
     CardinalityRelations,
     PhysicalDomains,
-    copy_supported_identity_masks,
+    copy_supported_identity_membership,
 )
 
 
@@ -40,10 +40,11 @@ class BoundaryPlan:
         hand_size: Number of live HSM Hand Slots in the selected topology.
         hand_card_ids: Stable Card IDs in the actor's current hand.
         literal_gotten: Whether each current hand card has been literally touched.
-        playable_identity_mask: Identities immediately playable at the target
-            Replay Boundary.
-        trash_identity_mask: Identities already played, unreachable through a
-            dead suit, or duplicated by two known literally gotten copies.
+        playable_identity_membership: Identities immediately playable at the
+            target Replay Boundary.
+        trash_identity_membership: Identities already played, unreachable
+            through a dead suit, or duplicated by two known literally gotten
+            copies.
         early_game: Whether no prior non-Trash chop discard has occurred.
         physical: Canonical Candidate Identity Masks, structural cell validity,
             and exact remaining copy multiplicities for the actor's hand.
@@ -55,21 +56,26 @@ class BoundaryPlan:
     hand_size: jnp.ndarray
     hand_card_ids: jnp.ndarray
     literal_gotten: jnp.ndarray
-    playable_identity_mask: jnp.ndarray
-    trash_identity_mask: jnp.ndarray
+    playable_identity_membership: jnp.ndarray
+    trash_identity_membership: jnp.ndarray
     early_game: jnp.ndarray
     physical: PhysicalDomains
 
 
 def _known_trash(
-    candidate_masks: jnp.ndarray,
-    trash_identity_mask: jnp.ndarray,
+    candidate_membership: jnp.ndarray,
+    trash_identity_membership: jnp.ndarray,
     valid: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return cards whose every observer-possible identity is Trash."""
 
-    return valid & (candidate_masks != 0) & (
-        candidate_masks & ~trash_identity_mask == 0
+    return (
+        valid
+        & jnp.any(candidate_membership, axis=-1)
+        & jnp.all(
+            ~candidate_membership | trash_identity_membership,
+            axis=-1,
+        )
     )
 
 
@@ -165,14 +171,17 @@ def _is_early_game(
                 axis=0,
                 dtype=jnp.int8,
             )
-            remaining_counts = jnp.asarray(
-                STANDARD_IDENTITY_COPY_COUNTS,
-                dtype=jnp.int8,
-            ) - visible_counts
+            remaining_counts = (
+                jnp.asarray(
+                    STANDARD_IDENTITY_COPY_COUNTS,
+                    dtype=jnp.int8,
+                )
+                - visible_counts
+            )
             # Historical known-Trash uses the same exact copy-capacity CSP as
             # current selected and profiler action folds.
-            candidate_masks = copy_supported_identity_masks(
-                candidate_masks,
+            candidate_membership = copy_supported_identity_membership(
+                (candidate_masks[:, None] & identity_bits[None, :]) != 0,
                 valid,
                 remaining_counts,
             )
@@ -180,15 +189,28 @@ def _is_early_game(
                 projection.fireworks[index],
                 projection.discard_counts[index],
             )
+            supported_masks = jnp.bitwise_or.reduce(
+                jnp.where(
+                    candidate_membership,
+                    identity_bits[None, :],
+                    jnp.uint32(0),
+                ),
+                axis=1,
+            )
             trash_mask |= known_duplicate_trash_identity_mask(
                 projection,
                 index,
                 actor,
-                candidate_masks,
+                supported_masks,
                 actor_domains,
                 projection.literal_gotten_before[index],
             )
-            known_trash = _known_trash(candidate_masks, trash_mask, valid)
+            trash_membership = (trash_mask & identity_bits) != 0
+            known_trash = _known_trash(
+                candidate_membership,
+                trash_membership,
+                valid,
+            )
             gotten = projection.literal_gotten_before[index][safe_hands]
             chop_slot = select_chop_slot(valid, gotten | known_trash)
             safe_chop = jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
@@ -202,7 +224,9 @@ def _is_early_game(
         inspect = early_game & (
             projection.transition_action_kind[index] == int(ActionKind.DISCARD)
         )
-        return jax.lax.cond(inspect, classify_discard, lambda current: current, early_game)
+        return jax.lax.cond(
+            inspect, classify_discard, lambda current: current, early_game
+        )
 
     return jax.lax.fori_loop(
         0,
@@ -270,12 +294,10 @@ def prepare_boundary(
         projection.fireworks[request.target_boundary, identity_axis // 5]
         == identity_axis % 5
     )
-    playable_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(playable, identity_bits, jnp.uint32(0))
+    literal_gotten = (
+        projection.literal_gotten_before[request.target_boundary][safe_card_ids]
+        & hand_valid
     )
-    literal_gotten = projection.literal_gotten_before[request.target_boundary][
-        safe_card_ids
-    ] & hand_valid
     trash_identity_mask = canonical_trash_identity_mask(
         projection.fireworks[request.target_boundary],
         projection.discard_counts[request.target_boundary],
@@ -295,11 +317,11 @@ def prepare_boundary(
         hand_size=projection.hand_size,
         hand_card_ids=hand_card_ids,
         literal_gotten=literal_gotten,
-        playable_identity_mask=playable_identity_mask,
-        trash_identity_mask=trash_identity_mask,
+        playable_identity_membership=playable,
+        trash_identity_membership=(trash_identity_mask & identity_bits) != 0,
         early_game=_is_early_game(projection, request.target_boundary),
         physical=PhysicalDomains(
-            identity_masks=candidate_masks,
+            identity_membership=(candidate_masks[:, None] & identity_bits) != 0,
             cell_valid=cell_valid,
             remaining_identity_counts=remaining_counts,
             cardinalities=CardinalityRelations(
@@ -307,12 +329,13 @@ def prepare_boundary(
                     cell_valid[None, :],
                     (NUM_IDENTITIES, MAX_HAND_SIZE),
                 ),
-                identity_masks=identity_bits,
+                identity_membership=jnp.eye(NUM_IDENTITIES, dtype=jnp.bool_),
                 minimum_counts=jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
                 maximum_counts=remaining_counts,
             ),
             fixed_evidence_feasible=jnp.all(
-                (projection.card_birth_boundary < 0) | (domains != 0)
+                (projection.card_birth_boundary < 0)
+                | jnp.any((domains[:, None] & identity_bits) != 0, axis=1)
             ),
         ),
     )

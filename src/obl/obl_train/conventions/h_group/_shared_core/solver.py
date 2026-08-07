@@ -22,7 +22,7 @@ class WorldFold:
 
     Attributes:
         feasible: Whether every valid cell has a jointly feasible identity.
-        supported_identity_masks: Cell edges participating in at least one
+        supported_identity_membership: Cell edges participating in at least one
             complete feasible assignment.
         query_possible: Whether the query holds in any feasible assignment.
         query_known: Whether the query holds in every assignment of a nonempty
@@ -36,7 +36,7 @@ class WorldFold:
     """
 
     feasible: jnp.ndarray
-    supported_identity_masks: jnp.ndarray
+    supported_identity_membership: jnp.ndarray
     query_possible: jnp.ndarray
     query_known: jnp.ndarray
     worlds_visited: jnp.ndarray
@@ -51,21 +51,22 @@ class TrainingWorldFold:
     Attributes:
         feasible: Whether at least one semantic branch is physically feasible.
         false_feasible: Whether the non-playable semantic branch is feasible.
-        supported_identity_masks: Exact supported identities when the action
-            requires exhaustive hand support; otherwise the visited prefix.
+        supported_identity_membership: Exact supported identities when the
+            action requires exhaustive hand support; otherwise the visited
+            prefix.
         query_known: Whether the action query holds in every feasible world.
         worlds_visited: Number of branches visited before the pair became final.
     """
 
     feasible: jnp.ndarray
     false_feasible: jnp.ndarray
-    supported_identity_masks: jnp.ndarray
+    supported_identity_membership: jnp.ndarray
     query_known: jnp.ndarray
     worlds_visited: jnp.ndarray
 
 
 def _propagate_cardinalities(
-    identity_masks: jnp.ndarray,
+    identity_membership: jnp.ndarray,
     plan: SolverPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Narrow arbitrary retained minimum/maximum relations to a fixed point."""
@@ -81,9 +82,15 @@ def _propagate_cardinalities(
         ) -> tuple[jnp.ndarray, jnp.ndarray]:
             current, consistent = state
             members = relations.cell_membership[row] & plan.physical.cell_valid
-            relation_mask = relations.identity_masks[row]
-            possible = members & ((current & relation_mask) != 0)
-            definite = possible & ((current & ~relation_mask) == 0)
+            relation_membership = relations.identity_membership[row]
+            possible = members & jnp.any(
+                current & relation_membership,
+                axis=1,
+            )
+            definite = possible & jnp.all(
+                ~current | relation_membership,
+                axis=1,
+            )
             possible_count = jnp.sum(possible, dtype=jnp.int8)
             definite_count = jnp.sum(definite, dtype=jnp.int8)
             row_consistent = (definite_count <= relations.maximum_counts[row]) & (
@@ -93,20 +100,20 @@ def _propagate_cardinalities(
             force_in = possible_count == relations.minimum_counts[row]
             uncertain = possible & ~definite
             narrowed = jnp.where(
-                uncertain & force_out,
-                current & ~relation_mask,
+                (uncertain & force_out)[:, None],
+                current & ~relation_membership,
                 current,
             )
             narrowed = jnp.where(
-                uncertain & force_in,
-                narrowed & relation_mask,
+                (uncertain & force_in)[:, None],
+                narrowed & relation_membership,
                 narrowed,
             )
             return narrowed, consistent & row_consistent
 
         return jax.lax.fori_loop(
             0,
-            relations.identity_masks.size,
+            relations.identity_membership.shape[0],
             apply_relation,
             (domains, jnp.asarray(True, dtype=jnp.bool_)),
         )
@@ -122,7 +129,13 @@ def _propagate_cardinalities(
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         iteration, domains, consistent, _ = state
         narrowed, rows_consistent = apply_pass(domains)
-        nonempty = jnp.all(jnp.where(plan.physical.cell_valid, narrowed != 0, True))
+        nonempty = jnp.all(
+            jnp.where(
+                plan.physical.cell_valid,
+                jnp.any(narrowed, axis=1),
+                True,
+            )
+        )
         return (
             iteration + jnp.int32(1),
             narrowed,
@@ -135,7 +148,7 @@ def _propagate_cardinalities(
         body,
         (
             jnp.asarray(0, dtype=jnp.int32),
-            identity_masks,
+            identity_membership,
             jnp.asarray(True, dtype=jnp.bool_),
             jnp.asarray(True, dtype=jnp.bool_),
         ),
@@ -143,42 +156,38 @@ def _propagate_cardinalities(
     return narrowed, consistent
 
 
-def _supported_identity_masks(
-    identity_masks: jnp.ndarray,
+def _supported_identity_membership(
+    identity_membership: jnp.ndarray,
     plan: SolverPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Retain exactly the identity edges with one complete matching witness."""
 
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
 
     def support_cell(cell: jnp.ndarray) -> jnp.ndarray:
         """Return the supported identity mask for one symbolic cell."""
 
         def support_identity(identity: jnp.ndarray) -> jnp.ndarray:
-            bit = identity_bits[identity]
             edge_present = plan.physical.cell_valid[cell] & (
-                (identity_masks[cell] & bit) != 0
+                identity_membership[cell, identity]
             )
-            forced = identity_masks.at[cell].set(bit)
+            forced = identity_membership.at[cell].set(
+                jnp.arange(NUM_IDENTITIES, dtype=jnp.int32) == identity
+            )
             forced, cardinalities_hold = _propagate_cardinalities(forced, plan)
             matching_holds = matching_feasible(
                 forced,
                 plan.physical.cell_valid,
                 plan.physical.remaining_identity_counts,
             )
-            return jnp.where(
-                edge_present & cardinalities_hold & matching_holds,
-                bit,
-                jnp.uint32(0),
-            )
+            return edge_present & cardinalities_hold & matching_holds
 
-        return jnp.bitwise_or.reduce(jax.vmap(support_identity)(identity_axis))
+        return jax.vmap(support_identity)(identity_axis)
 
     supported = jax.vmap(support_cell)(cell_axis)
     feasible = jnp.all(
-        jnp.where(plan.physical.cell_valid, supported != 0, True)
+        jnp.where(plan.physical.cell_valid, jnp.any(supported, axis=1), True)
     ) & matching_feasible(
         supported,
         plan.physical.cell_valid,
@@ -195,7 +204,7 @@ def _fold_feasible_worlds(
     """Stream correlated semantic choices and physical witnesses into facts.
 
     The leading witness axis is ordered as query-false, then query-true.
-    Supported identity masks are the union of exact support across those
+    Supported identity membership is the union of exact support across those
     feasible semantic branches; no feasible-world table is retained.
 
     Args:
@@ -254,14 +263,14 @@ def _fold_feasible_worlds(
         )
         semantic_domain = jnp.where(
             choice,
-            plan.condition_identity_masks[query_id],
-            ~plan.condition_identity_masks[query_id],
+            plan.condition_identity_membership[query_id],
+            ~plan.condition_identity_membership[query_id],
         )
-        narrowed = plan.physical.identity_masks.at[safe_query_cell].set(
-            plan.physical.identity_masks[safe_query_cell] & semantic_domain
+        narrowed = plan.physical.identity_membership.at[safe_query_cell].set(
+            plan.physical.identity_membership[safe_query_cell] & semantic_domain
         )
         narrowed, cardinalities_hold = _propagate_cardinalities(narrowed, plan)
-        supported, support_holds = _supported_identity_masks(narrowed, plan)
+        supported, support_holds = _supported_identity_membership(narrowed, plan)
         witness_holds, witness = matching_solution(
             supported,
             plan.physical.cell_valid,
@@ -279,7 +288,7 @@ def _fold_feasible_worlds(
         supported_union |= jnp.where(
             world_feasible,
             supported,
-            jnp.uint32(0),
+            False,
         )
         witness_valid = witness_valid.at[choice_id].set(world_feasible)
         witnesses = witnesses.at[choice_id].set(
@@ -296,7 +305,7 @@ def _fold_feasible_worlds(
 
     initial_fold = (
         jnp.asarray(False, dtype=jnp.bool_),
-        jnp.zeros_like(plan.physical.identity_masks),
+        jnp.zeros_like(plan.physical.identity_membership),
         jnp.asarray(False, dtype=jnp.bool_),
         jnp.asarray(False, dtype=jnp.bool_),
         jnp.zeros((2,), dtype=jnp.bool_),
@@ -310,10 +319,7 @@ def _fold_feasible_worlds(
         return (
             plan.active
             & (choice_id < 2)
-            & (
-                (plan.action_kind == int(ActionKind.DISCARD))
-                | ~false_feasible
-            )
+            & ((plan.action_kind == int(ActionKind.DISCARD)) | ~false_feasible)
         )
 
     def fold_choice(state: tuple[jnp.ndarray, ...]) -> tuple[jnp.ndarray, ...]:
@@ -362,7 +368,7 @@ def _fold_feasible_worlds(
         return TrainingWorldFold(
             feasible=feasible,
             false_feasible=false_feasible,
-            supported_identity_masks=supported,
+            supported_identity_membership=supported,
             query_known=feasible & ~false_feasible,
             worlds_visited=worlds_visited,
         )
@@ -370,7 +376,7 @@ def _fold_feasible_worlds(
     query_known = feasible & ~false_feasible
     return WorldFold(
         feasible=feasible,
-        supported_identity_masks=supported,
+        supported_identity_membership=supported,
         query_possible=query_possible,
         query_known=query_known,
         worlds_visited=worlds_visited,

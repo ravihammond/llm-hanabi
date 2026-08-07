@@ -79,7 +79,7 @@ class SolverPlan:
             every active card cell.
         condition_cells: Symbolic cells addressed by canonical conditions. The
             first row is also the selected HSM Hand Slot for this action family.
-        condition_identity_masks: Identity predicates for those conditions.
+        condition_identity_membership: Identity predicates for those conditions.
         applications: Complementary world-local Convention Applications.
         meaning_constraints: Rule bounds over simultaneously true meanings.
         execution: Precompiled search, relevance, incidence, and dependency order.
@@ -89,7 +89,7 @@ class SolverPlan:
     action_kind: jnp.ndarray
     physical: PhysicalDomains
     condition_cells: jnp.ndarray
-    condition_identity_masks: jnp.ndarray
+    condition_identity_membership: jnp.ndarray
     applications: ConventionApplicationProgram
     meaning_constraints: MeaningConstraints
     execution: ExecutionSlices
@@ -147,11 +147,11 @@ def compile_action(
         ).astype(jnp.int8),
         physical=boundary.physical,
         condition_cells=safe_slot.astype(jnp.int8)[None],
-        condition_identity_masks=jnp.where(
+        condition_identity_membership=jnp.where(
             is_play,
-            boundary.playable_identity_mask,
-            boundary.trash_identity_mask,
-        ).astype(jnp.uint32)[None],
+            boundary.playable_identity_membership,
+            boundary.trash_identity_membership,
+        )[None],
         applications=ConventionApplicationProgram(
             condition_ids=jnp.asarray([0, 0], dtype=jnp.int8),
             condition_values=jnp.asarray([True, False], dtype=jnp.bool_),

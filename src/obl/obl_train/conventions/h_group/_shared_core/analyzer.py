@@ -218,22 +218,23 @@ def _classify_action(
         & (current_candidate == boundary.hand_card_ids[slot])
     )
     prompt_follow = jnp.any(
-        selected_obligation
-        & (semantics.obligation_kind == int(ObligationKind.PROMPT))
+        selected_obligation & (semantics.obligation_kind == int(ObligationKind.PROMPT))
     )
     finesse_follow = jnp.any(
-        selected_obligation
-        & (semantics.obligation_kind == int(ObligationKind.FINESSE))
+        selected_obligation & (semantics.obligation_kind == int(ObligationKind.FINESSE))
     )
-    play_violation = plan.active & is_play & ~(
-        play_follow | prompt_follow | finesse_follow
+    play_violation = (
+        plan.active & is_play & ~(play_follow | prompt_follow | finesse_follow)
     )
 
-    supported = worlds.supported_identity_masks
+    supported = worlds.supported_identity_membership
     known_trash_by_slot = (
         boundary.physical.cell_valid
-        & (supported != 0)
-        & ((supported & ~boundary.trash_identity_mask) == 0)
+        & jnp.any(supported, axis=1)
+        & jnp.all(
+            ~supported | boundary.trash_identity_membership,
+            axis=1,
+        )
     )
     effective_gotten_by_card = effective_gotten(
         boundary.replay.literal_gotten_before[boundary.replay.target_boundary],
@@ -247,9 +248,12 @@ def _classify_action(
             semantics.obligation_current_candidate_index
         ),
     )
-    effective_gotten_by_slot = effective_gotten_by_card[
-        jnp.clip(boundary.hand_card_ids, 0, effective_gotten_by_card.size - 1)
-    ] & boundary.physical.cell_valid
+    effective_gotten_by_slot = (
+        effective_gotten_by_card[
+            jnp.clip(boundary.hand_card_ids, 0, effective_gotten_by_card.size - 1)
+        ]
+        & boundary.physical.cell_valid
+    )
     chop_slot = jnp.min(
         jnp.where(
             boundary.physical.cell_valid
