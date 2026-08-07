@@ -715,39 +715,6 @@ def canonical_finesse_qualifying_owner_mask(
     )
 
 
-def canonical_prefer_exact_identity_candidates(
-    candidate_match: jnp.ndarray,
-    candidate_identity_domains: jnp.ndarray,
-    required_identity_bits: jnp.ndarray,
-) -> jnp.ndarray:
-    """Prefer known-exact connectors over merely possible candidates.
-
-    A surviving Prompt/Finesse obligation can make one candidate's owner
-    domain an exact invisible clue. When that happens, another owner's broad
-    domain that merely contains the connector must not fabricate ambiguous
-    Prompt ownership. If no exact candidate exists, every observer-possible
-    candidate remains available for the ordinary uniqueness check.
-
-    Args:
-        candidate_match: Eligible possible candidates on a final Stable Card
-            axis.
-        candidate_identity_domains: Owner-relative identity domains on the
-            Stable Card axis.
-        required_identity_bits: Required singleton masks aligned with every
-            leading candidate axis.
-
-    Returns:
-        Candidate matches restricted to exact identities whenever any exact
-        eligible connector exists for the same prerequisite.
-    """
-
-    exact_match = candidate_match & (
-        candidate_identity_domains == required_identity_bits[..., None]
-    )
-    exact_candidate_exists = jnp.any(exact_match, axis=-1, keepdims=True)
-    return jnp.where(exact_candidate_exists, exact_match, candidate_match)
-
-
 def useful_later_identity_mask(trash_identity_mask: jnp.ndarray) -> jnp.ndarray:
     """Return identities that can still become useful without prior clue support.
 

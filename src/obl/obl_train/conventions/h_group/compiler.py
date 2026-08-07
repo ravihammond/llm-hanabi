@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from jax import jit, lax
 
 from ._shared_core.boundary import BoundaryPlan
+from ._shared_core.connections import compile_prompt_connections
 from ._shared_core.hierarchy import project_action_hierarchy
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
@@ -21,7 +22,6 @@ from .canonical_semantics import (
     canonical_focused_save_meanings,
     canonical_gtp_duplicate_projection,
     canonical_gtp_unary_duplicate_identity_masks,
-    canonical_prefer_exact_identity_candidates,
     canonical_finesse_qualifying_owner_mask,
     canonical_finesse_owner,
     canonical_hidden_source_finesse_uniqueness,
@@ -353,39 +353,25 @@ def _source_observer_identity_domains(
     )
 
 
-def _owner_relative_identity_domains(
+def _literal_owner_identity_domains(
     literal_identity_masks_by_player: jnp.ndarray,
     card_owner: jnp.ndarray,
-    effective_identity_mask_by_card: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return each in-hand card's domain from its owner's perspective.
-
-    Prompt candidates are interpreted by the player expected to act, rather
-    than by choosing a physical identity visible to the clue giver. Surviving
-    obligations are authoritative invisible clues for every owner.
+    """Return each card's literal domain from its current owner's perspective.
 
     Args:
         literal_identity_masks_by_player: Literal domains on player and Stable
             Card axes at one Replay Boundary.
-        card_owner: Owner seat for every Stable Card ID.
-        effective_identity_mask_by_card: Invisible-clue domains from surviving
-            Prompt/Finesse obligations.
+        card_owner: Owner seat on the Stable Card axis. Non-hand sentinels are
+            clipped because callers mask them structurally.
 
     Returns:
-        One owner-relative identity domain per Stable Card ID.
+        Literal identity masks on the Stable Card axis.
     """
 
     safe_owner = jnp.clip(card_owner, 0, MAX_PLAYERS - 1)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    literal_owner_domain = literal_identity_masks_by_player[
-        safe_owner,
-        card_axis,
-    ]
-    return jnp.where(
-        effective_identity_mask_by_card != 0,
-        effective_identity_mask_by_card,
-        literal_owner_domain,
-    )
+    return literal_identity_masks_by_player[safe_owner, card_axis]
 
 
 def _canonical_play_connection_projection(
@@ -401,6 +387,7 @@ def _canonical_play_connection_projection(
     card_owner: jnp.ndarray,
     card_slot: jnp.ndarray,
     already_gotten_by_card: jnp.ndarray,
+    prompt_candidate_gotten_by_card: jnp.ndarray,
     prompt_identity_domains: jnp.ndarray,
     finesse_identity_domains: jnp.ndarray,
     blocked_finesse_owner: jnp.ndarray,
@@ -408,7 +395,7 @@ def _canonical_play_connection_projection(
     """Project canonical Level-1 connectors for each focused identity.
 
     The leading axis enumerates alternative focused identities. Prompt
-    candidates use the prospective owner's clue/effective domain, Prompt has
+    candidates use the prospective owner's literal clue domain, Prompt has
     precedence, and a Finesse requires one qualifying owner strictly between
     giver and recipient.
 
@@ -424,6 +411,8 @@ def _canonical_play_connection_projection(
         card_owner: Current owner by Stable Card ID.
         card_slot: Current hand slot by Stable Card ID.
         already_gotten_by_card: Canonical literal-plus-obligation state.
+        prompt_candidate_gotten_by_card: Literal clue-touch membership eligible
+            to establish Prompt ownership in this migration slice.
         prompt_identity_domains: Identity domain understood by each candidate
             card's owner.
         finesse_identity_domains: Identity domain visible to the clue source
@@ -434,91 +423,24 @@ def _canonical_play_connection_projection(
         Shared prerequisite, Prompt, Finesse, and waiting-Play facts.
     """
 
-    prerequisite_axis = jnp.arange(
-        _MAX_PLAY_PREREQUISITES,
-        dtype=jnp.int16,
+    prompt = compile_prompt_connections(
+        focus_identity=focus_identity,
+        focus_card_id=focus_card_id,
+        fireworks=fireworks,
+        card_in_hand=card_in_hand,
+        card_owner=card_owner,
+        card_slot=card_slot,
+        literal_gotten_by_card=prompt_candidate_gotten_by_card,
+        prompt_identity_domains=prompt_identity_domains,
     )
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
-    owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    focus_color = focus_identity // 5
-    focus_rank = focus_identity % 5
-    playable_rank = fireworks[focus_color].astype(jnp.int16)
-    prerequisite_count = jnp.maximum(
-        focus_rank.astype(jnp.int16) - playable_rank,
-        0,
-    )
-    prerequisite_needed = (
-        prerequisite_axis[None, :] < prerequisite_count[:, None]
-    )
-    prerequisite_identities = (
-        focus_color[:, None].astype(jnp.int16) * 5
-        + playable_rank[:, None]
-        + prerequisite_axis[None, :]
-    )
-    prerequisite_bits = jnp.left_shift(
-        jnp.uint32(1),
-        jnp.clip(
-            prerequisite_identities,
-            0,
-            NUM_IDENTITIES - 1,
-        ).astype(jnp.uint32),
-    )
-    prerequisite_possible = (
-        prompt_identity_domains[None, None, :]
-        & prerequisite_bits[:, :, None]
-    ) != 0
-    candidate_match = (
-        prerequisite_needed[:, :, None]
-        & already_gotten_by_card[None, None, :]
-        & card_in_hand[None, None, :]
-        & (card_owner[None, None, :] >= 0)
-        & prerequisite_possible
-        & (card_axis[None, None, :] != focus_card_id[:, None, None])
-    )
-    candidate_match = canonical_prefer_exact_identity_candidates(
-        candidate_match,
-        prompt_identity_domains,
-        prerequisite_bits,
-    )
-    prompt_owner_has_candidate = jnp.any(
-        candidate_match[:, :, None, :]
-        & (
-            card_owner[None, None, None, :]
-            == owner_axis[None, None, :, None]
-        ),
-        axis=3,
-    )
-    prompt_owner_count = jnp.sum(
-        prompt_owner_has_candidate,
-        axis=2,
-        dtype=jnp.int8,
-    )
-    prompt_owner = jnp.argmax(
-        prompt_owner_has_candidate,
-        axis=2,
-    ).astype(jnp.int8)
-    prompt_found = prompt_owner_count == 1
-    selected_prompt_candidate = (
-        candidate_match
-        & prompt_found[:, :, None]
-        & (
-            card_owner[None, None, :]
-            == prompt_owner[:, :, None]
-        )
-    )
-    candidate_sort_key = jnp.where(
-        selected_prompt_candidate,
-        MAX_HAND_SIZE - 1 - card_slot[None, None, :],
-        MAX_HAND_SIZE + card_axis[None, None, :],
-    )
-    candidate_card_ids = jnp.argsort(candidate_sort_key, axis=2)[
-        :, :, :MAX_HAND_SIZE
-    ].astype(jnp.int8)
-    candidate_counts = jnp.sum(
-        selected_prompt_candidate,
-        axis=2,
-        dtype=jnp.int8,
-    )
+    prerequisite_count = prompt.prerequisite_count
+    prerequisite_needed = prompt.prerequisite_needed
+    prerequisite_identities = prompt.prerequisite_identities
+    candidate_card_ids = prompt.candidate_card_ids
+    candidate_counts = prompt.candidate_counts
+    prompt_owner_count = prompt.prompt_owner_count
+    prompt_owner = prompt.prompt_owner
+    prompt_found = prompt.prompt_found
 
     safe_hands = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
     finesse_slot = select_finesse_position_slot(
@@ -553,6 +475,7 @@ def _canonical_play_connection_projection(
     finesse_card = finesse_card_by_owner[
         jnp.clip(finesse_owner, 0, MAX_PLAYERS - 1)
     ]
+    prerequisite_axis = jnp.arange(_MAX_PLAY_PREREQUISITES, dtype=jnp.int16)
     finesse_found = (
         prerequisite_needed
         & (prerequisite_axis[None, :] == 0)
@@ -1722,10 +1645,9 @@ def _compile_post_clue_projection(
     ready_play = fireworks[focus_color] == focus_rank
     card_in_hand = archive.card_zone[request.target_boundary] == int(CardZone.HAND)
     card_owner = archive.card_owner_seat[request.target_boundary]
-    owner_relative_domains = _owner_relative_identity_domains(
+    prompt_identity_domains = _literal_owner_identity_domains(
         literal_by_player,
         card_owner,
-        effective_identity_by_card,
     )
     source_domains = _source_observer_identity_domains(
         archive,
@@ -1756,7 +1678,10 @@ def _compile_post_clue_projection(
         card_owner=card_owner,
         card_slot=archive.card_slot[request.target_boundary],
         already_gotten_by_card=already_gotten_by_card,
-        prompt_identity_domains=owner_relative_domains,
+        prompt_candidate_gotten_by_card=archive.literal_gotten_before[
+            request.target_boundary
+        ],
+        prompt_identity_domains=prompt_identity_domains,
         finesse_identity_domains=source_domains,
         blocked_finesse_owner=owner_has_unresolved_finesse,
     )
@@ -2239,10 +2164,9 @@ def _compile_historical_semantic_tape(
             safe_focus
         ]
         lane_valid, identities, identity_masks = _identity_lanes(focus_domain)
-        owner_relative_domains = _owner_relative_identity_domains(
+        prompt_identity_domains = _literal_owner_identity_domains(
             literal_identity_masks[source],
             owner,
-            effective_identity_mask_by_card,
         )
         source_visible_domain = _source_observer_identity_domains(
             archive,
@@ -2283,7 +2207,8 @@ def _compile_historical_semantic_tape(
             card_owner=owner,
             card_slot=archive.card_slot[source],
             already_gotten_by_card=touched_before,
-            prompt_identity_domains=owner_relative_domains,
+            prompt_candidate_gotten_by_card=literal_gotten_before[source],
+            prompt_identity_domains=prompt_identity_domains,
             finesse_identity_domains=source_visible_domain,
             blocked_finesse_owner=blocked_finesse_owner,
         )
@@ -3004,22 +2929,18 @@ def _project_obligation_responses(
     reduced = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
     )
-    # Direct clue facts are compiled into an immutable Post-Clue Projection,
-    # but their final hierarchy result belongs to the shared analyzer used by
-    # selected training and the installed profiler. Prompt/Finesse response
+    # Direct clue and Prompt facts are compiled into an immutable Post-Clue
+    # Projection, but their final hierarchy result belongs to the shared
+    # analyzer used by selected training and the installed profiler. Finesse
     # classification remains on this legacy route until its dedicated
-    # migration, so preserve the unreduced clue headers here.
+    # migration, so preserve only that completed header here.
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
     clue_action = (
         (action_axis >= 2 * archive.hand_size.astype(jnp.int32))
         & (action_axis < request.noop_action_id.astype(jnp.int32))
     )
     clue_evidence = result.action_classification.semantic_evidence_mask
-    deferred_connection = (
-        clue_evidence[:, int(EvidenceFlag.PLAY_WAITING)]
-        | clue_evidence[:, int(EvidenceFlag.PLAY_PROMPT)]
-        | clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
-    )
+    deferred_connection = clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
     direct_clue = clue_action & ~deferred_connection
     classification = reduced.replace(
         final_follow_mask=jnp.where(
@@ -5963,10 +5884,9 @@ def _compile_action_license_opportunities(
         historical_timeline.effective_identity_mask_before[transition]
     )
     literal_by_player = archive.literal_identity_mask_before[transition]
-    owner_relative_domains = _owner_relative_identity_domains(
+    prompt_identity_domains = _literal_owner_identity_domains(
         literal_by_player,
         archive.card_owner_seat[transition],
-        effective_identity_masks,
     )
     source_domains = _source_observer_identity_domains(
         archive,
@@ -5990,7 +5910,8 @@ def _compile_action_license_opportunities(
         card_owner=archive.card_owner_seat[transition],
         card_slot=archive.card_slot[transition],
         already_gotten_by_card=already_gotten_by_card,
-        prompt_identity_domains=owner_relative_domains,
+        prompt_candidate_gotten_by_card=archive.literal_gotten_before[transition],
+        prompt_identity_domains=prompt_identity_domains,
         finesse_identity_domains=source_domains,
         blocked_finesse_owner=blocked_finesse_owner,
     )
