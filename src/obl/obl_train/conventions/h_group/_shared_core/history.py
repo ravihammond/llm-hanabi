@@ -37,13 +37,17 @@ class HistoricalSourceDependencies:
     """One chronological dependency relation shared by historical roots.
 
     Attributes:
-        outer_observer: Observer whose evidence bounds compatible worlds.
-        root_valid: Structurally valid accepted-action roots.
-        root_boundary: Pre-action Replay Boundary for every root.
-        root_actor: Historical actor whose convention meaning is interpreted.
-        accepted_action_id: Accepted Canonical Action ID for every root.
-        root_legal_action_mask: The accepted action selected at each root.
-        root_source_transition_mask: Earlier Sources available to each root.
+        outer_observer: Scalar observer whose evidence bounds compatible worlds.
+        root_valid: Boolean vector of structurally valid accepted-action roots.
+        root_boundary: Pre-action Replay Boundary for each root.
+        root_actor: Historical actor whose convention meaning is interpreted for
+            each root.
+        accepted_action_id: Accepted Canonical Action ID for each root.
+        root_legal_action_mask: Boolean matrix shaped
+            ``[root_count, MAX_ACTIONS]`` selecting each root's accepted action.
+        root_source_transition_mask: Boolean matrix shaped
+            ``[root_count, MAX_TRANSITIONS]`` identifying the earlier Sources
+            available to each root.
     """
 
     outer_observer: jnp.ndarray
@@ -125,9 +129,9 @@ def resolve_mistaken_actions(
 ) -> tuple[MistakenActions, KnowledgeWorkCounts, jnp.ndarray]:
     """Return the least monotone Mistaken Action fixed point.
 
-    The dependency relation is immutable across passes.  Only the dense Source
+    The dependency relation is immutable across passes. Only the dense Source
     disable mask grows, so retraction cannot create a new Source or remove a
-    Literal/Grounded fact.  All newly proven roots are admitted together before
+    Literal/Grounded fact. All newly proven roots are admitted together before
     the next pass, making the answer independent of historical row order.
 
     Args:
@@ -160,7 +164,17 @@ def resolve_mistaken_actions(
         & (dependencies.accepted_action_id >= 0)
     )
 
-    def continue_resolving(state):
+    def continue_resolving(
+        state: tuple[
+            jnp.ndarray,
+            MistakenActions,
+            jnp.ndarray,
+            KnowledgeWorkCounts,
+            jnp.ndarray,
+        ],
+    ) -> jnp.ndarray:
+        """Continue while another monotone pass can add a mistaken Source."""
+
         iteration, _, changed, _, within_capacity = state
         return (
             (iteration < active_iteration_bound)
@@ -168,7 +182,23 @@ def resolve_mistaken_actions(
             & within_capacity
         )
 
-    def solve_pass(state):
+    def solve_pass(
+        state: tuple[
+            jnp.ndarray,
+            MistakenActions,
+            jnp.ndarray,
+            KnowledgeWorkCounts,
+            jnp.ndarray,
+        ],
+    ) -> tuple[
+        jnp.ndarray,
+        MistakenActions,
+        jnp.ndarray,
+        KnowledgeWorkCounts,
+        jnp.ndarray,
+    ]:
+        """Solve all roots once and admit newly proven violations together."""
+
         iteration, mistaken, _, work, within_capacity = state
         summary = exact_solver(
             program,

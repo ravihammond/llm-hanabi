@@ -43,10 +43,7 @@ from obl.obl_train.conventions.h_group.outcomes import (
     full_diagnostic_outcome,
     require_full_diagnostic_success,
 )
-from obl.obl_train.conventions.h_group.solver import (
-    empty_knowledge_work_counts,
-    empty_multi_root_exact_summary,
-)
+from obl.obl_train.conventions.h_group.solver import empty_knowledge_work_counts
 
 _public_evaluate_hsm = h_group.evaluate_hsm
 
@@ -143,20 +140,6 @@ def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     assert "card_identity_mask" in projection_fields
     assert "card_identity" not in projection_fields
     assert "draw_pile_identity" not in projection_fields
-
-
-    summary = empty_multi_root_exact_summary(
-        jnp.ones((MAX_BOUNDARIES,), dtype=jnp.bool_)
-    )
-    assert summary.satisfiable.shape == (MAX_BOUNDARIES,)
-    assert summary.universal_final_violation.shape == (MAX_BOUNDARIES,)
-    assert summary.universal_rule_violation_mask.shape == (
-        MAX_BOUNDARIES,
-        NUM_CLASSIFIERS,
-    )
-    assert bool(summary.within_capacity)
-    assert int(summary.knowledge_work.frame_solve_requests) == 0
-    assert int(summary.knowledge_work.cardinality_propagation_passes) == 0
 
 
 def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:

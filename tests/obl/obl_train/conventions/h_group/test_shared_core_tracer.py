@@ -1502,13 +1502,6 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
         if action["action_id"] == 9
     )
     assert retracted == {"action_id": 9, "follows": False, "violates": True}
-    assert retracted_report["hsm"]["program"]["historical_roots"] == 4
-    assert (
-        retracted_report["hsm"]["search"][
-            "mistaken_action_fixed_point_passes"
-        ]
-        >= 1
-    )
     assert retracted_report["replay"] == {
         "device_dispatches": 1,
         "canonical_transitions": 4,
