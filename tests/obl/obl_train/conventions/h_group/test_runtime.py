@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import fields
+import subprocess
+import sys
+import textwrap
 
 import jax
 import jax.numpy as jnp
@@ -69,6 +72,50 @@ def _lane(
         generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
     )
+
+
+def test_training_runtime_initializes_without_diagnostic_manifest_authority() -> None:
+    """Initialize every training topology without diagnostic manifest code."""
+
+    program = textwrap.dedent(
+        """
+        import importlib.abc
+        import sys
+
+        sys.path.insert(0, "src/obl/obl_train")
+
+        class BlockDiagnosticManifest(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path, target=None):
+                if fullname == "obl.obl_train.conventions.h_group.manifests":
+                    raise ModuleNotFoundError(fullname)
+                return None
+
+        sys.meta_path.insert(0, BlockDiagnosticManifest())
+
+        import jaxmarl
+        from obl.obl_train.conventions.utils import get_convention_runtime
+
+        for num_players in range(2, 6):
+            runtime = get_convention_runtime(
+                {
+                    "VERIFIER_TYPE": "h-group",
+                    "ENV_KWARGS": {"num_agents": num_players},
+                }
+            )
+            runtime.wrap_environment(
+                jaxmarl.make("hanabi", num_agents=num_players)
+            )
+        """
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", program],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_selected_training_adapter_returns_only_follow_violation() -> None:

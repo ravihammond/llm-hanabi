@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import fields
 from enum import IntEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 from jax import lax
@@ -20,7 +20,10 @@ from .contract import (
     NUM_FOCUSED_MEANINGS,
     NUM_IDENTITIES,
 )
-from .manifests import CapacityManifest, ProgramTable
+from ._runtime_shapes import ProgramTable
+
+if TYPE_CHECKING:
+    from .manifests import CapacityManifest
 
 NULL_ROW_ID = -1
 

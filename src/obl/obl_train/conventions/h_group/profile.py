@@ -40,7 +40,7 @@ from .contract import (
     HSMProfileCounter,
     HSMProfileTelemetry,
 )
-from .manifests import standard_topology_shape
+from ._runtime_shapes import standard_topology_shape
 from .profile_instrumentation import (
     HSMRegionMeasurement,
     unavailable_region_measurements,

@@ -493,15 +493,18 @@ class ArchiveReplaySpine:
             semantic_profile: Static Level-1 training configuration.
         """
 
-        from .manifests import generate_fixed_selected_action_manifest
+        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
 
         if semantic_profile is None:
             from .config import semantic_profile_from_config
 
             semantic_profile = semantic_profile_from_config({})
         self._semantic_profile = semantic_profile
-        self._selected_action_manifest = (
-            generate_fixed_selected_action_manifest(selected_action_num_players)
+        self._selected_action_shape = (
+            retained_runtime_shape(
+                selected_action_num_players,
+                RetainedProjection.SELECTED,
+            )
             if selected_action_num_players is not None
             else None
         )
@@ -524,16 +527,19 @@ class ArchiveReplaySpine:
             TypeError: If traced evaluation has no configured static topology.
         """
 
-        from .manifests import generate_fixed_selected_action_manifest
+        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
         from .pipeline import evaluate_selected_action_jax
 
-        manifest = self._selected_action_manifest
-        if manifest is None:
+        runtime_shape = self._selected_action_shape
+        if runtime_shape is None:
             if isinstance(archive.num_players, jax.core.Tracer):
                 raise TypeError(
                     "traced selected-action evaluation requires a static topology"
                 )
-            manifest = generate_fixed_selected_action_manifest(int(archive.num_players))
+            runtime_shape = retained_runtime_shape(
+                int(archive.num_players),
+                RetainedProjection.SELECTED,
+            )
         boundary = archive.transition_count.astype(jnp.int16)
         hand_size = archive.hand_size.astype(jnp.int8)
         num_players = archive.num_players.astype(jnp.int8)
@@ -555,7 +561,7 @@ class ArchiveReplaySpine:
             archive,
             request,
             selected_action_id,
-            capacity_manifest=manifest,
+            runtime_shape=runtime_shape,
         )
 
     def initialize_archive(
@@ -1585,8 +1591,8 @@ class ArchiveReplaySpine:
             ledger when ``include_decisions`` is false.
         """
 
+        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
         from .contract import empty_hsm_profile_telemetry
-        from .manifests import generate_fixed_profile_catalogue_manifest
         from .pipeline import evaluate_profiled_catalogue_jax
 
         if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
@@ -1605,9 +1611,9 @@ class ArchiveReplaySpine:
         ):
             raise ValueError("evaluation request violates its fixed scalar schema")
 
-        selected_manifest = self._selected_action_manifest
-        if selected_manifest is not None:
-            catalogue_num_players = selected_manifest.topology.num_players
+        selected_shape = self._selected_action_shape
+        if selected_shape is not None:
+            catalogue_num_players = selected_shape.topology.num_players
         elif isinstance(archive.num_players, jax.core.Tracer):
             raise TypeError(
                 "traced catalogue evaluation requires "
@@ -1615,18 +1621,17 @@ class ArchiveReplaySpine:
             )
         else:
             catalogue_num_players = int(archive.num_players)
-        # The detailed manifest is profiler-owned and is constructed only when
-        # the profiler projection is requested, never by the training route.
-        capacity_manifest = generate_fixed_profile_catalogue_manifest(
-            catalogue_num_players
+        runtime_shape = retained_runtime_shape(
+            catalogue_num_players,
+            RetainedProjection.PROFILER,
         )
 
         max_transitions = jnp.asarray(
-            capacity_manifest.topology.max_transitions,
+            runtime_shape.topology.max_transitions,
             dtype=jnp.int16,
         )
         topology_supported = archive.num_players == jnp.asarray(
-            capacity_manifest.topology.num_players,
+            runtime_shape.topology.num_players,
             dtype=archive.num_players.dtype,
         )
         expected_action_count = (
@@ -1639,14 +1644,14 @@ class ArchiveReplaySpine:
             & (request.perspective_player >= 0)
             & (request.perspective_player < archive.num_players)
         )
-        manifest_matches = (request.action_count == expected_action_count) & (
+        schema_matches = (request.action_count == expected_action_count) & (
             request.noop_action_id == request.action_count - 1
         )
         within_capacity = (request.evidence_boundary <= max_transitions) & (
             request.target_boundary <= max_transitions
         )
         preflight_valid = (
-            topology_supported & coordinate_valid & manifest_matches & within_capacity
+            topology_supported & coordinate_valid & schema_matches & within_capacity
         )
         preflight_defect = jnp.where(
             ~topology_supported,
@@ -1655,7 +1660,7 @@ class ArchiveReplaySpine:
                 ~coordinate_valid,
                 int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
                 jnp.where(
-                    ~manifest_matches,
+                    ~schema_matches,
                     int(HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH),
                     int(HSMInvariantDefect.CAPACITY_EXCEEDED),
                 ),
@@ -1668,7 +1673,6 @@ class ArchiveReplaySpine:
                 request=request,
                 defect=preflight_defect,
                 topology_id=archive.num_players,
-                capacity_manifest=capacity_manifest,
             )
             telemetry = empty_hsm_profile_telemetry(
                 include_decisions=include_decisions
@@ -1692,7 +1696,7 @@ class ArchiveReplaySpine:
             return evaluate_profiled_catalogue_jax(
                 archive,
                 request,
-                capacity_manifest=capacity_manifest,
+                runtime_shape=runtime_shape,
                 include_decisions=include_decisions,
             )
 

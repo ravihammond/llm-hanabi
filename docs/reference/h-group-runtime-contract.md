@@ -56,6 +56,57 @@ valid:
 Both true is impossible. Empty feasibility is handled before universal or
 existential reduction and cannot become Follow by vacuous truth.
 
+## Private capacity and schema proofs
+
+Runtime execution selects one private numeric shape from player count and the
+compile-time projection family. It does not generate, hash, validate, or carry
+a diagnostic capacity manifest. The offline generator remains the independent
+proof oracle; tests cover every topology and retained projection family without
+freezing private allocator rows or buffer layout as a behavioral contract.
+The same bounds cover the static default-off MCVP option because it changes
+rule truth, not any emission domain or retained schema axis.
+
+Topology follows standard Hanabi geometry: hand size is five for two or three
+players and four for four or five; action count is
+`2 * hand_size + 10 * (players - 1) + 1`, including NOOP. The reviewed reachable
+transition maxima are 89, 80, 79, and 72 for two through five players, and each
+archive has one additional Replay Boundary for Boundary zero. The shared
+archive's 89 transition rows are therefore the elementwise maximum. Its 50-card
+registry is the physical deck bound; Play Connections and obligations each
+have at most one owner row per Stable Card ID, so each is bounded by 50.
+
+`BoundaryPlan` reuses the archive's fixed five-slot and 25-identity axes.
+Action-local `SolverPlan` retains one query, two complementary Convention
+Applications, one exact-one Meaning Constraint, and two justification leaves.
+Feasible physical worlds are folded exactly into classification and belief
+support; no feasible-world table or diagnosis table is retained.
+
+Compiler rows are sums of reviewed emission-loop products. Solver bounds then
+follow mechanically: Decision domains equal Decision rows; DFS frames and trail
+checkpoints are Decision rows plus one; propagation slots and mutable cells are
+the sums of propagated table rows times each propagator's reviewed incidence;
+GCC storage is 50 cards, 25 identities, and 1,250 card-identity edges. Formula
+edges are twice formula rows, provenance edges are four times provenance rows,
+and continuation frames are DFS frames plus two-sided knowledge queries plus
+Play Connections. The retained Work Arena width is 32 and never affects exact
+semantics; zero-capacity caches fall back to exact uncached computation.
+
+Estimated fixed device bytes, measured from allocated array schemas by the
+offline generator, are:
+
+| Players | Selected training | Profiler catalogue |
+| ---: | ---: | ---: |
+| 2 | 7,517,929 | 17,555,278 |
+| 3 | 9,661,023 | 22,868,738 |
+| 4 | 10,772,701 | 27,499,594 |
+| 5 | 11,949,263 | 30,693,683 |
+
+Both families retain zero diagnoses, diagnostic guards, consensus rows, and
+diagnostic payload rows. Profiler work counters use saturating `int32` addition
+and explicit overflow flags. Counter saturation and bounded optional search
+choice presentation never gate feasibility, beliefs, explanations, catalogue
+membership, or Follow/Violation classification.
+
 ## Selected-action training
 
 The selected-action training adapter is the first durable caller seam.
