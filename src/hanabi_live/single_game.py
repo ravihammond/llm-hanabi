@@ -1,8 +1,9 @@
+"""Orchestrate authoritative Hanabi.live Single Game sessions and bot mirrors."""
+
 from __future__ import annotations
 
 import copy
 import json
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,17 +15,7 @@ from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.config import attach_layout
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
-from hanabi_live.hsm_diagnostics import (
-    LiveHSMRunDiagnostics,
-    debug_capabilities_from_config,
-    debug_physical_truth_grants_from_config,
-)
-from hanabi_live.hsm_inspector import (
-    service_hsm_physical_truth_requests,
-    service_hsm_snapshot_requests,
-)
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 
 BotFactory = Callable[..., SubprocessBotBridge]
 DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
@@ -32,83 +23,6 @@ DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
 
 def _print_replay_written(path: Path) -> None:
     print(f"replay written: {path}")
-
-
-def _create_hsm_diagnostics(
-    *, created_game: CreatedSingleGame, payload: dict[str, Any]
-) -> LiveHSMRunDiagnostics | None:
-    capabilities = debug_capabilities_from_config(payload)
-    if not capabilities:
-        return None
-    temporary_root = Path(tempfile.gettempdir()) / "llm-hanabi-hsm-diagnostics"
-    temporary_root.mkdir(parents=True, exist_ok=True)
-    # A grace period avoids racing another process between directory creation
-    # and acquisition of its active-run lease.
-    LiveHSMRunDiagnostics.scavenge_abandoned(
-        temporary_root,
-        older_than_seconds=3600,
-    )
-    retention = payload.get("hsm_diagnostics") or {}
-    retention_root = (
-        Path(str(retention["retention_dir"]))
-        if retention.get("retain") and retention.get("retention_dir")
-        else None
-    )
-    semantic_profile_id = int(payload["hsm_semantic_profile_id"])
-    semantic_profile = semantic_profile_from_config(
-        {"HSM_ENABLE_MCVP": semantic_profile_id == 2}
-    )
-    if int(semantic_profile.profile_id) != semantic_profile_id:
-        raise ValueError("resolved HSM semantic profile identity is unsupported")
-    return LiveHSMRunDiagnostics(
-        run_id=created_game.game_id,
-        participant_capabilities=capabilities,
-        physical_truth_grants=debug_physical_truth_grants_from_config(payload),
-        semantic_profile=semantic_profile,
-        temporary_root=temporary_root,
-        retention_root=retention_root,
-    )
-
-
-def _start_hsm_attempt(
-    diagnostics: LiveHSMRunDiagnostics,
-    *,
-    generation_id: int,
-    created_game: CreatedSingleGame,
-    payload: dict[str, Any],
-) -> None:
-    deck_order = [
-        (
-            (int(card["color"]), int(card["rank"]))
-            if isinstance(card, dict)
-            else (int(card[0]), int(card[1]))
-        )
-        for card in payload["seeded_initial_layout"]["deck_order"]
-    ]
-    seat_by_roster_index = payload["seeded_initial_layout"]["roster_player_to_seat_id"]
-    roster_player_to_seat = {
-        str(player["roster_player_id"]): int(
-            str(seat_by_roster_index[str(player["roster_index"])]).removeprefix("seat_")
-        )
-        for player in payload["roster_players"]
-    }
-    diagnostics.start_game(
-        generation_id=generation_id,
-        source_id=created_game.game_id,
-        deck_order=deck_order,
-        roster_player_to_seat=roster_player_to_seat,
-    )
-
-
-def _hsm_player_names_by_seat(payload: dict[str, Any]) -> list[str]:
-    players = {
-        int(player["roster_index"]): player for player in payload["roster_players"]
-    }
-    names = []
-    for seat, roster_index in enumerate(payload["seeded_initial_layout"]["seat_order"]):
-        player = players[int(roster_index)]
-        names.append(_player_name_for_seat(payload, player=player, seat=seat))
-    return names
 
 
 def _player_name_for_seat(payload: dict, *, player: dict, seat: int) -> str:
@@ -760,7 +674,17 @@ def run_persistent_single_game(
     willflame_runtime_started: bool = False,
     stop_after_ready: bool = False,
 ) -> None:
-    """Run a persistent Single Game session until interruption or readiness."""
+    """Run a persistent Single Game session until interruption or readiness.
+
+    The function owns bot and optional Willflame runtime startup and shutdown,
+    advances each Game Attempt from Hanabi.live Canonical Public Events, and
+    writes completed Saved Replays. When ``stop_after_ready`` is true, it stops
+    after the runtimes have reached their operational boundary.
+
+    Raises:
+        BotFailureError: If a bot runtime fails or the live session cannot be
+            advanced safely.
+    """
 
     if layout_resolver is None:
         from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
@@ -785,20 +709,6 @@ def run_persistent_single_game(
     session_id = created_game.game_id
     willflame_started_here = False
     active_context: tuple[CreatedSingleGame, dict, Path] | None = None
-    diagnostics = _create_hsm_diagnostics(
-        created_game=created_game,
-        payload=payload,
-    )
-    hsm_generation_id = int(created_game.hsm_archive_generation_id)
-    if diagnostics is not None and hsm_generation_id < 1:
-        # HSM inspection is optional game telemetry. An older Hanabi.live
-        # server cannot provide a safely correlated archive, but it must not
-        # prevent the authoritative game and bot runtimes from starting.
-        diagnostics.disable_after_internal_defect(
-            ValueError("Hanabi.live omitted the initial HSM Archive Generation ID")
-        )
-        diagnostics.close()
-        diagnostics = None
 
     try:
         if willflame_players and willflame_runtime is None:
@@ -833,13 +743,6 @@ def run_persistent_single_game(
             )
             replay_path = replay_dir / f"{attempt_game.game_id}.json"
             active_context = (attempt_game, current_payload, replay_path)
-            if diagnostics is not None:
-                _start_hsm_attempt(
-                    diagnostics,
-                    generation_id=hsm_generation_id,
-                    created_game=attempt_game,
-                    payload=current_payload,
-                )
             bot_records = _start_persistent_attempt_bots(
                 bot_players=bot_players,
                 bridges=bridges,
@@ -864,11 +767,8 @@ def run_persistent_single_game(
                 sleeper=sleeper,
                 replay_written=replay_written,
                 willflame_runtime=willflame_runtime,
-                hsm_diagnostics=diagnostics,
             )
             current_payload = next_payload
-            if diagnostics is not None:
-                hsm_generation_id = int(next_payload["_hsm_archive_generation_id"])
             active_context = None
     except BotFailureError as exc:
         if active_context is not None:
@@ -899,8 +799,6 @@ def run_persistent_single_game(
                 bridge.shutdown()
         if willflame_runtime is not None and willflame_started_here:
             willflame_runtime.shutdown()
-        if diagnostics is not None:
-            diagnostics.close()
 
 
 def _persistent_attempt_game(
@@ -969,8 +867,20 @@ def _run_persistent_attempt(
     sleeper: Callable[[float], None],
     replay_written: Callable[[Path], None] | None,
     willflame_runtime: Any | None,
-    hsm_diagnostics: LiveHSMRunDiagnostics | None = None,
 ) -> dict:
+    """Advance one Game Attempt until a restart request is received.
+
+    Hanabi.live remains authoritative: status events update bot mirrors, bot
+    actions are submitted through the control client, and a completed attempt
+    is persisted before waiting for the Restart Controller.
+
+    Returns:
+        The resolved payload for the replacement Game Attempt.
+
+    Raises:
+        BotFailureError: If the attempt times out or a bot turn cannot advance.
+    """
+
     last_event_count = 0
     completed = False
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
@@ -989,66 +899,12 @@ def _run_persistent_attempt(
         if willflame_runtime is not None:
             willflame_runtime.assert_healthy()
         status = control_client.get_session_status(session_id)
-        if hsm_diagnostics is not None:
-            server_generation = status.get("hsm_archive_generation_id")
-            if (
-                isinstance(server_generation, bool)
-                or not isinstance(server_generation, int)
-                or server_generation != hsm_diagnostics.active_generation_id
-            ):
-                hsm_diagnostics.disable_after_internal_defect(
-                    ValueError(
-                        "Hanabi.live HSM Archive Generation does not match the "
-                        "active diagnostic archive"
-                    )
-                )
         events = list(status.get("canonical_public_events") or [])
-        legal_by_boundary = status.get("hsm_legal_actions_by_boundary") or {}
         for event in events[last_event_count:]:
-            if hsm_diagnostics is not None and event.get("type") == "action_applied":
-                boundary = int(event["turn_index"])
-                legal_actions = legal_by_boundary.get(str(boundary))
-                if legal_actions is None:
-                    legal_actions = legal_by_boundary.get(boundary)
-                if legal_actions is None:
-                    hsm_diagnostics.disable_after_internal_defect(
-                        ValueError(
-                            "Hanabi.live omitted the authority legal-action projection "
-                            f"for Replay Boundary {boundary}"
-                        )
-                    )
-                else:
-                    hsm_diagnostics.accept_action(
-                        event=event,
-                        legal_actions=list(legal_actions),
-                    )
             for record in bot_records.values():
                 record["mirror"].apply_public_event(event)
                 record["bridge"].send_public_event(event)
         last_event_count = len(events)
-        if hsm_diagnostics is not None:
-            try:
-                if status.get("active_game_started") and not status.get(
-                    "game_finished"
-                ):
-                    hsm_diagnostics.publish_current_legal_actions(
-                        list(status.get("legal_actions") or [])
-                    )
-                service_hsm_snapshot_requests(
-                    list(status.get("hsm_snapshot_requests") or []),
-                    diagnostics=hsm_diagnostics,
-                    control_client=control_client,
-                    session_id=session_id,
-                    player_names=_hsm_player_names_by_seat(payload),
-                )
-                service_hsm_physical_truth_requests(
-                    list(status.get("hsm_physical_truth_requests") or []),
-                    diagnostics=hsm_diagnostics,
-                    control_client=control_client,
-                    session_id=session_id,
-                )
-            except Exception as exc:
-                hsm_diagnostics.disable_after_internal_defect(exc)
 
         if status.get("game_finished") and not completed:
             replay = _replay_payload(
@@ -1090,7 +946,6 @@ def _run_persistent_attempt(
                 restart_request=restart_request,
                 control_client=control_client,
                 layout_resolver=layout_resolver,
-                require_hsm_generation=hsm_diagnostics is not None,
             )
 
         if completed:
@@ -1175,8 +1030,18 @@ def _apply_persistent_restart(
     restart_request: dict,
     control_client: ResearchControlClient,
     layout_resolver: Callable[..., Any],
-    require_hsm_generation: bool = False,
 ) -> dict:
+    """Apply an authoritative restart request and resolve the next payload.
+
+    Returns:
+        A copied payload for either the exact-layout Same-Seed Restart or the
+        resolved layout of the Next-Index Game.
+
+    Raises:
+        BotFailureError: If the Restart Controller supplies an unknown request
+            kind.
+    """
+
     restart_kind = restart_request.get("kind")
     if restart_kind not in {"same_seed", "next_game"}:
         raise BotFailureError(
@@ -1214,27 +1079,7 @@ def _apply_persistent_restart(
         restart_payload["controller_seat_assignments"] = copy.deepcopy(
             next_payload["controller_seat_assignments"]
         )
-    restart_status = control_client.restart_single_game(session_id, restart_payload)
-    archive_generation_id = restart_status.get("hsm_archive_generation_id")
-    if require_hsm_generation and (
-        isinstance(archive_generation_id, bool)
-        or not isinstance(archive_generation_id, int)
-        or archive_generation_id < 1
-    ):
-        raise BotFailureError(
-            "Hanabi.live restart omitted the HSM Archive Generation ID.",
-            report={
-                "failure_type": "hsm_archive_generation_mismatch",
-                "message": (
-                    "Hanabi.live restart omitted the HSM Archive Generation ID."
-                ),
-            },
-        )
-    if isinstance(archive_generation_id, int) and not isinstance(
-        archive_generation_id,
-        bool,
-    ):
-        next_payload["_hsm_archive_generation_id"] = archive_generation_id
+    control_client.restart_single_game(session_id, restart_payload)
     return next_payload
 
 

@@ -3,10 +3,13 @@ from __future__ import annotations
 import builtins
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import importlib
+import importlib.abc
 import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -3950,9 +3953,34 @@ players:
     assert "join roster_player" not in output
 
 
-def test_play_runs_random_bot_live_slice_and_writes_replay(
+def test_play_runs_random_bot_and_writes_replay_without_hsm_modules(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    class MissingHSMModules(importlib.abc.MetaPathFinder):
+        """Reject imports of modules unavailable to the normal live route."""
+
+        def find_spec(self, fullname, path, target=None):
+            """Raise when normal live execution reaches an HSM module."""
+
+            if fullname in {
+                "hanabi_live.hsm_diagnostics",
+                "hanabi_live.hsm_inspector",
+            } or fullname.startswith("obl.obl_train.conventions.h_group"):
+                raise ModuleNotFoundError(f"{fullname} is unavailable")
+            return None
+
+    for module_name in tuple(sys.modules):
+        if module_name in {
+            "hanabi_live.cli",
+            "hanabi_live.config",
+            "hanabi_live.single_game",
+            "hanabi_live.hsm_diagnostics",
+            "hanabi_live.hsm_inspector",
+        } or module_name.startswith("obl.obl_train.conventions.h_group"):
+            monkeypatch.delitem(sys.modules, module_name)
+    monkeypatch.setattr(sys, "meta_path", [MissingHSMModules(), *sys.meta_path])
+    live_cli = importlib.import_module("hanabi_live.cli")
+
     stack_stops: list[str] = []
     config_path = tmp_path / "single_game_local_random_bot.yaml"
     replay_dir = tmp_path / "replays"
@@ -3997,7 +4025,7 @@ players:
             assert admin_token
 
         def create_single_game(self, payload: dict) -> object:
-            return cli.CreatedSingleGame(
+            return live_cli.CreatedSingleGame(
                 game_id="single_game_407",
                 mode="single_game",
                 game_seed=407,
@@ -4057,12 +4085,12 @@ players:
             )
             return {"ok": True}
 
-    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
-    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(live_cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(live_cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(live_cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(live_cli.secrets, "token_urlsafe", lambda _n: "token")
 
-    exit_code = cli.main(
+    exit_code = live_cli.main(
         [
             "play",
             "--config",
