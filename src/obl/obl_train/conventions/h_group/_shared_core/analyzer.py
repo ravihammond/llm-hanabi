@@ -2,9 +2,10 @@
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update direct focused clues, Good Touch, Save Principle, static MCVP, current
-play, Trash-before-chop, and Early Game behavior. Prompt/Finesse response and
-waiting-connection advancement remain owned by later migration tickets.
+update direct focused clues, Prompt connections and responses, Good Touch,
+Save Principle, static MCVP, current play, Trash-before-chop, and Early Game
+behavior. Finesse response and waiting-connection advancement remain owned by
+later migration tickets.
 """
 
 from __future__ import annotations
@@ -412,13 +413,11 @@ def _project_current_action_facts(
         rule_follow,
         rule_violation,
     )
-    # Waiting Play and Prompt/Finesse ownership are migrated separately. Keep
-    # their existing final headers while this slice reduces direct clue facts.
-    deferred_connection = (
-        classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_WAITING)]
-        | classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_PROMPT)]
-        | classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_FINESSE)]
-    )
+    # Finesse ownership and response advancement remain on the legacy route
+    # until their dedicated migration. Prompt facts now reach this sole reducer.
+    deferred_connection = classification.semantic_evidence_mask[
+        :, int(EvidenceFlag.PLAY_FINESSE)
+    ]
     return reduced.replace(
         final_follow_mask=jnp.where(
             deferred_connection,

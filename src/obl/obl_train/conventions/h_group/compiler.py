@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from jax import jit, lax
 
 from ._shared_core.boundary import BoundaryPlan
+from ._shared_core.connections import compile_prompt_connections
 from ._shared_core.hierarchy import project_action_hierarchy
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
@@ -21,7 +22,6 @@ from .canonical_semantics import (
     canonical_focused_save_meanings,
     canonical_gtp_duplicate_projection,
     canonical_gtp_unary_duplicate_identity_masks,
-    canonical_prefer_exact_identity_candidates,
     canonical_finesse_qualifying_owner_mask,
     canonical_finesse_owner,
     canonical_hidden_source_finesse_uniqueness,
@@ -434,91 +434,24 @@ def _canonical_play_connection_projection(
         Shared prerequisite, Prompt, Finesse, and waiting-Play facts.
     """
 
-    prerequisite_axis = jnp.arange(
-        _MAX_PLAY_PREREQUISITES,
-        dtype=jnp.int16,
+    prompt = compile_prompt_connections(
+        focus_identity=focus_identity,
+        focus_card_id=focus_card_id,
+        fireworks=fireworks,
+        card_in_hand=card_in_hand,
+        card_owner=card_owner,
+        card_slot=card_slot,
+        already_gotten_by_card=already_gotten_by_card,
+        prompt_identity_domains=prompt_identity_domains,
     )
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
-    owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    focus_color = focus_identity // 5
-    focus_rank = focus_identity % 5
-    playable_rank = fireworks[focus_color].astype(jnp.int16)
-    prerequisite_count = jnp.maximum(
-        focus_rank.astype(jnp.int16) - playable_rank,
-        0,
-    )
-    prerequisite_needed = (
-        prerequisite_axis[None, :] < prerequisite_count[:, None]
-    )
-    prerequisite_identities = (
-        focus_color[:, None].astype(jnp.int16) * 5
-        + playable_rank[:, None]
-        + prerequisite_axis[None, :]
-    )
-    prerequisite_bits = jnp.left_shift(
-        jnp.uint32(1),
-        jnp.clip(
-            prerequisite_identities,
-            0,
-            NUM_IDENTITIES - 1,
-        ).astype(jnp.uint32),
-    )
-    prerequisite_possible = (
-        prompt_identity_domains[None, None, :]
-        & prerequisite_bits[:, :, None]
-    ) != 0
-    candidate_match = (
-        prerequisite_needed[:, :, None]
-        & already_gotten_by_card[None, None, :]
-        & card_in_hand[None, None, :]
-        & (card_owner[None, None, :] >= 0)
-        & prerequisite_possible
-        & (card_axis[None, None, :] != focus_card_id[:, None, None])
-    )
-    candidate_match = canonical_prefer_exact_identity_candidates(
-        candidate_match,
-        prompt_identity_domains,
-        prerequisite_bits,
-    )
-    prompt_owner_has_candidate = jnp.any(
-        candidate_match[:, :, None, :]
-        & (
-            card_owner[None, None, None, :]
-            == owner_axis[None, None, :, None]
-        ),
-        axis=3,
-    )
-    prompt_owner_count = jnp.sum(
-        prompt_owner_has_candidate,
-        axis=2,
-        dtype=jnp.int8,
-    )
-    prompt_owner = jnp.argmax(
-        prompt_owner_has_candidate,
-        axis=2,
-    ).astype(jnp.int8)
-    prompt_found = prompt_owner_count == 1
-    selected_prompt_candidate = (
-        candidate_match
-        & prompt_found[:, :, None]
-        & (
-            card_owner[None, None, :]
-            == prompt_owner[:, :, None]
-        )
-    )
-    candidate_sort_key = jnp.where(
-        selected_prompt_candidate,
-        MAX_HAND_SIZE - 1 - card_slot[None, None, :],
-        MAX_HAND_SIZE + card_axis[None, None, :],
-    )
-    candidate_card_ids = jnp.argsort(candidate_sort_key, axis=2)[
-        :, :, :MAX_HAND_SIZE
-    ].astype(jnp.int8)
-    candidate_counts = jnp.sum(
-        selected_prompt_candidate,
-        axis=2,
-        dtype=jnp.int8,
-    )
+    prerequisite_count = prompt.prerequisite_count
+    prerequisite_needed = prompt.prerequisite_needed
+    prerequisite_identities = prompt.prerequisite_identities
+    candidate_card_ids = prompt.candidate_card_ids
+    candidate_counts = prompt.candidate_counts
+    prompt_owner_count = prompt.prompt_owner_count
+    prompt_owner = prompt.prompt_owner
+    prompt_found = prompt.prompt_found
 
     safe_hands = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
     finesse_slot = select_finesse_position_slot(
@@ -3004,22 +2937,18 @@ def _project_obligation_responses(
     reduced = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
     )
-    # Direct clue facts are compiled into an immutable Post-Clue Projection,
-    # but their final hierarchy result belongs to the shared analyzer used by
-    # selected training and the installed profiler. Prompt/Finesse response
+    # Direct clue and Prompt facts are compiled into an immutable Post-Clue
+    # Projection, but their final hierarchy result belongs to the shared
+    # analyzer used by selected training and the installed profiler. Finesse
     # classification remains on this legacy route until its dedicated
-    # migration, so preserve the unreduced clue headers here.
+    # migration, so preserve only that completed header here.
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
     clue_action = (
         (action_axis >= 2 * archive.hand_size.astype(jnp.int32))
         & (action_axis < request.noop_action_id.astype(jnp.int32))
     )
     clue_evidence = result.action_classification.semantic_evidence_mask
-    deferred_connection = (
-        clue_evidence[:, int(EvidenceFlag.PLAY_WAITING)]
-        | clue_evidence[:, int(EvidenceFlag.PLAY_PROMPT)]
-        | clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
-    )
+    deferred_connection = clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
     direct_clue = clue_action & ~deferred_connection
     classification = reduced.replace(
         final_follow_mask=jnp.where(
