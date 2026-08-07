@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import queue
+import secrets
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, Sequence, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
 
 import psutil
 
@@ -29,11 +31,13 @@ from .profile_protocol import (
 if TYPE_CHECKING:
     from .profile import ProfileConfig
 
-DEFAULT_MEMORY_LIMIT_BYTES = 8 * 1024**3
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
 DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
+DEFAULT_STREAM_CAPTURE_LIMIT_BYTES = 256 * 1024
+_SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
+_OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
 
 
 _PHASE_DISPLAY_NAMES = {
@@ -92,7 +96,7 @@ class ProfilePhaseObservation:
     Attributes:
         phase: Stable host-observable unified-run lifecycle phase.
         elapsed_seconds: Accumulated duration across every segment of the phase.
-        peak_memory_bytes: Highest sampled combined process-tree RSS.
+        peak_memory_bytes: Highest sampled summed process-tree RSS.
         peak_process_count: Highest sampled process-tree size.
         sample_count: Number of resource samples attributed to the phase.
     """
@@ -102,6 +106,30 @@ class ProfilePhaseObservation:
     peak_memory_bytes: int
     peak_process_count: int
     sample_count: int
+
+
+@dataclass(frozen=True)
+class ProfileSupervisorEvidence:
+    """Bounded parent-owned operational measurements for one run.
+
+    Attributes:
+        maximum_sample_lateness_seconds: Greatest delay between a configured
+            monotonic sampling deadline and the sample taken for that deadline.
+        supervisor_cpu_seconds: CPU time consumed by the parent supervisor.
+        cleanup_elapsed_seconds: Wall time spent terminating and reaping the
+            owned process tree after the supervision loop.
+        stream_capture_limit_bytes: Maximum retained prefix size for each worker
+            output stream.
+        captured_stdout_bytes: Raw bytes retained from the worker stdout prefix.
+        captured_stderr_bytes: Raw bytes retained from the worker stderr prefix.
+    """
+
+    maximum_sample_lateness_seconds: float = 0.0
+    supervisor_cpu_seconds: float = 0.0
+    cleanup_elapsed_seconds: float = 0.0
+    stream_capture_limit_bytes: int = DEFAULT_STREAM_CAPTURE_LIMIT_BYTES
+    captured_stdout_bytes: int = 0
+    captured_stderr_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -117,12 +145,13 @@ class SupervisedProfileRun:
         worker_stdout: Captured worker standard output, never published directly.
         worker_stderr: Captured worker standard error, never published directly.
         elapsed_seconds: Whole-command elapsed time observed by the parent.
-        peak_memory_bytes: Peak combined RSS of the worker process tree.
+        peak_memory_bytes: Highest sampled summed process-tree RSS.
         peak_process_count: Peak number of processes in the worker tree.
         phase_observations: Resource observations ordered by stable phase enum.
         timings: Worker phase timings used to enrich the report envelope.
         hsm_search_counters: Compact counters used by live supervision.
         structured_result: Versioned command-owned report envelope.
+        evidence: Bounded parent-owned operational measurements.
     """
 
     success: bool
@@ -139,6 +168,9 @@ class SupervisedProfileRun:
     timings: dict[str, float | None] = field(default_factory=dict)
     hsm_search_counters: dict[str, int] = field(default_factory=dict)
     structured_result: dict[str, Any] = field(default_factory=dict)
+    evidence: ProfileSupervisorEvidence = field(
+        default_factory=ProfileSupervisorEvidence
+    )
 
 
 @dataclass
@@ -172,6 +204,52 @@ class _TreeSample:
     processes: tuple[psutil.Process, ...]
 
 
+@dataclass(frozen=True)
+class _ProcessCleanup:
+    """The typed outcome and display evidence from owned-process cleanup."""
+
+    succeeded: bool
+    actions: tuple[str, ...]
+
+
+@dataclass
+class _BoundedStreamCapture:
+    """Drain one worker stream while retaining only a fixed byte prefix."""
+
+    limit_bytes: int = DEFAULT_STREAM_CAPTURE_LIMIT_BYTES
+    retained: bytearray = field(default_factory=bytearray)
+    total_bytes: int = 0
+    exceeded: threading.Event = field(default_factory=threading.Event)
+
+    def append(self, chunk: bytes) -> None:
+        """Count all bytes and retain at most the configured prefix."""
+
+        self.total_bytes += len(chunk)
+        remaining = self.limit_bytes - len(self.retained)
+        if remaining > 0:
+            self.retained.extend(chunk[:remaining])
+        if self.total_bytes > self.limit_bytes:
+            self.exceeded.set()
+
+    def text(self) -> str:
+        """Decode the bounded diagnostic prefix without raising."""
+
+        return self.retained.decode("utf-8", errors="replace")
+
+
+def _drain_worker_stream(
+    stream: BinaryIO,
+    capture: _BoundedStreamCapture,
+) -> None:
+    """Continuously drain a worker pipe into one bounded capture."""
+
+    try:
+        while chunk := stream.read(64 * 1024):
+            capture.append(chunk)
+    except OSError:
+        pass
+
+
 @dataclass
 class _PhaseObservation:
     """Mutable accumulator for possibly repeated resource-phase segments.
@@ -181,7 +259,7 @@ class _PhaseObservation:
         completed_elapsed_seconds: Sum of all finished phase segments.
         samples: Number of attributed process-tree samples.
         last_elapsed_seconds: Whole-command time of the latest sample.
-        peak_memory_bytes: Highest attributed combined process-tree RSS.
+        peak_memory_bytes: Highest attributed summed process-tree RSS.
         peak_process_count: Highest attributed process-tree size.
     """
 
@@ -507,17 +585,62 @@ def _process_group_exists(process_group_id: int) -> bool:
     return True
 
 
+def _discover_owned_processes(
+    ownership_token: str,
+) -> tuple[psutil.Process, ...]:
+    """Find worker descendants even after they detach or become orphaned.
+
+    The random token is inherited through the worker environment and is unique
+    to one supervision call. Processes that the current user cannot inspect are
+    omitted rather than weakening the process-group cleanup path.
+
+    Args:
+        ownership_token: Per-run token assigned before worker creation.
+
+    Returns:
+        Currently visible processes carrying the per-run ownership token.
+    """
+
+    owned: list[psutil.Process] = []
+    for candidate in psutil.process_iter():
+        try:
+            if candidate.environ().get(_OWNERSHIP_TOKEN_ENV) == ownership_token:
+                owned.append(candidate)
+        except psutil.Error:
+            continue
+    return tuple(owned)
+
+
 def _terminate_process_group(
-    process: subprocess.Popen[str],
+    process: subprocess.Popen[bytes],
     observed_processes: tuple[psutil.Process, ...],
     *,
     grace_seconds: float,
-) -> tuple[str, ...]:
-    """Request graceful group shutdown, then kill and reap every survivor."""
+    ownership_token: str,
+) -> _ProcessCleanup:
+    """Request graceful group shutdown, then kill and reap every survivor.
+
+    Args:
+        process: Direct worker process created by the supervisor.
+        observed_processes: Descendants retained from scheduled RSS samples.
+        grace_seconds: Time allowed for each graceful or forced cleanup stage.
+        ownership_token: Per-run marker inherited by detached descendants.
+
+    Returns:
+        Typed cleanup success and privacy-safe actions for failure reporting.
+    """
 
     actions: list[str] = []
     graceful_deadline = time.monotonic() + grace_seconds
-    _, initial_survivors = psutil.wait_procs(list(observed_processes), timeout=0)
+    tracked = {member.pid: member for member in observed_processes}
+    try:
+        root = psutil.Process(process.pid)
+        tracked[root.pid] = root
+    except psutil.Error:
+        root = None
+    for owned in _discover_owned_processes(ownership_token):
+        tracked[owned.pid] = owned
+    _, initial_survivors = psutil.wait_procs(list(tracked.values()), timeout=0)
     if (
         process.poll() is None
         or initial_survivors
@@ -527,24 +650,44 @@ def _terminate_process_group(
             os.killpg(process.pid, signal.SIGTERM)
             actions.append("sent SIGTERM to worker process group")
         except (OSError, ProcessLookupError):
-            for member in observed_processes:
+            for member in tracked.values():
                 try:
                     member.terminate()
                 except psutil.Error:
                     pass
             actions.append("requested graceful termination for observed process tree")
-    try:
-        process.wait(timeout=grace_seconds)
-    except subprocess.TimeoutExpired:
-        pass
+
+    # Keep discovering descendants while the direct worker handles SIGTERM.
+    # The ownership-token scan below also finds children reparented after exit.
+    while time.monotonic() < graceful_deadline and process.poll() is None:
+        if root is not None:
+            try:
+                descendants = root.children(recursive=True)
+            except psutil.Error:
+                descendants = []
+            for descendant in descendants:
+                if descendant.pid in tracked:
+                    continue
+                tracked[descendant.pid] = descendant
+                try:
+                    descendant.terminate()
+                except psutil.Error:
+                    pass
+        time.sleep(min(0.01, max(0.0, graceful_deadline - time.monotonic())))
+    for owned in _discover_owned_processes(ownership_token):
+        tracked[owned.pid] = owned
+        try:
+            owned.terminate()
+        except psutil.Error:
+            pass
     remaining_grace = max(0.0, graceful_deadline - time.monotonic())
-    _, survivors = psutil.wait_procs(list(observed_processes), timeout=remaining_grace)
+    _, survivors = psutil.wait_procs(list(tracked.values()), timeout=remaining_grace)
     if process.poll() is None or survivors or _process_group_exists(process.pid):
         try:
             os.killpg(process.pid, signal.SIGKILL)
             actions.append("sent SIGKILL to surviving worker process group")
         except (OSError, ProcessLookupError):
-            for member in observed_processes:
+            for member in tracked.values():
                 try:
                     member.kill()
                 except psutil.Error:
@@ -557,12 +700,67 @@ def _terminate_process_group(
             survivor.kill()
         except psutil.Error:
             pass
+    remaining: list[psutil.Process] = []
     if survivors:
-        psutil.wait_procs(survivors, timeout=grace_seconds)
+        _, remaining = psutil.wait_procs(survivors, timeout=grace_seconds)
+    late_cleanup_deadline = time.monotonic() + grace_seconds
+    while late_owned := _discover_owned_processes(ownership_token):
+        for owned in late_owned:
+            try:
+                owned.kill()
+            except psutil.Error:
+                pass
+        _, remaining = psutil.wait_procs(
+            list(late_owned),
+            timeout=max(0.0, late_cleanup_deadline - time.monotonic()),
+        )
+        if time.monotonic() >= late_cleanup_deadline:
+            break
+    cleanup_failed = (
+        process.poll() is None
+        or bool(remaining)
+        or _process_group_exists(process.pid)
+        or bool(_discover_owned_processes(ownership_token))
+    )
+    if cleanup_failed:
+        actions.append("cleanup failed to stop all observed processes")
+    elif survivors:
         actions.append("reaped surviving descendants")
     else:
         actions.append("reaped worker and observed descendants")
-    return tuple(actions)
+    return _ProcessCleanup(
+        succeeded=not cleanup_failed,
+        actions=tuple(actions),
+    )
+
+
+def _cleanup_owned_process_group(
+    process: subprocess.Popen[bytes],
+    observed_processes: dict[int, psutil.Process],
+    *,
+    grace_seconds: float,
+    ownership_token: str,
+) -> None:
+    """Unconditionally stop the owned group before its pipes are closed.
+
+    Args:
+        process: Direct worker process created by the supervisor.
+        observed_processes: Mutable descendants retained by resource sampling.
+        grace_seconds: Time allowed for each cleanup stage.
+        ownership_token: Per-run marker inherited by detached descendants.
+    """
+
+    if (
+        process.poll() is None
+        or _process_group_exists(process.pid)
+        or _discover_owned_processes(ownership_token)
+    ):
+        _terminate_process_group(
+            process,
+            tuple(observed_processes.values()),
+            grace_seconds=grace_seconds,
+            ownership_token=ownership_token,
+        )
 
 
 def _exit_state(exit_code: int) -> str:
@@ -593,6 +791,9 @@ def _plain_termination_actions(actions: tuple[str, ...]) -> str:
         "reaped worker and observed descendants": (
             "confirmed that no calculation process remained"
         ),
+        "cleanup failed to stop all observed processes": (
+            "could not confirm that every calculation process stopped"
+        ),
     }
     return "; ".join(translations.get(action, action) for action in actions)
 
@@ -620,13 +821,14 @@ def _resource_failure_report(
     )
     reason_label = {
         "wall-time ceiling exceeded": "The command exceeded its time limit.",
-        "combined-memory ceiling exceeded": "The command exceeded its memory limit.",
+        "worker-output capture limit exceeded": (
+            "The calculation process exceeded its output limit."
+        ),
     }.get(reason, "A resource safety limit stopped the command.")
-    limit_label = (
-        "Time limit"
-        if reason == "wall-time ceiling exceeded"
-        else "Memory limit"
-    )
+    limit_label = {
+        "wall-time ceiling exceeded": "Time limit",
+        "worker-output capture limit exceeded": "Output limit",
+    }.get(reason, "Resource limit")
     observations = [
         (
             f"{_phase_display_name(phase)}: "
@@ -668,12 +870,12 @@ def _resource_failure_report(
             "───────────────",
             f"Whole command time: {elapsed_seconds:.3f} s",
             (
-                "Memory in use when stopped: "
+                "Latest sampled summed process-tree RSS: "
                 f"{current_memory_bytes} bytes "
                 f"({current_memory_bytes / 1024**3:.3f} GiB)"
             ),
             (
-                "Highest memory used: "
+                "Highest sampled summed process-tree RSS: "
                 f"{peak_memory_bytes} bytes "
                 f"({peak_memory_bytes / 1024**3:.3f} GiB)"
             ),
@@ -753,8 +955,14 @@ def _failure_evidence_report(
             "───────────────",
             f"Working on when stopped: {_phase_display_name(active_phase)}",
             f"Whole command time: {elapsed_seconds:.3f} s",
-            f"Memory in use when stopped: {current_sample.rss_bytes} bytes",
-            f"Highest memory used: {peak_memory_bytes} bytes",
+            (
+                "Latest sampled summed process-tree RSS: "
+                f"{current_sample.rss_bytes} bytes"
+            ),
+            (
+                "Highest sampled summed process-tree RSS: "
+                f"{peak_memory_bytes} bytes"
+            ),
             (
                 "Calculation processes running when stopped: "
                 f"{current_sample.process_count}"
@@ -816,6 +1024,7 @@ def _malformed_run(
     peak_memory_bytes: int = 0,
     peak_process_count: int = 0,
     phase_observations: tuple[ProfilePhaseObservation, ...] = (),
+    evidence: ProfileSupervisorEvidence | None = None,
 ) -> SupervisedProfileRun:
     """Build a typed privacy-safe result for one protocol failure.
 
@@ -830,6 +1039,7 @@ def _malformed_run(
         peak_memory_bytes: Peak combined process-tree RSS.
         peak_process_count: Peak process-tree size.
         phase_observations: Stable per-phase resource attribution.
+        evidence: Bounded parent-owned operational measurements.
 
     Returns:
         A typed malformed-protocol terminal state.
@@ -860,6 +1070,7 @@ def _malformed_run(
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
         phase_observations=phase_observations,
+        evidence=evidence or ProfileSupervisorEvidence(),
     )
 
 
@@ -1180,7 +1391,6 @@ class _LivePipeline:
 def supervise_profile_worker(
     config: ProfileConfig,
     *,
-    memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     sample_interval_seconds: float = DEFAULT_SAMPLE_INTERVAL_SECONDS,
@@ -1191,16 +1401,15 @@ def supervise_profile_worker(
     """Run and supervise one protocol-speaking profiler process tree.
 
     The worker runs in a new process group. This function samples the complete
-    descendant tree, emits parent-owned heartbeats, enforces resource ceilings,
-    terminates and reaps the group on failure, and withholds raw worker streams
-    from the returned terminal report.
+    descendant tree at a best-effort monotonic cadence, emits parent-owned
+    heartbeats, enforces resource ceilings, terminates and reaps the group on
+    failure, and withholds raw worker streams from the returned terminal report.
 
     Args:
-        config: Parsed coordinates and resource limits for the canonical worker.
-        memory_limit_bytes: Maximum combined resident memory for the process tree.
+        config: Parsed coordinates and operational limits for the canonical worker.
         timeout_seconds: Whole-command wall-time ceiling.
         heartbeat_interval_seconds: Interval between standard-output progress rows.
-        sample_interval_seconds: Maximum delay between process-tree samples.
+        sample_interval_seconds: Target monotonic cadence for process-tree samples.
         termination_grace_seconds: Grace period before forced group termination.
         command_started: Optional earlier monotonic start for whole-command timing.
         progress_stream: Destination for live progress; defaults to standard output.
@@ -1212,6 +1421,7 @@ def supervise_profile_worker(
     from .profile import _profile_worker_command
 
     command = _profile_worker_command(config)
+    supervisor_cpu_started = time.process_time()
     started = time.monotonic() if command_started is None else command_started
     progress_stream = sys.stdout if progress_stream is None else progress_stream
     live_pipeline = _LivePipeline(progress_stream)
@@ -1219,6 +1429,10 @@ def supervise_profile_worker(
     read_fd, write_fd = os.pipe()
     environment = os.environ.copy()
     environment[PROTOCOL_FD_ENV] = str(write_fd)
+    ownership_token = secrets.token_hex(16)
+    # The unique token follows descendants across process-group changes, so a
+    # child orphaned between tree samples remains attributable during cleanup.
+    environment[_OWNERSHIP_TOKEN_ENV] = ownership_token
     state = _ProtocolState()
     protocol_error: str | None = None
     resource_reason: str | None = None
@@ -1233,133 +1447,186 @@ def supervise_profile_worker(
     }
     observed: dict[int, psutil.Process] = {}
     termination_actions: tuple[str, ...] = ()
+    cleanup_failed = False
+    cleanup_elapsed_seconds = 0.0
+    maximum_sample_lateness_seconds = 0.0
+    stdout_capture = _BoundedStreamCapture()
+    stderr_capture = _BoundedStreamCapture()
 
-    with (
-        tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as worker_stdout,
-        tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as worker_stderr,
-    ):
+    with contextlib.ExitStack() as process_ownership:
+        stream = process_ownership.enter_context(os.fdopen(read_fd, mode="rb"))
+        # Defer Ctrl-C until the process has a registered ownership callback.
+        # Otherwise an interrupt can strand the worker between ``Popen`` and the
+        # finally-equivalent cleanup registration below.
+        previous_signal_mask = signal.pthread_sigmask(
+            signal.SIG_BLOCK,
+            {signal.SIGINT},
+        )
         try:
-            process = subprocess.Popen(
-                tuple(command),
-                env=environment,
-                pass_fds=(write_fd,),
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=worker_stdout,
-                stderr=worker_stderr,
-                close_fds=True,
-                text=True,
+            try:
+                process = subprocess.Popen(
+                    tuple(command),
+                    env=environment,
+                    pass_fds=(write_fd,),
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    close_fds=True,
+                )
+            except OSError:
+                _close_descriptors(read_fd, write_fd)
+                live_pipeline.fail(time.monotonic() - started)
+                return SupervisedProfileRun(
+                    success=False,
+                    report="\n".join(
+                        (
+                            "HANABI CONVENTION PROFILER",
+                            "",
+                            "RUN CONTEXT",
+                            "───────────",
+                            "Status: could not complete",
+                            "",
+                            "WHAT HAPPENED",
+                            "─────────────",
+                            "The calculation process could not start.",
+                            "No partial card belief or action result was published.",
+                            "",
+                            "TECHNICAL APPENDIX",
+                            "──────────────────",
+                            "Additional operating-system details were withheld.",
+                            "",
+                        )
+                    ),
+                    phases=(),
+                    worker_exit_code=-1,
+                    failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
+                )
+            process_ownership.callback(
+                _cleanup_owned_process_group,
+                process,
+                observed,
+                grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
             )
-        except OSError:
-            _close_descriptors(read_fd, write_fd)
-            live_pipeline.fail(time.monotonic() - started)
-            return SupervisedProfileRun(
-                success=False,
-                report="\n".join(
-                    (
-                        "HANABI CONVENTION PROFILER",
-                        "",
-                        "RUN CONTEXT",
-                        "───────────",
-                        "Status: could not complete",
-                        "",
-                        "WHAT HAPPENED",
-                        "─────────────",
-                        "The calculation process could not start.",
-                        "No partial card belief or action result was published.",
-                        "",
-                        "TECHNICAL APPENDIX",
-                        "──────────────────",
-                        "Additional operating-system details were withheld.",
-                        "",
-                    )
-                ),
-                phases=(),
-                worker_exit_code=-1,
-                failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
-            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_signal_mask)
         _close_descriptors(write_fd)
+        assert process.stdout is not None
+        assert process.stderr is not None
+        stream_readers = (
+            threading.Thread(
+                target=_drain_worker_stream,
+                args=(process.stdout, stdout_capture),
+                name="hsm-profiler-stdout-reader",
+                daemon=True,
+            ),
+            threading.Thread(
+                target=_drain_worker_stream,
+                args=(process.stderr, stderr_capture),
+                name="hsm-profiler-stderr-reader",
+                daemon=True,
+            ),
+        )
+        for stream_reader in stream_readers:
+            stream_reader.start()
         # One queued frame plus the frame being decoded bounds reader materialization.
         messages: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
         stop_reader = threading.Event()
-        with os.fdopen(read_fd, mode="rb") as stream:
-            reader = threading.Thread(
-                target=_read_protocol,
-                args=(stream, messages, stop_reader),
-                name="hsm-profiler-protocol-reader",
-                daemon=True,
-            )
-            reader.start()
-            protocol_eof = False
-            next_heartbeat = started + heartbeat_interval_seconds
-            next_animation = (
-                started + _LIVE_ANIMATION_INTERVAL_SECONDS
-                if live_pipeline.enabled
-                else math.inf
-            )
+        reader = threading.Thread(
+            target=_read_protocol,
+            args=(stream, messages, stop_reader),
+            name="hsm-profiler-protocol-reader",
+            daemon=True,
+        )
+        reader.start()
+        protocol_eof = False
+        next_sample = started
+        next_heartbeat = started + heartbeat_interval_seconds
+        next_animation = (
+            started + _LIVE_ANIMATION_INTERVAL_SECONDS
+            if live_pipeline.enabled
+            else math.inf
+        )
+        while True:
             while True:
-                while True:
-                    try:
-                        event, payload = messages.get_nowait()
-                    except queue.Empty:
-                        break
-                    if event == "frame":
-                        try:
-                            previous_phase = _resource_phase(state)
-                            frame_kind, encoded_payload = payload
-                            message = _read_message(encoded_payload)
-                            _apply_message(
-                                frame_kind,
-                                message,
-                                state,
-                            )
-                            transition_elapsed = time.monotonic() - started
-                            display_message = {
-                                "kind": (
-                                    "phase"
-                                    if frame_kind is ProtocolFrameKind.PHASE
-                                    else (
-                                        "result"
-                                        if message.get("outcome") == "success"
-                                        else "failure"
-                                    )
-                                ),
-                                **message,
-                            }
-                            live_pipeline.observe(
-                                display_message,
-                                transition_elapsed,
-                            )
-                            current_phase = _resource_phase(state)
-                            if current_phase is not previous_phase:
-                                worker_phase_observations.setdefault(
-                                    previous_phase,
-                                    _PhaseObservation(),
-                                ).finish(transition_elapsed)
-                                worker_phase_observations.setdefault(
-                                    current_phase,
-                                    _PhaseObservation(),
-                                ).start(transition_elapsed)
-                        except (OSError, TypeError, ValueError) as error:
-                            protocol_error = str(error)
-                            break
-                    elif event == "error":
-                        protocol_error = str(payload)
-                        break
-                    else:
-                        protocol_eof = True
-                if protocol_error is not None:
+                try:
+                    event, payload = messages.get_nowait()
+                except queue.Empty:
                     break
-                now = time.monotonic()
-                elapsed = now - started
+                if event == "frame":
+                    try:
+                        previous_phase = _resource_phase(state)
+                        frame_kind, encoded_payload = payload
+                        message = _read_message(encoded_payload)
+                        _apply_message(
+                            frame_kind,
+                            message,
+                            state,
+                        )
+                        transition_elapsed = time.monotonic() - started
+                        display_message = {
+                            "kind": (
+                                "phase"
+                                if frame_kind is ProtocolFrameKind.PHASE
+                                else (
+                                    "result"
+                                    if message.get("outcome") == "success"
+                                    else "failure"
+                                )
+                            ),
+                            **message,
+                        }
+                        live_pipeline.observe(
+                            display_message,
+                            transition_elapsed,
+                        )
+                        current_phase = _resource_phase(state)
+                        if current_phase is not previous_phase:
+                            worker_phase_observations.setdefault(
+                                previous_phase,
+                                _PhaseObservation(),
+                            ).finish(transition_elapsed)
+                            worker_phase_observations.setdefault(
+                                current_phase,
+                                _PhaseObservation(),
+                            ).start(transition_elapsed)
+                    except (OSError, TypeError, ValueError) as error:
+                        protocol_error = str(error)
+                        break
+                elif event == "error":
+                    protocol_error = str(payload)
+                    break
+                else:
+                    protocol_eof = True
+            if protocol_error is not None:
+                break
+            now = time.monotonic()
+            elapsed = now - started
+            if stdout_capture.exceeded.is_set() or stderr_capture.exceeded.is_set():
+                resource_reason = "worker-output capture limit exceeded"
+                breach_elapsed_seconds = elapsed
+                configured_limit = (
+                    f"{DEFAULT_STREAM_CAPTURE_LIMIT_BYTES} bytes per stream"
+                )
+                break
+            active_phase = _active_phase(state)
+            if now >= next_sample:
+                maximum_sample_lateness_seconds = max(
+                    maximum_sample_lateness_seconds,
+                    max(0.0, now - next_sample),
+                )
                 current_sample = _process_tree_sample(process.pid)
                 for member in current_sample.processes:
                     observed[member.pid] = member
-                peak_memory_bytes = max(peak_memory_bytes, current_sample.rss_bytes)
-                peak_process_count = max(
-                    peak_process_count, current_sample.process_count
+                peak_memory_bytes = max(
+                    peak_memory_bytes,
+                    current_sample.rss_bytes,
                 )
-                active_phase = _active_phase(state)
+                peak_process_count = max(
+                    peak_process_count,
+                    current_sample.process_count,
+                )
                 phase_observations.setdefault(
                     active_phase,
                     _PhaseObservation(),
@@ -1369,82 +1636,95 @@ def supervise_profile_worker(
                     worker_phase,
                     _PhaseObservation(),
                 ).record(elapsed_seconds=elapsed, sample=current_sample)
-                if current_sample.rss_bytes > memory_limit_bytes:
-                    resource_reason = "combined-memory ceiling exceeded"
-                    breach_elapsed_seconds = elapsed
-                    configured_limit = (
-                        f"{memory_limit_bytes} bytes "
-                        f"({memory_limit_bytes / 1024**3:.3f} GiB)"
+                while next_sample <= now:
+                    next_sample += sample_interval_seconds
+            if elapsed >= timeout_seconds:
+                resource_reason = "wall-time ceiling exceeded"
+                breach_elapsed_seconds = elapsed
+                configured_limit = f"{timeout_seconds:.3f} s"
+                break
+            if now >= next_heartbeat:
+                if not live_pipeline.enabled:
+                    calculation_status = (
+                        "waiting for completion"
+                        if active_phase
+                        == ProfileWorkerPhase.TARGET_SYNCHRONIZATION.value
+                        else "not available yet"
                     )
-                    break
-                if elapsed >= timeout_seconds:
-                    resource_reason = "wall-time ceiling exceeded"
-                    breach_elapsed_seconds = elapsed
-                    configured_limit = f"{timeout_seconds:.3f} s"
-                    break
-                if now >= next_heartbeat:
-                    if not live_pipeline.enabled:
-                        calculation_status = (
-                            "waiting for completion"
-                            if active_phase
-                            == ProfileWorkerPhase.TARGET_SYNCHRONIZATION.value
-                            else "not available yet"
-                        )
-                        print(
-                            "Progress — "
-                            f"{_phase_display_name(active_phase)} — "
-                            f"{elapsed:.3f} s — "
-                            f"memory {current_sample.rss_bytes} bytes — "
-                            "calculation processes "
-                            f"{current_sample.process_count} — "
-                            "convention calculations "
-                            f"{calculation_status}",
-                            file=progress_stream,
-                            flush=True,
-                        )
-                    next_heartbeat = now + heartbeat_interval_seconds
-                if live_pipeline.enabled and now >= next_animation:
-                    live_pipeline.advance(elapsed)
-                    next_animation = now + _LIVE_ANIMATION_INTERVAL_SECONDS
-                if process.poll() is not None and protocol_eof and messages.empty():
-                    break
-                time.sleep(
-                    min(
-                        sample_interval_seconds,
-                        max(0.0, started + timeout_seconds - now),
-                        max(0.0, next_heartbeat - now),
-                        max(0.0, next_animation - now),
+                    print(
+                        "Progress — "
+                        f"{_phase_display_name(active_phase)} — "
+                        f"{elapsed:.3f} s — "
+                        f"memory {current_sample.rss_bytes} bytes — "
+                        "calculation processes "
+                        f"{current_sample.process_count} — "
+                        "convention calculations "
+                        f"{calculation_status}",
+                        file=progress_stream,
+                        flush=True,
                     )
+                next_heartbeat = now + heartbeat_interval_seconds
+            if live_pipeline.enabled and now >= next_animation:
+                live_pipeline.advance(elapsed)
+                next_animation = now + _LIVE_ANIMATION_INTERVAL_SECONDS
+            if process.poll() is not None and protocol_eof and messages.empty():
+                break
+            time.sleep(
+                min(
+                    _SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS,
+                    max(0.0, next_sample - now),
+                    max(0.0, started + timeout_seconds - now),
+                    max(0.0, next_heartbeat - now),
+                    max(0.0, next_animation - now),
                 )
+            )
 
-            if resource_reason is not None or protocol_error is not None:
-                stop_reader.set()
-                termination_actions = _terminate_process_group(
-                    process,
-                    tuple(observed.values()),
-                    grace_seconds=termination_grace_seconds,
-                )
-            else:
-                process.wait()
-                termination_actions = _terminate_process_group(
-                    process,
-                    tuple(observed.values()),
-                    grace_seconds=termination_grace_seconds,
-                )
+        if resource_reason is not None or protocol_error is not None:
             stop_reader.set()
-            reader.join(timeout=termination_grace_seconds)
-            terminal_elapsed = time.monotonic() - started
-            terminal_phase = _resource_phase(state)
-            worker_phase_observations.setdefault(
-                terminal_phase,
-                _PhaseObservation(),
-            ).finish(terminal_elapsed)
+            cleanup_started = time.monotonic()
+            cleanup = _terminate_process_group(
+                process,
+                tuple(observed.values()),
+                grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
+            )
+        else:
+            process.wait()
+            cleanup_started = time.monotonic()
+            cleanup = _terminate_process_group(
+                process,
+                tuple(observed.values()),
+                grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
+            )
+        termination_actions = cleanup.actions
+        cleanup_elapsed_seconds = time.monotonic() - cleanup_started
+        cleanup_failed = not cleanup.succeeded
+        stop_reader.set()
+        reader.join(timeout=termination_grace_seconds)
+        for stream_reader in stream_readers:
+            stream_reader.join(timeout=termination_grace_seconds)
+        terminal_elapsed = time.monotonic() - started
+        terminal_phase = _resource_phase(state)
+        worker_phase_observations.setdefault(
+            terminal_phase,
+            _PhaseObservation(),
+        ).finish(terminal_elapsed)
 
-        worker_exit_code = process.returncode
-        worker_stdout.seek(0)
-        captured_stdout = worker_stdout.read()
-        worker_stderr.seek(0)
-        captured_stderr = worker_stderr.read()
+    worker_exit_code = process.returncode
+    captured_stdout = stdout_capture.text()
+    captured_stderr = stderr_capture.text()
+    evidence = ProfileSupervisorEvidence(
+        maximum_sample_lateness_seconds=maximum_sample_lateness_seconds,
+        supervisor_cpu_seconds=max(
+            0.0,
+            time.process_time() - supervisor_cpu_started,
+        ),
+        cleanup_elapsed_seconds=cleanup_elapsed_seconds,
+        captured_stdout_bytes=len(stdout_capture.retained),
+        captured_stderr_bytes=len(stderr_capture.retained),
+    )
+    _close_descriptors(read_fd, write_fd)
 
     completed_successfully = (
         resource_reason is None
@@ -1491,6 +1771,7 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             phase_observations=_public_phase_observations(worker_phase_observations),
+            evidence=evidence,
         )
     public_observations = _public_phase_observations(worker_phase_observations)
     failure_evidence = _failure_evidence_report(
@@ -1504,6 +1785,33 @@ def supervise_profile_worker(
         phase_observations=public_observations,
         captured_worker_error_bytes=len(captured_stderr.encode("utf-8")),
     )
+    if cleanup_failed:
+        return SupervisedProfileRun(
+            success=False,
+            report=(
+                "HANABI CONVENTION PROFILER\n\n"
+                "RUN CONTEXT\n"
+                "───────────\n"
+                "Status: could not complete\n\n"
+                "WHAT HAPPENED\n"
+                "─────────────\n"
+                "The calculation processes could not all be cleaned up.\n"
+                "No partial card belief or action result was published.\n\n"
+                "TECHNICAL APPENDIX\n"
+                "──────────────────\n"
+                + failure_evidence
+            ),
+            phases=tuple(state.phases),
+            worker_exit_code=worker_exit_code,
+            failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
+            worker_stdout=captured_stdout,
+            worker_stderr=captured_stderr,
+            elapsed_seconds=terminal_elapsed,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
+            phase_observations=public_observations,
+            evidence=evidence,
+        )
     if protocol_error is not None:
         return _malformed_run(
             protocol_error,
@@ -1516,6 +1824,7 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
+            evidence=evidence,
         )
     if worker_exit_code != 0 and state.failure_kind is None:
         return SupervisedProfileRun(
@@ -1542,6 +1851,7 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
+            evidence=evidence,
         )
     if not state.terminal_received or state.report is None:
         return _malformed_run(
@@ -1555,6 +1865,7 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
+            evidence=evidence,
         )
     if state.failure_kind is not None and worker_exit_code == 0:
         return _malformed_run(
@@ -1568,6 +1879,7 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
+            evidence=evidence,
         )
     return SupervisedProfileRun(
         success=state.failure_kind is None,
@@ -1584,4 +1896,5 @@ def supervise_profile_worker(
         timings=state.timings,
         hsm_search_counters=state.hsm_search_counters,
         structured_result=state.structured_result,
+        evidence=evidence,
     )

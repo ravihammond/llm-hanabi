@@ -43,7 +43,6 @@ from .contract import (
 from ._runtime_shapes import standard_topology_shape
 from .profile_supervisor import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-    DEFAULT_MEMORY_LIMIT_BYTES,
     DEFAULT_SAMPLE_INTERVAL_SECONDS,
     DEFAULT_TERMINATION_GRACE_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -64,7 +63,21 @@ from .workflow_adapters import (
 
 @dataclass(frozen=True)
 class ProfileConfig:
-    """Public coordinates and operational limits for one profiler run."""
+    """Public coordinates and operational limits for one profiler run.
+
+    Attributes:
+        run_seed: Stable seed anchor used to derive the Game Seed.
+        game_index: Non-negative offset from the Run Seed.
+        replay_boundary: Number of accepted preset actions before inspection.
+        preset_action_ids: Canonical Action IDs for the complete preset history.
+        num_players: Supported game topology, from two through five players.
+        hsm_detail: Optional bounded search-choice detail selector.
+        json_output: Optional path for the structured report envelope.
+        timeout_seconds: Hard whole-command wall-time deadline.
+        heartbeat_interval_seconds: Target cadence for redirected progress rows.
+        sample_interval_seconds: Target cadence for process-tree RSS samples.
+        termination_grace_seconds: Grace period before forced process cleanup.
+    """
 
     run_seed: int = 0
     game_index: int = 0
@@ -73,13 +86,19 @@ class ProfileConfig:
     num_players: int = 2
     hsm_detail: str | None = None
     json_output: str | None = None
-    memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
     sample_interval_seconds: float = DEFAULT_SAMPLE_INTERVAL_SECONDS
     termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
 
     def __post_init__(self) -> None:
+        """Validate run coordinates, preset history, and operational limits.
+
+        Raises:
+            ValueError: If a coordinate, action, detail selector, or operational
+                limit is invalid for the selected topology.
+        """
+
         topology = standard_topology_shape(self.num_players)
         if (
             min(
@@ -118,8 +137,6 @@ class ProfileConfig:
             raise ValueError(
                 "the only available optional detail is the search-choice list"
             )
-        if self.memory_limit_bytes <= 0:
-            raise ValueError("memory limit must be positive")
         timing_limits = (
             self.timeout_seconds,
             self.heartbeat_interval_seconds,
@@ -2096,13 +2113,6 @@ def parse_profile_args(
         help="write the versioned report envelope as JSON",
     )
     parser.add_argument(
-        "--memory-limit-gib",
-        type=_positive_float,
-        default=DEFAULT_MEMORY_LIMIT_BYTES / 1024**3,
-        metavar="GIB",
-        help="combined memory limit for the command (default: 8 GiB)",
-    )
-    parser.add_argument(
         "--timeout-seconds",
         type=_positive_float,
         default=DEFAULT_TIMEOUT_SECONDS,
@@ -2143,7 +2153,6 @@ def parse_profile_args(
             num_players=args.num_players,
             hsm_detail=args.hsm_detail,
             json_output=args.json_output,
-            memory_limit_bytes=int(args.memory_limit_gib * 1024**3),
             timeout_seconds=args.timeout_seconds,
             heartbeat_interval_seconds=args.heartbeat_interval_seconds,
             sample_interval_seconds=args.sample_interval_seconds,
@@ -2233,14 +2242,13 @@ def _format_supervision_summary(
             "",
             "RESOURCE SAFETY",
             "───────────────",
-            f"Memory limit: {config.memory_limit_bytes / 1024**3:.3f} GiB",
             f"Time limit: {config.timeout_seconds:.3f} s",
             f"Progress update interval: {config.heartbeat_interval_seconds:.3f} s",
             f"Resource check interval: {config.sample_interval_seconds:.3f} s",
             f"Time allowed for a clean shutdown: {config.termination_grace_seconds:.3f} s",
             f"Whole command time: {outcome['timings']['whole_command']:.3f} s",
             (
-                "Highest sampled combined RSS: "
+                "Highest sampled summed process-tree RSS: "
                 f"{resources['sampled_rss_bytes']} bytes "
                 f"({resources['sampled_rss_bytes'] / 1024**3:.3f} GiB)"
             ),
@@ -2296,8 +2304,18 @@ def _with_supervision_observations(
     outcome["timings"] = timings
     outcome["resources"] = {
         "sampled_rss_bytes": int(result.peak_memory_bytes),
+        "rss_measurement": "sampled_summed_process_tree",
+        "is_hard_peak_ceiling": False,
         "sampled_process_count": int(result.peak_process_count),
         "sample_interval_seconds": config.sample_interval_seconds,
+        "maximum_sample_lateness_seconds": (
+            result.evidence.maximum_sample_lateness_seconds
+        ),
+        "supervisor_cpu_seconds": result.evidence.supervisor_cpu_seconds,
+        "cleanup_elapsed_seconds": result.evidence.cleanup_elapsed_seconds,
+        "stream_capture_limit_bytes": result.evidence.stream_capture_limit_bytes,
+        "captured_stdout_bytes": result.evidence.captured_stdout_bytes,
+        "captured_stderr_bytes": result.evidence.captured_stderr_bytes,
         "supervision_elapsed_seconds": float(result.elapsed_seconds),
         "phase_observations": [
             {
@@ -2554,7 +2572,6 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     config = parse_profile_args(argv)
     result = supervise_profile_worker(
         config,
-        memory_limit_bytes=config.memory_limit_bytes,
         timeout_seconds=config.timeout_seconds,
         heartbeat_interval_seconds=config.heartbeat_interval_seconds,
         sample_interval_seconds=config.sample_interval_seconds,
