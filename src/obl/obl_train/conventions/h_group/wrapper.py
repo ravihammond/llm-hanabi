@@ -47,6 +47,8 @@ class HGroupWrapper(JaxMARLWrapper):
         *,
         semantic_profile: SemanticProfile,
     ) -> None:
+        """Own an HSM engine configured from the authority topology and profile."""
+
         super().__init__(env)
         self._implementation = ArchiveReplaySpine(
             selected_action_num_players=env.num_agents,
