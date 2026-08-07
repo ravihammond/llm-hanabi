@@ -9,7 +9,6 @@ from obl.obl_train.conventions.h_group.canonical_semantics import (
     canonical_clue_identity_bits,
     canonical_gtp_duplicate_projection,
     canonical_hidden_source_finesse_uniqueness,
-    canonical_successful_play_identity_outcome,
     canonical_two_save_visible_copy_dnf,
 )
 from obl.obl_train.conventions.h_group.contract import (
@@ -98,34 +97,6 @@ def test_givers_hidden_possible_duplicate_is_unary_outer_independent() -> None:
 
     assert int(projection.unary_identity_mask[0]) & (1 << 0)
     assert not bool(jnp.any(projection.correlated_valid))
-
-
-@pytest.mark.parametrize(
-    ("successful_play", "candidate_domain", "proved_match", "proved_nonmatch"),
-    (
-        pytest.param(True, 1 << 3, True, False, id="matching-singleton"),
-        pytest.param(True, 1 << 4, False, True, id="disjoint-singleton"),
-        pytest.param(True, (1 << 3) | (1 << 4), False, False, id="overlap"),
-        pytest.param(True, 0, False, False, id="empty-domain"),
-        pytest.param(False, 1 << 3, False, False, id="unsuccessful-play"),
-    ),
-)
-def test_successful_play_identity_outcome_requires_proof(
-    successful_play: bool,
-    candidate_domain: int,
-    proved_match: bool,
-    proved_nonmatch: bool,
-) -> None:
-    """Only singleton-subset or disjoint public evidence resolves a play."""
-
-    actual_match, actual_nonmatch = canonical_successful_play_identity_outcome(
-        jnp.asarray(successful_play),
-        jnp.asarray(candidate_domain, dtype=jnp.uint32),
-        jnp.asarray(3, dtype=jnp.int16),
-    )
-
-    assert bool(actual_match) is proved_match
-    assert bool(actual_nonmatch) is proved_nonmatch
 
 
 def test_hidden_source_finesse_uniqueness_wraps_turn_order() -> None:

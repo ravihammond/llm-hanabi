@@ -2,10 +2,9 @@
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update direct focused clues, Prompt connections and responses, Good Touch,
-Save Principle, static MCVP, current play, Trash-before-chop, and Early Game
-behavior. Finesse response and waiting-connection advancement remain owned by
-later migration tickets.
+update direct focused clues, Prompt/Finesse connections and responses, Good
+Touch, Save Principle, static MCVP, current play, Trash-before-chop, and Early
+Game behavior.
 """
 
 from __future__ import annotations
@@ -22,8 +21,13 @@ from ..contract import (
     EvidenceFlag,
     HSMEvaluationRequest,
     HSMResult,
+    ObligationKind,
 )
 from .boundary import BoundaryPlan
+from .connections import (
+    current_obligation_candidate_card_ids,
+    effective_gotten,
+)
 from .hierarchy import project_action_hierarchy
 from .plan import SolverPlan, compile_action
 from .solver import (
@@ -42,6 +46,8 @@ class CurrentActionFacts:
         active: Whether the current-action family owns this action.
         play_follow: Current play is a supported ready response.
         play_violation: Current play lacks every supported response.
+        prompt_follow: Current play answers a surviving Prompt obligation.
+        finesse_follow: Current play answers a surviving Finesse obligation.
         trash_follow: Current discard is known Trash or the ordinary chop.
         trash_violation: Current discard is neither permitted target.
         early_follow: Early Game positively licenses this discard.
@@ -53,6 +59,8 @@ class CurrentActionFacts:
     active: jnp.ndarray
     play_follow: jnp.ndarray
     play_violation: jnp.ndarray
+    prompt_follow: jnp.ndarray
+    finesse_follow: jnp.ndarray
     trash_follow: jnp.ndarray
     trash_violation: jnp.ndarray
     early_follow: jnp.ndarray
@@ -156,7 +164,6 @@ def _classify_action(
     result: HSMResult,
     plan: SolverPlan,
     worlds: WorldFold | TrainingWorldFold,
-    action_id: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
 ) -> CurrentActionFacts:
     """Derive current play/discard facts from one exact physical fold.
@@ -166,14 +173,12 @@ def _classify_action(
         result: Retained semantic facts from historical/clue migration routes.
         plan: Action-local physical and semantic SolverPlan.
         worlds: Exact selected or exhaustive feasible-world fold.
-        action_id: Canonical Action ID represented by ``plan``.
         qualifying_clue_remains: Whether Early Game still has a clue veto.
 
     Returns:
         Current-action rule and evidence facts before hierarchy reduction.
     """
 
-    action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     slot = plan.slot.astype(jnp.int32)
     known_query = worlds.feasible & worlds.query_known
     save_peer = (
@@ -187,15 +192,31 @@ def _classify_action(
         & (known_query | _ready_play_slot(boundary, result, slot))
         & ~save_peer
     )
-    prompt_or_finesse = (
-        result.action_classification.rule_follow_mask[
-            int(Classifier.PROMPT_RESPONSE), action
-        ]
-        | result.action_classification.rule_follow_mask[
-            int(Classifier.FINESSE_RESPONSE), action
-        ]
+    current_candidate = current_obligation_candidate_card_ids(
+        obligation_valid=result.obligations.valid,
+        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_current_candidate_index=(
+            result.obligations.current_candidate_index
+        ),
     )
-    play_violation = plan.active & plan.is_play & ~(play_follow | prompt_or_finesse)
+    selected_obligation = (
+        plan.active
+        & plan.is_play
+        & result.obligations.valid
+        & (result.obligations.owner_player == boundary.actor)
+        & (current_candidate == boundary.hand_card_ids[slot])
+    )
+    prompt_follow = jnp.any(
+        selected_obligation
+        & (result.obligations.kind == int(ObligationKind.PROMPT))
+    )
+    finesse_follow = jnp.any(
+        selected_obligation
+        & (result.obligations.kind == int(ObligationKind.FINESSE))
+    )
+    play_violation = plan.active & plan.is_play & ~(
+        play_follow | prompt_follow | finesse_follow
+    )
 
     supported = worlds.supported_identity_masks
     known_trash_by_slot = (
@@ -203,10 +224,25 @@ def _classify_action(
         & (supported != 0)
         & ((supported & ~boundary.trash_identity_mask) == 0)
     )
+    effective_gotten_by_card = effective_gotten(
+        boundary.replay.literal_gotten_before[boundary.replay.target_boundary],
+        obligation_valid=(
+            result.obligations.valid
+            & (result.obligations.owner_player == boundary.actor)
+        ),
+        obligation_kind=result.obligations.kind,
+        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_current_candidate_index=(
+            result.obligations.current_candidate_index
+        ),
+    )
+    effective_gotten_by_slot = effective_gotten_by_card[
+        jnp.clip(boundary.hand_card_ids, 0, effective_gotten_by_card.size - 1)
+    ] & boundary.physical.cell_valid
     chop_slot = jnp.min(
         jnp.where(
             boundary.physical.cell_valid
-            & ~(boundary.literal_gotten | known_trash_by_slot),
+            & ~(effective_gotten_by_slot | known_trash_by_slot),
             jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32),
             MAX_HAND_SIZE,
         )
@@ -241,6 +277,8 @@ def _classify_action(
         active=plan.active,
         play_follow=play_follow,
         play_violation=play_violation,
+        prompt_follow=prompt_follow,
+        finesse_follow=finesse_follow,
         trash_follow=trash_follow,
         trash_violation=trash_violation,
         early_follow=early_follow,
@@ -276,7 +314,6 @@ def analyze_action(
         result,
         plan,
         fold_training_worlds(plan),
-        action_id,
         qualifying_clue_remains,
     )
 
@@ -332,7 +369,6 @@ def _analyze_profiler_action(
             result,
             plan,
             worlds,
-            action_id,
             qualifying_clue_remains,
         ),
         hierarchy_work=HierarchyWork(
@@ -367,6 +403,8 @@ def _project_current_action_facts(
     rule_violation = classification.rule_violation_mask
     for classifier, follow, violation in (
         (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
+        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
+        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
         (
             Classifier.TRASH_BEFORE_CHOP,
             analyzed.trash_follow,
@@ -408,27 +446,10 @@ def _project_current_action_facts(
             evidence = evidence.at[action_id, column].set(
                 jnp.where(analyzed.active, value, evidence[action_id, column])
             )
-    reduced = project_action_hierarchy(
+    return project_action_hierarchy(
         classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
         rule_violation,
-    )
-    # Finesse ownership and response advancement remain on the legacy route
-    # until their dedicated migration. Prompt facts now reach this sole reducer.
-    deferred_connection = classification.semantic_evidence_mask[
-        :, int(EvidenceFlag.PLAY_FINESSE)
-    ]
-    return reduced.replace(
-        final_follow_mask=jnp.where(
-            deferred_connection,
-            classification.final_follow_mask,
-            reduced.final_follow_mask,
-        ),
-        final_violation_mask=jnp.where(
-            deferred_connection,
-            classification.final_violation_mask,
-            reduced.final_violation_mask,
-        ),
     )
 
 

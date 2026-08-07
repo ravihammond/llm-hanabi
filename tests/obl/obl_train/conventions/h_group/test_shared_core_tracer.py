@@ -161,6 +161,53 @@ def _run_installed_profiler(
     return completed, json.loads(json_output.read_text(encoding="utf-8"))
 
 
+def _assert_selected_profiler_parity(
+    adapter: h_group.JAXMARLHSMAdapter,
+    history: Any,
+    *,
+    boundary: int,
+    structured: dict[str, Any],
+) -> jnp.ndarray:
+    """Require selected-action parity for every profiler-legal action.
+
+    Args:
+        adapter: Selected-action training adapter for the profiler topology.
+        history: Training history reconstructed from the profiler preset.
+        boundary: Replay Boundary inspected by both workflows.
+        structured: Installed-profiler structured report for that boundary.
+
+    Returns:
+        Authority-legal action mask shared by every selected evaluation.
+    """
+
+    profiled_actions = structured["hsm"]["actions"]
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in profiled_actions],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    perspective_player = int(history.archive.current_player[boundary])
+    for profiled in profiled_actions:
+        action_id = int(profiled["action_id"])
+        training = adapter.evaluate_selected_action(
+            history,
+            target_boundary=boundary,
+            evidence_boundary=boundary,
+            perspective_player=perspective_player,
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=action_id,
+        )
+        assert bool(training.success_valid)
+        assert {
+            "action_id": action_id,
+            "follows": bool(training.success.final_follow),
+            "violates": bool(training.success.final_violation),
+        } == profiled
+    return legal
+
+
 @pytest.mark.jax
 def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
     """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
@@ -854,8 +901,8 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
         source_id="prompt-effective-gotten-boundary",
     )
     # The first clue creates an unresolved Finesse on Stable Card 9. That
-    # obligation-derived invisible clue belongs to #205 and cannot turn the
-    # final red clue into a Prompt in this migration slice.
+    # obligation-derived invisible clue affects focus/chop geometry but cannot
+    # establish literal Prompt ownership for the final red clue.
     for action_id in (15, 11, 12):
         history = adapter.record_action(history, action_id=action_id)
 
@@ -874,6 +921,170 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
     assert bool(outcome.success_valid)
     assert not bool(outcome.success.final_follow)
     assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> None:
+    """Exclude an observer-legal Finesse candidate from ordinary chop."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+    history = adapter.initialize_history(
+        generation_id=205,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 0, 20, 21, 22, 23, 1, 5, 6, 7, 8)
+        ),
+        num_players=3,
+        source_id="response-effective-gotten-migration",
+    )
+    # Blue to Bob gets slots 1-4. After two harmless Alice clues, Red to Cathy
+    # establishes a Finesse on Bob's only still-unclued card in slot 0. That
+    # invisible clue removes the card from ordinary chop geometry.
+    for action_id in (14, 17, 20, 15):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=0,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.success.final_follow)
+    assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_successful_nonmatching_prompt_play_advances_selected_response() -> None:
+    """Advance to the next ordered Prompt candidate after an off-color play."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+    history = adapter.initialize_history(
+        generation_id=205,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 5, 0, 6, 2, 3, 20, 21, 22, 23, 24)
+        ),
+        num_players=3,
+        source_id="response-candidate-advancement-migration",
+    )
+    for action_id in (20, 24, 26, 29, 6, 24, 29):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=7,
+        evidence_boundary=7,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[5]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=5,
+    )
+
+    assert bool(outcome.success_valid)
+    assert bool(outcome.success.final_follow)
+    assert not bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_removed_finesse_candidate_retracts_selected_response() -> None:
+    """Do not transfer a discarded Finesse to the replacement draw."""
+
+    deck, first_player = _seed_deck(10, 3)
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+    history = adapter.initialize_history(
+        generation_id=205,
+        deck_order=deck,
+        num_players=3,
+        source_id="response-candidate-retraction-migration",
+        first_player=first_player,
+    )
+    for action_id in (18, 4, 10, 10):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[9]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=9,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.success.final_follow)
+    assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
+    """Keep a Finesse response stable across observer-equivalent owner hands."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+
+    def classify(unrelated_hidden_identity: int) -> tuple[bool, bool]:
+        """Classify the same Finesse while varying an unrelated owner card."""
+
+        history = adapter.initialize_history(
+            generation_id=205,
+            deck_order=_deck_with_prefix(
+                (
+                    3,
+                    15,
+                    0,
+                    10,
+                    1,
+                    unrelated_hidden_identity,
+                    0,
+                    1,
+                    7,
+                    15,
+                    7,
+                    23,
+                    13,
+                    16,
+                    23,
+                )
+            ),
+            num_players=3,
+            source_id="finesse-hidden-truth-stability",
+        )
+        history = adapter.record_action(history, action_id=18)
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=1,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[9]
+            .set(True),
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=9,
+        )
+        assert bool(outcome.success_valid)
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    assert classify(10) == classify(11) == (True, False)
 
 
 @pytest.mark.jax
@@ -1149,6 +1360,13 @@ def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> N
         ("unique", "2", "20,13", 26, (True, False)),
         ("ambiguous", "2", "20,25", 26, (False, True)),
         ("response", "4", "20,13,26,18", 7, (True, False)),
+        (
+            "advanced-response",
+            "7",
+            "20,13,26,18,7,10,10",
+            5,
+            (True, False),
+        ),
     ):
         json_output = tmp_path / f"prompt-owner-{name}.json"
         completed, structured = _run_installed_profiler(
@@ -1196,27 +1414,134 @@ def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> N
                 history,
                 action_id=prefix_action_id,
             )
-        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-            jnp.asarray(
-                [action["action_id"] for action in structured["hsm"]["actions"]],
-                dtype=jnp.int32,
-            )
-        ].set(True)
-        training = adapter.evaluate_selected_action(
+        _assert_selected_profiler_parity(
+            adapter,
             history,
-            target_boundary=int(turn),
-            evidence_boundary=int(turn),
-            perspective_player=int(history.archive.current_player[int(turn)]),
-            legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config({}),
-            selected_action_id=action_id,
+            boundary=int(turn),
+            structured=structured,
         )
-        assert bool(training.success_valid)
-        assert {
-            "action_id": action_id,
-            "follows": bool(training.success.final_follow),
-            "violates": bool(training.success.final_violation),
-        } == profiled
+
+
+@pytest.mark.jax
+def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
+    """Publish one exact next-player Finesse response through both seams."""
+
+    json_output = tmp_path / "finesse-response-migration.json"
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "10",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "18",
+        "--num-players",
+        "3",
+    )
+    assert re.search(
+        r"^Play card 4 \(9\).*FOLLOWS\n"
+        r"  Responses: Play [✓✗], Prompt ✗, Finesse ✓$",
+        completed.stdout,
+        re.MULTILINE,
+    )
+    profiled = next(
+        action for action in structured["hsm"]["actions"] if action["action_id"] == 9
+    )
+    assert profiled == {"action_id": 9, "follows": True, "violates": False}
+
+    deck, first_player = _seed_deck(10, 3)
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+    history = adapter.initialize_history(
+        generation_id=205,
+        deck_order=deck,
+        num_players=3,
+        source_id="finesse-profiler-parity-migration",
+        first_player=first_player,
+    )
+    history = adapter.record_action(history, action_id=18)
+    legal = _assert_selected_profiler_parity(
+        adapter,
+        history,
+        boundary=1,
+        structured=structured,
+    )
+
+    history = adapter.record_action(history, action_id=9)
+    hindsight = adapter.evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=2,
+        perspective_player=1,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=9,
+    )
+    assert bool(hindsight.success_valid)
+    assert (
+        bool(hindsight.success.final_follow),
+        bool(hindsight.success.final_violation),
+    ) == (True, False)
+
+    retracted_output = tmp_path / "finesse-response-retracted.json"
+    _, retracted_report = _run_installed_profiler(
+        retracted_output,
+        "--seed",
+        "10",
+        "--turn",
+        "4",
+        "--preset-actions",
+        "18,4,10,10",
+        "--num-players",
+        "3",
+    )
+    retracted = next(
+        action
+        for action in retracted_report["hsm"]["actions"]
+        if action["action_id"] == 9
+    )
+    assert retracted == {"action_id": 9, "follows": False, "violates": True}
+
+
+@pytest.mark.jax
+def test_two_player_clue_has_no_finesse_response_in_both_seams(
+    tmp_path: Path,
+) -> None:
+    """Do not invent an intervening Finesse owner in a two-player game."""
+
+    json_output = tmp_path / "two-player-finesse-absence.json"
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "10",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "11",
+        "--num-players",
+        "2",
+    )
+    assert "Finesse ✓" not in completed.stdout
+
+    deck, first_player = _seed_deck(10, 2)
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=205,
+        deck_order=deck,
+        num_players=2,
+        source_id="two-player-finesse-absence",
+        first_player=first_player,
+    )
+    history = adapter.record_action(history, action_id=11)
+    _assert_selected_profiler_parity(
+        adapter,
+        history,
+        boundary=1,
+        structured=structured,
+    )
 
 
 @pytest.mark.jax

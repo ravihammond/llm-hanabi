@@ -15,7 +15,6 @@ from .contract import (
     MAX_PLAYERS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
-    ObligationKind,
 )
 from .focused_clues import select_chop_slot
 
@@ -684,37 +683,6 @@ def canonical_signed_dnf_truth(
     )
 
 
-def canonical_finesse_qualifying_owner_mask(
-    *,
-    finesse_card_by_owner: jnp.ndarray,
-    finesse_identity_mask_by_owner: jnp.ndarray,
-    prerequisite_identity: jnp.ndarray,
-    blocked_owner_mask: jnp.ndarray,
-) -> jnp.ndarray:
-    """Qualify finesse-position owners from shared domains and obligations.
-
-    Args:
-        finesse_card_by_owner: Each owner's finesse-position Stable Card ID.
-        finesse_identity_mask_by_owner: Observer-safe identity domain of each
-            finesse-position card.
-        prerequisite_identity: Required connector identity for each meaning.
-        blocked_owner_mask: Owners who already have an unresolved Finesse.
-
-    Returns:
-        A mask of owners whose finesse-position card can be the connector.
-    """
-
-    prerequisite_bits = jnp.left_shift(
-        jnp.uint32(1),
-        prerequisite_identity.astype(jnp.uint32),
-    )
-    return (
-        (finesse_card_by_owner >= 0)
-        & ((finesse_identity_mask_by_owner & prerequisite_bits[..., None]) != 0)
-        & ~blocked_owner_mask
-    )
-
-
 def useful_later_identity_mask(trash_identity_mask: jnp.ndarray) -> jnp.ndarray:
     """Return identities that can still become useful without prior clue support.
 
@@ -834,51 +802,6 @@ def known_duplicate_trash_identity_mask(
     return jnp.bitwise_or.reduce(
         jnp.where(known_gotten_copies >= 2, identity_bits, jnp.uint32(0))
     )
-
-
-def canonical_finesse_owner(
-    *,
-    giver: jnp.ndarray,
-    recipient: jnp.ndarray,
-    num_players: jnp.ndarray,
-    qualifying_owner_mask: jnp.ndarray,
-    prompt_candidate_exists: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Select the unique qualifying owner strictly between giver and recipient.
-
-    Prompt candidates take precedence over a Finesse. The fixed player axis
-    keeps this predicate JAX-safe for every supported topology while excluding
-    padded seats, the giver, and the clue recipient.
-
-    Args:
-        giver: Player giving the clue.
-        recipient: Player receiving the clue.
-        num_players: Number of seats in the active topology.
-        qualifying_owner_mask: Candidate owners on a final axis of
-            ``MAX_PLAYERS``.
-        prompt_candidate_exists: Whether any Prompt candidate exists for the
-            same connector.
-
-    Returns:
-        The unique owner, or -1, and whether a Finesse was established.
-    """
-
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    turn_distance = (
-        player_axis - giver[..., None]
-    ) % num_players.astype(jnp.int8)
-    recipient_distance = (recipient - giver) % num_players.astype(jnp.int8)
-    strictly_between = (
-        (player_axis < num_players)
-        & (turn_distance > 0)
-        & (turn_distance < recipient_distance[..., None])
-    )
-    qualifying = qualifying_owner_mask & strictly_between
-    established = (~prompt_candidate_exists) & (
-        jnp.sum(qualifying, axis=-1, dtype=jnp.int8) == 1
-    )
-    owner = jnp.argmax(qualifying, axis=-1).astype(jnp.int8)
-    return jnp.where(established, owner, -1).astype(jnp.int8), established
 
 
 def canonical_hidden_source_finesse_uniqueness(
@@ -1322,96 +1245,3 @@ def canonical_save_principle(
         & ~recipient_has_known_trash
         & protective_meaning
     )
-
-
-def canonical_already_gotten(
-    literal_gotten_by_card: jnp.ndarray,
-    *,
-    obligation_valid: jnp.ndarray,
-    obligation_kind: jnp.ndarray,
-    obligation_candidate_card_ids: jnp.ndarray,
-    obligation_current_candidate_index: jnp.ndarray,
-) -> jnp.ndarray:
-    """Combine literal clues with surviving Prompt/Finesse obligations.
-
-    Each active obligation contributes only its current candidate. Prompt
-    alternatives that have not become current remain hypotheses rather than
-    additional gotten cards. Inputs may carry arbitrary matching leading axes.
-
-    Args:
-        literal_gotten_by_card: Literal clue-touch mask on a final card axis.
-        obligation_valid: Validity mask on a final obligation axis.
-        obligation_kind: :class:`ObligationKind` values for those rows.
-        obligation_candidate_card_ids: Candidate Stable Card IDs with final
-            obligation and hand-slot axes.
-        obligation_current_candidate_index: Current slot for each obligation.
-
-    Returns:
-        The canonical effectively-gotten mask on the Stable Card axis.
-    """
-
-    safe_candidate_index = jnp.clip(
-        obligation_current_candidate_index,
-        0,
-        MAX_HAND_SIZE - 1,
-    )
-    current_candidate = jnp.take_along_axis(
-        obligation_candidate_card_ids,
-        safe_candidate_index[..., None],
-        axis=-1,
-    )[..., 0]
-    supported_kind = (
-        obligation_kind == int(ObligationKind.PROMPT)
-    ) | (obligation_kind == int(ObligationKind.FINESSE))
-    active_candidate = obligation_valid & supported_kind & (current_candidate >= 0)
-    card_axis = jnp.arange(MAX_CARDS, dtype=current_candidate.dtype)
-    obligated = jnp.any(
-        active_candidate[..., :, None]
-        & (current_candidate[..., :, None] == card_axis),
-        axis=-2,
-    )
-    return literal_gotten_by_card | obligated
-
-
-def canonical_successful_play_identity_outcome(
-    successful_play: jnp.ndarray,
-    candidate_identity_domain: jnp.ndarray,
-    expected_identity: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return the identity outcomes proved by a successful public play.
-
-    A nonempty subset of the expected singleton proves a match. A disjoint
-    domain proves a nonmatch. A domain that overlaps both the expected
-    identity and another identity proves neither outcome, so callers retain
-    the unresolved observer-relative guard.
-
-    Args:
-        successful_play: Whether each candidate was played successfully.
-        candidate_identity_domain: Observer-legal identity evidence for each
-            played candidate.
-        expected_identity: Required singleton Physical Card Identity index.
-
-    Returns:
-        A pair containing proved-match and proved-nonmatch masks.
-    """
-
-    expected_bit = jnp.left_shift(
-        jnp.uint32(1),
-        jnp.clip(
-            expected_identity,
-            0,
-            NUM_IDENTITIES - 1,
-        ).astype(jnp.uint32),
-    )
-    nonempty = candidate_identity_domain != 0
-    proved_match = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & ~expected_bit) == 0)
-    )
-    proved_nonmatch = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & expected_bit) == 0)
-    )
-    return proved_match, proved_nonmatch
