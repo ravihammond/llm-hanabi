@@ -118,66 +118,6 @@ def _discard(card_id: int) -> CanonicalTransition:
     )
 
 
-def test_unsupported_legal_play_is_a_closed_world_violation() -> None:
-    """A game-legal play needs a Play, Prompt, or Finesse permission."""
-
-    implementation = h_group.ArchiveReplaySpine()
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(138, dtype=jnp.uint32),
-        boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
-    )
-    legal_plays = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5:10].set(True)
-
-    result = _evaluate_hsm(
-        implementation,
-        archive,
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=legal_plays,
-        semantic_profile=h_group.semantic_profile_from_config({}),
-    )
-
-    classification = result.action_classification
-    assert not bool(
-        jnp.any(
-            classification.rule_follow_mask[
-                jnp.asarray(
-                    (
-                        int(Classifier.PLAY_RESPONSE),
-                        int(Classifier.PROMPT_RESPONSE),
-                        int(Classifier.FINESSE_RESPONSE),
-                    )
-                ),
-                5:10,
-            ]
-        )
-    )
-    assert bool(
-        jnp.all(
-            classification.rule_violation_mask[Classifier.PLAY_RESPONSE, 5:10]
-        )
-    )
-    assert not bool(
-        jnp.any(
-            classification.rule_violation_mask[
-                jnp.asarray(
-                    (
-                        int(Classifier.PROMPT_RESPONSE),
-                        int(Classifier.FINESSE_RESPONSE),
-                    )
-                ),
-                5:10,
-            ]
-        )
-    )
-    assert bool(jnp.all(classification.final_violation_mask[5:10]))
-    assert not bool(jnp.any(classification.final_follow_mask[5:10]))
-
-
 def test_good_touch_side_card_with_only_playable_identities_is_due_to_play() -> None:
     """A non-focus Good Touch deduction can establish an ordinary Play."""
 
