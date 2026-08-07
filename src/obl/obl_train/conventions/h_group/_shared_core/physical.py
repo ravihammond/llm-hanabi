@@ -10,9 +10,7 @@ from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
 
 _CELL_SUBSET_COUNT = 1 << MAX_HAND_SIZE
 _CELL_SUBSETS = tuple(range(_CELL_SUBSET_COUNT))
-_CELL_SUBSET_SIZES = tuple(
-    subset.bit_count() for subset in range(_CELL_SUBSET_COUNT)
-)
+_CELL_SUBSET_SIZES = tuple(subset.bit_count() for subset in range(_CELL_SUBSET_COUNT))
 
 
 @struct.dataclass
@@ -24,13 +22,13 @@ class CardinalityRelations:
 
     Attributes:
         cell_membership: Named active cells participating in each row.
-        identity_masks: Physical Card Identities counted by each row.
+        identity_membership: Physical Card Identities counted by each row.
         minimum_counts: Inclusive minimum matching-cell counts.
         maximum_counts: Inclusive maximum matching-cell counts.
     """
 
     cell_membership: jnp.ndarray
-    identity_masks: jnp.ndarray
+    identity_membership: jnp.ndarray
     minimum_counts: jnp.ndarray
     maximum_counts: jnp.ndarray
 
@@ -40,7 +38,8 @@ class PhysicalDomains:
     """Exact physical feasibility input shared by both retained workflows.
 
     Attributes:
-        identity_masks: Candidate Identity Mask for each symbolic card cell.
+        identity_membership: Candidate Identity Mask membership for each
+            symbolic card cell and normalized Physical Card Identity.
         cell_valid: Structural validity for each symbolic card cell.
         remaining_identity_counts: Available indistinguishable copies by
             normalized Physical Card Identity.
@@ -50,7 +49,7 @@ class PhysicalDomains:
             retains a nonempty signed-restriction domain.
     """
 
-    identity_masks: jnp.ndarray
+    identity_membership: jnp.ndarray
     cell_valid: jnp.ndarray
     remaining_identity_counts: jnp.ndarray
     cardinalities: CardinalityRelations
@@ -58,7 +57,7 @@ class PhysicalDomains:
 
 
 def _matching_reachability(
-    identity_masks: jnp.ndarray,
+    identity_membership: jnp.ndarray,
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
@@ -69,7 +68,7 @@ def _matching_reachability(
     cells instead of enumerating copy permutations.
 
     Args:
-        identity_masks: Candidate Identity Masks by HSM Hand Slot.
+        identity_membership: Candidate Identity membership by HSM Hand Slot.
         cell_valid: Structural validity by HSM Hand Slot.
         remaining_identity_counts: Available copies by normalized identity.
 
@@ -80,16 +79,13 @@ def _matching_reachability(
 
     cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
     cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
     cell_bits = jnp.left_shift(
         jnp.uint8(1),
         jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8),
     )
     eligible_cells = jnp.sum(
         jnp.where(
-            cell_valid[:, None]
-            & ((identity_masks[:, None] & identity_bits[None, :]) != 0),
+            cell_valid[:, None] & identity_membership,
             cell_bits[:, None],
             jnp.uint8(0),
         ),
@@ -138,14 +134,14 @@ def _matching_reachability(
 
 
 def matching_feasible(
-    identity_masks: jnp.ndarray,
+    identity_membership: jnp.ndarray,
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return whether exact copy capacities admit one complete hand assignment.
 
     Args:
-        identity_masks: Candidate Identity Masks by HSM Hand Slot.
+        identity_membership: Candidate Identity membership by HSM Hand Slot.
         cell_valid: Structural validity by HSM Hand Slot.
         remaining_identity_counts: Available copies by normalized identity.
 
@@ -154,7 +150,7 @@ def matching_feasible(
     """
 
     feasible, _, _, _ = _matching_reachability(
-        identity_masks,
+        identity_membership,
         cell_valid,
         remaining_identity_counts,
     )
@@ -162,7 +158,7 @@ def matching_feasible(
 
 
 def matching_solution(
-    identity_masks: jnp.ndarray,
+    identity_membership: jnp.ndarray,
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -173,7 +169,7 @@ def matching_solution(
     without assigning identities to indistinguishable physical copies.
 
     Args:
-        identity_masks: Candidate Identity Masks by HSM Hand Slot.
+        identity_membership: Candidate Identity membership by HSM Hand Slot.
         cell_valid: Structural validity by HSM Hand Slot.
         remaining_identity_counts: Available copies by normalized identity.
 
@@ -181,12 +177,10 @@ def matching_solution(
         Feasibility and one normalized identity vector in HSM Hand Slot order.
     """
 
-    feasible, reachable_prefix, eligible_cells, required_cells = (
-        _matching_reachability(
-            identity_masks,
-            cell_valid,
-            remaining_identity_counts,
-        )
+    feasible, reachable_prefix, eligible_cells, required_cells = _matching_reachability(
+        identity_membership,
+        cell_valid,
+        remaining_identity_counts,
     )
     cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
     cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
@@ -203,23 +197,17 @@ def matching_solution(
         copies = remaining_identity_counts[identity]
         chosen = cell_subsets
         chosen_is_subset = (chosen & ~assigned_cells) == 0
-        chosen_allowed = ((chosen & ~eligible) == 0) & (
-            cell_subset_sizes <= copies
-        )
+        chosen_allowed = ((chosen & ~eligible) == 0) & (cell_subset_sizes <= copies)
         predecessor = assigned_cells & ~chosen
         candidate = (
-            chosen_is_subset
-            & chosen_allowed
-            & reachable_prefix[identity, predecessor]
+            chosen_is_subset & chosen_allowed & reachable_prefix[identity, predecessor]
         )
         # Prefix reachability proves each candidate predecessor comes from lower
         # identities. The lowest subset bitmask is deterministic, and removing
         # it preserves the suffix assignment invariant for the next iteration.
         selected = jnp.argmax(candidate).astype(jnp.uint8)
         cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8)
-        selected_cells = (
-            selected & jnp.left_shift(jnp.uint8(1), cell_axis)
-        ) != 0
+        selected_cells = (selected & jnp.left_shift(jnp.uint8(1), cell_axis)) != 0
         witness = jnp.where(selected_cells, identity.astype(jnp.int8), witness)
         return predecessor[selected], witness
 
@@ -232,42 +220,41 @@ def matching_solution(
     return feasible, jnp.where(feasible & cell_valid, witness, jnp.int8(-1))
 
 
-def copy_supported_identity_masks(
-    identity_masks: jnp.ndarray,
+def copy_supported_identity_membership(
+    identity_membership: jnp.ndarray,
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return identity edges supported by an exact copy-capacity matching.
 
     Args:
-        identity_masks: Candidate Identity Masks by HSM Hand Slot.
+        identity_membership: Candidate Identity membership by HSM Hand Slot.
         cell_valid: Structural validity by HSM Hand Slot.
         remaining_identity_counts: Available copies by normalized identity.
 
     Returns:
-        Candidate Identity Masks with globally infeasible edges removed.
+        Candidate Identity membership with globally infeasible edges removed.
     """
 
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
 
     def support_cell(cell: jnp.ndarray) -> jnp.ndarray:
-        """Return the supported identity mask for one symbolic cell."""
+        """Return supported identity membership for one symbolic cell."""
 
         def support_identity(identity: jnp.ndarray) -> jnp.ndarray:
-            """Return one identity bit only when a complete witness supports it."""
+            """Return whether one identity has a complete matching witness."""
 
-            bit = identity_bits[identity]
-            edge_present = cell_valid[cell] & ((identity_masks[cell] & bit) != 0)
-            forced = identity_masks.at[cell].set(bit)
-            return jnp.where(
-                edge_present
-                & matching_feasible(forced, cell_valid, remaining_identity_counts),
-                bit,
-                jnp.uint32(0),
+            edge_present = cell_valid[cell] & identity_membership[cell, identity]
+            forced = identity_membership.at[cell].set(
+                jnp.arange(NUM_IDENTITIES, dtype=jnp.int32) == identity
+            )
+            return edge_present & matching_feasible(
+                forced,
+                cell_valid,
+                remaining_identity_counts,
             )
 
-        return jnp.bitwise_or.reduce(jax.vmap(support_identity)(identity_axis))
+        return jax.vmap(support_identity)(identity_axis)
 
     return jax.vmap(support_cell)(cell_axis)
