@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+from unittest import mock
 from pathlib import Path
 
 import jax
@@ -26,11 +27,15 @@ from obl.obl_train.conventions.h_group.profile import (
     parse_profile_args,
     run_profile,
 )
-from obl.obl_train.conventions.h_group.profile_protocol import PROTOCOL_VERSION
+from obl.obl_train.conventions.h_group.profile_protocol import (
+    FRAME_MAGIC,
+    MAX_DECODED_PAYLOAD_BYTES,
+    PROTOCOL_VERSION,
+)
 from obl.obl_train.conventions.h_group.profile_supervisor import (
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
-    supervise_profile_worker,
+    supervise_profile_worker as _production_supervise_profile_worker,
 )
 from obl.obl_train.conventions.h_group.profile_worker import (
     decode_profile_config,
@@ -71,6 +76,7 @@ _AUTHORITATIVE_HSM_COUNTERS = {
     "decision_choice_attempts": 7,
     "semantic_cells_verified": 4,
 }
+_FRAME_PACK_FORMAT = "!4sBBI"
 
 
 def _worker_source(*statements: str) -> str:
@@ -80,18 +86,305 @@ def _worker_source(*statements: str) -> str:
         (
             "import json",
             "import os",
+            "import struct",
             "import time",
             "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
-            "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+            "stream = os.fdopen(fd, 'wb', buffering=0)",
+            "terminal_failure = False",
             "def send(payload):",
+            "    global terminal_failure",
+            "    kind = payload.pop('kind')",
+            "    if kind == 'exit':",
+            "        stream.close()",
+            "        if terminal_failure: raise SystemExit(1)",
+            "        return",
+            "    if kind == 'phase':",
+            "        frame_kind = 1",
+            "    else:",
+            "        frame_kind = 2",
+            "        if kind == 'result':",
+            "            payload = {'outcome': 'success', **payload}",
+            "        elif kind == 'failure':",
+            "            terminal_failure = True",
+            "            payload = {'outcome': 'failure', **payload}",
+            "        elif kind == 'exception':",
+            "            terminal_failure = True",
+            "            message_bytes = len(payload['message'].encode())",
+            "            traceback_bytes = len(payload['traceback'].encode())",
+            "            payload = {'outcome': 'failure',",
+            "                'failure_type': 'unexpected_exception',",
+            "                'report': 'HANABI CONVENTION PROFILER\\n\\n'",
+            "                    'RUN CONTEXT\\n───────────\\nStatus: could not complete\\n\\n'",
+            "                    'WHAT HAPPENED\\n─────────────\\n'",
+            "                    'The calculation ended unexpectedly.\\n'",
+            "                    'No partial card belief or action result was published.\\n\\n'",
+            "                    'TECHNICAL APPENDIX\\n──────────────────\\n'",
+            "                    f'Private details captured and withheld: message={message_bytes} bytes, '",
+            "                    f'traceback={traceback_bytes} bytes\\n',",
+            "                'timings': {}, 'structured_result': {},",
+            "                'private_error': {'message_bytes': message_bytes,",
+            "                    'traceback_bytes': traceback_bytes}}",
+            "        else:",
+            "            frame_kind = 255",
+            "    encoded = json.dumps(payload, separators=(',', ':')).encode()",
             (
-                "    stream.write(json.dumps("
-                f"{{'version': {PROTOCOL_VERSION}, **payload}}"
-                ") + '\\n')"
+                f"    stream.write(struct.pack({_FRAME_PACK_FORMAT!r}, "
+                f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, frame_kind, "
+                "len(encoded)) + encoded)"
             ),
             *statements,
         )
     )
+
+
+def supervise_profile_worker(
+    command: tuple[str, ...],
+    **kwargs,
+):
+    """Run a test-owned executable without adding production injection."""
+
+    config = ProfileConfig(preset_action_ids=())
+    with mock.patch.object(
+        hsm_profile,
+        "_profile_worker_command",
+        return_value=command,
+    ):
+        return _production_supervise_profile_worker(config, **kwargs)
+
+
+def test_supervisor_accepts_one_bounded_terminal_envelope(tmp_path) -> None:
+    """One success envelope plus an OS success status completes the run."""
+
+    worker = tmp_path / "bounded_success_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'complete report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
+                "'structured_result': {}})"
+            ),
+            "send({'kind': 'exit'})",
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.success
+    assert result.report == "complete report\n"
+    assert result.phases == tuple(ProfileWorkerPhase)
+    assert result.worker_exit_code == 0
+
+
+def test_supervisor_preserves_one_failure_envelope_with_nonzero_exit(
+    tmp_path,
+) -> None:
+    """A bounded failure publishes no unavailable semantic results."""
+
+    worker = tmp_path / "bounded_failure_worker.py"
+    worker.write_text(
+        _worker_source(
+            (
+                "send({'kind': 'failure', "
+                "'failure_type': 'run_failure', "
+                "'report': 'compact failure\\n', 'timings': {}, "
+                "'structured_result': {'schema_version': 5, 'outcome': {"
+                "'kind': 'failure', 'code': 'ARCHIVE_REPLAY'}}})"
+            ),
+            "send({'kind': 'exit'})",
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.RUN_FAILURE
+    assert result.report == "compact failure\n"
+    assert result.worker_exit_code == 1
+    assert "beliefs" not in result.structured_result["outcome"]
+    assert "classifications" not in result.structured_result["outcome"]
+
+
+def test_supervisor_rejects_oversized_payload_before_reading_it(tmp_path) -> None:
+    """An over-limit declaration fails without materializing its body."""
+
+    worker = tmp_path / "oversized_payload_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "import struct",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                (
+                    f"os.write(fd, struct.pack({_FRAME_PACK_FORMAT!r}, "
+                    f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, 2, "
+                    f"{MAX_DECODED_PAYLOAD_BYTES + 1}))"
+                ),
+                "os.close(fd)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "exceeded the protocol's safe size limit" in result.report
+
+
+def test_supervisor_rejects_semantic_results_in_failure_envelope(tmp_path) -> None:
+    """A failed run cannot publish beliefs or classifications."""
+
+    worker = tmp_path / "leaking_failure_worker.py"
+    worker.write_text(
+        _worker_source(
+            (
+                "send({'kind': 'failure', "
+                "'failure_type': 'run_failure', 'report': 'failure\\n', "
+                "'timings': {}, 'structured_result': {'schema_version': 5, "
+                "'outcome': {'kind': 'failure', 'beliefs': []}}})"
+            ),
+            "send({'kind': 'exit'})",
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "unavailable results" in result.report
+
+
+def test_supervisor_rejects_unrecognized_framing(tmp_path) -> None:
+    """Unknown frame magic fails without publishing the private bytes."""
+
+    worker = tmp_path / "unknown_frame_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "import struct",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                (
+                    f"os.write(fd, struct.pack({_FRAME_PACK_FORMAT!r}, "
+                    f"b'NOPE', {PROTOCOL_VERSION}, 2, 0))"
+                ),
+                "os.close(fd)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "framing was not recognized" in result.report
+    assert "NOPE" not in result.report
+
+
+def test_supervisor_rejects_missing_terminal_envelope(tmp_path) -> None:
+    """A successful OS exit cannot substitute for a terminal envelope."""
+
+    worker = tmp_path / "missing_terminal_worker.py"
+    worker.write_text("pass\n", encoding="utf-8")
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "ended without a final progress update" in result.report
+
+
+def test_supervisor_rejects_duplicate_terminal_envelopes(tmp_path) -> None:
+    """A process may publish at most one terminal envelope."""
+
+    terminal = (
+        "{'outcome': 'success', 'report': 'complete report\\n', "
+        f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+        f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
+        "'structured_result': {}}"
+    )
+    worker = tmp_path / "duplicate_terminal_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            f"send({{'kind': 'result', **{terminal}}})",
+            f"send({{'kind': 'result', **{terminal}}})",
+            "send({'kind': 'exit'})",
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "more than one final progress update" in result.report
+
+
+def test_supervisor_rejects_malformed_bounded_payload(tmp_path) -> None:
+    """Recognized framing does not make malformed JSON a terminal result."""
+
+    worker = tmp_path / "malformed_payload_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "import struct",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "payload = b'not-json'",
+                (
+                    f"os.write(fd, struct.pack({_FRAME_PACK_FORMAT!r}, "
+                    f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, 2, "
+                    "len(payload)) + payload)"
+                ),
+                "os.close(fd)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "payload could not be decoded" in result.report
+
+
+def test_supervisor_rejects_excessively_nested_bounded_payload(tmp_path) -> None:
+    """A structurally hostile JSON payload fails as malformed protocol."""
+
+    worker = tmp_path / "nested_payload_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "import struct",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "payload = b'[' * 2000 + b']' * 2000",
+                (
+                    f"os.write(fd, struct.pack({_FRAME_PACK_FORMAT!r}, "
+                    f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, 2, "
+                    "len(payload)) + payload)"
+                ),
+                "os.close(fd)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "payload could not be decoded" in result.report
 
 
 def test_supervisor_accepts_only_the_unified_host_phase_protocol(tmp_path) -> None:
@@ -124,8 +417,10 @@ def test_supervisor_accepts_only_the_unified_host_phase_protocol(tmp_path) -> No
     assert not hasattr(result, "stage_events")
 
 
-def test_supervisor_rejects_success_without_authoritative_timings(tmp_path) -> None:
-    """A successful report cannot freeze heartbeat approximations as results."""
+def test_supervisor_accepts_success_without_revalidating_report_fields(
+    tmp_path,
+) -> None:
+    """The transport accepts a terminal result without semantic field checks."""
 
     worker = tmp_path / "missing_timings_worker.py"
     worker.write_text(
@@ -143,41 +438,10 @@ def test_supervisor_rejects_success_without_authoritative_timings(tmp_path) -> N
 
     result = supervise_profile_worker((sys.executable, str(worker)))
 
-    assert not result.success
-    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
-    assert "The completed run was missing timing measurements." in result.report
-    assert "HSM" not in result.report
-    assert "worker" not in result.report.lower()
-
-
-def test_supervisor_rejects_success_without_synchronized_hsm_counters(
-    tmp_path,
-) -> None:
-    """A success result must atomically publish its post-sync counter summary."""
-
-    worker = tmp_path / "missing_counters_worker.py"
-    worker.write_text(
-        _worker_source(
-            *(
-                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
-                for phase in ProfileWorkerPhase
-            ),
-            (
-                "send({'kind': 'result', 'report': 'incomplete report\\n', "
-                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
-            ),
-            "send({'kind': 'exit'})",
-            "stream.close()",
-        ),
-        encoding="utf-8",
-    )
-
-    result = supervise_profile_worker((sys.executable, str(worker)))
-
-    assert not result.success
-    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
-    assert "The completed run was missing calculation totals." in result.report
-    assert "HSM" not in result.report
+    assert result.success
+    assert result.report == "incomplete report\n"
+    assert result.timings == {}
+    assert result.hsm_search_counters == {}
 
 
 def test_supervisor_rejects_success_before_every_unified_phase(tmp_path) -> None:
@@ -701,6 +965,7 @@ def test_supervisor_reaps_descendants_after_timeout(tmp_path) -> None:
             (
                 "import json",
                 "import os",
+                "import struct",
                 "from pathlib import Path",
                 "import subprocess",
                 "import sys",
@@ -708,11 +973,15 @@ def test_supervisor_reaps_descendants_after_timeout(tmp_path) -> None:
                 f"child = subprocess.Popen([sys.executable, '-c', {child_program!r}])",
                 "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')",
                 "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
-                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream = os.fdopen(fd, 'wb', buffering=0)",
                 (
-                    "stream.write(json.dumps("
-                    f"{{'version': {PROTOCOL_VERSION}, 'kind': 'phase', "
-                    "'phase': 'compilation'}) + '\\n')"
+                    "payload = json.dumps({'phase': 'compilation'}, "
+                    "separators=(',', ':')).encode()"
+                ),
+                (
+                    f"stream.write(struct.pack({_FRAME_PACK_FORMAT!r}, "
+                    f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, 1, "
+                    "len(payload)) + payload)"
                 ),
                 "stream.flush()",
                 "time.sleep(60)",

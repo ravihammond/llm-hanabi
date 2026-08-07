@@ -2553,7 +2553,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     command_started = monotonic()
     config = parse_profile_args(argv)
     result = supervise_profile_worker(
-        _profile_worker_command(config),
+        config,
         memory_limit_bytes=config.memory_limit_bytes,
         timeout_seconds=config.timeout_seconds,
         heartbeat_interval_seconds=config.heartbeat_interval_seconds,
