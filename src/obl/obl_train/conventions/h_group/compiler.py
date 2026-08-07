@@ -11293,12 +11293,6 @@ def _project_boundary_zero_base_knowledge(
         None,
         include_history=False,
     )
-    result = _project_play_responses(
-        archive,
-        request,
-        result,
-        semantic_actor,
-    )
     result = _project_obligation_responses(archive, request, result, semantic_actor)
     result = _project_discards(
         archive,
