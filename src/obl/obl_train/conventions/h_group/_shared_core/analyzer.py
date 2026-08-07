@@ -1,9 +1,9 @@
-"""Analyze the first literal-history behavior through both workflow projections.
+"""Analyze migrated current play and discard behavior in both projections.
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update only the migrated clue-free play behavior; clue-derived convention
-history remains with the legacy semantic migration owned by issue #206.
+update current play, Trash-before-chop, and Early Game behavior. Prompt,
+Finesse, and clue-derived history remain owned by later migration tickets.
 """
 
 from __future__ import annotations
@@ -14,13 +14,16 @@ from flax import struct
 
 from ..contract import (
     MAX_ACTIONS,
+    MAX_HAND_SIZE,
     ActionClassification,
     Classifier,
+    EvidenceFlag,
     HSMEvaluationRequest,
+    HSMResult,
 )
 from .boundary import BoundaryPlan
-from .hierarchy import project_action_hierarchy, reduce_hierarchy
-from .plan import ConventionApplicationState, compile_action
+from .hierarchy import project_action_hierarchy
+from .plan import SolverPlan, compile_action
 from .solver import (
     TrainingWorldFold,
     WorldFold,
@@ -30,18 +33,30 @@ from .solver import (
 
 
 @struct.dataclass
-class Classification:
-    """Hierarchy-resolved scalar result for one action-local solve.
+class CurrentActionFacts:
+    """Migrated current-action facts from one action-local solve.
 
     Attributes:
-        active: Whether the clue-free play rule owns this action.
-        follow: Whether the migrated rule classifies the action as Follow.
-        violation: Whether the migrated rule classifies the action as Violation.
+        active: Whether the current-action family owns this action.
+        play_follow: Current play is a supported ready response.
+        play_violation: Current play lacks every supported response.
+        trash_follow: Current discard is known Trash or the ordinary chop.
+        trash_violation: Current discard is neither permitted target.
+        early_follow: Early Game positively licenses this discard.
+        early_violation: A retained clue vetoes this Early Game chop discard.
+        known_trash: The selected discard is known Trash.
+        chop: The selected discard occupies the stable ordinary chop slot.
     """
 
     active: jnp.ndarray
-    follow: jnp.ndarray
-    violation: jnp.ndarray
+    play_follow: jnp.ndarray
+    play_violation: jnp.ndarray
+    trash_follow: jnp.ndarray
+    trash_violation: jnp.ndarray
+    early_follow: jnp.ndarray
+    early_violation: jnp.ndarray
+    known_trash: jnp.ndarray
+    chop: jnp.ndarray
 
 
 @struct.dataclass
@@ -53,7 +68,7 @@ class ProfiledClassification:
         hierarchy_work: Training-equivalent and exhaustive profiler branch work.
     """
 
-    classification: Classification
+    classification: CurrentActionFacts
     hierarchy_work: "HierarchyWork"
 
 
@@ -83,41 +98,153 @@ class CatalogueProjection:
     hierarchy_work: HierarchyWork
 
 
-def _classify_worlds(active: jnp.ndarray, worlds: WorldFold) -> Classification:
-    """Reduce feasible-world semantic facts to one hierarchy result."""
+def _ready_play_slot(
+    boundary: BoundaryPlan,
+    result: HSMResult,
+    slot: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether the Stable Card in one HSM Hand Slot has a ready Play.
 
-    playable_state = worlds.justification_states[0]
-    non_playable_state = worlds.justification_states[1]
-    rule_follow = active & worlds.feasible & (
-        playable_state == int(ConventionApplicationState.TRUE)
+    A Play Connection is ready only after every identity allowed for each
+    valid prerequisite is already below the corresponding firework. The slot
+    is resolved to its Stable Card ID only for matching the connection focus.
+
+    Args:
+        boundary: Prepared observer-relative hand geometry and public stacks.
+        result: Retained semantic result containing established connections.
+        slot: Scalar HSM Hand Slot selected by the play action.
+
+    Returns:
+        Whether an established ready connection owns the selected Stable Card.
+    """
+
+    connections = result.play_connections
+    identity_axis = jnp.arange(25, dtype=jnp.int16)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    prerequisite_possible = (
+        connections.prerequisite_identity_masks[:, :, None]
+        & identity_bits[None, None, :]
+    ) != 0
+    identity_fulfilled = (
+        boundary.replay.fireworks[
+            boundary.replay.target_boundary,
+            identity_axis // 5,
+        ]
+        > identity_axis % 5
     )
-    rule_violation = (
-        active
-        & worlds.feasible
-        & (non_playable_state != int(ConventionApplicationState.FALSE))
+    prerequisite_fulfilled = jnp.all(
+        ~prerequisite_possible | identity_fulfilled[None, None, :],
+        axis=2,
     )
-    hierarchy = reduce_hierarchy(rule_follow[None], rule_violation[None])
-    return Classification(
-        active=active,
-        follow=hierarchy.follow,
-        violation=hierarchy.violation,
+    prerequisite_axis = jnp.arange(connections.prerequisite_card_ids.shape[1])
+    prerequisite_valid = (
+        prerequisite_axis[None, :] < connections.prerequisite_count[:, None]
+    )
+    ready_connection = connections.valid & jnp.all(
+        ~prerequisite_valid | prerequisite_fulfilled,
+        axis=1,
+    )
+    return jnp.any(
+        ready_connection & (connections.focus_card_id == boundary.hand_card_ids[slot])
     )
 
 
-def _classify_training_worlds(
-    active: jnp.ndarray,
-    worlds: TrainingWorldFold,
-) -> Classification:
-    """Reduce the minimal selected-action fold to one hierarchy result."""
+def _classify_action(
+    boundary: BoundaryPlan,
+    result: HSMResult,
+    plan: SolverPlan,
+    worlds: WorldFold | TrainingWorldFold,
+    action_id: jnp.ndarray,
+    qualifying_clue_remains: jnp.ndarray,
+) -> CurrentActionFacts:
+    """Derive current play/discard facts from one exact physical fold.
 
-    hierarchy = reduce_hierarchy(
-        (active & worlds.feasible & ~worlds.false_feasible)[None],
-        (active & worlds.false_feasible)[None],
+    Args:
+        boundary: Once-prepared observer-relative Replay Boundary.
+        result: Retained semantic facts from historical/clue migration routes.
+        plan: Action-local physical and semantic SolverPlan.
+        worlds: Exact selected or exhaustive feasible-world fold.
+        action_id: Canonical Action ID represented by ``plan``.
+        qualifying_clue_remains: Whether Early Game still has a clue veto.
+
+    Returns:
+        Current-action rule and evidence facts before hierarchy reduction.
+    """
+
+    action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    slot = plan.slot.astype(jnp.int32)
+    known_query = worlds.feasible & worlds.query_known
+    save_peer = (
+        (result.card_notes.five_save_identity_mask[slot] != 0)
+        | (result.card_notes.two_save_identity_mask[slot] != 0)
+        | (result.card_notes.critical_save_identity_mask[slot] != 0)
     )
-    return Classification(
-        active=active,
-        follow=hierarchy.follow,
-        violation=hierarchy.violation,
+    play_follow = (
+        plan.active
+        & plan.is_play
+        & (known_query | _ready_play_slot(boundary, result, slot))
+        & ~save_peer
+    )
+    prompt_or_finesse = (
+        result.action_classification.rule_follow_mask[
+            int(Classifier.PROMPT_RESPONSE), action
+        ]
+        | result.action_classification.rule_follow_mask[
+            int(Classifier.FINESSE_RESPONSE), action
+        ]
+    )
+    play_violation = plan.active & plan.is_play & ~(play_follow | prompt_or_finesse)
+
+    supported = worlds.supported_identity_masks
+    known_trash_by_slot = (
+        boundary.physical.cell_valid
+        & (supported != 0)
+        & ((supported & ~boundary.trash_identity_mask) == 0)
+    )
+    chop_slot = jnp.min(
+        jnp.where(
+            boundary.physical.cell_valid
+            & ~(boundary.literal_gotten | known_trash_by_slot),
+            jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32),
+            MAX_HAND_SIZE,
+        )
+    )
+    known_trash = plan.active & plan.is_discard & known_trash_by_slot[slot]
+    chop = (
+        plan.active
+        & plan.is_discard
+        & (slot == chop_slot)
+        & (chop_slot < boundary.hand_size)
+    )
+    has_known_trash = jnp.any(known_trash_by_slot)
+    discard_target = jnp.where(has_known_trash, known_trash, chop)
+    trash_follow = plan.active & plan.is_discard & discard_target
+    trash_violation = plan.active & plan.is_discard & ~discard_target
+
+    early_follow = (
+        plan.active
+        & plan.is_discard
+        & boundary.early_game
+        & (known_trash | (chop & ~qualifying_clue_remains))
+    )
+    early_violation = (
+        plan.active
+        & plan.is_discard
+        & boundary.early_game
+        & chop
+        & qualifying_clue_remains
+        & ~known_trash
+    )
+    return CurrentActionFacts(
+        active=plan.active,
+        play_follow=play_follow,
+        play_violation=play_violation,
+        trash_follow=trash_follow,
+        trash_violation=trash_violation,
+        early_follow=early_follow,
+        early_violation=early_violation,
+        known_trash=known_trash,
+        chop=chop,
     )
 
 
@@ -125,35 +252,87 @@ def analyze_action(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
-) -> Classification:
-    """Analyze one action from the workflow's once-prepared boundary."""
+    result: HSMResult,
+    qualifying_clue_remains: jnp.ndarray,
+) -> CurrentActionFacts:
+    """Analyze one selected action through the shared physical world fold.
+
+    Args:
+        boundary: Workflow's once-prepared observer-relative boundary.
+        request: Evaluation coordinate and authority legal-action mask.
+        action_id: Selected authority-legal Canonical Action ID.
+        result: Retained historical and clue semantics used by current actions.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        Current-action facts ready for hierarchy projection.
+    """
 
     plan = compile_action(boundary, request, action_id)
-    return _classify_training_worlds(plan.active, fold_training_worlds(plan))
+    return _classify_action(
+        boundary,
+        result,
+        plan,
+        fold_training_worlds(plan),
+        action_id,
+        qualifying_clue_remains,
+    )
 
 
 def _analyze_profiler_action(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
+    result: HSMResult,
 ) -> ProfiledClassification:
-    """Exhaust one action and derive its equivalent training work."""
+    """Exhaust one profiler action and derive equivalent training work.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary.
+        request: Profiler coordinate and authority legal-action mask.
+        action_id: Canonical Action ID independently solved by the catalogue.
+        result: Retained all-action historical and clue semantics.
+
+    Returns:
+        Current-action facts and branch counts for both projections.
+    """
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_profiler_worlds(plan)
+    clue_meaning = jnp.any(
+        result.action_classification.focused_meaning_mask,
+        axis=1,
+    )
+    tempo = result.action_classification.semantic_evidence_mask[
+        :, int(EvidenceFlag.TEMPO)
+    ]
+    qualifying_clue_remains = jnp.any(
+        result.action_classification.final_follow_mask & clue_meaning & ~tempo
+    )
     # A feasible false branch is the profiler evidence that training would stop
     # after its first branch; otherwise training must also visit the true branch.
     training_worlds_visited = jnp.where(
         plan.active,
         jnp.where(
-            worlds.feasible & ~worlds.query_known,
-            jnp.int8(1),
-            jnp.int8(2),
+            plan.exhaustive_training,
+            worlds.worlds_visited,
+            jnp.where(
+                worlds.feasible & ~worlds.query_known,
+                jnp.int8(1),
+                jnp.int8(2),
+            ),
         ),
         jnp.int8(0),
     )
     return ProfiledClassification(
-        classification=_classify_worlds(plan.active, worlds),
+        classification=_classify_action(
+            boundary,
+            result,
+            plan,
+            worlds,
+            action_id,
+            qualifying_clue_remains,
+        ),
         hierarchy_work=HierarchyWork(
             training_worlds_visited=training_worlds_visited,
             profiler_worlds_visited=worlds.worlds_visited,
@@ -161,78 +340,141 @@ def _analyze_profiler_action(
     )
 
 
-def project_selected_action(
-    boundary: BoundaryPlan,
-    request: HSMEvaluationRequest,
-    action_id: jnp.ndarray,
+def _project_current_action_facts(
     classification: ActionClassification,
+    analyzed: CurrentActionFacts,
+    action_id: jnp.ndarray | None = None,
 ) -> ActionClassification:
-    """Apply the training specialization to exactly one selected action."""
+    """Install current-action facts and run the sole hierarchy reducer.
 
-    analyzed = analyze_action(boundary, request, action_id)
-    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    rule_follow = classification.rule_follow_mask.at[
-        int(Classifier.PLAY_RESPONSE), safe_action
-    ].set(
-        jnp.where(
-            analyzed.active,
-            analyzed.follow,
-            classification.rule_follow_mask[int(Classifier.PLAY_RESPONSE), safe_action],
-        )
-    )
-    rule_violation = classification.rule_violation_mask.at[
-        int(Classifier.PLAY_RESPONSE), safe_action
-    ].set(
-        jnp.where(
-            analyzed.active,
-            analyzed.violation,
-            classification.rule_violation_mask[
-                int(Classifier.PLAY_RESPONSE), safe_action
-            ],
-        )
-    )
+    Args:
+        classification: Retained action rows and evidence to update.
+        analyzed: Scalar selected-action facts or catalogue-width facts.
+        action_id: Scalar selected action, or ``None`` for catalogue-width data.
+
+    Returns:
+        Hierarchy-resolved Action Classification with migrated facts installed.
+    """
+
+    rule_follow = classification.rule_follow_mask
+    rule_violation = classification.rule_violation_mask
+    for classifier, follow, violation in (
+        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
+        (
+            Classifier.TRASH_BEFORE_CHOP,
+            analyzed.trash_follow,
+            analyzed.trash_violation,
+        ),
+        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
+    ):
+        row = int(classifier)
+        if action_id is None:
+            rule_follow = rule_follow.at[row].set(
+                jnp.where(analyzed.active, follow, rule_follow[row])
+            )
+            rule_violation = rule_violation.at[row].set(
+                jnp.where(analyzed.active, violation, rule_violation[row])
+            )
+        else:
+            rule_follow = rule_follow.at[row, action_id].set(
+                jnp.where(analyzed.active, follow, rule_follow[row, action_id])
+            )
+            rule_violation = rule_violation.at[row, action_id].set(
+                jnp.where(
+                    analyzed.active,
+                    violation,
+                    rule_violation[row, action_id],
+                )
+            )
+
+    evidence = classification.semantic_evidence_mask
+    for flag, value in (
+        (EvidenceFlag.KNOWN_TRASH_DISCARD, analyzed.known_trash),
+        (EvidenceFlag.CHOP_DISCARD, analyzed.chop),
+    ):
+        column = int(flag)
+        if action_id is None:
+            evidence = evidence.at[:, column].set(
+                jnp.where(analyzed.active, value, evidence[:, column])
+            )
+        else:
+            evidence = evidence.at[action_id, column].set(
+                jnp.where(analyzed.active, value, evidence[action_id, column])
+            )
     return project_action_hierarchy(
-        classification,
+        classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
         rule_violation,
     )
 
 
+def project_selected_action(
+    boundary: BoundaryPlan,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
+    result: HSMResult,
+    qualifying_clue_remains: jnp.ndarray,
+) -> ActionClassification:
+    """Project current-action facts onto one selected training action.
+
+    Only the selected Canonical Action ID is overwritten. Other statically
+    shaped rows remain unchanged, and the shared hierarchy reducer resolves
+    Violation precedence after all migrated rule rows are installed.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary.
+        request: Evaluation coordinate and authority legal-action mask.
+        action_id: Selected authority-legal Canonical Action ID.
+        result: Retained semantic result to update.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        Action Classification with current-action rows and evidence projected.
+    """
+
+    classification = result.action_classification
+    analyzed = analyze_action(
+        boundary,
+        request,
+        action_id,
+        result,
+        qualifying_clue_remains,
+    )
+    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    return _project_current_action_facts(classification, analyzed, safe_action)
+
+
 def project_profiler_catalogue(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
-    classification: ActionClassification,
+    result: HSMResult,
 ) -> CatalogueProjection:
-    """Apply the profiler specialization as independent action-local solves."""
+    """Project independently solved current-action facts onto the catalogue.
 
+    Args:
+        boundary: Once-prepared observer-relative boundary shared by actions.
+        request: Profiler coordinate and authority legal-action mask.
+        result: Retained all-action semantics to update.
+
+    Returns:
+        Hierarchy-resolved catalogue plus aggregate selected/exhaustive work.
+    """
+
+    classification = result.action_classification
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
     analyzed = jax.vmap(
-        lambda action_id: _analyze_profiler_action(boundary, request, action_id)
+        lambda action_id: _analyze_profiler_action(
+            boundary,
+            request,
+            action_id,
+            result,
+        )
     )(action_axis)
     action_classification = analyzed.classification
-    play_follow = classification.rule_follow_mask[int(Classifier.PLAY_RESPONSE)]
-    play_follow = jnp.where(
-        action_classification.active,
-        action_classification.follow,
-        play_follow,
-    )
-    play_row = classification.rule_violation_mask[int(Classifier.PLAY_RESPONSE)]
-    play_row = jnp.where(
-        action_classification.active,
-        action_classification.violation,
-        play_row,
-    )
-    rule_follow = classification.rule_follow_mask.at[int(Classifier.PLAY_RESPONSE)].set(
-        play_follow
-    )
-    rule_violation = classification.rule_violation_mask.at[
-        int(Classifier.PLAY_RESPONSE)
-    ].set(play_row)
     return CatalogueProjection(
-        classification=project_action_hierarchy(
+        classification=_project_current_action_facts(
             classification,
-            rule_follow,
-            rule_violation,
+            action_classification,
         ),
         hierarchy_work=HierarchyWork(
             training_worlds_visited=jnp.sum(

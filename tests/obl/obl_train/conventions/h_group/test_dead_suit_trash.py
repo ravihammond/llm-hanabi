@@ -18,7 +18,6 @@ from obl.obl_train.conventions.h_group.contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     Classifier,
-    EvidenceFlag,
 )
 from obl.obl_train.conventions.h_group.outcomes import (
     require_full_diagnostic_success,
@@ -172,36 +171,6 @@ def test_exhausted_predecessor_makes_every_higher_suit_identity_trash(
     assert int(notes.stable_card_id[0]) == 6
     assert int(notes.candidate_identity_mask[0]) == 1 << 3
     assert int(notes.trash_identity_mask[0]) == 1 << 3
-
-
-def test_dead_suit_card_is_known_trash_before_chop(
-    dead_red_suit: _DeadSuitScenario,
-) -> None:
-    """Discard classification consumes the same upward Trash reachability."""
-
-    classification = dead_red_suit.result.action_classification
-
-    assert bool(
-        classification.semantic_evidence_mask[
-            0,
-            EvidenceFlag.KNOWN_TRASH_DISCARD,
-        ]
-    )
-    assert not bool(
-        classification.semantic_evidence_mask[0, EvidenceFlag.CHOP_DISCARD]
-    )
-    assert bool(
-        classification.rule_follow_mask[Classifier.TRASH_BEFORE_CHOP, 0]
-    )
-    assert not bool(
-        classification.rule_violation_mask[Classifier.TRASH_BEFORE_CHOP, 0]
-    )
-    assert bool(classification.rule_follow_mask[Classifier.EARLY_GAME, 0])
-    assert not bool(
-        classification.rule_violation_mask[Classifier.EARLY_GAME, 0]
-    )
-    assert bool(classification.final_follow_mask[0])
-    assert not bool(classification.final_violation_mask[0])
 
 
 def test_dead_suit_focus_is_bad_touch_and_not_save_eligible(

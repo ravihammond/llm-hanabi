@@ -34,6 +34,7 @@ from .canonical_semantics import (
     canonical_two_save_visible_copy_eligibility,
     canonical_two_save_visible_copy_dnf,
     canonical_visible_copy_matches,
+    known_duplicate_trash_identity_mask,
 )
 from .focused_clues import (
     select_chop_slot,
@@ -305,52 +306,6 @@ def _representative_identity(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
     possible = (domains[..., None] & identity_bits) != 0
     return jnp.argmax(possible, axis=-1).astype(jnp.int16)
-
-
-def _known_trash(
-    candidate_masks: jnp.ndarray,
-    trash_identity_mask: jnp.ndarray,
-    valid: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return valid cards whose every possible identity is Trash."""
-
-    return (
-        valid & (candidate_masks != 0) & (candidate_masks & ~trash_identity_mask == 0)
-    )
-
-
-def _known_duplicate_trash_identity_mask(
-    archive: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    observer: jnp.ndarray,
-    observer_hand_masks: jnp.ndarray,
-    already_gotten_by_card: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return identities with at least two currently gotten known copies."""
-
-    hands = archive.hand_card_ids[boundary]
-    valid = hands >= 0
-    safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = valid & already_gotten_by_card[safe_hands]
-    physical_masks = archive.card_identity_mask[safe_hands]
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    known_masks = jnp.where(
-        player_axis[:, None] == observer,
-        observer_hand_masks[None, :],
-        physical_masks,
-    )
-    exact = (known_masks != 0) & ((known_masks & (known_masks - 1)) == 0)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-    known_clued_copy_count = jnp.sum(
-        gotten[:, :, None]
-        & exact[:, :, None]
-        & (known_masks[:, :, None] == identity_bits[None, None, :]),
-        axis=(0, 1),
-    )
-    return jnp.bitwise_or.reduce(
-        jnp.where(known_clued_copy_count >= 2, identity_bits, jnp.uint32(0))
-    )
 
 
 def _source_observer_identity_domains(
@@ -1583,11 +1538,12 @@ def _project_historical_card_notes(
         archive.fireworks[request.target_boundary],
         archive.discard_counts[request.target_boundary],
     )
-    trash_bits |= _known_duplicate_trash_identity_mask(
+    trash_bits |= known_duplicate_trash_identity_mask(
         archive,
         request.target_boundary,
         semantic_actor,
         card_notes.candidate_identity_mask,
+        archive.card_identity_mask,
         timeline.already_gotten_before[request.target_boundary],
     )
     return card_notes.replace(
@@ -2183,299 +2139,6 @@ def _project_candidate_clues(
         obligations=obligations,
         capacity_diagnostics=capacity,
     )
-
-
-@jit
-def _project_play_responses(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    semantic_actor: jnp.ndarray,
-) -> HSMResult:
-    """Classify legal plays supported by an established ready Play meaning."""
-
-    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    action_ids = archive.hand_size.astype(jnp.int32) + slot_axis
-    action_in_topology = slot_axis < archive.hand_size
-    safe_action_ids = jnp.clip(action_ids, 0, request.legal_action_mask.shape[0] - 1)
-    current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
-    connections = result.play_connections
-    connection_focus = connections.focus_card_id
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
-    prerequisite_possible = (
-        connections.prerequisite_identity_masks[:, :, None]
-        & identity_bits[None, None, :]
-    ) != 0
-    identity_fulfilled = (
-        archive.fireworks[
-            request.target_boundary,
-            identity_axis // 5,
-        ]
-        > identity_axis % 5
-    )
-    prerequisite_fulfilled = jnp.all(
-        ~prerequisite_possible | identity_fulfilled[None, None, :],
-        axis=2,
-    )
-    prerequisite_valid = (
-        jnp.arange(MAX_CARDS)[None, :] < connections.prerequisite_count[:, None]
-    )
-    ready_connection = connections.valid & jnp.all(
-        ~prerequisite_valid | prerequisite_fulfilled, axis=1
-    )
-    ready_connection_slot = jnp.any(
-        ready_connection[:, None]
-        & (connection_focus[:, None] == current_hand[None, :]),
-        axis=0,
-    )
-    immediately_playable = (
-        archive.fireworks[
-            request.target_boundary,
-            identity_axis // 5,
-        ]
-        == identity_axis % 5
-    )
-    immediately_playable_mask = jnp.bitwise_or.reduce(
-        jnp.where(immediately_playable, identity_bits, jnp.uint32(0))
-    )
-    candidate_masks = result.card_notes.candidate_identity_mask
-    every_identity_playable = (candidate_masks != 0) & (
-        candidate_masks & ~immediately_playable_mask == 0
-    )
-    due_slot = ready_connection_slot | every_identity_playable
-    save_peer = (
-        (result.card_notes.five_save_identity_mask != 0)
-        | (result.card_notes.two_save_identity_mask != 0)
-        | (result.card_notes.critical_save_identity_mask != 0)
-    )
-    follows = (
-        result.action_classification.available
-        & action_in_topology
-        & request.legal_action_mask[safe_action_ids]
-        & due_slot
-        & ~save_peer
-    )
-    play_follow = (
-        jnp.zeros_like(request.legal_action_mask).at[safe_action_ids].set(follows)
-    )
-    rule_follow = result.action_classification.rule_follow_mask.at[
-        int(Classifier.PLAY_RESPONSE)
-    ].set(play_follow)
-    rule_violation = result.action_classification.rule_violation_mask
-    classification = project_action_hierarchy(
-        result.action_classification, rule_follow, rule_violation
-    )
-    return result.replace(action_classification=classification)
-
-
-@partial(jit, static_argnames=("include_history",))
-def _project_discards(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    program: GuardedTemporalConstraintProgram,
-    solver_state: SolverState,
-    semantic_actor: jnp.ndarray,
-    historical_timeline: HistoricalSemanticTimeline,
-    *,
-    include_history: bool = True,
-) -> HSMResult:
-    """Classify known-Trash and ordinary chop discard targets.
-
-    Args:
-        include_history: Whether prior touches, discard frames, and earlier
-            chop discards may contribute. Boundary 0 passes `False` so replay
-            processing is absent from its staged program.
-    """
-
-    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    action_in_topology = slot_axis < archive.hand_size
-    discard_legal = (
-        result.action_classification.available
-        & action_in_topology
-        & request.legal_action_mask[slot_axis]
-    )
-    candidate_masks = result.card_notes.candidate_identity_mask
-    current_cards = result.card_notes.stable_card_id
-    safe_cards = jnp.clip(current_cards, 0, MAX_CARDS - 1)
-    if include_history:
-        transition_count = historical_timeline.focus_card_id.shape[0]
-        transition_slice = slice(0, transition_count)
-        transition_axis = jnp.arange(transition_count, dtype=jnp.int16)
-        already_gotten_by_card = historical_timeline.already_gotten_before[
-            request.target_boundary
-        ]
-    else:
-        already_gotten_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-    trash_identity_mask = canonical_trash_identity_mask(
-        archive.fireworks[request.target_boundary],
-        archive.discard_counts[request.target_boundary],
-    )
-    trash_identity_mask |= _known_duplicate_trash_identity_mask(
-        archive,
-        request.target_boundary,
-        semantic_actor,
-        candidate_masks,
-        already_gotten_by_card,
-    )
-    known_trash = _known_trash(
-        candidate_masks, trash_identity_mask, result.card_notes.valid
-    )
-
-    chop_slot = select_chop_slot(
-        result.card_notes.valid,
-        already_gotten_by_card[safe_cards] | known_trash,
-    )
-    chop = result.card_notes.valid & (slot_axis == chop_slot)
-    has_known_trash = jnp.any(known_trash)
-    has_chop = chop_slot < archive.hand_size
-    discard_target = jnp.where(has_known_trash, known_trash, chop & has_chop)
-
-    if include_history:
-        historical_hands = archive.hand_card_ids[
-            transition_axis,
-            jnp.clip(
-                archive.transition_actor[transition_slice],
-                0,
-                MAX_PLAYERS - 1,
-            ),
-        ]
-        historical_valid = historical_hands >= 0
-        historical_safe_cards = jnp.clip(historical_hands, 0, MAX_CARDS - 1)
-        # Historical chop and Trash use the same pre-action effective-clue
-        # timeline as focus and Finesse Position.
-        historical_touched = historical_timeline.already_gotten_before[
-            transition_axis[:, None], historical_safe_cards
-        ]
-
-        # Re-solve only historical discard frames so negative clues and exact copy
-        # elimination are interpreted from each actor's pre-action knowledge.
-        historical_known_trash = jnp.zeros_like(historical_valid)
-
-        def classify_historical_trash(
-            index: jnp.ndarray, known_trash_by_transition: jnp.ndarray
-        ) -> jnp.ndarray:
-            is_prior_discard = (index < request.target_boundary) & (
-                archive.transition_action_kind[index] == int(ActionKind.DISCARD)
-            )
-
-            def solve(current_known_trash: jnp.ndarray) -> jnp.ndarray:
-                actor = jnp.clip(archive.transition_actor[index], 0, MAX_PLAYERS - 1)
-                frame_id = _knowledge_frame_id(
-                    index,
-                    actor,
-                    archive.num_players,
-                    KnowledgeFrameKind.PRE_ACTION,
-                )
-                solution = solve_knowledge_frame(program, frame_id, solver_state)
-                cards = historical_safe_cards[index]
-                candidate_masks = solution.identity_domains[cards]
-                historical_trash_identity_mask = canonical_trash_identity_mask(
-                    archive.fireworks[index],
-                    archive.discard_counts[index],
-                )
-                historical_trash_identity_mask |= _known_duplicate_trash_identity_mask(
-                    archive,
-                    index,
-                    actor,
-                    candidate_masks,
-                    historical_timeline.already_gotten_before[index],
-                )
-                known_trash_for_hand = _known_trash(
-                    candidate_masks,
-                    historical_trash_identity_mask,
-                    historical_valid[index] & solution.card_valid[cards],
-                )
-                return current_known_trash.at[index].set(known_trash_for_hand)
-
-            return lax.cond(
-                is_prior_discard,
-                solve,
-                lambda current_known_trash: current_known_trash,
-                known_trash_by_transition,
-            )
-
-        historical_known_trash = lax.fori_loop(
-            0,
-            request.target_boundary.astype(jnp.int32),
-            classify_historical_trash,
-            historical_known_trash,
-        )
-        historical_chop_slot = select_chop_slot(
-            historical_valid,
-            historical_touched | historical_known_trash,
-        )
-        historical_chop_card = jnp.take_along_axis(
-            historical_hands,
-            jnp.clip(historical_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
-            axis=1,
-        )[:, 0]
-        prior_chop_discard = (
-            (transition_axis < request.target_boundary)
-            & (
-                archive.transition_action_kind[transition_slice]
-                == int(ActionKind.DISCARD)
-            )
-            & (
-                archive.transition_card_id[transition_slice]
-                == historical_chop_card
-            )
-            & (historical_chop_slot < archive.hand_size)
-        )
-        early_game = ~jnp.any(prior_chop_discard)
-    else:
-        early_game = jnp.asarray(True, dtype=jnp.bool_)
-    clue_meaning = jnp.any(result.action_classification.focused_meaning_mask, axis=1)
-    tempo = result.action_classification.semantic_evidence_mask[
-        :, int(EvidenceFlag.TEMPO)
-    ]
-    # Tempo is Play metadata, but it is explicitly not a remaining Early Game clue.
-    qualifying_clue_remains = jnp.any(
-        result.action_classification.final_follow_mask & clue_meaning & ~tempo
-    )
-
-    follows = discard_legal & discard_target
-    violations = discard_legal & ~discard_target
-    follow_mask = jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(follows)
-    violation_mask = (
-        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(violations)
-    )
-    rule_follow = result.action_classification.rule_follow_mask.at[
-        int(Classifier.TRASH_BEFORE_CHOP)
-    ].set(follow_mask)
-    rule_violation = result.action_classification.rule_violation_mask.at[
-        int(Classifier.TRASH_BEFORE_CHOP)
-    ].set(violation_mask)
-    early_follows = (
-        discard_legal & early_game & (known_trash | (chop & ~qualifying_clue_remains))
-    )
-    early_violations = (
-        discard_legal & early_game & chop & qualifying_clue_remains & ~known_trash
-    )
-    early_follow_mask = (
-        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(early_follows)
-    )
-    early_violation_mask = (
-        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(early_violations)
-    )
-    rule_follow = rule_follow.at[int(Classifier.EARLY_GAME)].set(early_follow_mask)
-    rule_violation = rule_violation.at[int(Classifier.EARLY_GAME)].set(
-        early_violation_mask
-    )
-    evidence = result.action_classification.semantic_evidence_mask
-    evidence = evidence.at[slot_axis, int(EvidenceFlag.KNOWN_TRASH_DISCARD)].set(
-        discard_legal & known_trash
-    )
-    evidence = evidence.at[slot_axis, int(EvidenceFlag.CHOP_DISCARD)].set(
-        discard_legal & chop & has_chop
-    )
-    classification = project_action_hierarchy(
-        result.action_classification.replace(semantic_evidence_mask=evidence),
-        rule_follow,
-        rule_violation,
-    )
-    return result.replace(action_classification=classification)
 
 
 @partial(jit, static_argnames=("transition_capacity",))
@@ -3366,40 +3029,6 @@ def _project_obligation_responses(
     )
 
 
-@jit
-def _project_closed_world_play_violations(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-) -> HSMResult:
-    """Reject legal plays lacking every supported H-Group response."""
-
-    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
-    hand_size = archive.hand_size.astype(jnp.int32)
-    legal_play = (
-        result.action_classification.available
-        & request.legal_action_mask
-        & (request.target_boundary > 0)
-        & (action_axis >= hand_size)
-        & (action_axis < 2 * hand_size)
-    )
-    rule_follow = result.action_classification.rule_follow_mask
-    valid_play = (
-        rule_follow[int(Classifier.PLAY_RESPONSE)]
-        | rule_follow[int(Classifier.PROMPT_RESPONSE)]
-        | rule_follow[int(Classifier.FINESSE_RESPONSE)]
-    )
-    rule_violation = result.action_classification.rule_violation_mask.at[
-        int(Classifier.PLAY_RESPONSE)
-    ].set(legal_play & ~valid_play)
-    classification = project_action_hierarchy(
-        result.action_classification,
-        rule_follow,
-        rule_violation,
-    )
-    return result.replace(action_classification=classification)
-
-
 @struct.dataclass
 class ChronologicalKnowledgeCompilation:
     """Transient guarded program and its current observer projection.
@@ -3419,6 +3048,20 @@ class ChronologicalKnowledgeCompilation:
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
+
+
+@struct.dataclass
+class SelectedKnowledgeProjection:
+    """Selected exact result plus a retained current-action dependency.
+
+    Attributes:
+        result: Exact selected-action result from the retained compiler.
+        qualifying_clue_remains: Whether a non-Tempo focused clue still follows
+            at this Replay Boundary and therefore vetoes an Early Game chop.
+    """
+
+    result: HSMResult
+    qualifying_clue_remains: jnp.ndarray
 
 
 @struct.dataclass
@@ -11135,12 +10778,6 @@ def _project_base_knowledge(
     )
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
     hand_size = archive.hand_size.astype(jnp.int32)
-    legal_discard = request.legal_action_mask & (action_axis < hand_size)
-    legal_play = (
-        request.legal_action_mask
-        & (action_axis >= hand_size)
-        & (action_axis < 2 * hand_size)
-    )
     legal_clue = request.legal_action_mask & (
         (action_axis >= 2 * hand_size) & (action_axis < request.noop_action_id)
     )
@@ -11161,7 +10798,6 @@ def _project_base_knowledge(
         )
     )
     historical_result = historical_replay.result
-    historical_timeline = historical_replay.timeline
     historical_card_notes = _project_historical_card_notes(
         archive,
         request,
@@ -11187,42 +10823,7 @@ def _project_base_knowledge(
         result,
         historical_result,
     )
-    result = lax.cond(
-        jnp.any(legal_play),
-        lambda current: _project_play_responses(
-            archive,
-            request,
-            current,
-            semantic_actor,
-        ),
-        lambda current: current,
-        result,
-    )
     result = _project_obligation_responses(archive, request, result, semantic_actor)
-    result = lax.cond(
-        jnp.any(legal_play),
-        lambda current: _project_closed_world_play_violations(
-            archive,
-            request,
-            current,
-        ),
-        lambda current: current,
-        result,
-    )
-    result = lax.cond(
-        jnp.any(legal_discard),
-        lambda current: _project_discards(
-            archive,
-            request,
-            current,
-            compilation.program,
-            compilation.solver_state,
-            semantic_actor,
-            historical_timeline,
-        ),
-        lambda current: current,
-        result,
-    )
     result = _apply_evidence_grounding(archive, request, result)
     return ProjectedBaseKnowledge(
         result=result,
@@ -11278,16 +10879,6 @@ def _project_boundary_zero_base_knowledge(
         include_history=False,
     )
     result = _project_obligation_responses(archive, request, result, semantic_actor)
-    result = _project_discards(
-        archive,
-        request,
-        result,
-        compilation.program,
-        compilation.solver_state,
-        semantic_actor,
-        _empty_historical_semantic_timeline(archive),
-        include_history=False,
-    )
     return _apply_evidence_grounding(archive, request, result)
 
 
@@ -11702,7 +11293,8 @@ def _project_compiled_knowledge(
     current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
-) -> HSMExactFullDiagnosticComputation | HSMResult:
+    return_selected_context: bool = False,
+) -> HSMExactFullDiagnosticComputation | HSMResult | SelectedKnowledgeProjection:
     """Project compiled knowledge through one statically selected executable.
 
     Args:
@@ -11729,9 +11321,12 @@ def _project_compiled_knowledge(
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
             retained per selected-action license.
+        return_selected_context: Whether to retain the scalar clue dependency
+            needed by selected current-action classification.
 
     Returns:
-        A full-diagnostic computation or selected-action HSM Result.
+        A full-diagnostic computation, HSM Result, or selected projection with
+        its scalar retained clue dependency.
     """
 
     seed_result = empty_hsm_result(
@@ -11776,6 +11371,16 @@ def _project_compiled_knowledge(
         )
         result = base.result
         historical_replay = base.historical_replay
+    clue_meaning = jnp.any(
+        result.action_classification.focused_meaning_mask,
+        axis=1,
+    )
+    tempo = result.action_classification.semantic_evidence_mask[
+        :, int(EvidenceFlag.TEMPO)
+    ]
+    qualifying_clue_remains = jnp.any(
+        result.action_classification.final_follow_mask & clue_meaning & ~tempo
+    )
     result = result.replace(
         capacity_diagnostics=result.capacity_diagnostics.replace(
             within_proven_capacity=(
@@ -11811,10 +11416,16 @@ def _project_compiled_knowledge(
                 mistaken_work,
             )
         )
-    return _include_mistaken_action_knowledge_work(
+    projected = _include_mistaken_action_knowledge_work(
         aggregate.replace(mistaken_actions=mistaken_actions),
         mistaken_work,
     )
+    if return_selected_context:
+        return SelectedKnowledgeProjection(
+            result=projected,
+            qualifying_clue_remains=qualifying_clue_remains,
+        )
+    return projected
 
 
 def _bounded_historical_multi_root_solver(
@@ -11943,8 +11554,21 @@ def project_compiled_knowledge(
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
     manifest: CapacityManifest,
-) -> HSMResult:
-    """Project one selected action through the diagnosis-free executable."""
+) -> SelectedKnowledgeProjection:
+    """Project one selected action and its current-action clue dependency.
+
+    Args:
+        projection: Observer Replay Projection for the requested coordinate.
+        request: Selected-action evaluation coordinate and legal-action mask.
+        compilation: Chronological knowledge shared by semantic roots.
+        multi_root: Compiled historical and current semantic roots.
+        selected_action_id: Authority-legal Canonical Action ID to solve.
+        manifest: Static topology and solver capacities for this executable.
+
+    Returns:
+        Diagnosis-free result plus whether a non-Tempo focused clue remains to
+        veto an Early Game chop discard.
+    """
 
     selected_license_capacity = selected_action_license_count(
         manifest.topology.num_players,
@@ -11976,8 +11600,9 @@ def project_compiled_knowledge(
         mistaken_iteration_bound=manifest.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=manifest.topology.hand_size,
+        return_selected_context=True,
     )
-    assert isinstance(result, HSMResult)
+    assert isinstance(result, SelectedKnowledgeProjection)
     return result
 
 

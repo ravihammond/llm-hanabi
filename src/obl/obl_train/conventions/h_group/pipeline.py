@@ -558,16 +558,17 @@ def _solve_and_project_selected_action(
     from .outcomes import selected_action_outcome
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result = (
-            project_profiled_catalogue_knowledge(
+        selected_context = None
+        if profile_all_actions:
+            result = project_profiled_catalogue_knowledge(
                 boundary.replay,
                 request,
                 compilation,
                 multi_root,
                 capacity_manifest,
             )
-            if profile_all_actions
-            else project_compiled_knowledge(
+        else:
+            selected_context = project_compiled_knowledge(
                 boundary.replay,
                 request,
                 compilation,
@@ -575,13 +576,13 @@ def _solve_and_project_selected_action(
                 selected_action_id,
                 capacity_manifest,
             )
-        )
+            result = selected_context.result
         hierarchy_work = None
         if profile_all_actions:
             catalogue = project_profiler_catalogue(
                 boundary,
                 request,
-                result.action_classification,
+                result,
             )
             classification = catalogue.classification
             hierarchy_work = catalogue.hierarchy_work
@@ -590,7 +591,8 @@ def _solve_and_project_selected_action(
                 boundary,
                 request,
                 selected_action_id,
-                result.action_classification,
+                result,
+                selected_context.qualifying_clue_remains,
             )
         result = result.replace(action_classification=classification)
         outcome = selected_action_outcome(
@@ -643,7 +645,7 @@ def _solve_and_project_profiled_catalogue(
         catalogue = project_profiler_catalogue(
             boundary,
             request,
-            result.action_classification,
+            result,
         )
         result = result.replace(action_classification=catalogue.classification)
         result, modeled_self_beliefs = project_modeled_self_beliefs(

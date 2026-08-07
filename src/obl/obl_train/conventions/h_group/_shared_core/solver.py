@@ -12,13 +12,8 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from .physical import matching_feasible, matching_solution
 from .plan import ConventionApplicationState, SolverPlan
-
-_CELL_SUBSET_COUNT = 1 << MAX_HAND_SIZE
-_CELL_SUBSETS = tuple(range(_CELL_SUBSET_COUNT))
-_CELL_SUBSET_SIZES = tuple(
-    subset.bit_count() for subset in range(_CELL_SUBSET_COUNT)
-)
 
 
 @struct.dataclass
@@ -59,176 +54,17 @@ class TrainingWorldFold:
     Attributes:
         feasible: Whether at least one semantic branch is physically feasible.
         false_feasible: Whether the non-playable semantic branch is feasible.
+        supported_identity_masks: Exact supported identities when the action
+            requires exhaustive hand support; otherwise the visited prefix.
+        query_known: Whether the action query holds in every feasible world.
         worlds_visited: Number of branches visited before the pair became final.
     """
 
     feasible: jnp.ndarray
     false_feasible: jnp.ndarray
+    supported_identity_masks: jnp.ndarray
+    query_known: jnp.ndarray
     worlds_visited: jnp.ndarray
-
-
-def _matching_reachability(
-    identity_masks: jnp.ndarray,
-    cell_valid: jnp.ndarray,
-    remaining_identity_counts: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Return feasibility and the state needed to recover one matching.
-
-    Returns:
-        A tuple containing scalar feasibility; the reachable cell-subset masks
-        before any identity and after each normalized identity, with shape
-        ``[NUM_IDENTITIES + 1, 2**MAX_HAND_SIZE]``; the eligible-cell bitmask
-        for each identity; and the bitmask of all valid cells. Bit ``i`` in a
-        subset names HSM Hand Slot ``i``.
-    """
-
-    cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
-    cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.asarray(1, dtype=jnp.uint32), identity_axis)
-    cell_bits = jnp.left_shift(
-        jnp.asarray(1, dtype=jnp.uint8),
-        jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8),
-    )
-    eligible_cells = jnp.sum(
-        jnp.where(
-            cell_valid[:, None]
-            & ((identity_masks[:, None] & identity_bits[None, :]) != 0),
-            cell_bits[:, None],
-            jnp.uint8(0),
-        ),
-        axis=0,
-        dtype=jnp.uint8,
-    )
-    state_axis = cell_subsets[:, None]
-    chosen_axis = cell_subsets[None, :]
-    disjoint = (state_axis & chosen_axis) == 0
-    target_states = state_axis | chosen_axis
-
-    # A state bit records a cell already assigned by earlier identities. For one
-    # normalized identity, choose any eligible unassigned cell subset no larger
-    # than its multiplicity; equivalent physical copies never enter the state.
-    def assign_identity(
-        reachable: jnp.ndarray,
-        inputs: tuple[jnp.ndarray, ...],
-    ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Advance reachable assigned-cell subsets for one identity."""
-
-        eligible, copies = inputs
-        chosen_allowed = ((chosen_axis & ~eligible) == 0) & (
-            cell_subset_sizes[None, :] <= copies
-        )
-        transitions = reachable[:, None] & disjoint & chosen_allowed
-        next_reachable = (
-            jnp.zeros((_CELL_SUBSET_COUNT,), dtype=jnp.uint8)
-            .at[target_states.reshape(-1)]
-            .max(transitions.reshape(-1).astype(jnp.uint8))
-            .astype(jnp.bool_)
-        )
-        return next_reachable, next_reachable
-
-    initial = jnp.arange(_CELL_SUBSET_COUNT, dtype=jnp.uint8) == 0
-    reachable, reachable_steps = jax.lax.scan(
-        assign_identity,
-        initial,
-        (eligible_cells, remaining_identity_counts),
-    )
-    required_cells = jnp.sum(
-        jnp.where(cell_valid, cell_bits, jnp.uint8(0)),
-        dtype=jnp.uint8,
-    )
-    feasible = reachable[required_cells]
-    reachable_prefix = jnp.concatenate((initial[None, :], reachable_steps), axis=0)
-    return feasible, reachable_prefix, eligible_cells, required_cells
-
-
-def _matching_solution(
-    identity_masks: jnp.ndarray,
-    cell_valid: jnp.ndarray,
-    remaining_identity_counts: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return feasibility and one deterministic identity witness.
-
-    Returns:
-        A tuple containing scalar feasibility and a normalized identity vector
-        in HSM Hand Slot order with shape ``[MAX_HAND_SIZE]``. Invalid cells,
-        and every cell when the matching is infeasible, contain ``-1``.
-    """
-
-    feasible, reachable_prefix, eligible_cells, required_cells = (
-        _matching_reachability(
-            identity_masks,
-            cell_valid,
-            remaining_identity_counts,
-        )
-    )
-    cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
-    cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
-
-    def recover_identity(
-        reverse_offset: jnp.ndarray,
-        state: tuple[jnp.ndarray, jnp.ndarray],
-    ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Recover the canonical predecessor subset for one identity."""
-
-        assigned_cells, witness = state
-        identity = NUM_IDENTITIES - 1 - reverse_offset
-        eligible = eligible_cells[identity]
-        copies = remaining_identity_counts[identity]
-        chosen = cell_subsets
-        chosen_is_subset = (chosen & ~assigned_cells) == 0
-        chosen_allowed = ((chosen & ~eligible) == 0) & (
-            cell_subset_sizes <= copies
-        )
-        predecessor = assigned_cells & ~chosen
-        candidate = (
-            chosen_is_subset
-            & chosen_allowed
-            & reachable_prefix[identity, predecessor]
-        )
-        # Prefix reachability proves that each candidate predecessor can be
-        # produced by lower identities. Choosing the lowest subset bitmask via
-        # ``argmax`` makes recovery deterministic; removing that subset from
-        # the current state preserves the suffix assignment invariant.
-        selected = jnp.argmax(candidate).astype(jnp.uint8)
-        cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8)
-        selected_cells = (
-            selected
-            & jnp.left_shift(jnp.uint8(1), cell_axis)
-        ) != 0
-        witness = jnp.where(
-            selected_cells,
-            identity.astype(jnp.int8),
-            witness,
-        )
-        return predecessor[selected], witness
-
-    _, witness = jax.lax.fori_loop(
-        0,
-        NUM_IDENTITIES,
-        recover_identity,
-        (
-            required_cells,
-            jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int8),
-        ),
-    )
-    witness = jnp.where(feasible & cell_valid, witness, jnp.int8(-1))
-    return feasible, witness
-
-
-def _matching_feasible(
-    identity_masks: jnp.ndarray,
-    cell_valid: jnp.ndarray,
-    remaining_identity_counts: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return whether one complete identity-capacity matching exists."""
-
-    feasible, _, _, _ = _matching_reachability(
-        identity_masks,
-        cell_valid,
-        remaining_identity_counts,
-    )
-    return feasible
 
 
 def _propagate_cardinalities(
@@ -331,7 +167,7 @@ def _supported_identity_masks(
             )
             forced = identity_masks.at[cell].set(bit)
             forced, cardinalities_hold = _propagate_cardinalities(forced, plan)
-            matching_holds = _matching_feasible(
+            matching_holds = matching_feasible(
                 forced,
                 plan.physical.cell_valid,
                 plan.physical.remaining_identity_counts,
@@ -347,7 +183,7 @@ def _supported_identity_masks(
     supported = jax.vmap(support_cell)(cell_axis)
     feasible = jnp.all(
         jnp.where(plan.physical.cell_valid, supported != 0, True)
-    ) & _matching_feasible(
+    ) & matching_feasible(
         supported,
         plan.physical.cell_valid,
         plan.physical.remaining_identity_counts,
@@ -433,7 +269,7 @@ def _fold_feasible_worlds(
         )
         narrowed, cardinalities_hold = _propagate_cardinalities(narrowed, plan)
         supported, support_holds = _supported_identity_masks(narrowed, plan)
-        witness_holds, witness = _matching_solution(
+        witness_holds, witness = matching_solution(
             supported,
             plan.physical.cell_valid,
             plan.physical.remaining_identity_counts,
@@ -483,7 +319,11 @@ def _fold_feasible_worlds(
         """Continue until exhausted or a Violation witness is final."""
 
         choice_id, _, _, _, false_feasible, *_ = state
-        return plan.active & (choice_id < 2) & ~false_feasible
+        return (
+            plan.active
+            & (choice_id < 2)
+            & (plan.exhaustive_training | ~false_feasible)
+        )
 
     def fold_choice(state: tuple[jnp.ndarray, ...]) -> tuple[jnp.ndarray, ...]:
         """Visit the next false/true semantic branch."""
@@ -533,6 +373,8 @@ def _fold_feasible_worlds(
         return TrainingWorldFold(
             feasible=feasible,
             false_feasible=false_feasible,
+            supported_identity_masks=supported,
+            query_known=feasible & ~false_feasible,
             worlds_visited=worlds_visited,
         )
 
