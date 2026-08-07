@@ -20,22 +20,14 @@ import jax.numpy as jnp
 from flax import struct
 
 from .contract import (
-    ConventionApplications,
-    HSMDiagnoses,
-    HSMConsensusProjection,
     HSMEvaluationFailure,
     HSMEvaluationRequest,
-    HSMFullDiagnosticPayload,
     HSMInvariantFailure,
-    HSMPhysicalGuard,
     HSMSelectedActionProjection,
     HSMUnsatisfiableCore,
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_CONNECTIONS,
-    MAX_DIAGNOSES,
-    MAX_DIAGNOSIS_GUARD_CLAUSES,
-    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_INVARIANT_FAILURES,
     MAX_UNSATISFIABLE_CORE_ROWS,
@@ -51,9 +43,7 @@ from ._runtime_shapes import (
     conditional_geometry_action_license_count,
     correlated_duplicate_predicate_count,
     guarded_clue_action_license_count,
-    guarded_clue_physical_predicate_set_count,
     license_contribution_count,
-    root_action_license_count,
     selected_action_license_count,
 )
 from .config import SemanticProfile
@@ -67,32 +57,12 @@ MANIFEST_DIGEST_ALGORITHM = "sha256"
 UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
 
 
-def full_diagnostic_physical_predicate_set_count(
-    num_players: int,
-    legal_clue_count: int,
-) -> int:
-    """Bound physical sets referenced by one full-diagnostic exact solve.
-
-    Current clue actions each own one guarded set plane. Historical connection
-    and obligation rows share their package guards, so at most one connection
-    carrier's width adds to that current-root plane.
-    """
-
-    if legal_clue_count < 0:
-        raise ValueError("legal clue count must be non-negative")
-    return (
-        legal_clue_count
-        * guarded_clue_physical_predicate_set_count(num_players)
-        + MAX_CONNECTIONS
-    )
 UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
-# Bound the reviewed family of request-specific full-diagnostic executables;
-# later histories retain one topology-wide capacity and executable identity.
-MAX_SPECIALIZED_HISTORY_BOUNDARY = 9
+
+
 class OutputMode(str, Enum):
     """Static result materialization mode."""
 
-    FULL_DIAGNOSTIC = "full-diagnostic"
     SELECTED_ACTION = "selected-action"
 
 
@@ -418,11 +388,6 @@ class DTypeRange:
 @dataclass(frozen=True)
 class CorrectnessCapacities:
     """Proof-derived capacities for every correctness-bearing structure.
-
-    ``diagnoses`` remains the complete worst-case proof bound.
-    ``materialized_diagnoses`` and ``guard_clauses_per_diagnosis`` are the
-    static executable publication capacities. Exceeding either is a typed
-    correctness failure; successful results are never truncated.
     """
 
     formula_rows: int
@@ -448,13 +413,6 @@ class CorrectnessCapacities:
     work_arena_backpressure_count: int
     solver_rows: int
     guard_rows: int
-    symbolic_diagnosis_guards: int
-    full_signatures: int
-    diagnoses: int
-    materialized_diagnoses: int
-    guard_clauses_per_diagnosis: int
-    consensus_rows: int
-    diagnostic_payload_rows: int
     result_rows: int
     core_rows: int
     invariant_rows: int
@@ -484,13 +442,6 @@ REQUIRED_CORRECTNESS_STRUCTURES = (
     "work_arena_backpressure_count",
     "solver_rows",
     "guard_rows",
-    "symbolic_diagnosis_guards",
-    "full_signatures",
-    "diagnoses",
-    "materialized_diagnoses",
-    "guard_clauses_per_diagnosis",
-    "consensus_rows",
-    "diagnostic_payload_rows",
     "result_rows",
     "core_rows",
     "invariant_rows",
@@ -581,8 +532,8 @@ class SolverStorage:
 class CorrectnessStorage:
     """Actually allocated non-program correctness and publication storage.
 
-    The output leaf is the real full-diagnostic or selected-action contract
-    type, and ``failure`` is the real typed-failure contract.  The remaining
+    The output leaf is the selected-action contract type, and ``failure`` is
+    the typed-failure contract. The remaining
     leaves are fixed-shape internal correctness arenas.  Byte accounting is
     measured from this pytree; no theoretical search-space cardinality is
     misreported as allocated memory.
@@ -1155,7 +1106,6 @@ def _solver_capacities(compiler: CompilerCapacityManifest) -> SolverCapacityMani
 def _correctness_capacities(
     compiler: CompilerCapacityManifest,
     solver: SolverCapacityManifest,
-    output_mode: OutputMode,
 ) -> CorrectnessCapacities:
     table_rows = compiler.table_rows
     formula_rows = table_rows[ProgramTable.PREDICATE_FORMULAS]
@@ -1170,30 +1120,6 @@ def _correctness_capacities(
     query_rows = table_rows[ProgramTable.KNOWLEDGE_QUERIES] * 2
     continuation_frames = (
         solver.dfs_frames + query_rows + table_rows[ProgramTable.PLAY_CONNECTIONS]
-    )
-    source_assignments = 2 ** table_rows[ProgramTable.SOURCES]
-    diagnostic = output_mode is OutputMode.FULL_DIAGNOSTIC
-    diagnoses = source_assignments if diagnostic else 0
-    materialized_diagnoses = MAX_DIAGNOSES if diagnostic else 0
-    guard_clauses_per_diagnosis = MAX_DIAGNOSIS_GUARD_CLAUSES if diagnostic else 0
-    # ``diagnoses`` is the mathematical worst case.  Device storage is the
-    # separately reviewed all-or-nothing publication bound from ADR-0013.
-    # Never report the mathematical search space as though an array of that
-    # size were allocated.
-    full_signatures = materialized_diagnoses
-    symbolic_diagnosis_guards = (
-        materialized_diagnoses * guard_clauses_per_diagnosis * MAX_CARDS
-    )
-    consensus_rows = table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS] if diagnostic else 0
-    diagnostic_payload_rows = (
-        materialized_diagnoses
-        * (
-            table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
-            + table_rows[ProgramTable.PLAY_CONNECTIONS]
-            + table_rows[ProgramTable.OBLIGATIONS]
-        )
-        if diagnostic
-        else 0
     )
     result_rows = (
         table_rows[ProgramTable.ACTION_LICENSES]
@@ -1240,13 +1166,6 @@ def _correctness_capacities(
             )
         ),
         guard_rows=table_rows[ProgramTable.GUARDS],
-        symbolic_diagnosis_guards=symbolic_diagnosis_guards,
-        full_signatures=full_signatures,
-        diagnoses=diagnoses,
-        materialized_diagnoses=materialized_diagnoses,
-        guard_clauses_per_diagnosis=guard_clauses_per_diagnosis,
-        consensus_rows=consensus_rows,
-        diagnostic_payload_rows=diagnostic_payload_rows,
         result_rows=result_rows,
         core_rows=core_rows,
         invariant_rows=invariant_rows,
@@ -1362,11 +1281,6 @@ def _capacity_proofs(
                 correctness.work_arena_backpressure_count,
             ),
             CapacityProof(
-                "diagnoses",
-                "binary_convention_source_applicability_assignments",
-                correctness.diagnoses,
-            ),
-            CapacityProof(
                 "core.rows",
                 "program_rows + formula_edges + provenance_edges",
                 correctness.core_rows,
@@ -1452,148 +1366,6 @@ def _accounting_request(topology: TopologyShape) -> HSMEvaluationRequest:
         ),
         semantic_profile=SemanticProfile(
             mcvp_enabled=jnp.asarray(False, dtype=jnp.bool_)
-        ),
-    )
-
-
-def _accounting_full_payload(
-    topology: TopologyShape,
-) -> HSMFullDiagnosticPayload:
-    """Allocate the actual bounded full-diagnostic public payload."""
-
-    request = _accounting_request(topology)
-    result = empty_hsm_result(
-        generation_id=jnp.asarray(1, dtype=jnp.uint32),
-        request=request,
-    )
-
-    def add_diagnosis_axis(tree):
-        return jax.tree_util.tree_map(
-            lambda value: jnp.broadcast_to(
-                value,
-                (MAX_DIAGNOSES,) + value.shape,
-            ),
-            tree,
-        )
-
-    diagnoses = HSMDiagnoses(
-        count=jnp.asarray(0, dtype=jnp.int32),
-        valid=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.bool_),
-        convention_applications=ConventionApplications(
-            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int16),
-            valid=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                dtype=jnp.bool_,
-            ),
-            applicable=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                dtype=jnp.bool_,
-            ),
-            source_transition_index=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int16,
-            ),
-            historical_actor=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int8,
-            ),
-            outer_observer=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int8,
-            ),
-            rule_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int16,
-            ),
-            meaning_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int16,
-            ),
-            subject_kind=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                dtype=jnp.uint8,
-            ),
-            subject_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int16,
-            ),
-            provenance_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-                -1,
-                dtype=jnp.int32,
-            ),
-        ),
-        physical_guard=HSMPhysicalGuard(
-            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int32),
-            valid=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-                dtype=jnp.bool_,
-            ),
-            application_valid=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_DIAGNOSTIC_OUTPUTS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            application_applicable=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_DIAGNOSTIC_OUTPUTS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            card_valid=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_CARDS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            identity_domain_mask=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_CARDS,
-                ),
-                dtype=jnp.uint32,
-            ),
-            physical_feasibility_proven=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-                dtype=jnp.bool_,
-            ),
-            evidence_boundary=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-                -1,
-                dtype=jnp.int16,
-            ),
-            semantic_profile_id=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-                dtype=jnp.uint32,
-            ),
-        ),
-        card_notes=add_diagnosis_axis(result.card_notes),
-        play_connections=add_diagnosis_axis(result.play_connections),
-        obligations=add_diagnosis_axis(result.obligations),
-        action_classification=add_diagnosis_axis(result.action_classification),
-    )
-    return HSMFullDiagnosticPayload(
-        result=result,
-        diagnoses=diagnoses,
-        consensus=HSMConsensusProjection(
-            card_notes=result.card_notes,
-            play_connections=result.play_connections,
-            obligations=result.obligations,
-            action_classification=result.action_classification,
         ),
     )
 
@@ -1696,11 +1468,9 @@ def allocate_correctness_storage(
 ) -> CorrectnessStorage:
     """Allocate the exact pytree measured as non-program correctness storage."""
 
-    output = (
-        _accounting_full_payload(topology)
-        if output_mode is OutputMode.FULL_DIAGNOSTIC
-        else _accounting_selected_projection(topology)
-    )
+    if output_mode is not OutputMode.SELECTED_ACTION:
+        raise ValueError("unsupported output mode")
+    output = _accounting_selected_projection(topology)
     return CorrectnessStorage(
         formula_valid=jnp.zeros((correctness.formula_rows,), dtype=jnp.bool_),
         formula_edges=jnp.zeros((correctness.formula_edges,), dtype=jnp.int32),
@@ -1892,7 +1662,7 @@ def _generate_manifest(
         )
     compiler = _compiler_capacities(topology, history, compiler_entries)
     solver = _solver_capacities(compiler)
-    correctness = _correctness_capacities(compiler, solver, output_mode)
+    correctness = _correctness_capacities(compiler, solver)
     manifest = CapacityManifest(
         topology=topology,
         history=history,
@@ -1929,7 +1699,7 @@ def _generate_manifest(
 def generate_capacity_manifest(
     num_players: int,
     *,
-    output_mode: OutputMode = OutputMode.FULL_DIAGNOSTIC,
+    output_mode: OutputMode = OutputMode.SELECTED_ACTION,
     caches: CacheCapacities = CacheCapacities(),
     target_boundary: int | None = None,
     evidence_boundary: int | None = None,
@@ -1980,10 +1750,7 @@ def generate_capacity_manifest(
             raise ValueError("history coordinates are invalid")
         if evidence_boundary > topology.max_transitions:
             raise ValueError("evidence boundary exceeds the topology")
-        specialized = (
-            output_mode is OutputMode.FULL_DIAGNOSTIC
-            and evidence_boundary <= MAX_SPECIALIZED_HISTORY_BOUNDARY
-        )
+        specialized = False
         history = StaticHistoryClass(
             target_bound=(
                 target_boundary if specialized else topology.max_transitions
@@ -2068,11 +1835,7 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
         max(manifest.topology.max_boundaries for manifest in manifests),
     )
     solver = _solver_capacities(compiler)
-    correctness = _correctness_capacities(
-        compiler,
-        solver,
-        OutputMode.SELECTED_ACTION,
-    )
+    correctness = _correctness_capacities(compiler, solver)
     history = StaticHistoryClass(
         target_bound=topology.max_transitions,
         evidence_bound=topology.max_transitions,
@@ -2135,7 +1898,7 @@ def generate_unreachable_history_superset_capacity_manifest() -> CapacityManifes
             evidence_bound=topology.max_transitions,
             specialized=False,
         ),
-        output_mode=OutputMode.FULL_DIAGNOSTIC,
+        output_mode=OutputMode.SELECTED_ACTION,
         caches=CacheCapacities(),
     )
 

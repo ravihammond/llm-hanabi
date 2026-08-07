@@ -94,6 +94,4 @@ def test_offline_generator_proves_each_retained_projection_family(
     assert generated.topology.num_players == players
     assert generated.history.target_bound == generated.topology.max_transitions
     assert generated.history.evidence_bound == generated.topology.max_transitions
-    assert generated.correctness.materialized_diagnoses == 0
-    assert generated.correctness.diagnostic_payload_rows == 0
     assert generated.fixed_device_feasible

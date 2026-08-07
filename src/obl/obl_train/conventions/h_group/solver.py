@@ -16,8 +16,6 @@ from ._shared_core.hierarchy import reduce_hierarchy
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
-    MAX_DIAGNOSES,
-    MAX_DIAGNOSIS_GUARD_CLAUSES,
     MAX_HSM_PROFILE_DECISIONS,
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
@@ -40,8 +38,6 @@ from .program import (
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_DIAGNOSIS_CAPACITY = MAX_DIAGNOSES
-DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY = MAX_DIAGNOSIS_GUARD_CLAUSES
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
 DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -117,66 +113,11 @@ class KnowledgeQueryCache:
 
 
 @struct.dataclass
-class CompletedStateIndex:
-    """Fixed-shape completed residuals and their reusable exact contributions.
-
-    State hashes only shortlist rows. ``state_decision_domains`` is the complete
-    collision-safe residual key. Contributions are stored in a separate bounded
-    pool so states with one result do not reserve maximum diagnosis storage.
-    Route rows retain the complete incoming Decision-domain guard independently
-    from the residual key.
-
-    Attributes:
-        state_valid: Fully solved reusable residual rows.
-        state_hash: Non-authoritative residual-key shortlist hashes.
-        state_decision_domains: Complete collision-safe residual keys.
-        contribution_valid: Saved exact-contribution rows.
-        contribution_state_id: Completed state owning each contribution.
-        contribution_follow: Saved rule-level Follow contributions.
-        contribution_violation: Saved rule-level Violation contributions.
-        contribution_application_active: Saved Convention Application states.
-        contribution_output_active: Saved active output rows.
-        contribution_output_identity_mask: Saved exact output identity support.
-        contribution_identity_domains: Saved feasible Physical Card domains.
-        route_valid: Retained complete incoming Physical Guard routes.
-        route_state_id: Completed state reached by each route.
-        route_decision_domains: Complete Decision-domain condition per route.
-        completed_branch_count: Saturating count of completed route branches.
-        reused_residual_count: Saturating count of completed-state hits.
-        distinct_guard_reuse_count: Saturating count of guards added after reuse.
-        cache_miss_count: Saturating count of absent residual keys.
-        cache_fallback_count: Saturating count of exact uncached fallbacks.
-        knowledge_work: Request-local exact knowledge caches and counters.
-    """
-
-    state_valid: jnp.ndarray
-    state_hash: jnp.ndarray
-    state_decision_domains: jnp.ndarray
-    contribution_valid: jnp.ndarray
-    contribution_state_id: jnp.ndarray
-    contribution_follow: jnp.ndarray
-    contribution_violation: jnp.ndarray
-    contribution_application_active: jnp.ndarray
-    contribution_output_active: jnp.ndarray
-    contribution_output_identity_mask: jnp.ndarray
-    contribution_identity_domains: jnp.ndarray
-    route_valid: jnp.ndarray
-    route_state_id: jnp.ndarray
-    route_decision_domains: jnp.ndarray
-    completed_branch_count: jnp.ndarray
-    reused_residual_count: jnp.ndarray
-    distinct_guard_reuse_count: jnp.ndarray
-    cache_miss_count: jnp.ndarray
-    cache_fallback_count: jnp.ndarray
-    knowledge_work: "KnowledgeWorkCache"
-
-
-@struct.dataclass
 class SelectedCompletedStateIndex:
     """Fixed-shape completed residuals for selected-action exact solving.
 
     Each state row owns one fully reduced exact contribution because selected
-    solving does not materialize per-world HSM Diagnoses or Physical Guards.
+    solving reduces classifications without retaining per-world payloads.
     Route rows remain separate so equal residuals reached under distinct
     Decision-domain conditions still contribute independently.
 
@@ -231,14 +172,6 @@ class ExactSemanticProgram:
     physical_card_id: jnp.ndarray
     identity_mask: jnp.ndarray
     within_capacity: jnp.ndarray
-
-
-@struct.dataclass
-class CompiledFullDiagnosticProgram:
-    """Canonical guarded program paired with its exact observer frame."""
-
-    program: GuardedTemporalConstraintProgram
-    frame_id: jnp.ndarray
 
 
 @struct.dataclass
@@ -390,10 +323,10 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
 
 @struct.dataclass
 class MultiRootExactSummary:
-    """Diagnosis-free exact outcomes for every compiled semantic root.
+    """Minimal exact outcomes for every compiled semantic root.
 
     This is the only exact-solver surface consumed by the Mistaken Action
-    fixed point.  It deliberately has no diagnosis, output-contribution, or
+    fixed point. It deliberately has no output-contribution or
     public-result fields: one row answers only whether the accepted action at
     that historical root is satisfiable and universally violating.
 
@@ -413,24 +346,6 @@ class MultiRootExactSummary:
     universal_rule_violation_mask: jnp.ndarray
     within_capacity: jnp.ndarray
     knowledge_work: KnowledgeWorkCounts
-
-
-@struct.dataclass
-class FullDiagnosticProgramSlice:
-    """Exact full-diagnostic roots retained from one compiled program."""
-
-    program: GuardedTemporalConstraintProgram
-    frame_id: jnp.ndarray
-    semantic_program: ExactSemanticProgram
-    relevant_decision_mask: jnp.ndarray
-
-
-@struct.dataclass
-class FullDiagnosticExactRoot:
-    """Propagated exact root consumed by the resumable symbolic-cell solver."""
-
-    sliced: FullDiagnosticProgramSlice
-    solver_state: SolverState
 
 
 @struct.dataclass
@@ -645,53 +560,8 @@ class KnowledgeWorkCache:
 
 
 @struct.dataclass
-class ExactDiagnosisTable:
-    """Complete fixed-capacity semantic signatures and exact DNF guards.
-
-    The compiler-owned action-license and output-contribution tables define the
-    semantic signature. The rule-agnostic solver compares every signature field
-    exactly; it does not rank or discard a compatible interpretation.
-
-    Each guard clause stores the exact Knowledge-Frame identity domains proven
-    feasible for one residual. Clauses are a disjunction, while values inside
-    one clause remain conjoined with the compiled program. Independent masks
-    are therefore never widened into a false Cartesian product. Search-only
-    Decision residuals are intentionally absent from this public-proof seam.
-
-    Attributes:
-        count: Number of materialized semantic signatures.
-        valid: Valid diagnosis rows.
-        guard_clause_count: Exact DNF clauses owned by each diagnosis.
-        guard_clause_valid: Valid clause rows for each diagnosis.
-        guard_identity_domain: Exact feasible identity domains per clause.
-        rule_follow_mask: Per-diagnosis compiler-declared Follow rows.
-        rule_violation_mask: Per-diagnosis compiler-declared Violation rows.
-        final_follow_mask: Per-diagnosis hierarchy-resolved Follow actions.
-        final_violation_mask: Per-diagnosis hierarchy-resolved violations.
-        application_active: Per-diagnosis compiler-declared active applications.
-        output_identity_mask: Per-diagnosis output identity values.
-        signature_hash: Non-authoritative shortlist hash for exact comparisons.
-        capacity_exceeded: Sticky exact-materialization overflow indicator.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    guard_clause_count: jnp.ndarray
-    guard_clause_valid: jnp.ndarray
-    guard_identity_domain: jnp.ndarray
-    rule_follow_mask: jnp.ndarray
-    rule_violation_mask: jnp.ndarray
-    final_follow_mask: jnp.ndarray
-    final_violation_mask: jnp.ndarray
-    application_active: jnp.ndarray
-    output_identity_mask: jnp.ndarray
-    signature_hash: jnp.ndarray
-    capacity_exceeded: jnp.ndarray
-
-
-@struct.dataclass
 class ExactSolveResult:
-    """Fixed-shape aggregate produced by exact streamed interpretation search.
+    """Fixed-shape aggregate of independent action-local exact searches.
 
     Attributes:
         satisfiable: Whether at least one independently verified interpretation
@@ -702,25 +572,15 @@ class ExactSolveResult:
         rule_violation_mask: Per-rule actions supported by any interpretation.
         final_follow_mask: Hierarchy-resolved universal follow actions.
         final_violation_mask: Hierarchy-resolved existential violations.
-        output_active: Output rows active in every retained interpretation of
-            a full solve, or the union of action-local universal rows for a
-            catalogue.
+        output_active: Union of action-local universal output rows.
         output_identity_mask: Feasible identity support for active output rows.
-        supported_output_active: Output rows active in at least one retained
-            interpretation, or one action-local catalogue solve.
+        supported_output_active: Output rows active in an action-local solve.
         supported_output_identity_mask: Feasible identity support across all
             interpretations that activate each supported output row.
         action_local_solver_invocation_count: Action-local exact searches
-            combined into this result. Full-diagnostic solving leaves it zero.
+            combined into this result.
         decision_count: Number of finite decisions represented by the solve.
         propagation_count: Saturating diagnostic propagation-work count.
-        diagnoses: Every distinct compiler-declared semantic signature.
-        consensus_rule_follow_mask: Follow rows shared by every diagnosis.
-        consensus_rule_violation_mask: Violation rows shared by every diagnosis.
-        consensus_final_follow_mask: Final Follow shared by every diagnosis.
-        consensus_final_violation_mask: Final violation shared by every diagnosis.
-        consensus_output_active: Output claims shared by every diagnosis.
-        consensus_output_identity_mask: Identity values shared by every diagnosis.
         scheduler: Actual concurrent-lane/backpressure measurements.
     """
 
@@ -737,13 +597,6 @@ class ExactSolveResult:
     action_local_solver_invocation_count: jnp.ndarray
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
-    diagnoses: ExactDiagnosisTable
-    consensus_rule_follow_mask: jnp.ndarray
-    consensus_rule_violation_mask: jnp.ndarray
-    consensus_final_follow_mask: jnp.ndarray
-    consensus_final_violation_mask: jnp.ndarray
-    consensus_output_active: jnp.ndarray
-    consensus_output_identity_mask: jnp.ndarray
     scheduler: "SchedulerDiagnostics"
 
 
@@ -827,7 +680,25 @@ class SchedulerDiagnostics:
 
 @struct.dataclass
 class ExactSelectedSolveResult:
-    """Selected-action aggregate with no diagnostic or full-action axes."""
+    """Selected-action aggregate with no profiler or full-action axes.
+
+    Attributes:
+        satisfiable: Whether at least one exact interpretation survives.
+        retained_interpretation_count: Saturating count of surviving exact
+            interpretations.
+        rule_follow_mask: Per-classifier Follow facts for the selected action.
+        rule_violation_mask: Per-classifier Violation facts for the selected
+            action.
+        universal_rule_violation_mask: Per-classifier violations established
+            in every surviving interpretation.
+        final_follow: Hierarchy-resolved Follow classification.
+        final_violation: Hierarchy-resolved Violation classification.
+        universal_final_violation: Whether every surviving interpretation
+            establishes the final Violation classification.
+        decision_count: Number of exact-search decisions in the program.
+        propagation_count: Saturating count of propagation operations.
+        scheduler: Bounded work and cache diagnostics from the exact solve.
+    """
 
     satisfiable: jnp.ndarray
     retained_interpretation_count: jnp.ndarray
@@ -871,30 +742,15 @@ class _SelectedInterpretationAggregate:
 
 @struct.dataclass
 class _MultiRootInterpretationAggregate:
-    """Diagnosis-free universal reducers for one fused semantic-root batch."""
+    """Universal reducers for one fused semantic-root batch."""
 
     count: jnp.ndarray
     universal_rule_violation: jnp.ndarray
     universal_final_violation: jnp.ndarray
 
 
-@struct.dataclass
-class _InterpretationAggregate:
-    """Named reducer state threaded through exact JAX control flow."""
-
-    count: jnp.ndarray
-    follow: jnp.ndarray
-    violation: jnp.ndarray
-    final_follow: jnp.ndarray
-    final_violation: jnp.ndarray
-    output_active: jnp.ndarray
-    output_identity_mask: jnp.ndarray
-    supported_output_active: jnp.ndarray
-    diagnoses: ExactDiagnosisTable
-
-
 def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
-    """Add nonnegative interpretation counts without diagnostic overflow."""
+    """Add nonnegative interpretation counts with saturation."""
 
     maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     return jnp.where(left > maximum - right, maximum, left + right)
@@ -1162,242 +1018,6 @@ def add_knowledge_work_counts(
         peak_active_lanes=jnp.maximum(
             left.peak_active_lanes,
             right.peak_active_lanes,
-        )
-    )
-
-
-def _empty_exact_diagnoses(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    diagnosis_capacity: int,
-    guard_clause_capacity: int,
-) -> ExactDiagnosisTable:
-    """Allocate the complete diagnosis reducer selected by static capacities."""
-
-    output_capacity = program.output_contributions.valid.size
-    return ExactDiagnosisTable(
-        count=jnp.asarray(0, dtype=jnp.int32),
-        valid=jnp.zeros((diagnosis_capacity,), dtype=jnp.bool_),
-        guard_clause_count=jnp.zeros((diagnosis_capacity,), dtype=jnp.int32),
-        guard_clause_valid=jnp.zeros(
-            (diagnosis_capacity, guard_clause_capacity), dtype=jnp.bool_
-        ),
-        guard_identity_domain=jnp.zeros(
-            (diagnosis_capacity, guard_clause_capacity, MAX_CARDS),
-            dtype=jnp.uint32,
-        ),
-        rule_follow_mask=jnp.zeros(
-            (diagnosis_capacity, NUM_CLASSIFIERS, MAX_ACTIONS),
-            dtype=jnp.bool_,
-        ),
-        rule_violation_mask=jnp.zeros(
-            (diagnosis_capacity, NUM_CLASSIFIERS, MAX_ACTIONS),
-            dtype=jnp.bool_,
-        ),
-        final_follow_mask=jnp.zeros((diagnosis_capacity, MAX_ACTIONS), dtype=jnp.bool_),
-        final_violation_mask=jnp.zeros(
-            (diagnosis_capacity, MAX_ACTIONS), dtype=jnp.bool_
-        ),
-        application_active=jnp.zeros(
-            (diagnosis_capacity, output_capacity), dtype=jnp.bool_
-        ),
-        output_identity_mask=jnp.zeros(
-            (diagnosis_capacity, output_capacity), dtype=jnp.uint32
-        ),
-        signature_hash=jnp.zeros((diagnosis_capacity,), dtype=jnp.uint32),
-        capacity_exceeded=jnp.asarray(False),
-    )
-
-
-def _diagnosis_signature_hash(
-    follow: jnp.ndarray,
-    violation: jnp.ndarray,
-    output_active: jnp.ndarray,
-    output_identity_mask: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return a fast non-authoritative shortlist hash.
-
-    This intentionally modest checksum makes collision tests cheap. Complete
-    elementwise equality below remains the sole merge authority.
-    """
-
-    return (
-        jnp.sum(follow.astype(jnp.uint32), dtype=jnp.uint32)
-        + jnp.sum(violation.astype(jnp.uint32), dtype=jnp.uint32)
-        + jnp.sum(output_active.astype(jnp.uint32), dtype=jnp.uint32)
-        + jnp.sum(output_identity_mask, dtype=jnp.uint32)
-    )
-
-
-def _diagnosis_signature_matches(
-    diagnoses: ExactDiagnosisTable,
-    follow: jnp.ndarray,
-    violation: jnp.ndarray,
-    output_active: jnp.ndarray,
-    output_identity_mask: jnp.ndarray,
-) -> jnp.ndarray:
-    """Compare complete compiler-declared signatures without hash authority."""
-
-    signature_hash = _diagnosis_signature_hash(
-        follow,
-        violation,
-        output_active,
-        output_identity_mask,
-    )
-    return (
-        diagnoses.valid
-        & (diagnoses.signature_hash == signature_hash)
-        & jnp.all(diagnoses.rule_follow_mask == follow[None, ...], axis=(1, 2))
-        & jnp.all(diagnoses.rule_violation_mask == violation[None, ...], axis=(1, 2))
-        & jnp.all(diagnoses.application_active == output_active[None, ...], axis=1)
-        & jnp.all(
-            diagnoses.output_identity_mask == output_identity_mask[None, ...],
-            axis=1,
-        )
-    )
-
-
-def _insert_exact_guard_clause(
-    diagnoses: ExactDiagnosisTable,
-    *,
-    diagnosis_index: jnp.ndarray,
-    identity_domains: jnp.ndarray,
-) -> tuple[ExactDiagnosisTable, jnp.ndarray]:
-    """Insert one exact DNF clause with lossless domain subsumption.
-
-    Clauses in one diagnosis already share the complete public semantic
-    signature and remain conjoined with the same canonical physical program.
-    A clause whose per-card identity domains contain another clause therefore
-    absorbs that narrower clause. Incomparable domains stay separate; in
-    particular, this function never unions masks across physical worlds.
-
-    Args:
-        diagnoses: Exact diagnosis table being reduced.
-        diagnosis_index: Diagnosis row owning the clause.
-        identity_domains: Complete physical identity domains for the new clause.
-
-    Returns:
-        The updated table and whether the fixed clause capacity was exceeded.
-    """
-
-    clause_valid = diagnoses.guard_clause_valid[diagnosis_index]
-    clause_identities = diagnoses.guard_identity_domain[diagnosis_index]
-    existing_covers_candidate = clause_valid & jnp.all(
-        (clause_identities | identity_domains[None, :]) == clause_identities,
-        axis=1,
-    )
-    candidate_covers_existing = clause_valid & jnp.all(
-        (clause_identities | identity_domains[None, :])
-        == identity_domains[None, :],
-        axis=1,
-    )
-    absorbed = jnp.any(existing_covers_candidate)
-    reduced_valid = clause_valid & ~(~absorbed & candidate_covers_existing)
-    free = ~reduced_valid
-    has_free = jnp.any(free)
-    insert = ~absorbed & has_free
-    insert_index = jnp.argmax(free)
-    reduced_valid = reduced_valid.at[insert_index].set(
-        reduced_valid[insert_index] | insert
-    )
-    clause_identities = lax.cond(
-        insert,
-        lambda value: value.at[insert_index].set(identity_domains),
-        lambda value: value,
-        clause_identities,
-    )
-    updated = diagnoses.replace(
-        guard_clause_count=diagnoses.guard_clause_count.at[diagnosis_index].set(
-            jnp.sum(reduced_valid, dtype=jnp.int32)
-        ),
-        guard_clause_valid=diagnoses.guard_clause_valid.at[diagnosis_index].set(
-            reduced_valid
-        ),
-        guard_identity_domain=diagnoses.guard_identity_domain.at[diagnosis_index].set(
-            clause_identities
-        ),
-    )
-    return updated, ~absorbed & ~has_free
-
-
-def _retain_exact_diagnosis(
-    diagnoses: ExactDiagnosisTable,
-    identity_domains: jnp.ndarray,
-    follow: jnp.ndarray,
-    violation: jnp.ndarray,
-    application_active: jnp.ndarray,
-    output_identity_mask: jnp.ndarray,
-) -> ExactDiagnosisTable:
-    """Merge one verified interpretation by exact signature and exact clause."""
-
-    matches = _diagnosis_signature_matches(
-        diagnoses,
-        follow,
-        violation,
-        application_active,
-        output_identity_mask,
-    )
-    signature_hash = _diagnosis_signature_hash(
-        follow,
-        violation,
-        application_active,
-        output_identity_mask,
-    )
-    hierarchy = reduce_hierarchy(follow, violation)
-    found = jnp.any(matches)
-    diagnosis_capacity = diagnoses.valid.size
-    target = jnp.where(found, jnp.argmax(matches), diagnoses.count)
-    diagnosis_room = found | (diagnoses.count < diagnosis_capacity)
-    safe_target = jnp.clip(target, 0, diagnosis_capacity - 1)
-
-    def store_new_signature(table: ExactDiagnosisTable) -> ExactDiagnosisTable:
-        return table.replace(
-            count=table.count + jnp.int32(1),
-            valid=table.valid.at[safe_target].set(True),
-            rule_follow_mask=table.rule_follow_mask.at[safe_target].set(follow),
-            rule_violation_mask=table.rule_violation_mask.at[safe_target].set(
-                violation
-            ),
-            final_follow_mask=table.final_follow_mask.at[safe_target].set(
-                hierarchy.follow
-            ),
-            final_violation_mask=table.final_violation_mask.at[safe_target].set(
-                hierarchy.violation
-            ),
-            application_active=table.application_active.at[safe_target].set(
-                application_active
-            ),
-            output_identity_mask=table.output_identity_mask.at[safe_target].set(
-                output_identity_mask
-            ),
-            signature_hash=table.signature_hash.at[safe_target].set(signature_hash),
-        )
-
-    updated = lax.cond(
-        ~found & diagnosis_room,
-        store_new_signature,
-        lambda table: table,
-        diagnoses,
-    )
-
-    def retain_clause(
-        table: ExactDiagnosisTable,
-    ) -> tuple[ExactDiagnosisTable, jnp.ndarray]:
-        return _insert_exact_guard_clause(
-            table,
-            diagnosis_index=safe_target,
-            identity_domains=identity_domains,
-        )
-
-    updated, clause_capacity_exceeded = lax.cond(
-        diagnosis_room,
-        retain_clause,
-        lambda table: (table, jnp.asarray(False)),
-        updated,
-    )
-    return updated.replace(
-        capacity_exceeded=(
-            updated.capacity_exceeded | ~diagnosis_room | clause_capacity_exceeded
         )
     )
 
@@ -1813,72 +1433,6 @@ def empty_knowledge_work_cache(
         semantic_cells_attempted=zero,
         semantic_cells_verified=zero,
         semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-    )
-
-
-def _empty_completed_state_index(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    capacity: int,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-) -> CompletedStateIndex:
-    """Allocate the bounded completed-state index and contribution pools.
-
-    The capacity statically sizes completed states, saved exact contributions,
-    and complete incoming Physical Guard routes. Zero disables reuse without
-    changing exact execution.
-
-    Args:
-        program: Program whose Decision and output capacities determine shapes.
-        capacity: Maximum rows in each fixed-shape index pool.
-        knowledge_cache_capacity: Rows in each request-local knowledge store.
-
-    Returns:
-        An empty collision-safe full-diagnostic completed-state index.
-    """
-
-    decision_capacity = program.decisions.domain_mask.shape[0]
-    output_capacity = program.output_contributions.valid.shape[0]
-    return CompletedStateIndex(
-        state_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
-        state_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        state_decision_domains=jnp.zeros(
-            (capacity, decision_capacity), dtype=jnp.uint32
-        ),
-        contribution_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
-        contribution_state_id=jnp.full((capacity,), -1, dtype=jnp.int32),
-        contribution_follow=jnp.zeros(
-            (capacity, NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_
-        ),
-        contribution_violation=jnp.zeros(
-            (capacity, NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_
-        ),
-        contribution_application_active=jnp.zeros(
-            (capacity, output_capacity), dtype=jnp.bool_
-        ),
-        contribution_output_active=jnp.zeros(
-            (capacity, output_capacity), dtype=jnp.bool_
-        ),
-        contribution_output_identity_mask=jnp.zeros(
-            (capacity, output_capacity), dtype=jnp.uint32
-        ),
-        contribution_identity_domains=jnp.zeros(
-            (capacity, MAX_CARDS), dtype=jnp.uint32
-        ),
-        route_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
-        route_state_id=jnp.full((capacity,), -1, dtype=jnp.int32),
-        route_decision_domains=jnp.zeros(
-            (capacity, decision_capacity), dtype=jnp.uint32
-        ),
-        completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
-        reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
-        distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
-        cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
-        cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-        knowledge_work=empty_knowledge_work_cache(
-            program,
-            capacity=knowledge_cache_capacity,
-        ),
     )
 
 
@@ -4246,9 +3800,8 @@ def _interpretation_reducers(
     ``physical_identity_domains`` is one exact symbolic cell of the verified
     physical assignment space. Compiler-declared identity-valued applications
     are intersected with that cell before their semantic signature is reduced.
-    This is what lets two physically compatible worlds remain one diagnosis
-    when their semantics agree, while preventing incompatible connections or
-    beliefs from being unioned into an impossible diagnosis.
+    This preserves compatible semantic support while preventing incompatible
+    connections or beliefs from being unioned into an impossible result.
     """
 
     static_plan = (
@@ -4933,7 +4486,7 @@ def _compile_exact_semantic_program(
     if selected_action_id is not None:
         license_valid &= licenses.action_id[:, None] == selected_action_id
         license_row_requested &= licenses.action_id == selected_action_id
-        # The selected executable has no diagnosis output surface.
+        # The selected executable has no profiler output surface.
         output_valid &= False
         package_output_valid &= False
         output_row_requested &= False
@@ -5756,959 +5309,6 @@ def profile_decision_coordinates(
     return normalize(card), normalize(source), normalize(root), normalize(rule)
 
 
-def _retain_completed_contribution(
-    aggregate: _InterpretationAggregate,
-    *,
-    identity_domains: jnp.ndarray,
-    follow: jnp.ndarray,
-    violation: jnp.ndarray,
-    application_active: jnp.ndarray,
-    output_active: jnp.ndarray,
-    output_identity_mask: jnp.ndarray,
-    collect_semantic_output: bool,
-    materialize_diagnoses: bool,
-) -> _InterpretationAggregate:
-    """Apply one verified exact contribution through the fixed reducers.
-
-    The reducer preserves universal Follow/output facts, existential Violation
-    and identity support, and the correlation between a diagnosis signature and
-    its Physical Card domains.
-
-    Args:
-        aggregate: Fixed reducer state accumulated so far.
-        identity_domains: Exact feasible Physical Card domains for this world.
-        follow: Rule-level Follow classifications for this world.
-        violation: Rule-level Violation classifications for this world.
-        application_active: Convention Applications active in this world.
-        output_active: Derived output rows active in this world.
-        output_identity_mask: Identity support for active output rows.
-        collect_semantic_output: Whether to update semantic result reducers.
-        materialize_diagnoses: Whether to retain correlated diagnosis rows.
-
-    Returns:
-        The updated fixed-shape interpretation aggregate.
-    """
-
-    next_count = _saturating_add_count(aggregate.count, jnp.int32(1))
-    if not collect_semantic_output:
-        return aggregate.replace(count=next_count)
-    first = aggregate.count == 0
-    hierarchy = reduce_hierarchy(follow, violation)
-    next_diagnoses = (
-        _retain_exact_diagnosis(
-            aggregate.diagnoses,
-            identity_domains,
-            follow,
-            violation,
-            application_active,
-            output_identity_mask,
-        )
-        if materialize_diagnoses
-        else aggregate.diagnoses
-    )
-    return aggregate.replace(
-        count=next_count,
-        follow=jnp.where(first, follow, aggregate.follow & follow),
-        violation=aggregate.violation | violation,
-        final_follow=jnp.where(
-            first,
-            hierarchy.follow,
-            aggregate.final_follow & hierarchy.follow,
-        ),
-        final_violation=aggregate.final_violation | hierarchy.violation,
-        output_active=jnp.where(
-            first,
-            output_active,
-            aggregate.output_active & output_active,
-        ),
-        output_identity_mask=jnp.where(
-            first,
-            output_identity_mask,
-            aggregate.output_identity_mask | output_identity_mask,
-        ),
-        supported_output_active=jnp.where(
-            first,
-            output_active,
-            aggregate.supported_output_active | output_active,
-        ),
-        diagnoses=next_diagnoses,
-    )
-
-
-def _store_completed_contribution(
-    index: CompletedStateIndex,
-    *,
-    state_id: jnp.ndarray,
-    follow: jnp.ndarray,
-    violation: jnp.ndarray,
-    application_active: jnp.ndarray,
-    output_active: jnp.ndarray,
-    output_identity_mask: jnp.ndarray,
-    identity_domains: jnp.ndarray,
-) -> tuple[CompletedStateIndex, jnp.ndarray]:
-    """Append one exact contribution to a pending completed state.
-
-    Args:
-        index: Fixed-shape completed-state index under construction.
-        state_id: State row that owns the contribution.
-        follow: Rule-level Follow classifications.
-        violation: Rule-level Violation classifications.
-        application_active: Active Convention Application rows.
-        output_active: Active Derived Belief/output rows.
-        output_identity_mask: Exact identity support per output row.
-        identity_domains: Exact feasible Physical Card domains.
-
-    Returns:
-        The possibly updated index and whether its contribution pool was full.
-    """
-
-    if index.contribution_valid.shape[0] == 0:
-        return index, jnp.asarray(True)
-    free = ~index.contribution_valid
-    has_free = jnp.any(free)
-    row = jnp.argmax(free).astype(jnp.int32)
-
-    def store(current: CompletedStateIndex) -> CompletedStateIndex:
-        return current.replace(
-            contribution_valid=current.contribution_valid.at[row].set(True),
-            contribution_state_id=current.contribution_state_id.at[row].set(state_id),
-            contribution_follow=current.contribution_follow.at[row].set(follow),
-            contribution_violation=current.contribution_violation.at[row].set(
-                violation
-            ),
-            contribution_application_active=(
-                current.contribution_application_active.at[row].set(application_active)
-            ),
-            contribution_output_active=current.contribution_output_active.at[row].set(
-                output_active
-            ),
-            contribution_output_identity_mask=(
-                current.contribution_output_identity_mask.at[row].set(
-                    output_identity_mask
-                )
-            ),
-            contribution_identity_domains=(
-                current.contribution_identity_domains.at[row].set(identity_domains)
-            ),
-        )
-
-    return lax.cond(has_free, store, lambda current: current, index), ~has_free
-
-
-def _replay_completed_contributions(
-    aggregate: _InterpretationAggregate,
-    index: CompletedStateIndex,
-    *,
-    state_id: jnp.ndarray,
-    collect_semantic_output: bool,
-    materialize_diagnoses: bool,
-) -> _InterpretationAggregate:
-    """Apply every saved exact contribution for one completed state.
-
-    Args:
-        aggregate: Fixed reducer state accumulated so far.
-        index: Completed-state index containing reusable contributions.
-        state_id: Exactly matched completed-state row.
-        collect_semantic_output: Whether to update semantic result reducers.
-        materialize_diagnoses: Whether to retain correlated diagnosis rows.
-
-    Returns:
-        The aggregate after replaying every contribution owned by the state.
-    """
-
-    def replay(row, current):
-        valid = index.contribution_valid[row] & (
-            index.contribution_state_id[row] == state_id
-        )
-        return lax.cond(
-            valid,
-            lambda value: _retain_completed_contribution(
-                value,
-                identity_domains=index.contribution_identity_domains[row],
-                follow=index.contribution_follow[row],
-                violation=index.contribution_violation[row],
-                application_active=index.contribution_application_active[row],
-                output_active=index.contribution_output_active[row],
-                output_identity_mask=index.contribution_output_identity_mask[row],
-                collect_semantic_output=collect_semantic_output,
-                materialize_diagnoses=materialize_diagnoses,
-            ),
-            lambda value: value,
-            current,
-        )
-
-    return lax.fori_loop(0, index.contribution_valid.shape[0], replay, aggregate)
-
-
-def _stream_verified_frame_candidates(
-    program: GuardedTemporalConstraintProgram,
-    semantic_program: ExactSemanticProgram,
-    static_plan: _ExactStaticPlan,
-    frame_id: jnp.ndarray,
-    state: SolverState,
-    aggregate: _InterpretationAggregate,
-    index: CompletedStateIndex,
-    enable_relevance_pruning: bool,
-    collect_semantic_output: bool,
-    materialize_diagnoses: bool,
-) -> tuple[_InterpretationAggregate, CompletedStateIndex]:
-    """Reuse or stream one completed residual into the fixed reducers.
-
-    Hashes only shortlist completed rows; reuse requires equality across every
-    residual Decision domain. A state becomes valid only after all of its exact
-    physical contributions are stored. Full or disabled performance pools
-    recompute exactly, while correctness-bearing diagnosis overflow remains in
-    the ordinary typed-capacity path.
-
-    Args:
-        program: Compiled Guarded Temporal Constraint Program.
-        semantic_program: Output-distinguishing physical predicates.
-        static_plan: Program-static exact reducer structure.
-        frame_id: Knowledge Frame verified by the residual solve.
-        state: Completely propagated incoming solver route.
-        aggregate: Fixed result reducers accumulated so far.
-        index: Fixed completed-state, contribution, and route pools.
-        enable_relevance_pruning: Whether semantic don't-cares are collapsed.
-        collect_semantic_output: Whether to update semantic result reducers.
-        materialize_diagnoses: Whether to retain correlated diagnosis rows.
-
-    Returns:
-        The updated result aggregate and completed-state index.
-    """
-
-    relevant = _future_relevant_decisions(program)
-    residual_domains = jnp.where(
-        relevant, state.decision_domains, program.decisions.domain_mask
-    )
-    weights = jnp.arange(
-        1, residual_domains.shape[0] + 1, dtype=jnp.uint32
-    ) * jnp.uint32(0x9E3779B1)
-    residual_hash = jnp.bitwise_xor.reduce(residual_domains * weights)
-    index = index.replace(
-        completed_branch_count=_saturating_add_count(
-            index.completed_branch_count,
-            jnp.int32(1),
-        )
-    )
-    if index.state_valid.shape[0] == 0:
-        state_matches = jnp.zeros((0,), dtype=jnp.bool_)
-        state_hit = jnp.asarray(False)
-        matched_state_id = jnp.asarray(0, dtype=jnp.int32)
-        has_state_room = jnp.asarray(False)
-        free_state_id = jnp.asarray(0, dtype=jnp.int32)
-    else:
-        state_matches = (
-            index.state_valid
-            & (index.state_hash == residual_hash)
-            & jnp.all(
-                index.state_decision_domains == residual_domains[None, :],
-                axis=1,
-            )
-        )
-        state_hit = jnp.any(state_matches)
-        matched_state_id = jnp.argmax(state_matches).astype(jnp.int32)
-        free_states = ~index.state_valid
-        has_state_room = jnp.any(free_states)
-        free_state_id = jnp.argmax(free_states).astype(jnp.int32)
-    route_matches = (
-        index.route_valid
-        & (index.route_state_id == matched_state_id)
-        & jnp.all(
-            index.route_decision_domains == state.decision_domains[None, :],
-            axis=1,
-        )
-    )
-    identical_route = state_hit & jnp.any(route_matches)
-    if index.route_valid.shape[0] == 0:
-        has_route_room = jnp.asarray(False)
-        route_row = jnp.asarray(0, dtype=jnp.int32)
-    else:
-        free_routes = ~index.route_valid
-        has_route_room = jnp.any(free_routes)
-        route_row = jnp.argmax(free_routes).astype(jnp.int32)
-    reuse_distinct_guard = state_hit & ~identical_route & has_route_room
-    recompute_hit = state_hit & ~identical_route & ~has_route_room
-    store_state = ~state_hit & has_state_room
-    pending_state_id = jnp.where(state_hit, matched_state_id, free_state_id)
-
-    def replay(
-        value: tuple[_InterpretationAggregate, CompletedStateIndex],
-    ) -> tuple[_InterpretationAggregate, CompletedStateIndex]:
-        current_aggregate, current_index = value
-        replayed = _replay_completed_contributions(
-            current_aggregate,
-            current_index,
-            state_id=matched_state_id,
-            collect_semantic_output=collect_semantic_output,
-            materialize_diagnoses=materialize_diagnoses,
-        )
-        current_index = current_index.replace(
-            route_valid=current_index.route_valid.at[route_row].set(True),
-            route_state_id=current_index.route_state_id.at[route_row].set(
-                matched_state_id
-            ),
-            route_decision_domains=current_index.route_decision_domains.at[
-                route_row
-            ].set(state.decision_domains),
-            reused_residual_count=_saturating_add_count(
-                current_index.reused_residual_count,
-                jnp.int32(1),
-            ),
-            distinct_guard_reuse_count=_saturating_add_count(
-                current_index.distinct_guard_reuse_count,
-                jnp.int32(1),
-            ),
-        )
-        return replayed, current_index
-
-    solution, knowledge_work = _solve_knowledge_frame_cached(
-        program,
-        frame_id,
-        state,
-        index.knowledge_work,
-    )
-    index = index.replace(knowledge_work=knowledge_work)
-    # Knowledge Query answers depend on the residual state, not on which
-    # physical semantic cell is being verified below.
-    query_answers_hold = _knowledge_query_answers_hold(program, state)
-    semantic_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-    semantic_axis = jnp.arange(
-        semantic_program.physical_card_id.size,
-        dtype=jnp.int32,
-    )
-    semantic_row_valid = semantic_axis < semantic_program.count
-    safe_semantic_cards = jnp.maximum(semantic_program.physical_card_id, 0)
-    semantic_card = semantic_card.at[safe_semantic_cards].max(
-        semantic_row_valid,
-        mode="drop",
-    )
-    semantic_card &= solution.card_valid
-    cards = jnp.nonzero(semantic_card, size=MAX_CARDS, fill_value=0)[0]
-    card_count = jnp.sum(semantic_card, dtype=jnp.int32)
-    assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
-    remaining_cells = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
-
-    def retain_verified(value, verified, physical_identity_domains):
-        current_aggregate, current_index, store_failed = value
-        if collect_semantic_output:
-            (
-                leaf_follow,
-                leaf_violation,
-                leaf_application_active,
-                leaf_active,
-                leaf_masks,
-            ) = _interpretation_reducers(
-                program,
-                frame_id,
-                state,
-                physical_identity_domains,
-                static_plan=static_plan,
-            )
-        else:
-            leaf_follow = jnp.zeros_like(current_aggregate.follow)
-            leaf_violation = jnp.zeros_like(current_aggregate.violation)
-            leaf_application_active = jnp.zeros_like(
-                current_aggregate.diagnoses.application_active[0]
-            )
-            leaf_active = jnp.zeros_like(current_aggregate.output_active)
-            leaf_masks = jnp.zeros_like(current_aggregate.output_identity_mask)
-
-        def retain(
-            current: tuple[_InterpretationAggregate, CompletedStateIndex, jnp.ndarray],
-        ):
-            retained_aggregate, retained_index, failed = current
-            retained_aggregate = _retain_completed_contribution(
-                retained_aggregate,
-                identity_domains=physical_identity_domains,
-                follow=leaf_follow,
-                violation=leaf_violation,
-                application_active=leaf_application_active,
-                output_active=leaf_active,
-                output_identity_mask=leaf_masks,
-                collect_semantic_output=collect_semantic_output,
-                materialize_diagnoses=materialize_diagnoses,
-            )
-
-            def store_contribution(current_store):
-                stored_index, overflow = _store_completed_contribution(
-                    current_store,
-                    state_id=pending_state_id,
-                    follow=leaf_follow,
-                    violation=leaf_violation,
-                    application_active=leaf_application_active,
-                    output_active=leaf_active,
-                    output_identity_mask=leaf_masks,
-                    identity_domains=physical_identity_domains,
-                )
-                return stored_index, failed | overflow
-
-            retained_index, failed = lax.cond(
-                store_state & ~failed,
-                store_contribution,
-                lambda current_store: (current_store, failed),
-                retained_index,
-            )
-            return retained_aggregate, retained_index, failed
-
-        return lax.cond(verified, retain, lambda current: current, value)
-
-    def condition(search_state):
-        _, _, _, _, done = search_state
-        return ~done
-
-    def body(search_state):
-        depth, current_assignment, current_cursors, current_aggregate, _ = search_state
-
-        def retain_candidate(candidate, value):
-            current_aggregate, current_index, store_failed = value
-            physical_identity_domains = _physical_semantic_partition(
-                semantic_program,
-                solution.identity_domains,
-                candidate,
-            )
-            constrained, knowledge_work = _solve_knowledge_frame_cached(
-                program,
-                frame_id,
-                state,
-                current_index.knowledge_work,
-                assumed_identity_domains=physical_identity_domains,
-            )
-            value = (
-                current_aggregate,
-                current_index.replace(knowledge_work=knowledge_work),
-                store_failed,
-            )
-            verified = (
-                state.consistent
-                & constrained.satisfiable
-                & _has_verified_frame_candidate(
-                    program,
-                    frame_id,
-                    state,
-                    constrained,
-                )
-                & query_answers_hold
-            )
-            return retain_verified(
-                value,
-                verified,
-                constrained.identity_domains,
-            )
-
-        def empty_frame(_):
-            return (
-                depth,
-                current_assignment,
-                current_cursors,
-                retain_candidate(current_assignment, current_aggregate),
-                jnp.asarray(True),
-            )
-
-        def nonempty_frame(_):
-            card = cards[depth]
-            identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-            bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-            remaining = current_cursors[depth]
-            eligible = (remaining & bits) != 0
-            has_value = jnp.any(eligible)
-            identity = jnp.argmax(eligible).astype(jnp.int8)
-            cell = _semantic_cell_for_card(
-                semantic_program,
-                card_id=card,
-                feasible_domain=solution.identity_domains[card],
-                representative_identity=identity,
-            )
-
-            def choose(_):
-                next_assignment = current_assignment.at[card].set(identity)
-                next_cursors = current_cursors.at[depth].set(remaining & ~cell)
-                leaf = depth + 1 == card_count
-                next_aggregate = lax.cond(
-                    leaf,
-                    lambda value: retain_candidate(next_assignment, value),
-                    lambda value: value,
-                    current_aggregate,
-                )
-                next_depth = jnp.where(leaf, depth, depth + 1)
-                next_cursors = lax.cond(
-                    leaf,
-                    lambda value: value,
-                    lambda value: value.at[next_depth].set(
-                        solution.identity_domains[cards[next_depth]]
-                    ),
-                    next_cursors,
-                )
-                return (
-                    next_depth,
-                    next_assignment,
-                    next_cursors,
-                    next_aggregate,
-                    jnp.asarray(False),
-                )
-
-            def backtrack(_):
-                next_assignment = current_assignment.at[card].set(-1)
-                next_cursors = current_cursors.at[depth].set(0)
-                exhausted = depth == 0
-                return (
-                    jnp.maximum(depth - 1, 0),
-                    next_assignment,
-                    next_cursors,
-                    current_aggregate,
-                    exhausted,
-                )
-
-            return lax.cond(has_value, choose, backtrack, operand=None)
-
-        return lax.cond(card_count == 0, empty_frame, nonempty_frame, operand=None)
-
-    def prune_irrelevant_residual(value):
-        # Feasibility and complete Knowledge Query answers are independently
-        # rechecked before the syntactically irrelevant subtree contributes.
-        verified = (
-            solution.satisfiable
-            & _has_verified_frame_candidate(program, frame_id, state, solution)
-            & query_answers_hold
-        )
-        return retain_verified(value, verified, solution.identity_domains)
-
-    def enumerate_identity_residual(value):
-        _, _, _, result, _ = lax.while_loop(
-            condition,
-            body,
-            (
-                jnp.asarray(0, dtype=jnp.int32),
-                assignment,
-                remaining_cells.at[0].set(solution.identity_domains[cards[0]]),
-                value,
-                ~solution.satisfiable,
-            ),
-        )
-        return result
-
-    def compute(
-        value: tuple[_InterpretationAggregate, CompletedStateIndex],
-    ) -> tuple[_InterpretationAggregate, CompletedStateIndex]:
-        current_aggregate, current_index = value
-        initial = (
-            current_aggregate,
-            current_index,
-            jnp.asarray(False),
-        )
-        computed_aggregate, computed_index, store_failed = lax.cond(
-            jnp.asarray(enable_relevance_pruning) & ~jnp.asarray(materialize_diagnoses),
-            prune_irrelevant_residual,
-            enumerate_identity_residual,
-            initial,
-        )
-        cache_misses = _saturating_add_count(
-            computed_index.cache_miss_count,
-            (~state_hit).astype(jnp.int32),
-        )
-        store_succeeded = store_state & ~store_failed
-        fallback = (
-            recompute_hit
-            | (~state_hit & ~has_state_room)
-            | (store_state & store_failed)
-        )
-        cache_fallbacks = _saturating_add_count(
-            computed_index.cache_fallback_count,
-            fallback.astype(jnp.int32),
-        )
-        pending_contributions = computed_index.contribution_state_id == pending_state_id
-        discard_pending = store_state & store_failed
-        computed_index = computed_index.replace(
-            contribution_valid=(
-                computed_index.contribution_valid
-                & ~(discard_pending & pending_contributions)
-            ),
-            cache_miss_count=cache_misses,
-            cache_fallback_count=cache_fallbacks,
-        )
-
-        def finalize_state(current: CompletedStateIndex) -> CompletedStateIndex:
-            return current.replace(
-                state_valid=current.state_valid.at[pending_state_id].set(True),
-                state_hash=current.state_hash.at[pending_state_id].set(residual_hash),
-                state_decision_domains=current.state_decision_domains.at[
-                    pending_state_id
-                ].set(residual_domains),
-            )
-
-        if computed_index.state_valid.shape[0] > 0:
-            computed_index = lax.cond(
-                store_succeeded,
-                finalize_state,
-                lambda current: current,
-                computed_index,
-            )
-
-        def retain_initial_route(
-            current: CompletedStateIndex,
-        ) -> CompletedStateIndex:
-            return current.replace(
-                route_valid=current.route_valid.at[route_row].set(True),
-                route_state_id=current.route_state_id.at[route_row].set(
-                    pending_state_id
-                ),
-                route_decision_domains=current.route_decision_domains.at[route_row].set(
-                    state.decision_domains
-                ),
-            )
-
-        if computed_index.route_valid.shape[0] > 0:
-            computed_index = lax.cond(
-                store_succeeded & has_route_room,
-                retain_initial_route,
-                lambda current: current,
-                computed_index,
-            )
-        return computed_aggregate, computed_index
-
-    if index.state_valid.shape[0] == 0:
-        return compute((aggregate, index))
-    return lax.cond(
-        identical_route,
-        lambda value: (
-            value[0],
-            value[1].replace(
-                reused_residual_count=_saturating_add_count(
-                    value[1].reused_residual_count,
-                    jnp.int32(1),
-                )
-            ),
-        ),
-        lambda value: lax.cond(
-            reuse_distinct_guard,
-            replay,
-            compute,
-            value,
-        ),
-        (aggregate, index),
-    )
-
-
-def _enumerate_exact_program(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    frame_id: jnp.ndarray,
-    initial_decision_domains: jnp.ndarray,
-    semantic_program: ExactSemanticProgram | None = None,
-    relevant_decision_mask: jnp.ndarray | None = None,
-    reverse_values: bool = False,
-    most_constrained_first: bool = False,
-    enable_relevance_pruning: bool = True,
-    merge_cache_capacity: int = 0,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    active_work_window: int = 1,
-    collect_semantic_output: bool = True,
-    materialize_diagnoses: bool = True,
-    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
-    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
-) -> ExactSolveResult:
-    """Exactly enumerate and aggregate a compiled HSM program.
-
-    Search uses a fixed-depth iterative DFS. Each depth trails the one mutable
-    Decision-domain cell it owns; restoring that checkpoint recomputes all
-    guards, which reschedules every relation affected by the restored domain.
-    Verified assignments stream into fixed reducers and completed contributions
-    may remain in bounded reusable storage; no branch tree is retained.
-
-    Args:
-        program: Valid compiled Guarded Temporal Constraint Program.
-        frame_id: Knowledge Frame whose physical assignments are verified.
-        initial_decision_domains: Root finite domains for this solve phase.
-        semantic_program: Pre-sliced output-distinguishing physical predicates.
-        relevant_decision_mask: Precomputed exact backward slice over Decisions.
-        reverse_values: Enumerate each finite domain in descending order. This
-            semantics-preserving option supports branch-order invariance checks.
-        most_constrained_first: Whether narrower domains precede the canonical
-            deterministic tie-break order.
-        enable_relevance_pruning: Whether proven semantic don't-cares are
-            collapsed into one reducer contribution.
-        merge_cache_capacity: Fixed completed-state, contribution, and route
-            rows. Zero disables reuse; fullness continues exact recomputation.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        active_work_window: Number of resumable DFS advances scheduled per
-            bounded work quantum.
-        collect_semantic_output: Whether retained candidates update semantic
-            reducers.
-        materialize_diagnoses: Whether this static executable owns diagnoses.
-        diagnosis_capacity: Static maximum number of exact semantic signatures.
-        diagnosis_guard_clause_capacity: Static DNF clauses per signature.
-
-    Returns:
-        Exact fixed-shape semantic aggregate over every compatible source state.
-    """
-
-    relevant = (
-        _future_relevant_decisions(program)
-        if relevant_decision_mask is None
-        else relevant_decision_mask
-    )
-    semantic_program = (
-        _compile_exact_semantic_program(program)
-        if semantic_program is None
-        else semantic_program
-    )
-    static_plan = _compile_exact_static_plan(program)
-    search_mask = (
-        program.decisions.valid
-        & (relevant | ~jnp.asarray(enable_relevance_pruning))
-        & ~_derived_knowledge_query_decisions(program)
-    )
-    domain_width = lax.population_count(initial_decision_domains).astype(jnp.int32)
-    event_key, rule_key, card_key, kind_key, decision_key = _canonical_decision_keys(
-        program
-    )
-    sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
-
-    def masked(key):
-        return jnp.where(search_mask, key, sentinel)
-
-    width_key = jnp.where(
-        search_mask & jnp.asarray(most_constrained_first), domain_width, 0
-    )
-    decision_ids = jnp.lexsort(
-        (
-            masked(decision_key),
-            masked(kind_key),
-            masked(card_key),
-            masked(rule_key),
-            masked(event_key),
-            masked(width_key),
-        )
-    )
-    search_decision_count = jnp.sum(search_mask, dtype=jnp.int32)
-    represented_decision_count = jnp.sum(program.decisions.valid, dtype=jnp.int32)
-    root = _restore_solver_state(program, initial_decision_domains)
-    empty_aggregate = _InterpretationAggregate(
-        count=jnp.asarray(0, dtype=jnp.int32),
-        follow=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
-        violation=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
-        final_follow=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        final_violation=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        output_active=jnp.zeros_like(program.output_contributions.valid),
-        output_identity_mask=jnp.zeros_like(
-            program.output_contributions.identity_mask
-        ),
-        supported_output_active=jnp.zeros_like(
-            program.output_contributions.valid
-        ),
-        diagnoses=_empty_exact_diagnoses(
-            program,
-            diagnosis_capacity=diagnosis_capacity,
-            guard_clause_capacity=diagnosis_guard_clause_capacity,
-        ),
-    )
-    empty_index = _empty_completed_state_index(
-        program,
-        capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-    )
-
-    def retain_leaf(
-        state: SolverState,
-        value: tuple[_InterpretationAggregate, CompletedStateIndex],
-    ) -> tuple[_InterpretationAggregate, CompletedStateIndex]:
-        aggregate, index = value
-        solved, knowledge_work = lax.cond(
-            program.knowledge_queries.count > 0,
-            lambda current: _solve_knowledge_queries_cached(
-                program,
-                current[0],
-                current[1],
-            ),
-            lambda current: current,
-            (state, index.knowledge_work),
-        )
-        value = (aggregate, index.replace(knowledge_work=knowledge_work))
-        return lax.cond(
-            solved.consistent,
-            lambda current: _stream_verified_frame_candidates(
-                program,
-                semantic_program,
-                static_plan,
-                frame_id,
-                solved,
-                current[0],
-                current[1],
-                enable_relevance_pruning,
-                collect_semantic_output,
-                materialize_diagnoses,
-            ),
-            lambda current: current,
-            value,
-        )
-
-    (aggregate, completed_index), scheduler = _run_decision_work_arena(
-        program,
-        root=root,
-        decision_ids=decision_ids,
-        search_decision_count=search_decision_count,
-        aggregate=(empty_aggregate, empty_index),
-        retain_leaf=retain_leaf,
-        reverse_values=reverse_values,
-        active_work_window=active_work_window,
-    )
-    scheduler = scheduler.replace(
-        completed_branch_count=completed_index.completed_branch_count,
-        reused_residual_count=completed_index.reused_residual_count,
-        distinct_guard_reuse_count=completed_index.distinct_guard_reuse_count,
-        cache_miss_count=completed_index.cache_miss_count,
-        cache_fallback_count=completed_index.cache_fallback_count,
-        knowledge_frame_solve_requests=(
-            completed_index.knowledge_work.frame_solve_requests
-        ),
-        knowledge_frame_cache_hits=completed_index.knowledge_work.frame_cache_hits,
-        knowledge_frame_cache_misses=(
-            completed_index.knowledge_work.frame_cache_misses
-        ),
-        knowledge_frame_cache_fallbacks=(
-            completed_index.knowledge_work.frame_cache_fallbacks
-        ),
-        knowledge_query_cache_hits=completed_index.knowledge_work.query_cache_hits,
-        knowledge_query_cache_misses=(
-            completed_index.knowledge_work.query_cache_misses
-        ),
-        knowledge_query_cache_fallbacks=(
-            completed_index.knowledge_work.query_cache_fallbacks
-        ),
-        cardinality_passes_avoided=(
-            completed_index.knowledge_work.cardinality_passes_avoided
-        ),
-        cardinality_propagation_passes=(
-            completed_index.knowledge_work.cardinality_propagation_passes
-        ),
-        matching_requests=completed_index.knowledge_work.matching_requests,
-        complete_matching_traversals=(
-            completed_index.knowledge_work.complete_matching_traversals
-        ),
-        exact_matching_reused_results=(
-            completed_index.knowledge_work.exact_matching_reused_results
-        ),
-        supported_identity_edges=(
-            completed_index.knowledge_work.supported_identity_edges
-        ),
-        matching_avoided_duplicate_work=(
-            completed_index.knowledge_work.matching_avoided_duplicate_work
-        ),
-    )
-    count = aggregate.count
-    follow = aggregate.follow
-    violation = aggregate.violation
-    output_active = aggregate.output_active
-    output_masks = aggregate.output_identity_mask
-    supported_output_active = aggregate.supported_output_active
-    supported_output_masks = jnp.where(
-        supported_output_active,
-        aggregate.output_identity_mask,
-        jnp.uint32(0),
-    )
-    # Exact device rows retain discovery order. Canonical presentation order is
-    # a host concern: sorting shared-manifest-sized diagnosis and guard tables
-    # here creates thousands of sequential XLA sorts and changes no semantics.
-    diagnoses = aggregate.diagnoses
-    final_violation = aggregate.final_violation
-    final_follow = aggregate.final_follow
-    diagnosis_valid = diagnoses.valid
-    consensus_follow = jnp.all(
-        jnp.where(
-            diagnosis_valid[:, None, None],
-            diagnoses.rule_follow_mask,
-            True,
-        ),
-        axis=0,
-    )
-    consensus_violation = jnp.all(
-        jnp.where(
-            diagnosis_valid[:, None, None],
-            diagnoses.rule_violation_mask,
-            True,
-        ),
-        axis=0,
-    )
-    consensus_final_follow = jnp.all(
-        jnp.where(
-            diagnosis_valid[:, None],
-            diagnoses.final_follow_mask,
-            True,
-        ),
-        axis=0,
-    )
-    consensus_final_violation = jnp.all(
-        jnp.where(
-            diagnosis_valid[:, None],
-            diagnoses.final_violation_mask,
-            True,
-        ),
-        axis=0,
-    )
-    consensus_output_active = jnp.all(
-        jnp.where(
-            diagnosis_valid[:, None],
-            diagnoses.application_active,
-            True,
-        ),
-        axis=0,
-    )
-    consensus_output_masks = jnp.bitwise_and.reduce(
-        jnp.where(
-            diagnosis_valid[:, None],
-            diagnoses.output_identity_mask,
-            jnp.uint32(_FULL_IDENTITY_MASK),
-        ),
-        axis=0,
-    )
-    consensus_output_masks = jnp.where(
-        consensus_output_active,
-        consensus_output_masks,
-        jnp.uint32(0),
-    )
-    has_diagnosis = diagnoses.count > 0
-    consensus_follow = consensus_follow & has_diagnosis
-    consensus_violation = consensus_violation & has_diagnosis
-    consensus_final_follow = consensus_final_follow & has_diagnosis
-    consensus_final_violation = consensus_final_violation & has_diagnosis
-    consensus_output_active = consensus_output_active & has_diagnosis
-    consensus_output_masks = jnp.where(
-        has_diagnosis,
-        consensus_output_masks,
-        jnp.uint32(0),
-    )
-    counter_max = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
-    work_per_interpretation = jnp.maximum(represented_decision_count, jnp.int32(1))
-    propagation_count = jnp.where(
-        count > counter_max // work_per_interpretation,
-        counter_max,
-        count * work_per_interpretation,
-    )
-    return ExactSolveResult(
-        satisfiable=count > 0,
-        retained_interpretation_count=count,
-        rule_follow_mask=follow,
-        rule_violation_mask=violation,
-        final_follow_mask=final_follow,
-        final_violation_mask=final_violation,
-        output_active=output_active,
-        output_identity_mask=output_masks,
-        supported_output_active=supported_output_active,
-        supported_output_identity_mask=supported_output_masks,
-        action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
-        decision_count=represented_decision_count,
-        propagation_count=propagation_count,
-        diagnoses=diagnoses,
-        consensus_rule_follow_mask=consensus_follow,
-        consensus_rule_violation_mask=consensus_violation,
-        consensus_final_follow_mask=consensus_final_follow,
-        consensus_final_violation_mask=consensus_final_violation,
-        consensus_output_active=consensus_output_active,
-        consensus_output_identity_mask=consensus_output_masks,
-        scheduler=scheduler,
-    )
-
-
 def _run_decision_work_arena(
     program: GuardedTemporalConstraintProgram,
     *,
@@ -6722,10 +5322,28 @@ def _run_decision_work_arena(
 ) -> tuple[Any, SchedulerDiagnostics]:
     """Enumerate one exact decision tree into an arbitrary PyTree reducer.
 
-    This is the diagnosis-independent search spine. Callers decide what a
+    This is the shared exact search spine. Callers decide what a
     completed decision state means by supplying ``retain_leaf``; the Work Arena
     itself schedules each exact decision subtree once and never invokes another
     public solver.
+
+    Args:
+        program: Compiled constraint program whose decision and guard axes own
+            the Work Arena shapes.
+        root: Propagated solver state used to initialize every active lane.
+        decision_ids: Fixed-width search order over the program decision axis.
+        search_decision_count: Scalar number of valid entries in
+            ``decision_ids``.
+        aggregate: Initial PyTree reducer state carried across completed leaves.
+        retain_leaf: JAX-compatible reducer that combines one consistent leaf
+            state with the current aggregate without changing its PyTree shape.
+        reverse_values: Whether each finite decision domain is traversed from
+            its highest identity bit to its lowest.
+        active_work_window: Positive static lane count for bounded subtree
+            scheduling.
+
+    Returns:
+        The final reducer state and saturating scheduler diagnostics.
     """
 
     decision_capacity = program.decisions.valid.shape[0]
@@ -8925,277 +7543,12 @@ def _enumerate_multi_root_program(
     )
 
 
-def slice_full_diagnostic_program(
-    compiled: CompiledFullDiagnosticProgram,
-    *,
-    physical_predicate_set_capacity: int | None = None,
-) -> FullDiagnosticProgramSlice:
-    """Retain only roots that can affect full-diagnostic semantics."""
-
-    predicate_set_capacity = (
-        compiled.program.physical_predicate_sets.valid.size
-        if physical_predicate_set_capacity is None
-        else physical_predicate_set_capacity
-    )
-    compact_program, predicate_sets_within_capacity = (
-        _compact_referenced_physical_predicate_sets(
-            compiled.program,
-            row_capacity=predicate_set_capacity,
-        )
-    )
-    semantic_program = _compile_exact_semantic_program(
-        compact_program,
-        physical_predicate_set_capacity=predicate_set_capacity,
-    )
-    return FullDiagnosticProgramSlice(
-        program=compact_program,
-        frame_id=compiled.frame_id,
-        semantic_program=semantic_program.replace(
-            within_capacity=(
-                semantic_program.within_capacity
-                & predicate_sets_within_capacity
-            )
-        ),
-        relevant_decision_mask=_future_relevant_decisions(compact_program),
-    )
-
-
-def propagate_and_canonicalize_full_diagnostic(
-    sliced: FullDiagnosticProgramSlice,
-) -> FullDiagnosticExactRoot:
-    """Propagate the sliced guarded program into one canonical exact root."""
-
-    state = initialize_solver_state(sliced.program)
-    state = lax.cond(
-        sliced.program.knowledge_queries.count > 0,
-        lambda value: solve_knowledge_queries(sliced.program, value),
-        lambda value: value,
-        state,
-    )
-    return FullDiagnosticExactRoot(sliced=sliced, solver_state=state)
-
-
-def solve_full_diagnostic_exact(
-    root: FullDiagnosticExactRoot,
-    *,
-    active_work_window: int = 1,
-    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
-    diagnosis_guard_clause_capacity: int = DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY,
-    reverse_values: bool = False,
-    most_constrained_first: bool = True,
-    enable_relevance_pruning: bool = True,
-    materialize_diagnoses: bool = True,
-) -> ExactSolveResult:
-    """Run the resumable symbolic-cell solver over one propagated exact root.
-
-    Completed residuals become reusable only after their full exact contribution
-    is available. The performance index is fixed-shape and collision-safe; zero
-    or full capacity falls back to exact recomputation.
-
-    Args:
-        root: Propagated full-diagnostic program slice and solver state.
-        active_work_window: Positive fixed number of concurrent Work Arena lanes.
-        merge_cache_capacity: Completed-state, contribution, and route rows.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        diagnosis_capacity: Correctness-bearing HSM Diagnosis row capacity.
-        diagnosis_guard_clause_capacity: Exact clauses per diagnosis signature.
-        reverse_values: Whether to reverse finite-domain traversal order.
-        most_constrained_first: Whether narrower domains are searched first.
-        enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        materialize_diagnoses: Whether this executable owns diagnosis storage.
-
-    Returns:
-        The fixed-shape exact aggregate and scheduler diagnostics.
-
-    Raises:
-        ValueError: If a performance capacity is negative or the active-work
-            window is outside its reviewed static bounds.
-    """
-
-    _validate_active_work_window(active_work_window)
-    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
-        raise ValueError("performance cache capacities must be non-negative")
-    result = _enumerate_exact_program(
-        root.sliced.program,
-        frame_id=root.sliced.frame_id,
-        initial_decision_domains=root.solver_state.decision_domains,
-        semantic_program=root.sliced.semantic_program,
-        relevant_decision_mask=root.sliced.relevant_decision_mask,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        active_work_window=active_work_window,
-        collect_semantic_output=True,
-        diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
-        materialize_diagnoses=materialize_diagnoses,
-    )
-    return result.replace(
-        diagnoses=result.diagnoses.replace(
-            capacity_exceeded=(
-                result.diagnoses.capacity_exceeded
-                | ~root.sliced.semantic_program.within_capacity
-            )
-        )
-    )
-
-
-def _solve_exact_program(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    frame_id: jnp.ndarray,
-    reverse_values: bool = False,
-    most_constrained_first: bool = True,
-    enable_relevance_pruning: bool = True,
-    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    active_work_window: int = 1,
-    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
-    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
-    materialize_diagnoses: bool = True,
-    physical_predicate_set_capacity: int | None = None,
-) -> ExactSolveResult:
-    """Solve every compatible source state without ranking explanations.
-
-    Args:
-        program: Valid compiled Guarded Temporal Constraint Program.
-        frame_id: Knowledge Frame whose physical assignments are verified.
-        reverse_values: Whether finite values are enumerated in reverse order.
-        most_constrained_first: Choose narrower finite domains before canonical
-            source-event, rule, Stable Card ID, Decision-kind, and row-ID ties.
-        enable_relevance_pruning: Collapse decisions proven syntactically
-            irrelevant to feasibility, knowledge, provenance, and every
-            requested output.
-        merge_cache_capacity: Fixed completed-state, contribution, and route
-            rows. Zero disables reuse; fullness continues exact recomputation.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        active_work_window: Positive concurrency window for resumable search.
-            The iterative DFS retains unstarted siblings in parent cursor
-            continuations, so saturation changes scheduling but cannot drop work.
-        diagnosis_capacity: Static exact semantic-signature publication capacity.
-        diagnosis_guard_clause_capacity: Static exact DNF clauses per diagnosis.
-        materialize_diagnoses: Whether this executable owns diagnosis storage.
-
-    Returns:
-        Exact fixed-shape aggregate. An inconsistent literal program returns
-        ``satisfiable=False`` and must not be projected into an HSM Result.
-
-    Raises:
-        ValueError: If a performance capacity is negative or the active-work
-            window is not positive.
-    """
-
-    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
-        raise ValueError("performance cache capacities must be non-negative")
-    _validate_active_work_window(active_work_window)
-    if diagnosis_capacity <= 0:
-        raise ValueError("diagnosis capacity must be positive")
-    if diagnosis_guard_clause_capacity <= 0:
-        raise ValueError("diagnosis guard-clause capacity must be positive")
-
-    compiled = CompiledFullDiagnosticProgram(program=program, frame_id=frame_id)
-    sliced = slice_full_diagnostic_program(
-        compiled,
-        physical_predicate_set_capacity=physical_predicate_set_capacity,
-    )
-    root = propagate_and_canonicalize_full_diagnostic(sliced)
-    return solve_full_diagnostic_exact(
-        root,
-        active_work_window=active_work_window,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        materialize_diagnoses=materialize_diagnoses,
-    )
-
-
 @partial(
     jax.jit,
     static_argnames=(
         "merge_cache_capacity",
         "knowledge_cache_capacity",
         "active_work_window",
-        "diagnosis_capacity",
-        "diagnosis_guard_clause_capacity",
-        "physical_predicate_set_capacity",
-    ),
-)
-def solve_exact_program(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    frame_id: jnp.ndarray,
-    reverse_values: bool = False,
-    most_constrained_first: bool = True,
-    enable_relevance_pruning: bool = True,
-    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    active_work_window: int = 1,
-    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
-    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
-    physical_predicate_set_capacity: int | None = None,
-) -> ExactSolveResult:
-    """Materialize every exact correlated diagnosis for full diagnostics.
-
-    The completed-state index is enabled by default. Hashes only shortlist
-    entries, distinct Physical Guards replay saved contributions, and disabled
-    or full performance storage recomputes exactly.
-
-    Args:
-        program: Valid compiled Guarded Temporal Constraint Program.
-        frame_id: Knowledge Frame whose physical assignments are verified.
-        reverse_values: Whether to reverse finite-domain traversal order.
-        most_constrained_first: Whether narrower domains are searched first.
-        enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        merge_cache_capacity: Completed-state, contribution, and route rows.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        active_work_window: Positive fixed number of Work Arena lanes.
-        diagnosis_capacity: Correctness-bearing HSM Diagnosis row capacity.
-        diagnosis_guard_clause_capacity: Exact clauses per diagnosis signature.
-        physical_predicate_set_capacity: Request-local referenced physical-set
-            rows. ``None`` retains the global table capacity.
-
-    Returns:
-        The exact fixed-shape full-diagnostic aggregate.
-
-    Raises:
-        ValueError: If a supplied capacity is invalid.
-    """
-
-    return _solve_exact_program(
-        program,
-        frame_id=frame_id,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        active_work_window=active_work_window,
-        diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
-        materialize_diagnoses=True,
-        physical_predicate_set_capacity=physical_predicate_set_capacity,
-    )
-
-
-@partial(
-    jax.jit,
-    static_argnames=(
-        "merge_cache_capacity",
-        "knowledge_cache_capacity",
-        "active_work_window",
-        "diagnosis_capacity",
-        "diagnosis_guard_clause_capacity",
     ),
 )
 def solve_exact_catalogue_program(
@@ -9209,8 +7562,6 @@ def solve_exact_catalogue_program(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     active_work_window: int = 1,
-    diagnosis_capacity: int = 1,
-    diagnosis_guard_clause_capacity: int = 1,
 ) -> ExactSolveResult:
     """Combine independent action-local exact searches into one catalogue.
 
@@ -9226,9 +7577,6 @@ def solve_exact_catalogue_program(
         knowledge_cache_capacity: Exact-knowledge rows shared across
             action-local searches.
         active_work_window: Positive fixed number of Work Arena lanes.
-        diagnosis_capacity: Inactive compatibility storage for this
-            diagnosis-free result.
-        diagnosis_guard_clause_capacity: Inactive compatibility clause storage.
 
     Returns:
         One fixed-shape aggregate of independent exact action results.
@@ -9237,9 +7585,6 @@ def solve_exact_catalogue_program(
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
     _validate_active_work_window(active_work_window)
-    if diagnosis_capacity <= 0 or diagnosis_guard_clause_capacity <= 0:
-        raise ValueError("inactive diagnosis capacities must be positive")
-
     if legal_action_mask is not None:
         if legal_action_mask.shape != (MAX_ACTIONS,):
             raise ValueError("legal action mask must match the fixed action axis")
@@ -9256,11 +7601,6 @@ def solve_exact_catalogue_program(
             .at[safe_actions]
             .max(licenses.valid & (licenses.action_id >= 0), mode="drop")
         )
-    empty_diagnoses = _empty_exact_diagnoses(
-        program,
-        diagnosis_capacity=diagnosis_capacity,
-        guard_clause_capacity=diagnosis_guard_clause_capacity,
-    )
     aggregate = ExactSolveResult(
         satisfiable=jnp.asarray(True, dtype=jnp.bool_),
         retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32),
@@ -9287,29 +7627,6 @@ def solve_exact_catalogue_program(
         action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
         decision_count=jnp.sum(program.decisions.valid, dtype=jnp.int32),
         propagation_count=jnp.asarray(0, dtype=jnp.int32),
-        diagnoses=empty_diagnoses,
-        consensus_rule_follow_mask=jnp.zeros(
-            (NUM_CLASSIFIERS, MAX_ACTIONS),
-            dtype=jnp.bool_,
-        ),
-        consensus_rule_violation_mask=jnp.zeros(
-            (NUM_CLASSIFIERS, MAX_ACTIONS),
-            dtype=jnp.bool_,
-        ),
-        consensus_final_follow_mask=jnp.zeros(
-            (MAX_ACTIONS,),
-            dtype=jnp.bool_,
-        ),
-        consensus_final_violation_mask=jnp.zeros(
-            (MAX_ACTIONS,),
-            dtype=jnp.bool_,
-        ),
-        consensus_output_active=jnp.zeros_like(
-            program.output_contributions.valid
-        ),
-        consensus_output_identity_mask=jnp.zeros_like(
-            program.output_contributions.identity_mask
-        ),
         scheduler=_empty_scheduler_diagnostics(program),
     )
 
@@ -9487,7 +7804,7 @@ def solve_exact_selected_program(
     knowledge_queries_enabled: bool = True,
     active_work_window: int = 1,
 ) -> ExactSelectedSolveResult:
-    """Solve one selected action without diagnosis materialization.
+    """Solve one selected action with minimal result storage.
 
     Each completed residual stores one reduced selected-action contribution.
     Reaching it under a distinct route replays that contribution through the
@@ -9562,7 +7879,7 @@ def solve_exact_multi_root(
     physical_predicate_width: int | None = None,
     physical_predicate_set_capacity: int | None = None,
 ) -> MultiRootExactSummary:
-    """Solve all historical semantic roots in one diagnosis-free exact pass.
+    """Solve all historical semantic roots in one minimal exact pass.
 
     The finite Decision tree is traversed once. Every completed shared state is
     reduced through the immutable outer observer's ONTIC frame at each root,

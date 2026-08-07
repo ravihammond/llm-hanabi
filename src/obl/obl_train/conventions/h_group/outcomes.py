@@ -9,21 +9,12 @@ import jax
 import jax.numpy as jnp
 
 from .contract import (
-    ConventionApplications,
-    FullDiagnosticMode,
-    HSMDiagnoses,
-    HSMConsensusProjection,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
     HSMEvaluationRequest,
-    HSMExactFullDiagnosticComputation,
-    HSMFullDiagnosticOutcome,
-    HSMFullDiagnosticComputation,
-    HSMFullDiagnosticPayload,
     HSMInvariantDefect,
     HSMInvariantFailure,
-    HSMPhysicalGuard,
     HSMResult,
     HSMSemanticCoordinateKind,
     HSMSelectedActionOutcome,
@@ -31,9 +22,6 @@ from .contract import (
     HSMUnsatisfiableCore,
     MAX_ACTIONS,
     MAX_CARDS,
-    MAX_DIAGNOSES,
-    MAX_DIAGNOSIS_GUARD_CLAUSES,
-    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_INVARIANT_FAILURES,
     MAX_UNSATISFIABLE_CORE_ROWS,
     SelectedActionMode,
@@ -122,8 +110,6 @@ def _failure_identity_for_topology(
 def _result_invariant_failures(
     result: HSMResult,
     request: HSMEvaluationRequest,
-    *,
-    diagnosis_count: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
     """Evaluate the shared eager/JIT publication invariants."""
 
@@ -163,27 +149,18 @@ def _result_invariant_failures(
         "illegal_classified": classified & ~request.legal_action_mask,
         "padded_classified": classified & ~classification.action_valid,
     }
-    if diagnosis_count is None:
-        failures["diagnosis_set_empty"] = jnp.asarray(False, dtype=jnp.bool_)
-    else:
-        failures["diagnosis_set_empty"] = (diagnosis_count < 1) & ~failures[
-            "empty_interpretation"
-        ]
     return failures
 
 
 def _outcome_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
-    *,
-    diagnosis_count: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, dict[str, jnp.ndarray]]:
     """Derive fixed-shape success validity and failure category under JIT."""
 
     failures = _result_invariant_failures(
         result,
         request,
-        diagnosis_count=diagnosis_count,
     )
     observer_failure = failures["observer_evidence_unsatisfiable"]
     semantic_failure = failures["empty_interpretation"] & ~observer_failure
@@ -234,7 +211,6 @@ def _invariant_failure(
     active = jnp.concatenate(
         (
             failures["capacity"].reshape((1,)),
-            failures["diagnosis_set_empty"].reshape((1,)),
             final_overlap,
             rule_overlap.reshape((-1,)),
             failures["unavailable_payload"],
@@ -246,11 +222,6 @@ def _invariant_failure(
     defect_by_row = jnp.concatenate(
         (
             jnp.full((1,), int(HSMInvariantDefect.CAPACITY_EXCEEDED), jnp.uint8),
-            jnp.full(
-                (1,),
-                int(HSMInvariantDefect.DIAGNOSIS_SET_EMPTY),
-                jnp.uint8,
-            ),
             jnp.full(
                 (MAX_ACTIONS,),
                 int(HSMInvariantDefect.FINAL_CLASSIFICATION_OVERLAP),
@@ -334,7 +305,7 @@ def _unsatisfiable_core(
     """Select the lexicographically first proof-guided logical core.
 
     An empty normalized card domain is independently contradictory, so its
-    single Stable Card coordinate is deletion-minimal. A no-diagnosis result
+    single Stable Card coordinate is deletion-minimal. An unsatisfiable result
     names the evaluation's root existence constraint; removing that sole root
     leaves no semantic requirement and is likewise deletion-minimal.
     """
@@ -455,263 +426,6 @@ def _evaluation_failure(
     )
 
 
-def empty_full_diagnostic_computation(
-    result: HSMResult,
-) -> HSMFullDiagnosticComputation:
-    """Construct explicit zero-diagnosis padding for failures and test adapters."""
-
-    def add_diagnosis_axis(tree):
-        return jax.tree_util.tree_map(
-            lambda value: jnp.broadcast_to(
-                value,
-                (MAX_DIAGNOSES,) + value.shape,
-            ),
-            tree,
-        )
-
-    diagnoses = HSMDiagnoses(
-        count=jnp.asarray(0, dtype=jnp.int32),
-        valid=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.bool_),
-        convention_applications=ConventionApplications(
-            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int16),
-            valid=jnp.zeros((MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.bool_),
-            applicable=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.bool_
-            ),
-            source_transition_index=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
-            ),
-            historical_actor=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int8
-            ),
-            outer_observer=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int8
-            ),
-            rule_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
-            ),
-            meaning_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
-            ),
-            subject_kind=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.uint8
-            ),
-            subject_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
-            ),
-            provenance_id=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int32
-            ),
-        ),
-        physical_guard=HSMPhysicalGuard(
-            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int32),
-            valid=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.bool_
-            ),
-            application_valid=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_DIAGNOSTIC_OUTPUTS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            application_applicable=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_DIAGNOSTIC_OUTPUTS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            card_valid=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_CARDS,
-                ),
-                dtype=jnp.bool_,
-            ),
-            identity_domain_mask=jnp.zeros(
-                (
-                    MAX_DIAGNOSES,
-                    MAX_DIAGNOSIS_GUARD_CLAUSES,
-                    MAX_CARDS,
-                ),
-                dtype=jnp.uint32,
-            ),
-            physical_feasibility_proven=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.bool_
-            ),
-            evidence_boundary=jnp.full(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-                -1,
-                dtype=jnp.int16,
-            ),
-            semantic_profile_id=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.uint32
-            ),
-        ),
-        card_notes=add_diagnosis_axis(result.card_notes),
-        play_connections=add_diagnosis_axis(result.play_connections),
-        obligations=add_diagnosis_axis(result.obligations),
-        action_classification=add_diagnosis_axis(result.action_classification),
-    )
-    consensus = HSMConsensusProjection(
-        card_notes=result.card_notes,
-        play_connections=result.play_connections,
-        obligations=result.obligations,
-        action_classification=result.action_classification,
-    )
-    return HSMFullDiagnosticComputation(
-        result=result,
-        diagnoses=diagnoses,
-        consensus=consensus,
-        capacity_exceeded=jnp.asarray(False),
-    )
-
-
-def materialize_full_diagnostic_computation(
-    exact: HSMExactFullDiagnosticComputation,
-    request: HSMEvaluationRequest,
-) -> HSMFullDiagnosticComputation:
-    """Expand compact exact clauses into the frozen public guard contract.
-
-    This adapter runs only after the exact executable has synchronized. The
-    diagnosis-by-clause-by-application tensors therefore remain absent from
-    exact compilation and control flow while the public payload stays stable.
-
-    Args:
-        exact: Compact exact-stage result with correctness-bearing clauses.
-        request: Evaluation coordinate supplying public guard metadata.
-
-    Returns:
-        Complete public computation with fixed-shape Physical Guards.
-    """
-
-    diagnoses = exact.diagnoses
-    clauses = diagnoses.physical_guard_clauses
-    applications = diagnoses.convention_applications
-    clause_valid = diagnoses.valid[:, None] & clauses.valid
-    application_valid = (
-        clause_valid[:, :, None] & applications.valid[:, None, :]
-    )
-    application_applicable = (
-        application_valid & applications.applicable[:, None, :]
-    )
-    identity_domain_mask = jnp.where(
-        clause_valid[:, :, None],
-        clauses.identity_domain_mask,
-        jnp.uint32(0),
-    )
-    card_valid = identity_domain_mask != 0
-    physical_guard = HSMPhysicalGuard(
-        count=clauses.count,
-        valid=clause_valid,
-        application_valid=application_valid,
-        application_applicable=application_applicable,
-        card_valid=card_valid,
-        identity_domain_mask=identity_domain_mask,
-        physical_feasibility_proven=clause_valid,
-        evidence_boundary=jnp.where(
-            clause_valid,
-            request.evidence_boundary,
-            jnp.asarray(-1, dtype=jnp.int16),
-        ),
-        semantic_profile_id=jnp.where(
-            clause_valid,
-            request.semantic_profile.profile_id,
-            jnp.asarray(0, dtype=jnp.uint32),
-        ),
-    )
-    return HSMFullDiagnosticComputation(
-        result=exact.result,
-        diagnoses=HSMDiagnoses(
-            count=diagnoses.count,
-            valid=diagnoses.valid,
-            convention_applications=applications,
-            physical_guard=physical_guard,
-            card_notes=diagnoses.card_notes,
-            play_connections=diagnoses.play_connections,
-            obligations=diagnoses.obligations,
-            action_classification=diagnoses.action_classification,
-        ),
-        consensus=exact.consensus,
-        capacity_exceeded=exact.capacity_exceeded,
-    )
-
-
-def full_diagnostic_outcome(
-    computation: HSMFullDiagnosticComputation,
-    request: HSMEvaluationRequest,
-    *,
-    capacity_manifest: CapacityManifest | None = None,
-) -> HSMFullDiagnosticOutcome:
-    """Publish one complete full-diagnostic success or typed failure.
-
-    Args:
-        computation: Complete aggregate, diagnoses, and consensus candidate.
-        request: Evaluation coordinate that produced the candidate.
-        capacity_manifest: Internally selected static request capacity identity.
-
-    Returns:
-        A fixed-shape mutually exclusive full-diagnostic outcome.
-    """
-
-    from .manifests import OutputMode
-
-    result = computation.result.replace(
-        capacity_diagnostics=computation.result.capacity_diagnostics.replace(
-            within_proven_capacity=(
-                computation.result.capacity_diagnostics.within_proven_capacity
-                & ~computation.capacity_exceeded
-            )
-        )
-    )
-    success_valid, category, failures = _outcome_status(
-        result,
-        request,
-        diagnosis_count=computation.diagnoses.count,
-    )
-    padding = empty_hsm_result(
-        generation_id=result.generation_id,
-        request=request,
-    )
-    published_result = jax.tree_util.tree_map(
-        lambda value, padded: jnp.where(success_valid, value, padded),
-        result,
-        padding,
-    )
-    empty_computation = empty_full_diagnostic_computation(padding)
-    published_diagnoses = jax.tree_util.tree_map(
-        lambda value, padded: jnp.where(success_valid, value, padded),
-        computation.diagnoses,
-        empty_computation.diagnoses,
-    )
-    published_consensus = jax.tree_util.tree_map(
-        lambda value, padded: jnp.where(success_valid, value, padded),
-        computation.consensus,
-        empty_computation.consensus,
-    )
-    return HSMFullDiagnosticOutcome(
-        success_valid=success_valid,
-        failure_valid=~success_valid,
-        success=HSMFullDiagnosticPayload(
-            result=published_result,
-            diagnoses=published_diagnoses,
-            consensus=published_consensus,
-        ),
-        failure=_evaluation_failure(
-            result,
-            request,
-            category,
-            failures,
-            output_mode=OutputMode.FULL_DIAGNOSTIC,
-            capacity_manifest=capacity_manifest,
-        ),
-    )
-
-
 def selected_action_outcome(
     result: HSMResult,
     request: HSMEvaluationRequest,
@@ -799,8 +513,8 @@ def profiled_catalogue_status(
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
     """Validate an all-action profiler result without manifest identity.
 
-    Retained profiler failures publish topology and structural defects but keep
-    the obsolete diagnostic manifest digest at canonical zero padding.
+    Retained profiler failures publish topology and structural defects while
+    keeping unavailable manifest identity at canonical zero padding.
 
     Args:
         result: Complete action-catalogue semantic result candidate.
@@ -876,89 +590,6 @@ def profiled_catalogue_preflight_failure(
     )
 
 
-def structural_preflight_failure_outcome(
-    *,
-    generation_id: jnp.ndarray,
-    request: HSMEvaluationRequest,
-    output_mode: FullDiagnosticMode | SelectedActionMode,
-    selected_action_id: jnp.ndarray | None,
-    defect: jnp.ndarray,
-    topology_id: jnp.ndarray,
-    capacity_manifest: CapacityManifest | None = None,
-) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-    """Return a typed preflight failure without entering semantic evaluation.
-
-    Args:
-        generation_id: Archive Generation rejected by structural preflight.
-        request: Complete evaluation coordinate rejected by preflight.
-        output_mode: Static output contract requested by the caller.
-        selected_action_id: Selected action for selected-action mode.
-        defect: Canonical primary preflight defect.
-        topology_id: Actual archive topology, independent of malformed request data.
-        capacity_manifest: Internally selected request capacity for stage failures,
-            or ``None`` for failures detected before specialization.
-
-    Returns:
-        A fixed-shape structural failure with no active semantic payload.
-    """
-
-    from .manifests import OutputMode
-
-    result = empty_hsm_result(
-        generation_id=generation_id,
-        request=request,
-    )
-    result = result.replace(
-        capacity_diagnostics=result.capacity_diagnostics.replace(
-            within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_)
-        )
-    )
-    if isinstance(output_mode, FullDiagnosticMode):
-        outcome = full_diagnostic_outcome(
-            empty_full_diagnostic_computation(result),
-            request,
-        )
-        manifest_mode = OutputMode.FULL_DIAGNOSTIC
-    else:
-        assert selected_action_id is not None
-        outcome = selected_action_outcome(result, request, selected_action_id)
-        manifest_mode = OutputMode.SELECTED_ACTION
-
-    actual_topology, manifest_id = _failure_identity_for_topology(
-        topology_id,
-        output_mode=manifest_mode,
-    )
-    if capacity_manifest is not None:
-        manifest_id = jnp.asarray(
-            _manifest_digest(capacity_manifest),
-            dtype=jnp.uint8,
-        )
-    report = outcome.failure.invariant_failure
-    # Publication validation is mode-specific, so discard its derived rows and
-    # publish only the stage/preflight defect shared by both output contracts.
-    valid = jnp.zeros_like(report.valid).at[0].set(True)
-    int16_padding = jnp.full_like(report.transition_index, -1)
-    int32_padding = jnp.full_like(report.provenance_id, -1)
-    report = report.replace(
-        primary_defect=defect.astype(jnp.uint8),
-        count=jnp.ones_like(report.count),
-        valid=valid,
-        defect=jnp.zeros_like(report.defect).at[0].set(defect.astype(jnp.uint8)),
-        transition_index=int16_padding,
-        rule_index=int16_padding,
-        subject_index=int16_padding,
-        evidence_boundary=int16_padding.at[0].set(request.evidence_boundary),
-        provenance_id=int32_padding,
-    )
-    return outcome.replace(
-        failure=outcome.failure.replace(
-            topology_id=actual_topology,
-            capacity_manifest_id=manifest_id,
-            invariant_failure=report,
-        )
-    )
-
-
 def validate_hsm_result(
     result: HSMResult,
     request: HSMEvaluationRequest,
@@ -1005,33 +636,3 @@ def validate_hsm_result(
     for name, message in checks:
         if bool(jnp.any(failures[name])):
             raise ValueError(message)
-
-
-def require_full_diagnostic_success(
-    outcome: HSMFullDiagnosticOutcome,
-    *,
-    consumer: str,
-) -> HSMResult:
-    """Return one complete HSM Result or abort an eager consumer.
-
-    Args:
-        outcome: Full-diagnostic success-or-failure outcome.
-        consumer: Short caller label used in an actionable error.
-
-    Returns:
-        The active complete HSM Result payload.
-
-    Raises:
-        ValueError: If eager evaluation produced a typed HSM failure.
-    """
-
-    if not isinstance(outcome.success_valid, jax.core.Tracer) and not bool(
-        outcome.success_valid
-    ):
-        primary_defect = int(outcome.failure.invariant_failure.primary_defect)
-        raise ValueError(
-            f"{consumer} failed with HSM category "
-            f"{int(outcome.failure.category)}; primary invariant defect "
-            f"{primary_defect}"
-        )
-    return outcome.success.result
