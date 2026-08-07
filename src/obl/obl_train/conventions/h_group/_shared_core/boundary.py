@@ -15,7 +15,7 @@ from ..contract import (
     ActionKind,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .physical import PhysicalDomains
+from .physical import CardinalityRelations, PhysicalDomains
 
 
 @struct.dataclass
@@ -30,6 +30,8 @@ class BoundaryPlan:
         actor: Seat acting at the target Replay Boundary.
         hand_size: Number of live HSM Hand Slots in the selected topology.
         hand_card_ids: Stable Card IDs in the actor's current hand.
+        playable_identity_mask: Identities immediately playable at the target
+            Replay Boundary.
         physical: Canonical Candidate Identity Masks, structural cell validity,
             and exact remaining copy multiplicities for the actor's hand.
     """
@@ -39,6 +41,7 @@ class BoundaryPlan:
     actor: jnp.ndarray
     hand_size: jnp.ndarray
     hand_card_ids: jnp.ndarray
+    playable_identity_mask: jnp.ndarray
     physical: PhysicalDomains
 
 
@@ -92,6 +95,17 @@ def prepare_boundary(
         STANDARD_IDENTITY_COPY_COUNTS,
         dtype=jnp.int8,
     )
+    remaining_counts = standard_counts - visible_counts
+    cell_valid = hand_valid & (
+        jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size
+    )
+    playable = (
+        projection.fireworks[request.target_boundary, identity_axis // 5]
+        == identity_axis % 5
+    )
+    playable_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(playable, identity_bits, jnp.uint32(0))
+    )
     transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
     prior_clue = (transition_axis < request.target_boundary) & (
         (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
@@ -105,11 +119,21 @@ def prepare_boundary(
         actor=actor,
         hand_size=projection.hand_size,
         hand_card_ids=hand_card_ids,
+        playable_identity_mask=playable_identity_mask,
         physical=PhysicalDomains(
             identity_masks=candidate_masks,
-            cell_valid=hand_valid
-            & (jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size),
-            remaining_identity_counts=standard_counts - visible_counts,
+            cell_valid=cell_valid,
+            remaining_identity_counts=remaining_counts,
+            cardinalities=CardinalityRelations(
+                valid=jnp.ones((NUM_IDENTITIES,), dtype=jnp.bool_),
+                cell_membership=jnp.broadcast_to(
+                    cell_valid[None, :],
+                    (NUM_IDENTITIES, MAX_HAND_SIZE),
+                ),
+                identity_masks=identity_bits,
+                minimum_counts=jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
+                maximum_counts=remaining_counts,
+            ),
             fixed_evidence_feasible=jnp.all(
                 (projection.card_birth_boundary < 0) | (domains != 0)
             ),
