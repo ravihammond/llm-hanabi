@@ -19,15 +19,17 @@ class SolverPlan:
     """Minimal physical and semantic program for one candidate action.
 
     Attributes:
-        active: Whether this legal action is owned by the clue-free tracer.
+        active: Whether this legal action is owned by the clue-free play tracer.
         physical: Exact domains and indistinguishable-copy multiplicities for
             every active card cell.
-        unlicensed_play: Whether the action lacks a historical play response.
+        query_cell: Symbolic selected-card cell for exact knowledge reduction.
+        query_identity_mask: Identities satisfying the action's knowledge query.
     """
 
     active: jnp.ndarray
     physical: PhysicalDomains
-    unlicensed_play: jnp.ndarray
+    query_cell: jnp.ndarray
+    query_identity_mask: jnp.ndarray
 
 
 def compile_action(
@@ -54,7 +56,6 @@ def compile_action(
     return SolverPlan(
         active=active,
         physical=boundary.physical,
-        # Active plans contain no clue transition that could establish a Play,
-        # Prompt, or Finesse response for the actor.
-        unlicensed_play=active,
+        query_cell=safe_slot,
+        query_identity_mask=boundary.playable_identity_mask,
     )

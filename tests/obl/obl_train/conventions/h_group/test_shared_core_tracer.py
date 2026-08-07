@@ -14,9 +14,13 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
+    CardinalityRelation,
     PhysicalCSPCase,
     SignedRestriction,
     enumerate_feasible_assignments,
+    evaluate_query,
+    KnowledgeQuery,
+    supported_identities,
 )
 
 _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
@@ -30,6 +34,29 @@ _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
         SignedRestriction(cell=0, identities=(0,), positive=True),
         SignedRestriction(cell=1, identities=(1,), positive=False),
     ),
+)
+
+_MATCHING_KNOWLEDGE_CASE = PhysicalCSPCase(
+    name="boundary-zero-matching-known-playable",
+    # Oracle identity 0 maps to red rank one; identity 1 maps to red rank five.
+    # The loose base multiplicity keeps the named exact-cardinality relation
+    # independently observable in this test-owned exhaustive model.
+    identity_copy_counts=(3, 2),
+    cell_domains=((0, 1), (1,)),
+    cardinalities=(
+        CardinalityRelation(
+            cells=(0, 1),
+            identities=(1,),
+            minimum=1,
+            maximum=1,
+        ),
+    ),
+    queries=(
+        KnowledgeQuery(cell=0, identities=(0,), possible=True, known=True),
+        KnowledgeQuery(cell=0, identities=(1,), possible=False, known=False),
+    ),
+    expected_assignments=((0, 1),),
+    expected_supported_identities=((0,), (1,)),
 )
 
 
@@ -151,6 +178,65 @@ def test_boundary_zero_duplicate_copy_case_is_oracle_infeasible() -> None:
     """Confirm the signed duplicate-copy fixture has no physical assignment."""
 
     assert enumerate_feasible_assignments(_DUPLICATE_RANK_FIVE_CASE) == ()
+
+
+def test_boundary_zero_matching_case_is_known_playable_in_oracle() -> None:
+    """Exact cardinality and matching support prove one playable identity."""
+
+    assignments = enumerate_feasible_assignments(_MATCHING_KNOWLEDGE_CASE)
+
+    assert assignments == _MATCHING_KNOWLEDGE_CASE.expected_assignments
+    assert supported_identities(_MATCHING_KNOWLEDGE_CASE, assignments) == (
+        _MATCHING_KNOWLEDGE_CASE.expected_supported_identities
+    )
+    assert tuple(
+        evaluate_query(assignments, query) for query in _MATCHING_KNOWLEDGE_CASE.queries
+    ) == ((True, True), (False, False))
+
+
+@pytest.mark.jax
+def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
+    """Training observes exact support instead of the local focus domain."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[1], deck[rank_five_index] = deck[rank_five_index], deck[1]
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=198,
+        deck_order=deck,
+        num_players=2,
+        source_id="shared-core-matching-knowledge",
+    )
+    for card_id, allowed in ((0, (1 << 0) | (1 << 4)), (1, 1 << 4)):
+        history = adapter.admit_grounded_repair(
+            history,
+            h_group.GroundedRepair(
+                generation_id=jnp.asarray(198, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=5,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.failure_valid)
+    assert bool(outcome.success.final_follow)
+    assert not bool(outcome.success.final_violation)
 
 
 @pytest.mark.jax

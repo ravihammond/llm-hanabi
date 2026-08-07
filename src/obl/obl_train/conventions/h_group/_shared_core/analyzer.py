@@ -2,7 +2,7 @@
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update only the migrated unlicensed-play behavior; clue-derived convention
+update only the migrated clue-free play behavior; clue-derived convention
 history remains with the legacy semantic migration owned by issue #206.
 """
 
@@ -28,7 +28,7 @@ class Classification:
     """Hierarchy-resolved scalar result for one action-local solve.
 
     Attributes:
-        active: Whether the clue-free unlicensed-play rule owns this action.
+        active: Whether the clue-free play rule owns this action.
         follow: Whether the migrated rule classifies the action as Follow.
         violation: Whether the migrated rule classifies the action as Violation.
     """
@@ -57,10 +57,11 @@ def _analyze_boundary_action(
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_feasible_worlds(plan)
-    violation = plan.active & worlds.every_world_unlicensed_play
+    follow = plan.active & worlds.query_known
+    violation = plan.active & worlds.feasible & ~worlds.query_known
     return Classification(
         active=plan.active,
-        follow=jnp.asarray(False, dtype=jnp.bool_),
+        follow=follow,
         violation=violation,
     )
 
@@ -90,6 +91,15 @@ def project_selected_action(
 
     analyzed = analyze_action(boundary, request, action_id)
     safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    rule_follow = classification.rule_follow_mask.at[
+        int(Classifier.PLAY_RESPONSE), safe_action
+    ].set(
+        jnp.where(
+            analyzed.active,
+            analyzed.follow,
+            classification.rule_follow_mask[int(Classifier.PLAY_RESPONSE), safe_action],
+        )
+    )
     rule_violation = classification.rule_violation_mask.at[
         int(Classifier.PLAY_RESPONSE), safe_action
     ].set(
@@ -101,7 +111,10 @@ def project_selected_action(
             ],
         )
     )
-    return _resolve_hierarchy(classification, rule_violation)
+    return _resolve_hierarchy(
+        classification.replace(rule_follow_mask=rule_follow),
+        rule_violation,
+    )
 
 
 def project_profiler_catalogue(
@@ -115,9 +128,17 @@ def project_profiler_catalogue(
     analyzed = jax.vmap(
         lambda action_id: _analyze_boundary_action(boundary, request, action_id)
     )(action_axis)
+    play_follow = classification.rule_follow_mask[int(Classifier.PLAY_RESPONSE)]
+    play_follow = jnp.where(analyzed.active, analyzed.follow, play_follow)
     play_row = classification.rule_violation_mask[int(Classifier.PLAY_RESPONSE)]
     play_row = jnp.where(analyzed.active, analyzed.violation, play_row)
+    rule_follow = classification.rule_follow_mask.at[int(Classifier.PLAY_RESPONSE)].set(
+        play_follow
+    )
     rule_violation = classification.rule_violation_mask.at[
         int(Classifier.PLAY_RESPONSE)
     ].set(play_row)
-    return _resolve_hierarchy(classification, rule_violation)
+    return _resolve_hierarchy(
+        classification.replace(rule_follow_mask=rule_follow),
+        rule_violation,
+    )
