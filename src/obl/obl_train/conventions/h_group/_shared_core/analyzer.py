@@ -28,7 +28,7 @@ class Classification:
     """Hierarchy-resolved scalar result for one action-local solve.
 
     Attributes:
-        active: Whether the Boundary-0 unlicensed-play rule owns this action.
+        active: Whether the clue-free unlicensed-play rule owns this action.
         follow: Whether the migrated rule classifies the action as Follow.
         violation: Whether the migrated rule classifies the action as Violation.
     """

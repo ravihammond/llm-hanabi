@@ -6,8 +6,10 @@ import re
 import subprocess
 
 import jax.numpy as jnp
+import jaxmarl
 import pytest
 
+from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
@@ -22,6 +24,36 @@ def _standard_deck() -> list[tuple[int, int]]:
         for rank, copies in enumerate((3, 2, 2, 2, 1))
         for _ in range(copies)
     ]
+
+
+def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
+    """Return the profiler's two-player Game Seed 0 Deck Order and first seat."""
+
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    _, state = authority.reset(keys_from_game_seed_range(0, 1)[0])
+    game = h_group.boundary_zero_from_jaxmarl_state(state)
+    identities = [
+        int(identity)
+        for identity, valid in zip(
+            game.initial_hand_identity.reshape(-1).tolist(),
+            game.initial_hand_valid.reshape(-1).tolist(),
+            strict=True,
+        )
+        if valid
+    ]
+    identities.extend(
+        int(identity)
+        for identity, valid in zip(
+            game.draw_pile_identity.tolist(),
+            game.draw_pile_valid.tolist(),
+            strict=True,
+        )
+        if valid
+    )
+    return (
+        [(identity // 5, identity % 5) for identity in identities],
+        int(game.first_player),
+    )
 
 
 @pytest.mark.jax
@@ -101,29 +133,39 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
 def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> None:
     """Stable IDs survive a draw and hidden self truth cannot change meaning."""
 
-    left_deck = _standard_deck()
+    left_deck, first_player = _seed_zero_deck()
     right_deck = left_deck.copy()
-    right_deck[0], right_deck[3] = right_deck[3], right_deck[0]
+    current_actor = (first_player + 1) % 2
+    hidden_start = current_actor * 5
+    right_deck[hidden_start], right_deck[hidden_start + 3] = (
+        right_deck[hidden_start + 3],
+        right_deck[hidden_start],
+    )
     adapter = h_group.JAXMARLHSMAdapter(
         h_group.ArchiveReplaySpine(selected_action_num_players=2)
     )
 
     def classify(deck: list[tuple[int, int]]) -> tuple[bool, bool]:
+        """Classify the same post-compaction action for one hidden Deck Order."""
+
         history = adapter.initialize_history(
             generation_id=196,
             deck_order=deck,
             num_players=2,
             source_id="boundary-plan-chronology-privacy",
-            first_player=1,
+            first_player=first_player,
         )
         history = adapter.record_action(history, action_id=5)
-        assert history.archive.hand_card_ids[1, 1].tolist() == [6, 7, 8, 9, 10]
+        first_card = first_player * 5
+        assert history.archive.hand_card_ids[1, first_player].tolist() == [
+            first_card + offset for offset in (1, 2, 3, 4)
+        ] + [10]
         legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
         outcome = adapter.evaluate_selected_action(
             history,
             target_boundary=1,
             evidence_boundary=1,
-            perspective_player=0,
+            perspective_player=current_actor,
             legal_action_mask=legal,
             semantic_profile=semantic_profile_from_config({}),
             selected_action_id=5,

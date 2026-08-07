@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from ._shared_core.boundary import BoundaryPlan, prepare_boundary
+from ._shared_core.boundary import BoundaryPlan
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
@@ -4283,28 +4283,16 @@ def compile_chronological_knowledge(
 
 
 def compile_boundary_zero_chronological_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     manifest: CapacityManifest,
     *,
     knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
-    """Compile Boundary 0 without staging replay or historical-root work.
-
-    Args:
-        projection: Privacy-safe observer projection for the request.
-        request: Evaluation coordinate whose target boundary must be zero.
-        manifest: Capacity manifest selected for the request's topology and
-            output mode.
-        knowledge_queries_enabled: Whether the static program shape can contain
-            exact Knowledge Query rows.
-
-    Returns:
-        Current-root chronological knowledge with no historical roots.
-    """
+    """Compile Boundary 0 from the workflow's once-prepared boundary."""
 
     return _compile_chronological_knowledge(
-        prepare_boundary(projection, request),
+        boundary,
         request,
         manifest,
         boundary_zero=True,
@@ -4496,25 +4484,14 @@ def compile_multi_root_semantics(
 
 
 def compile_boundary_zero_semantics(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
 ) -> CompiledMultiRootSemantics:
-    """Compile only the Boundary-0 current root and its action meanings.
-
-    Args:
-        projection: Privacy-safe observer projection for the request.
-        compilation: Output of
-            `compile_boundary_zero_chronological_knowledge` for this request.
-        request: Evaluation coordinate whose target boundary must be zero.
-
-    Returns:
-        Current-root semantics without historical Convention Application
-        sources.
-    """
+    """Compile Boundary-0 semantics from the once-prepared boundary."""
 
     return _compile_multi_root_semantics(
-        prepare_boundary(projection, request),
+        boundary,
         compilation,
         request,
         boundary_zero=True,

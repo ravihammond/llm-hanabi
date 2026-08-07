@@ -270,12 +270,12 @@ def _compile_chronological_knowledge(
 
 
 def _compile_boundary_zero_chronological_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
-    """Compile current-root knowledge and its structural defect at Boundary 0."""
+    """Compile Boundary 0 from the workflow's once-prepared boundary."""
 
     from .compiler import (
         compile_boundary_zero_chronological_knowledge,
@@ -284,7 +284,7 @@ def _compile_boundary_zero_chronological_knowledge(
 
     with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         compilation = compile_boundary_zero_chronological_knowledge(
-            projection,
+            boundary,
             request,
             capacity_manifest,
         )
@@ -331,13 +331,13 @@ def _compile_multi_root_semantics(
 
 
 def _compile_boundary_zero_semantics(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
-    """Compile Boundary-0 current-root semantics and its structural defect."""
+    """Compile Boundary-0 semantics from the once-prepared boundary."""
 
     from .compiler import (
         compile_boundary_zero_semantics,
@@ -347,7 +347,7 @@ def _compile_boundary_zero_semantics(
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         del capacity_manifest
         multi_root = compile_boundary_zero_semantics(
-            projection,
+            boundary,
             compilation,
             request,
         )
@@ -1305,10 +1305,15 @@ def evaluate_hsm_staged(
         request,
         capacity_manifest=capacity_manifest,
     )
+    boundary = _prepare_boundary(
+        projection,
+        request,
+        capacity_manifest=capacity_manifest,
+    )
     compilation, chronological_defect = executor.execute(
         HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION,
         chronological_operation,
-        projection,
+        boundary,
         request,
         capacity_manifest=capacity_manifest,
     )
@@ -1318,7 +1323,7 @@ def evaluate_hsm_staged(
         multi_root, multi_root_defect = executor.execute(
             HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION,
             semantic_operation,
-            projection,
+            boundary,
             compilation,
             request,
             capacity_manifest=capacity_manifest,

@@ -19,7 +19,7 @@ class SolverPlan:
     """Minimal physical and semantic program for one candidate action.
 
     Attributes:
-        active: Whether this legal action is owned by the Boundary-0 tracer.
+        active: Whether this legal action is owned by the clue-free tracer.
         candidate_identity_mask: Packed feasible identities for the played card.
         remaining_identity_counts: Copies available to the selected card.
         unlicensed_play: Whether the action lacks a historical play response.

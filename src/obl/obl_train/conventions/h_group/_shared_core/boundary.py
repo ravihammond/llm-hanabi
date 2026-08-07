@@ -22,7 +22,7 @@ class BoundaryPlan:
     Attributes:
         replay: Privacy-safe public chronology for the requested evidence prefix,
             including the single prepared representation of clue-touch chronology
-            and per-actor positive/negative clue domains.
+            and per-recipient positive/negative clue domains.
         active: Whether the first semantic tracer applies to this coordinate.
         actor: Seat acting at the target Replay Boundary.
         hand_size: Number of live HSM Hand Slots in the selected topology.
@@ -46,7 +46,21 @@ def prepare_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
 ) -> BoundaryPlan:
-    """Prepare one fixed-shape plan without exposing hidden authority truth."""
+    """Prepare one fixed-shape plan without exposing hidden authority truth.
+
+    The first semantic tracer is active only when the target actor is the outer
+    observer, the target boundary is nonterminal, and no earlier clue could
+    license the candidate play. Candidate domains and deck multiplicities use
+    only Observer-Legal Evidence from ``projection``.
+
+    Args:
+        projection: Privacy-safe replay at the request's evidence coordinate.
+        request: Target/evidence boundaries and selected observer perspective.
+
+    Returns:
+        Action-independent masks, chronology, and actor hand geometry prepared
+        once for either retained workflow.
+    """
 
     actor = projection.current_player[request.target_boundary]
     hand_card_ids = projection.hand_card_ids[request.target_boundary, actor]
