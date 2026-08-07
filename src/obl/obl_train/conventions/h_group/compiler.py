@@ -14,12 +14,12 @@ from jax import jit, lax
 from ._shared_core.boundary import BoundaryPlan
 from ._shared_core.connections import (
     compile_prompt_connections,
+    current_obligation_candidate_card_ids,
     effective_gotten,
     finesse_qualifying_owner_mask,
     select_finesse_owner,
     successful_play_identity_outcome,
 )
-from ._shared_core.hierarchy import project_action_hierarchy
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
@@ -2906,7 +2906,13 @@ def _project_obligation_notes(
     current_index = jnp.clip(
         result.obligations.current_candidate_index, 0, MAX_HAND_SIZE - 1
     )
-    candidate = result.obligations.candidate_card_ids[obligation_axis, current_index]
+    candidate = current_obligation_candidate_card_ids(
+        obligation_valid=result.obligations.valid,
+        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_current_candidate_index=(
+            result.obligations.current_candidate_index
+        ),
+    )
     current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
     owned = (
         result.obligations.valid

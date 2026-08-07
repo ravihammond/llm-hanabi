@@ -1,4 +1,9 @@
-"""Compile exact Play Connection prerequisites and Prompt ownership."""
+"""Compile exact Play Connection and live response-state semantics.
+
+This module owns ordered Prompt candidates, Finesse-owner selection, live
+Connection Obligation candidates, effective-gotten membership, and public-play
+identity evidence. All helpers preserve fixed Hanabi axes for JAX compilation.
+"""
 
 from __future__ import annotations
 
@@ -54,13 +59,18 @@ def finesse_qualifying_owner_mask(
     """Qualify exact Finesse-position owners for one prerequisite.
 
     Args:
-        finesse_card_by_owner: Finesse-position Stable Card by owner.
-        finesse_identity_mask_by_owner: Observer-legal domain by owner.
-        prerequisite_identity: Required connector identity.
-        blocked_owner_mask: Owners with an unresolved Finesse already.
+        finesse_card_by_owner: Finesse-position Stable Card IDs on a final
+            ``MAX_PLAYERS`` owner axis.
+        finesse_identity_mask_by_owner: Observer-legal Candidate Identity
+            Masks with the same owner axis and broadcast-compatible leading
+            axes.
+        prerequisite_identity: Required connector identity on the shared
+            leading axes, without an owner axis.
+        blocked_owner_mask: Owners with an unresolved Finesse already, using
+            the same shape as ``finesse_card_by_owner``.
 
     Returns:
-        Owners whose Finesse-position card can satisfy the prerequisite.
+        A Boolean mask with the broadcast leading axes and final owner axis.
     """
 
     prerequisite_bits = jnp.left_shift(
@@ -88,11 +98,14 @@ def select_finesse_owner(
         giver: Clue giver seat.
         recipient: Clue recipient seat.
         num_players: Number of active seats.
-        qualifying_owner_mask: Candidate Finesse owners on the player axis.
-        prompt_candidate_exists: Whether Prompt already owns the prerequisite.
+        qualifying_owner_mask: Candidate Finesse owners on a final
+            ``MAX_PLAYERS`` axis; leading axes identify prerequisite meanings.
+        prompt_candidate_exists: Whether Prompt already owns each prerequisite,
+            with the same leading axes and no owner axis.
 
     Returns:
-        Selected owner (or -1) and whether a Finesse is established.
+        A pair containing the selected owner (or ``-1``) and the established
+        mask, both on the prerequisite leading axes.
     """
 
     player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
@@ -122,30 +135,28 @@ def effective_gotten(
     """Combine literal clues with each surviving obligation's live candidate.
 
     Args:
-        literal_gotten_by_card: Literal clue-touch membership by Stable Card.
-        obligation_valid: Surviving obligation rows.
-        obligation_kind: Prompt/Finesse kind by obligation.
-        obligation_candidate_card_ids: Ordered candidates by obligation.
-        obligation_current_candidate_index: Live candidate index by obligation.
+        literal_gotten_by_card: Literal clue-touch membership on a final Stable
+            Card axis.
+        obligation_valid: Surviving rows on a final obligation axis.
+        obligation_kind: Prompt/Finesse kind on the obligation axis.
+        obligation_candidate_card_ids: Ordered Stable Card IDs with final
+            obligation and ``MAX_HAND_SIZE`` candidate axes.
+        obligation_current_candidate_index: Live candidate index on the
+            obligation axis. Inputs may carry matching leading axes.
 
     Returns:
-        Effective-gotten membership on the Stable Card axis.
+        Effective-gotten membership on the final Stable Card axis.
     """
 
-    safe_candidate_index = jnp.clip(
-        obligation_current_candidate_index,
-        0,
-        MAX_HAND_SIZE - 1,
+    current_candidate = current_obligation_candidate_card_ids(
+        obligation_valid=obligation_valid,
+        obligation_candidate_card_ids=obligation_candidate_card_ids,
+        obligation_current_candidate_index=obligation_current_candidate_index,
     )
-    current_candidate = jnp.take_along_axis(
-        obligation_candidate_card_ids,
-        safe_candidate_index[..., None],
-        axis=-1,
-    )[..., 0]
     supported_kind = (
         obligation_kind == int(ObligationKind.PROMPT)
     ) | (obligation_kind == int(ObligationKind.FINESSE))
-    active_candidate = obligation_valid & supported_kind & (current_candidate >= 0)
+    active_candidate = supported_kind & (current_candidate >= 0)
     card_axis = jnp.arange(MAX_CARDS, dtype=current_candidate.dtype)
     obligated = jnp.any(
         active_candidate[..., :, None]
@@ -162,13 +173,21 @@ def successful_play_identity_outcome(
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Return exact match/nonmatch evidence from a successful public play.
 
+    Inputs may carry arbitrary broadcast-compatible axes. A nonempty domain
+    contained by the expected singleton proves a match, while a disjoint
+    domain proves a nonmatch. A domain overlapping the singleton and another
+    identity proves neither outcome.
+
     Args:
         successful_play: Whether each candidate played successfully.
-        candidate_identity_domain: Observer-legal post-play identity domain.
-        expected_identity: Required singleton Physical Card Identity.
+        candidate_identity_domain: Observer-legal post-play Candidate Identity
+            Mask aligned with ``successful_play``.
+        expected_identity: Required singleton Physical Card Identity index,
+            broadcast-compatible with the candidate axes.
 
     Returns:
-        Proven matching and proven nonmatching masks.
+        A pair of proven-match and proven-nonmatch masks with the broadcast
+        input shape.
     """
 
     expected_bit = jnp.left_shift(
@@ -187,6 +206,43 @@ def successful_play_identity_outcome(
         & ((candidate_identity_domain & expected_bit) == 0)
     )
     return proved_match, proved_nonmatch
+
+
+def current_obligation_candidate_card_ids(
+    *,
+    obligation_valid: jnp.ndarray,
+    obligation_candidate_card_ids: jnp.ndarray,
+    obligation_current_candidate_index: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return each surviving Connection Obligation's live Stable Card ID.
+
+    Args:
+        obligation_valid: Surviving rows on a final obligation axis.
+        obligation_candidate_card_ids: Ordered Stable Card IDs with final
+            obligation and ``MAX_HAND_SIZE`` candidate axes.
+        obligation_current_candidate_index: Live candidate index on the final
+            obligation axis. Inputs may carry matching leading axes.
+
+    Returns:
+        Stable Card IDs on the obligation axis, with ``-1`` for invalid rows or
+        structurally absent candidates.
+    """
+
+    safe_candidate_index = jnp.clip(
+        obligation_current_candidate_index,
+        0,
+        MAX_HAND_SIZE - 1,
+    )
+    current_candidate = jnp.take_along_axis(
+        obligation_candidate_card_ids,
+        safe_candidate_index[..., None],
+        axis=-1,
+    )[..., 0]
+    return jnp.where(
+        obligation_valid & (current_candidate >= 0),
+        current_candidate,
+        jnp.asarray(-1, dtype=current_candidate.dtype),
+    )
 
 
 def _prefer_exact_identity_candidates(

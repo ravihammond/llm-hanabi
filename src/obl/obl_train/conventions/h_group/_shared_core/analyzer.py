@@ -24,7 +24,10 @@ from ..contract import (
     ObligationKind,
 )
 from .boundary import BoundaryPlan
-from .connections import effective_gotten
+from .connections import (
+    current_obligation_candidate_card_ids,
+    effective_gotten,
+)
 from .hierarchy import project_action_hierarchy
 from .plan import SolverPlan, compile_action
 from .solver import (
@@ -189,16 +192,13 @@ def _classify_action(
         & (known_query | _ready_play_slot(boundary, result, slot))
         & ~save_peer
     )
-    obligation_axis = jnp.arange(result.obligations.valid.size)
-    current_candidate_index = jnp.clip(
-        result.obligations.current_candidate_index,
-        0,
-        MAX_HAND_SIZE - 1,
+    current_candidate = current_obligation_candidate_card_ids(
+        obligation_valid=result.obligations.valid,
+        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_current_candidate_index=(
+            result.obligations.current_candidate_index
+        ),
     )
-    current_candidate = result.obligations.candidate_card_ids[
-        obligation_axis,
-        current_candidate_index,
-    ]
     selected_obligation = (
         plan.active
         & plan.is_play
