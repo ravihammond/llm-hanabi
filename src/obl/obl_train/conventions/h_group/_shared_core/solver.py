@@ -69,7 +69,18 @@ def _propagate_cardinalities(
     identity_membership: jnp.ndarray,
     plan: SolverPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Narrow arbitrary retained minimum/maximum relations to a fixed point."""
+    """Narrow identity domains under every retained cardinality relation.
+
+    Args:
+        identity_membership: Boolean Candidate Identity Mask membership with
+            shape ``[MAX_HAND_SIZE, NUM_IDENTITIES]``.
+        plan: Action-local plan containing structural cell validity and the
+            fixed set of inclusive cardinality relations.
+
+    Returns:
+        The fixed-point identity membership and whether every valid cell and
+        cardinality row remains consistent.
+    """
 
     relations = plan.physical.cardinalities
 
@@ -160,15 +171,28 @@ def _supported_identity_membership(
     identity_membership: jnp.ndarray,
     plan: SolverPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Retain exactly the identity edges with one complete matching witness."""
+    """Retain identity edges supported by cardinality and matching witnesses.
+
+    Args:
+        identity_membership: Boolean Candidate Identity Mask membership with
+            shape ``[MAX_HAND_SIZE, NUM_IDENTITIES]``.
+        plan: Action-local plan supplying structural validity, cardinality
+            relations, and remaining identity multiplicities.
+
+    Returns:
+        Exact supported membership with the same shape as the input and whether
+        every valid cell participates in a complete feasible assignment.
+    """
 
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
 
     def support_cell(cell: jnp.ndarray) -> jnp.ndarray:
-        """Return the supported identity mask for one symbolic cell."""
+        """Return supported identity membership for one symbolic cell."""
 
         def support_identity(identity: jnp.ndarray) -> jnp.ndarray:
+            """Return whether one identity has a complete physical witness."""
+
             edge_present = plan.physical.cell_valid[cell] & (
                 identity_membership[cell, identity]
             )

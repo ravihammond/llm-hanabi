@@ -189,6 +189,9 @@ def _is_early_game(
                 projection.fireworks[index],
                 projection.discard_counts[index],
             )
+            # Canonical semantic helpers still consume the archive's packed
+            # Candidate Identity Mask. Repack only at that boundary, then return
+            # immediately to the CSP's sole Boolean membership representation.
             supported_masks = jnp.bitwise_or.reduce(
                 jnp.where(
                     candidate_membership,
