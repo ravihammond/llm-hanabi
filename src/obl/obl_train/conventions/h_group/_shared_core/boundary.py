@@ -10,9 +10,12 @@ from ..contract import (
     HSMEvaluationRequest,
     MAX_BOUNDARIES,
     MAX_CARDS,
+    MAX_HAND_SIZE,
     NUM_IDENTITIES,
     ActionKind,
+    STANDARD_IDENTITY_COPY_COUNTS,
 )
+from .physical import PhysicalDomains
 
 
 @struct.dataclass
@@ -27,9 +30,8 @@ class BoundaryPlan:
         actor: Seat acting at the target Replay Boundary.
         hand_size: Number of live HSM Hand Slots in the selected topology.
         hand_card_ids: Stable Card IDs in the actor's current hand.
-        hand_valid: Validity mask with shape ``[MAX_HAND_SIZE]``.
-        candidate_identity_masks: Packed domains for the actor's hand slots.
-        remaining_identity_counts: Copy counts after singleton visible evidence.
+        physical: Canonical Candidate Identity Masks, structural cell validity,
+            and exact remaining copy multiplicities for the actor's hand.
     """
 
     replay: ObserverReplayProjection
@@ -37,9 +39,7 @@ class BoundaryPlan:
     actor: jnp.ndarray
     hand_size: jnp.ndarray
     hand_card_ids: jnp.ndarray
-    hand_valid: jnp.ndarray
-    candidate_identity_masks: jnp.ndarray
-    remaining_identity_counts: jnp.ndarray
+    physical: PhysicalDomains
 
 
 def prepare_boundary(
@@ -77,14 +77,20 @@ def prepare_boundary(
     domains = projection.card_identity_mask
     singleton = (domains != 0) & ((domains & (domains - 1)) == 0)
     visible_identity = domains[:, None] == identity_bits[None, :]
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
+    hand_membership = jnp.any(
+        hand_valid[None, :]
+        & (card_axis[:, None] == safe_card_ids.astype(jnp.int16)[None, :]),
+        axis=1,
+    )
     visible_counts = jnp.sum(
-        singleton[:, None] & visible_identity,
+        singleton[:, None] & ~hand_membership[:, None] & visible_identity,
         axis=0,
         dtype=jnp.int8,
     )
-    standard_counts = jnp.tile(
-        jnp.asarray((3, 2, 2, 2, 1), dtype=jnp.int8),
-        5,
+    standard_counts = jnp.asarray(
+        STANDARD_IDENTITY_COPY_COUNTS,
+        dtype=jnp.int8,
     )
     transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
     prior_clue = (transition_axis < request.target_boundary) & (
@@ -99,7 +105,13 @@ def prepare_boundary(
         actor=actor,
         hand_size=projection.hand_size,
         hand_card_ids=hand_card_ids,
-        hand_valid=hand_valid,
-        candidate_identity_masks=candidate_masks,
-        remaining_identity_counts=jnp.maximum(standard_counts - visible_counts, 0),
+        physical=PhysicalDomains(
+            identity_masks=candidate_masks,
+            cell_valid=hand_valid
+            & (jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size),
+            remaining_identity_counts=standard_counts - visible_counts,
+            fixed_evidence_feasible=jnp.all(
+                (projection.card_birth_boundary < 0) | (domains != 0)
+            ),
+        ),
     )
