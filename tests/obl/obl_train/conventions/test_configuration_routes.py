@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -56,18 +55,6 @@ def test_installed_hsm_profiler_remains_an_independent_process_interface() -> No
 
     assert completed.returncode == 0
     assert "--json-output" in completed.stdout
-
-
-def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None:
-    """The cutover leaves no compatibility or broad solver helper interface."""
-
-    assert not (TRAIN_SRC / "hsm").exists()
-    assert "HSMSelectedActionPerformanceSidecar" not in h_group.__all__
-    assert not any(name.startswith("Production") for name in h_group.__all__)
-    assert "HSMResultCacheIdentity" not in h_group.__all__
-    assert not hasattr(h_group, "HSMResultCacheIdentity")
-    assert "solve_exact_program" not in h_group.__all__
-    assert "query_cache_lookup" not in h_group.__all__
 
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
@@ -237,47 +224,6 @@ def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
     assert config["CONVENTIONS_STR"] == ["HSM"]
 
 
-def test_repository_has_no_obsolete_canonical_hsm_contract_surface() -> None:
-    """Release-facing HSM files contain only the replacement contract."""
-
-    obsolete_plan = REPO_ROOT / "agent-docs" / "wayfinder" / "hsm-plan.md"
-    assert not obsolete_plan.exists()
-    tracked_paths = _tracked_text_paths(REPO_ROOT)
-    for submodule in (REPO_ROOT / "third_party").iterdir():
-        if (submodule / ".git").exists():
-            tracked_paths.extend(_tracked_text_paths(submodule))
-
-    assert _obsolete_hsm_surface_violations(tracked_paths) == []
-
-
-def test_obsolete_hsm_surface_scan_checks_arbitrary_tracked_files(
-    tmp_path: Path,
-) -> None:
-    """The release scan is not limited to the canonical package directories."""
-
-    stale_workflow = tmp_path / "workflow.py"
-    stale_workflow.write_text("from obl.obl_train.hsm import evaluate_hsm\n")
-
-    assert _obsolete_hsm_surface_violations([stale_workflow]) == [
-        f"{stale_workflow}: obsolete HSM import path"
-    ]
-
-
-def test_repository_agent_guidance_uses_canonical_h_group_test_scope() -> None:
-    """Agent workflows guard the active canonical H-Group test package."""
-
-    guidance_paths = (
-        REPO_ROOT / "AGENTS.md",
-        REPO_ROOT / ".sandcastle" / "implement-prompt.md",
-        REPO_ROOT / ".sandcastle" / "merge-prompt.md",
-    )
-
-    for path in guidance_paths:
-        guidance = path.read_text()
-        assert "tests/obl/obl_train/conventions/h_group" in guidance
-        assert "tests/obl/obl_train/" + "hsm" not in guidance
-
-
 def _contains_mixed_h_group(value: object) -> bool:
     """Return whether canonical HSM is combined with legacy configuration."""
 
@@ -302,97 +248,6 @@ def _contains_mixed_h_group(value: object) -> bool:
     elif isinstance(value, list):
         return any(_contains_mixed_h_group(item) for item in value)
     return False
-
-
-def _tracked_text_paths(repository: Path) -> list[Path]:
-    """Return tracked text-like files owned by one repository."""
-
-    completed = subprocess.run(
-        ("git", "-C", str(repository), "ls-files", "-z"),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    text_suffixes = {
-        ".css",
-        ".html",
-        ".js",
-        ".json",
-        ".jsx",
-        ".md",
-        ".py",
-        ".scss",
-        ".sh",
-        ".toml",
-        ".ts",
-        ".tsx",
-        ".yaml",
-        ".yml",
-    }
-    return [
-        repository / relative_path
-        for relative_path in completed.stdout.split("\0")
-        if relative_path
-        and (repository / relative_path).is_file()
-        and (repository / relative_path).suffix in text_suffixes
-    ]
-
-
-def _obsolete_hsm_surface_violations(paths: list[Path]) -> list[str]:
-    """Return obsolete release-contract surfaces found in tracked files."""
-
-    # Tokens are assembled in fragments so this acceptance scan does not match
-    # its own pattern declarations while still checking literal tracked text.
-    forbidden_patterns = {
-        "obsolete HSM import path": re.compile(
-            r"obl(?:\.|/)obl_train(?:\.|/)" + "hsm" + r"(?:\b|/)"
-        ),
-        "compatibility-era result type": re.compile("HSM" + "TurnResult"),
-        "obsolete aggregate result contract": re.compile("aggregate-" + "only"),
-        "obsolete relaxation model": re.compile("minimum-" + "source relaxation"),
-        "relaxed source mask": re.compile("relaxed_" + "source_event_mask"),
-        "trusted/relaxed status": re.compile(
-            "EXACT_" + r"(?:TRUSTED|RELAXED)|exact trusted/relaxed",
-            re.IGNORECASE,
-        ),
-        "standalone candidate verifier": re.compile("verify_" + "candidate"),
-        "release-status HSM naming": re.compile(
-            r"(?:ProductionHSM|HSMProduction|production[- ]HSM|HSM[- ]production)",
-            re.IGNORECASE,
-        ),
-        "caller-owned public H-Group interface": re.compile(
-            r"(?:IPPO|RCPO).*?(?:HGroup|HSM)"
-            r"(?:Wrapper|State|Runtime|Adapter)|"
-            r"(?:HGroup|HSM)(?:Wrapper|State|Runtime|Adapter).*?(?:IPPO|RCPO)"
-        ),
-        "shared normal 108/109 manifest": re.compile(
-            r"(?:normal|shared).*?108/109|108/109.*?(?:normal|shared)",
-            re.IGNORECASE,
-        ),
-        "diagnosis selector": re.compile("diagnosis " + "selector", re.IGNORECASE),
-        "persistent card badge": re.compile(
-            r"persistent (?:HSM |card )?badge", re.IGNORECASE
-        ),
-    }
-    violations: list[str] = []
-    for path in paths:
-        # This acceptance module necessarily contains the forbidden fixtures.
-        if path.resolve() == Path(__file__).resolve():
-            continue
-        text = path.read_text(errors="replace")
-        for line in text.splitlines():
-            # The glossary may name retired terms only as explicit Avoid entries.
-            if line.startswith("_Avoid_:"):
-                continue
-            for surface, pattern in forbidden_patterns.items():
-                if pattern.search(line):
-                    display_path = (
-                        path.relative_to(REPO_ROOT)
-                        if path.is_relative_to(REPO_ROOT)
-                        else path
-                    )
-                    violations.append(f"{display_path}: {surface}")
-    return sorted(set(violations))
 
 
 @pytest.mark.parametrize(

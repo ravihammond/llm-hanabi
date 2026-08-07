@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Any, Union
 
 from obl.obl_train.conventions.h_group import HGroupRuntime
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
@@ -185,13 +184,6 @@ def get_convention_runtime(
             route=CANONICAL_H_GROUP,
         )
         semantic_profile = semantic_profile_from_config(config)
-        return HGroupRuntime(
-            _implementation=ArchiveReplaySpine(
-                selected_action_num_players=int(
-                    config.get("ENV_KWARGS", {}).get("num_agents", 2)
-                ),
-                semantic_profile=semantic_profile,
-            ),
-        )
+        return HGroupRuntime(_semantic_profile=semantic_profile)
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

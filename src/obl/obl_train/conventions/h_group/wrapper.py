@@ -11,6 +11,7 @@ from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
+from .config import SemanticProfile
 from .runtime import (
     HGroupLaneState,
     complete_h_group_step,
@@ -44,10 +45,13 @@ class HGroupWrapper(JaxMARLWrapper):
         self,
         env: MultiAgentEnv,
         *,
-        implementation: ArchiveReplaySpine,
+        semantic_profile: SemanticProfile,
     ) -> None:
         super().__init__(env)
-        self._implementation = implementation
+        self._implementation = ArchiveReplaySpine(
+            selected_action_num_players=env.num_agents,
+            semantic_profile=semantic_profile,
+        )
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
         """Reset authority and initialize exactly one HSM Archive Generation."""
