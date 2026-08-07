@@ -1,4 +1,10 @@
-"""Shared semantic rule, hierarchy reducer, and workflow projections."""
+"""Analyze the first Boundary-0 behavior through both workflow projections.
+
+This module composes private boundary preparation, action-local lowering, the
+physical world fold, and violation-wins hierarchy reduction. Its projections
+update only the migrated unlicensed-play behavior; all nonzero boundaries and
+inactive actions preserve the existing classification.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +26,13 @@ from .solver import fold_feasible_worlds
 
 @struct.dataclass
 class Classification:
-    """Hierarchy-resolved result for one action-local solve."""
+    """Hierarchy-resolved scalar result for one action-local solve.
+
+    Attributes:
+        active: Whether the Boundary-0 unlicensed-play rule owns this action.
+        follow: Whether the migrated rule classifies the action as Follow.
+        violation: Whether the migrated rule classifies the action as Violation.
+    """
 
     active: jnp.ndarray
     follow: jnp.ndarray
@@ -32,7 +44,7 @@ def analyze_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> Classification:
-    """Run boundary preparation, lowering, physical solve, and reduction."""
+    """Analyze one action without constructing a profiler action axis."""
 
     boundary = prepare_boundary(projection, request)
     return _analyze_boundary_action(boundary, request, action_id)
@@ -43,7 +55,7 @@ def _analyze_boundary_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> Classification:
-    """Analyze one action after action-independent preparation."""
+    """Analyze one action after observer-relative Boundary-0 preparation."""
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_feasible_worlds(plan)
@@ -52,6 +64,21 @@ def _analyze_boundary_action(
         active=plan.active,
         follow=jnp.asarray(False, dtype=jnp.bool_),
         violation=violation,
+    )
+
+
+def _resolve_hierarchy(
+    classification: ActionClassification,
+    rule_violation: jnp.ndarray,
+) -> ActionClassification:
+    """Resolve Follow and Violation once after updating one rule row."""
+
+    any_violation = jnp.any(rule_violation, axis=0)
+    any_follow = jnp.any(classification.rule_follow_mask, axis=0)
+    return classification.replace(
+        final_follow_mask=any_follow & ~any_violation,
+        final_violation_mask=any_violation,
+        rule_violation_mask=rule_violation,
     )
 
 
@@ -76,13 +103,7 @@ def project_selected_action(
             ],
         )
     )
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(classification.rule_follow_mask, axis=0)
-    return classification.replace(
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
-        rule_violation_mask=rule_violation,
-    )
+    return _resolve_hierarchy(classification, rule_violation)
 
 
 def project_profiler_catalogue(
@@ -102,10 +123,4 @@ def project_profiler_catalogue(
     rule_violation = classification.rule_violation_mask.at[
         int(Classifier.PLAY_RESPONSE)
     ].set(play_row)
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(classification.rule_follow_mask, axis=0)
-    return classification.replace(
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
-        rule_violation_mask=rule_violation,
-    )
+    return _resolve_hierarchy(classification, rule_violation)
