@@ -480,7 +480,7 @@ def _assert_complete_bounded_report(
         "\nRESOURCE SAFETY\n",
         "\nRESOURCES BY STEP\n",
         "Whole command time:",
-        "Highest memory used while calculating:",
+        "Highest sampled combined RSS:",
         "Most calculation processes running at once:",
     )
     for literal in required_literals:
@@ -495,14 +495,12 @@ def _assert_complete_bounded_report(
     assert "POLICY WOULD CHOOSE" not in report, evidence
 
     timed_phases = (
-        "Start-up",
-        "Preparing the run",
-        "Turning the game step into executable work",
-        "Compiling the game logic",
-        "Advancing to the requested turn",
-        "Starting the analyzed turn",
-        "Waiting for the analyzed turn",
-        "Building this report",
+        "Initialization",
+        "Replay",
+        "Catalogue dispatch",
+        "Catalogue synchronization",
+        "Host projection",
+        "Rendering",
     )
     for phase in timed_phases:
         assert re.search(
@@ -519,7 +517,7 @@ def _assert_complete_bounded_report(
 
 def _completed_observation(
     *,
-    lowering: str = "0.001 s",
+    host_projection: str = "0.001 s",
     stderr: str = "",
 ) -> _CommandObservation:
     """Build completed-report evidence for lightweight harness tests."""
@@ -566,14 +564,12 @@ Boundary action catalogues analyzed for conventions: 1
 Preset replay implementation: one canonical raw-authority scan
 
 TIME MEASURED BY THIS COMPUTER
-Start-up: 0.001 s
-Preparing the run: 0.001 s
-Turning the game step into executable work: {lowering}
-Compiling the game logic: 0.001 s
-Advancing to the requested turn: 0.001 s
-Starting the analyzed turn: 0.001 s
-Waiting for the analyzed turn: 0.001 s
-Building this report: 0.001 s
+Initialization: 0.001 s
+Replay: 0.001 s
+Catalogue dispatch: 0.001 s
+Catalogue synchronization: 0.001 s
+Host projection: {host_projection}
+Rendering: 0.001 s
 
 JAX/XLA TIMING
 Complete convention analysis: n/a
@@ -596,7 +592,7 @@ How results are established: every remaining explanation must agree.
 
 RESOURCE SAFETY
 Whole command time: 0.001 s
-Highest memory used while calculating: 1 bytes
+Highest sampled combined RSS: 1 bytes
 Most calculation processes running at once: 1
 
 RESOURCES BY STEP
@@ -616,12 +612,12 @@ RESOURCES BY STEP
     )
 
 
-def test_completed_report_requires_real_lowering_measurement() -> None:
-    """Require numeric evidence that the installed command crossed lowering."""
+def test_completed_report_requires_real_host_projection_measurement() -> None:
+    """Require numeric evidence that the command projected its host snapshot."""
 
     with pytest.raises(AssertionError):
         _assert_complete_bounded_report(
-            _completed_observation(lowering="n/a"),
+            _completed_observation(host_projection="n/a"),
         )
 
 

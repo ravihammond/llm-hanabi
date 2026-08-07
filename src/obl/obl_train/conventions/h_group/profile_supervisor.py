@@ -67,6 +67,7 @@ def _phase_display_name(value: str | ProfileWorkerPhase) -> str:
 
 
 _PROFILE_TIMING_KEYS = (
+    "initialization",
     "startup",
     "preparation",
     "lowering",
@@ -74,6 +75,11 @@ _PROFILE_TIMING_KEYS = (
     "boundary_advancement",
     "target_dispatch",
     "target_synchronization",
+    "replay",
+    "catalogue_dispatch",
+    "catalogue_synchronization",
+    "host_projection",
+    "rendering",
     "materialization",
 )
 _HSM_SEARCH_COUNTER_KEYS = (
@@ -442,6 +448,10 @@ def _apply_message(
                 message,
                 require_complete=False,
             )
+            structured_result = message.get("structured_result", {})
+            if not isinstance(structured_result, dict):
+                raise _ProtocolError("worker structured result is malformed")
+            state.structured_result = structured_result
             return None
         exception_type = message.get("exception_type")
         exception_message = message.get("message")
@@ -983,7 +993,7 @@ class _LivePipeline:
         if self._active_key is not None:
             self._pause(elapsed_seconds, completed=False)
         for key, authoritative_elapsed in (timings or {}).items():
-            if authoritative_elapsed is None:
+            if authoritative_elapsed is None or key not in self._tasks:
                 continue
             task = self._tasks[key]
             task.elapsed_seconds = authoritative_elapsed

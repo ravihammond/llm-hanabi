@@ -91,6 +91,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     os.set_inheritable(protocol_fd, False)
     from .profile import (
         ProfileRun,
+        _failure_structured_result,
         _format_production_failure_report,
         run_profile,
     )
@@ -110,18 +111,25 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     phase_callback=writer.phase,
                 )
             except (OSError, RuntimeError, ValueError) as error:
+                message = (
+                    "profiling initialization failed "
+                    f"({type(error).__name__})"
+                )
                 result = ProfileRun(
                     success=False,
                     report=_format_production_failure_report(
                         config,
                         failure="INITIALIZATION",
-                        message=(
-                            "profiling initialization failed "
-                            f"({type(error).__name__})"
-                        ),
+                        message=message,
                         executable_compilations=0,
                     ),
                     failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+                    structured_result=_failure_structured_result(
+                        config,
+                        failure="INITIALIZATION",
+                        message=message,
+                        timings={},
+                    ),
                 )
             if result.success:
                 writer.send(
@@ -138,6 +146,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     failure_type=result.failure_kind.value,
                     report=result.report,
                     timings=result.timings,
+                    structured_result=result.structured_result,
                 )
         except BaseException as error:
             writer.send(
