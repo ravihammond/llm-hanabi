@@ -96,10 +96,12 @@ class HierarchyWork:
     Attributes:
         training_worlds_visited: Branches training needs before the pair is final.
         profiler_worlds_visited: Branches the exhaustive profiler evaluates.
+        local_propagation_steps: Incident cardinality constraints processed.
     """
 
     training_worlds_visited: jnp.ndarray
     profiler_worlds_visited: jnp.ndarray
+    local_propagation_steps: jnp.ndarray
 
 
 @struct.dataclass
@@ -423,6 +425,7 @@ def _analyze_profiler_action(
         hierarchy_work=HierarchyWork(
             training_worlds_visited=training_worlds_visited,
             profiler_worlds_visited=worlds.worlds_visited,
+            local_propagation_steps=worlds.local_propagation_steps,
         ),
     )
 
@@ -631,6 +634,10 @@ def project_profiler_catalogue(
             ),
             profiler_worlds_visited=jnp.sum(
                 analyzed.hierarchy_work.profiler_worlds_visited,
+                dtype=jnp.int32,
+            ),
+            local_propagation_steps=jnp.sum(
+                analyzed.hierarchy_work.local_propagation_steps,
                 dtype=jnp.int32,
             ),
         ),
