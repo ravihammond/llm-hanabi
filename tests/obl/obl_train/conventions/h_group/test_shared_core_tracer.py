@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import jax.numpy as jnp
 import jaxmarl
@@ -124,6 +125,40 @@ def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
     """Return the profiler's two-player Game Seed 0 Deck Order and first seat."""
 
     return _seed_deck(0, 2)
+
+
+def _run_installed_profiler(
+    json_output: Path,
+    *arguments: str,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    """Run the installed profiler and return its process and structured report.
+
+    Args:
+        json_output: Temporary path that receives the command-owned JSON report.
+        *arguments: Profiler arguments preceding output and timeout options.
+
+    Returns:
+        The completed process and parsed structured report.
+    """
+
+    completed = subprocess.run(
+        (
+            "uv",
+            "run",
+            "hsm-profiler",
+            *arguments,
+            "--json-output",
+            str(json_output),
+            "--timeout-seconds",
+            "300",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=310,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return completed, json.loads(json_output.read_text(encoding="utf-8"))
 
 
 @pytest.mark.jax
@@ -804,6 +839,44 @@ def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
 
 
 @pytest.mark.jax
+def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
+    """Keep deferred effective-gotten evidence out of Prompt ownership."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
+    history = adapter.initialize_history(
+        generation_id=204,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 5, 1, 6, 7, 8)
+        ),
+        num_players=3,
+        source_id="prompt-effective-gotten-boundary",
+    )
+    # The first clue creates an unresolved Finesse on Stable Card 9. That
+    # obligation-derived invisible clue belongs to #205 and cannot turn the
+    # final red clue into a Prompt in this migration slice.
+    for action_id in (15, 11, 12):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[15]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=15,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.success.final_follow)
+    assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
 def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> None:
     """Do not create a waiting Play when one ordered prerequisite is absent."""
 
@@ -945,37 +1018,23 @@ def test_post_opening_chop_discard_matches_installed_profiler(
     """Publish the same compacted chop classification from the command seam."""
 
     json_output = tmp_path / "current-discard-migration.json"
-    completed = subprocess.run(
-        (
-            "uv",
-            "run",
-            "hsm-profiler",
-            "--seed",
-            "0",
-            "--turn",
-            "3",
-            "--preset-actions",
-            "10,1,10",
-            "--num-players",
-            "2",
-            "--json-output",
-            str(json_output),
-            "--timeout-seconds",
-            "300",
-        ),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=310,
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "3",
+        "--preset-actions",
+        "10,1,10",
+        "--num-players",
+        "2",
     )
 
-    assert completed.returncode == 0, completed.stderr
     assert re.search(
         r"^Discard card 1 \(1\).*FOLLOWS$",
         completed.stdout,
         re.MULTILINE,
     )
-    structured = json.loads(json_output.read_text(encoding="utf-8"))
     profiled_actions = structured["hsm"]["actions"]
     selected = next(
         action for action in profiled_actions if action["action_id"] == 1
@@ -1025,32 +1084,18 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
     """Publish the same direct Play clue from both durable workflow seams."""
 
     json_output = tmp_path / "direct-clue-migration.json"
-    completed = subprocess.run(
-        (
-            "uv",
-            "run",
-            "hsm-profiler",
-            "--seed",
-            "0",
-            "--turn",
-            "1",
-            "--preset-actions",
-            "10",
-            "--num-players",
-            "2",
-            "--json-output",
-            str(json_output),
-            "--timeout-seconds",
-            "300",
-        ),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=310,
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "10",
+        "--num-players",
+        "2",
     )
 
-    assert completed.returncode == 0, completed.stderr
-    structured = json.loads(json_output.read_text(encoding="utf-8"))
     profiled = next(
         action for action in structured["hsm"]["actions"] if action["action_id"] == 15
     )
@@ -1096,50 +1141,82 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
 def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> None:
     """Publish unique and ambiguous Prompt outcomes from the command seam."""
 
+    deck, first_player = _seed_deck(7, 3)
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=3)
+    )
     for name, turn, prefix, action_id, expected in (
         ("unique", "2", "20,13", 26, (True, False)),
         ("ambiguous", "2", "20,25", 26, (False, True)),
         ("response", "4", "20,13,26,18", 7, (True, False)),
     ):
         json_output = tmp_path / f"prompt-owner-{name}.json"
-        completed = subprocess.run(
-            (
-                "uv",
-                "run",
-                "hsm-profiler",
-                "--seed",
-                "7",
-                "--turn",
-                turn,
-                "--preset-actions",
-                prefix,
-                "--num-players",
-                "3",
-                "--json-output",
-                str(json_output),
-                "--timeout-seconds",
-                "300",
-            ),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=310,
+        completed, structured = _run_installed_profiler(
+            json_output,
+            "--seed",
+            "7",
+            "--turn",
+            turn,
+            "--preset-actions",
+            prefix,
+            "--num-players",
+            "3",
         )
-        assert completed.returncode == 0, completed.stderr
         if name == "response":
+            # The worked owner sequence is Stable Card IDs [7, 5]. Only card
+            # 7 is the current Prompt response; card 5 remains later in order.
             assert re.search(
                 r"^Play card 2 \(7\).*FOLLOWS\n"
                 r"  Responses: Play [✓✗], Prompt ✓, Finesse ✗$",
                 completed.stdout,
                 re.MULTILINE,
             )
-        structured = json.loads(json_output.read_text(encoding="utf-8"))
+            assert re.search(
+                r"^Play card 0 \(5\).*\n"
+                r"  Responses: Play [✓✗], Prompt ✗, Finesse ✗$",
+                completed.stdout,
+                re.MULTILINE,
+            )
         profiled = next(
             action
             for action in structured["hsm"]["actions"]
             if action["action_id"] == action_id
         )
         assert (profiled["follows"], profiled["violates"]) == expected
+
+        history = adapter.initialize_history(
+            generation_id=204,
+            deck_order=deck,
+            num_players=3,
+            source_id=f"prompt-profiler-parity-{name}",
+            first_player=first_player,
+        )
+        for prefix_action_id in (int(value) for value in prefix.split(",")):
+            history = adapter.record_action(
+                history,
+                action_id=prefix_action_id,
+            )
+        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+            jnp.asarray(
+                [action["action_id"] for action in structured["hsm"]["actions"]],
+                dtype=jnp.int32,
+            )
+        ].set(True)
+        training = adapter.evaluate_selected_action(
+            history,
+            target_boundary=int(turn),
+            evidence_boundary=int(turn),
+            perspective_player=int(history.archive.current_player[int(turn)]),
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=action_id,
+        )
+        assert bool(training.success_valid)
+        assert {
+            "action_id": action_id,
+            "follows": bool(training.success.final_follow),
+            "violates": bool(training.success.final_violation),
+        } == profiled
 
 
 @pytest.mark.jax
@@ -1149,33 +1226,19 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
     """Report the same post-compaction classification from the profiler."""
 
     json_output = tmp_path / "shared-core-tracer.json"
-    completed = subprocess.run(
-        (
-            "uv",
-            "run",
-            "hsm-profiler",
-            "--seed",
-            "0",
-            "--turn",
-            "1",
-            "--preset-actions",
-            "5",
-            "--num-players",
-            "2",
-            "--json-output",
-            str(json_output),
-            "--timeout-seconds",
-            "300",
-        ),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=310,
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "5",
+        "--num-players",
+        "2",
     )
 
-    assert completed.returncode == 0, completed.stderr
     assert re.search(r"^Play card 0 \(5\).*VIOLATES$", completed.stdout, re.MULTILINE)
-    structured = json.loads(json_output.read_text(encoding="utf-8"))
     selected = next(
         action for action in structured["hsm"]["actions"] if action["action_id"] == 5
     )

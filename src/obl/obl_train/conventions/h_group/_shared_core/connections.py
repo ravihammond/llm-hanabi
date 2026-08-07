@@ -17,6 +17,11 @@ from ..contract import (
 class PromptConnectionPlan:
     """Action-local prerequisite geometry and Prompt candidates.
 
+    Every field has a leading focus-identity axis. Prerequisite fields add a
+    fixed ``MAX_HAND_SIZE`` axis, and ``candidate_card_ids`` adds a final
+    fixed candidate axis in visible left-to-right order. Structurally unused
+    candidate entries contain ``-1``.
+
     Attributes:
         prerequisite_count: Number of lower same-color plays still required.
         prerequisite_identities: Ordered required Physical Card Identities.
@@ -43,7 +48,23 @@ def _prefer_exact_identity_candidates(
     candidate_identity_domains: jnp.ndarray,
     required_identity_bits: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Prefer exact invisible-clue candidates over broad possible domains."""
+    """Prefer exact invisible-clue candidates over broad possible domains.
+
+    The final axis of ``candidate_match`` and ``candidate_identity_domains``
+    identifies Stable Card IDs. ``required_identity_bits`` supplies one
+    singleton identity mask for every leading prerequisite row. When any
+    eligible card has that exact domain, broad domains for the same row are
+    excluded; otherwise the original possible-domain matches are preserved.
+
+    Args:
+        candidate_match: Eligible candidates with a final Stable Card axis.
+        candidate_identity_domains: Identity masks on the Stable Card axis.
+        required_identity_bits: Singleton masks aligned with every leading
+            prerequisite axis.
+
+    Returns:
+        Candidate matches with the same shape as ``candidate_match``.
+    """
 
     exact_match = candidate_match & (
         candidate_identity_domains == required_identity_bits[..., None]
@@ -63,7 +84,7 @@ def compile_prompt_connections(
     card_in_hand: jnp.ndarray,
     card_owner: jnp.ndarray,
     card_slot: jnp.ndarray,
-    already_gotten_by_card: jnp.ndarray,
+    literal_gotten_by_card: jnp.ndarray,
     prompt_identity_domains: jnp.ndarray,
 ) -> PromptConnectionPlan:
     """Compile ordered Play prerequisites and exact Prompt ownership.
@@ -81,7 +102,8 @@ def compile_prompt_connections(
         card_in_hand: In-hand membership by Stable Card ID.
         card_owner: Current owner by Stable Card ID.
         card_slot: Current HSM Hand Slot by Stable Card ID.
-        already_gotten_by_card: Literal-plus-obligation gotten state.
+        literal_gotten_by_card: Literal clue-touch membership by card. Deferred
+            effective-gotten state must not establish Prompt ownership.
         prompt_identity_domains: Owner-relative identity domains by card.
 
     Returns:
@@ -116,7 +138,7 @@ def compile_prompt_connections(
     )
     candidate_match = (
         prerequisite_needed[:, :, None]
-        & already_gotten_by_card[None, None, :]
+        & literal_gotten_by_card[None, None, :]
         & card_in_hand[None, None, :]
         & (card_owner[None, None, :] >= 0)
         & (
