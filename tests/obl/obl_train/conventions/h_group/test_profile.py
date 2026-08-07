@@ -1639,6 +1639,9 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
     assert result["schema_version"] == 1
     assert result["coordinates"]["game_seed_contract_version"] == 1
     assert result["coordinates"]["replay_boundary"] == 0
+    actions = {action["action_id"]: action for action in result["hsm"]["actions"]}
+    assert actions[5] == {"action_id": 5, "follows": True, "violates": False}
+    assert actions[6] == {"action_id": 6, "follows": False, "violates": True}
     assert result["hsm"]["program"]["represented_decisions"] == 4
     assert result["hsm"]["search"]["exact_solver_invocations"] == 1
     assert result["hsm"]["rates"]["pruning"] == {

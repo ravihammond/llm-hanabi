@@ -16,8 +16,15 @@ from .boundary import BoundaryPlan
 from .physical import PhysicalDomains
 
 
-class ApplicationState(IntEnum):
-    """Three-valued aggregate state of one Convention Application."""
+class ConventionApplicationState(IntEnum):
+    """The aggregate Convention Application State across feasible worlds.
+
+    Attributes:
+        UNRESOLVED: The application is true in some feasible worlds and false
+            in others.
+        FALSE: The application is false in every feasible world.
+        TRUE: The application is true in every feasible world.
+    """
 
     UNRESOLVED = 0
     FALSE = 1
@@ -26,7 +33,13 @@ class ApplicationState(IntEnum):
 
 @struct.dataclass
 class ConventionApplicationProgram:
-    """World-local meanings guarded by canonical physical queries."""
+    """World-local meanings guarded by canonical physical queries.
+
+    Attributes:
+        valid: Structurally present Convention Application rows.
+        query_ids: Knowledge-query row supplying each application's guard.
+        query_values: Boolean query outcome that makes each application true.
+    """
 
     valid: jnp.ndarray
     query_ids: jnp.ndarray
@@ -35,7 +48,14 @@ class ConventionApplicationProgram:
 
 @struct.dataclass
 class MeaningConstraints:
-    """Rule-justified multiplicity bounds over Convention Applications."""
+    """Rule-justified multiplicity bounds over Convention Applications.
+
+    Attributes:
+        valid: Structurally present constraint rows.
+        application_membership: Convention Applications counted by each row.
+        minimum_counts: Inclusive minimum number of true member applications.
+        maximum_counts: Inclusive maximum number of true member applications.
+    """
 
     valid: jnp.ndarray
     application_membership: jnp.ndarray
@@ -45,7 +65,12 @@ class MeaningConstraints:
 
 @struct.dataclass
 class JustificationFormula:
-    """Canonical application-leaf formulas in topological node order."""
+    """Canonical application-leaf formulas in topological node order.
+
+    Attributes:
+        valid: Structurally present formula nodes.
+        application_ids: Convention Application row referenced by each leaf.
+    """
 
     valid: jnp.ndarray
     application_ids: jnp.ndarray
@@ -53,7 +78,15 @@ class JustificationFormula:
 
 @struct.dataclass
 class ExecutionSlices:
-    """Compiler-owned action-local solver topology."""
+    """Compiler-owned action-local solver topology.
+
+    Attributes:
+        search_order: Knowledge-query row IDs in solver decision order.
+        relevance_closure: Applications relevant to each knowledge-query row.
+        constraint_incidence: Meaning Constraints incident to each query row.
+        query_dependency_order: Query IDs whose dependent applications are
+            evaluated at each corresponding position in ``search_order``.
+    """
 
     search_order: jnp.ndarray
     relevance_closure: jnp.ndarray
@@ -92,7 +125,24 @@ def compile_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> SolverPlan:
-    """Lower one candidate without retaining sibling actions."""
+    """Lower one candidate into the action-local physical and semantic plan.
+
+    The current tracer compiles one playable-identity query, complementary
+    playable and non-playable Convention Applications, their exact-one Meaning
+    Constraint, canonical justification leaves, and the execution topology that
+    consumes those rows. ``active`` is false unless the action is a legal play
+    owned by this tracer; inactive plans retain the same static array shapes.
+
+    Args:
+        boundary: Observer-relative physical domains and current hand geometry.
+        request: Workflow coordinate and authority-provided legal-action mask.
+        action_id: Scalar Canonical Action ID for the candidate being lowered.
+
+    Returns:
+        A fixed-shape SolverPlan containing one query row, two Convention
+        Application rows, one Meaning Constraint row, two justification leaves,
+        and their compiler-owned execution topology.
+    """
 
     action = action_id.astype(jnp.int32)
     hand_size = boundary.hand_size.astype(jnp.int32)

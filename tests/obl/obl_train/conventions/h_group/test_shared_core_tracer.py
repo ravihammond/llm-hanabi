@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
+from pathlib import Path
 
 import jax.numpy as jnp
 import jaxmarl
@@ -381,12 +383,25 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
             source_id="boundary-plan-chronology-privacy",
             first_player=first_player,
         )
+        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+        accepted = adapter.evaluate_selected_action(
+            history,
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=first_player,
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=5,
+        )
+        assert bool(accepted.success_valid)
+        assert not bool(accepted.success.final_follow)
+        assert bool(accepted.success.final_violation)
+
         history = adapter.record_action(history, action_id=5)
         first_card = first_player * 5
         assert history.archive.hand_card_ids[1, first_player].tolist() == [
             first_card + offset for offset in (1, 2, 3, 4)
         ] + [10]
-        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
         outcome = adapter.evaluate_selected_action(
             history,
             target_boundary=1,
@@ -407,9 +422,12 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
 
 
 @pytest.mark.jax
-def test_compaction_chronology_blind_play_violates_in_installed_profiler() -> None:
+def test_compaction_chronology_blind_play_violates_in_installed_profiler(
+    tmp_path: Path,
+) -> None:
     """Report the same post-compaction classification from the profiler."""
 
+    json_output = tmp_path / "shared-core-tracer.json"
     completed = subprocess.run(
         (
             "uv",
@@ -423,6 +441,8 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler() -> No
             "5",
             "--num-players",
             "2",
+            "--json-output",
+            str(json_output),
             "--timeout-seconds",
             "300",
         ),
@@ -434,3 +454,8 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler() -> No
 
     assert completed.returncode == 0, completed.stderr
     assert re.search(r"^Play card 0 \(5\).*VIOLATES$", completed.stdout, re.MULTILINE)
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    selected = next(
+        action for action in structured["hsm"]["actions"] if action["action_id"] == 5
+    )
+    assert selected == {"action_id": 5, "follows": False, "violates": True}

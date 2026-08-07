@@ -19,7 +19,7 @@ from ..contract import (
     HSMEvaluationRequest,
 )
 from .boundary import BoundaryPlan
-from .plan import ApplicationState, compile_action
+from .plan import ConventionApplicationState, compile_action
 from .solver import fold_feasible_worlds
 
 
@@ -58,9 +58,17 @@ def _analyze_boundary_action(
     plan = compile_action(boundary, request, action_id)
     worlds = fold_feasible_worlds(plan)
     playable_state = worlds.justification_states[0]
-    follow = plan.active & (playable_state == int(ApplicationState.TRUE))
-    violation = plan.active & worlds.feasible & (
-        playable_state != int(ApplicationState.TRUE)
+    non_playable_state = worlds.justification_states[1]
+    follow = plan.active & (
+        playable_state == int(ConventionApplicationState.TRUE)
+    )
+    # Complementary applications are unresolved together. Violation therefore
+    # requires both that playable is not proven and non-playable remains possible.
+    violation = (
+        plan.active
+        & worlds.feasible
+        & (playable_state != int(ConventionApplicationState.TRUE))
+        & (non_playable_state != int(ConventionApplicationState.FALSE))
     )
     return Classification(
         active=plan.active,

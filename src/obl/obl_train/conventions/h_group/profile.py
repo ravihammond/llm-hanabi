@@ -1341,8 +1341,33 @@ def _profile_structured_result(
     replay_device_dispatches: int,
     canonical_transitions: int,
 ) -> dict[str, Any]:
-    """Build the versioned comparison artifact underlying the human report."""
+    """Build the versioned structured result underlying the human report.
 
+    The action list contains every authority-legal action in Canonical Action ID
+    order and preserves Follow and Violation as independent Booleans.
+
+    Args:
+        config: Public profiler coordinates and operational limits.
+        telemetry: Synchronized results from the read-only catalogue solve.
+        timings: Host phase durations in seconds.
+        regions: JAX/XLA region measurements from the same run.
+        replay_device_dispatches: Device executions used by preset replay.
+        canonical_transitions: Accepted transitions appended during replay.
+
+    Returns:
+        The command-owned, JSON-serializable structured profiler result.
+    """
+
+    classification = telemetry.action_classification
+    actions = [
+        {
+            "action_id": action_id,
+            "follows": bool(classification.final_follow_mask[action_id]),
+            "violates": bool(classification.final_violation_mask[action_id]),
+        }
+        for action_id in range(telemetry.legal_action_mask.size)
+        if bool(telemetry.legal_action_mask[action_id])
+    ]
     return {
         "schema_version": 1,
         "coordinates": {
@@ -1356,6 +1381,7 @@ def _profile_structured_result(
             "current_player": int(telemetry.game_state.current_player),
         },
         "hsm": {
+            "actions": actions,
             "program": _json_dataclass_fields(telemetry.program),
             "search": _json_dataclass_fields(telemetry.search),
             "rates": _profile_rate_records(telemetry),
