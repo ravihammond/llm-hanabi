@@ -77,8 +77,12 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         },
     )
 
-    h_group_adapters.assert_hsm_archives_equal(
-        jax_history.archive, live_history.archive
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            jax_history.archive,
+            live_history.archive,
+        )
     )
     assert jax_history.provenance.authority == "jaxmarl"
     assert live_history.provenance.authority == "hanabi_live"

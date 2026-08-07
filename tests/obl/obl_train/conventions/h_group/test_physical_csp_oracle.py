@@ -9,7 +9,10 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.contract import GroundedRepair
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.workflow_adapters import JAXMARLHSMAdapter
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -288,7 +291,8 @@ def test_selected_action_training_matches_bounded_physical_oracle(
 
     _assert_oracle_case(case.physical)
 
-    adapter = h_group.JAXMARLHSMAdapter()
+    implementation = ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=189,
         deck_order=_standard_deck_with_initial_identities(
@@ -306,7 +310,7 @@ def test_selected_action_training_matches_bounded_physical_oracle(
         # Mask, so summing distinct powers of two encodes the oracle domain.
         history = adapter.admit_grounded_repair(
             history,
-            h_group.GroundedRepair(
+            GroundedRepair(
                 generation_id=jnp.asarray(189, dtype=jnp.uint32),
                 available_from_boundary=jnp.asarray(1, dtype=jnp.int16),
                 card_id=jnp.asarray(card_id, dtype=jnp.int8),
@@ -317,22 +321,14 @@ def test_selected_action_training_matches_bounded_physical_oracle(
                 excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
             ),
         )
-    legal = jnp.zeros((21,), dtype=jnp.bool_).at[9].set(True)
-
-    outcome = adapter.evaluate_selected_action(
-        history,
-        target_boundary=1,
-        evidence_boundary=1,
-        perspective_player=1,
-        legal_action_mask=legal,
-        semantic_profile=h_group.semantic_profile_from_config({}),
-        selected_action_id=9,
+    outcome = h_group_runtime.evaluate_h_group_selected_action(
+        implementation,
+        h_group_runtime.HGroupLaneState(archive=history.archive),
+        selected_action_id=jnp.asarray(9, dtype=jnp.int8),
     )
 
-    assert bool(outcome.success_valid)
-    assert not bool(outcome.failure_valid)
-    assert bool(outcome.success.final_follow) is case.expected_follow
-    assert bool(outcome.success.final_violation) is case.expected_violation
+    assert bool(outcome.follows) is case.expected_follow
+    assert bool(outcome.violates) is case.expected_violation
 
 
 @pytest.mark.jax
