@@ -10,8 +10,6 @@ cannot be disabled by this stage.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import jax.numpy as jnp
 from flax import struct
 from jax import lax
@@ -24,6 +22,7 @@ from ..contract import (
 )
 from ..program import GuardedTemporalConstraintProgram, LicenseKind
 from ..solver import (
+    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     KnowledgeWorkCounts,
     MultiRootExactSummary,
     add_knowledge_work_counts,
@@ -125,7 +124,11 @@ def resolve_mistaken_actions(
     initial: MistakenActions,
     *,
     iteration_bound: int = MAX_TRANSITIONS,
-    exact_solver: Callable[..., MultiRootExactSummary] = solve_exact_multi_root,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+    license_row_capacity: int | None = None,
+    physical_predicate_width: int | None = None,
+    physical_predicate_set_capacity: int | None = None,
 ) -> tuple[MistakenActions, KnowledgeWorkCounts, jnp.ndarray]:
     """Return the least monotone Mistaken Action fixed point.
 
@@ -140,7 +143,11 @@ def resolve_mistaken_actions(
         dependencies: Shared chronological Source dependency relation.
         initial: Mistaken Actions already established before this solve.
         iteration_bound: Static maximum number of fixed-point passes.
-        exact_solver: Exact fused historical-root solver.
+        knowledge_cache_capacity: Request-local exact-knowledge cache rows.
+        knowledge_queries_enabled: Whether exact Knowledge Queries are present.
+        license_row_capacity: Static Action License rows owned by one root.
+        physical_predicate_width: Static physical predicates per license.
+        physical_predicate_set_capacity: Static physical predicate-set rows.
 
     Returns:
         The least fixed point, accumulated exact work, and capacity status.
@@ -200,7 +207,7 @@ def resolve_mistaken_actions(
         """Solve all roots once and admit newly proven violations together."""
 
         iteration, mistaken, _, work, within_capacity = state
-        summary = exact_solver(
+        summary = solve_exact_multi_root(
             program,
             outer_observer=dependencies.outer_observer,
             root_valid=historical_root_valid,
@@ -211,6 +218,11 @@ def resolve_mistaken_actions(
                 dependencies.root_source_transition_mask
             ),
             disabled_source_transitions=mistaken.valid,
+            knowledge_cache_capacity=knowledge_cache_capacity,
+            knowledge_queries_enabled=knowledge_queries_enabled,
+            license_row_capacity=license_row_capacity,
+            physical_predicate_width=physical_predicate_width,
+            physical_predicate_set_capacity=physical_predicate_set_capacity,
         )
         updated = _prove_mistaken_actions(
             request,

@@ -80,7 +80,6 @@ from .contract import (
     ModeledSelfBeliefs,
     HSMConsensusProjection,
     HSMResult,
-    MistakenActions,
     ObligationKind,
     SolverDiagnostics,
     empty_hsm_result,
@@ -110,13 +109,14 @@ from .program import (
     WitnessKind,
     compiled_program_invariant_defect as _program_invariant_defect,
     empty_constraint_program,
-    validate_constraint_program,
 )
 from .physical_semantics import (
     PhysicalPredicateSetOpportunities,
     pack_physical_predicate_sets,
 )
 from .solver import (
+    DEFAULT_COMPLETED_STATE_CAPACITY,
+    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     KnowledgeWorkCounts,
     SchedulerDiagnostics,
     SolverState,
@@ -125,11 +125,9 @@ from .solver import (
     initialize_solver_state,
     solve_knowledge_frame,
     solve_knowledge_queries,
-    solve_exact_multi_root,
     solve_exact_catalogue_program,
     solve_exact_program,
     solve_exact_selected_program,
-    validate_query_dependencies,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -258,37 +256,6 @@ def _map_valid_prefix(
         0,
         jnp.sum(valid, dtype=jnp.int32),
         store_row,
-        output,
-    )
-
-
-def _map_active_rows(
-    active: jnp.ndarray,
-    empty_value: Any,
-    map_row: Callable[[jnp.ndarray], Any],
-) -> Any:
-    """Map runtime-active sparse rows into fixed-capacity output storage."""
-
-    capacity = active.shape[0]
-    active_rows = jnp.nonzero(active, size=capacity, fill_value=0)[0]
-    output = jax.tree.map(
-        lambda value: jnp.broadcast_to(value, (capacity,) + value.shape),
-        empty_value,
-    )
-
-    def store_active_row(index: jnp.ndarray, current: Any) -> Any:
-        row = active_rows[index]
-        mapped = map_row(row)
-        return jax.tree.map(
-            lambda values, value: values.at[row].set(value),
-            current,
-            mapped,
-        )
-
-    return lax.fori_loop(
-        0,
-        jnp.sum(active, dtype=jnp.int32),
-        store_active_row,
         output,
     )
 
@@ -8208,7 +8175,9 @@ def _aggregate_projected_action_semantics(
     current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
-    exact_solver=solve_exact_program,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
 ) -> HSMExactFullDiagnosticComputation | HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
@@ -8970,10 +8939,13 @@ def _aggregate_projected_action_semantics(
             action_licenses=selected_licenses,
             sources=sources,
         )
-        exact = exact_solver(
+        exact = solve_exact_selected_program(
             exact_program,
             frame_id=exact_frame_id,
             selected_action_id=selected_action_id,
+            merge_cache_capacity=merge_cache_capacity,
+            knowledge_cache_capacity=knowledge_cache_capacity,
+            knowledge_queries_enabled=knowledge_queries_enabled,
         )
         safe_selected_action = jnp.clip(selected_action_id, 0, MAX_ACTIONS - 1)
         selected_rule_follow = (
@@ -10100,6 +10072,8 @@ def _aggregate_projected_action_semantics(
             correctness_capacities.guard_clauses_per_diagnosis,
             1,
         ),
+        "merge_cache_capacity": merge_cache_capacity,
+        "knowledge_cache_capacity": knowledge_cache_capacity,
     }
     if materialize_diagnoses:
         exact_solver_arguments["physical_predicate_set_capacity"] = (
@@ -10107,7 +10081,10 @@ def _aggregate_projected_action_semantics(
         )
     if catalogue_actions:
         exact_solver_arguments["legal_action_mask"] = request.legal_action_mask
-    exact = exact_solver(exact_program, **exact_solver_arguments)
+    if materialize_diagnoses:
+        exact = solve_exact_program(exact_program, **exact_solver_arguments)
+    else:
+        exact = solve_exact_catalogue_program(exact_program, **exact_solver_arguments)
     # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
     # are published separately through HSMConsensusProjection; classification
     # keeps its explicit universal-Follow/existential-Violation reducers.
@@ -11011,8 +10988,12 @@ def _project_compiled_knowledge(
     correctness_capacities: CorrectnessCapacities,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
-    exact_solver=solve_exact_program,
-    multi_root_solver=solve_exact_multi_root,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+    historical_license_row_capacity: int | None = None,
+    historical_physical_predicate_width: int | None = None,
+    historical_physical_predicate_set_capacity: int | None = None,
     boundary_zero: bool = False,
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
     current_license_capacity: int | None = None,
@@ -11032,8 +11013,12 @@ def _project_compiled_knowledge(
         materialize_diagnoses: Whether to retain full correlated diagnoses.
         correctness_capacities: Correctness-bearing result materialization bounds.
         selected_action_id: Optional Canonical Action ID for projection mode.
-        exact_solver: Exact single-root solver used for final projection.
-        multi_root_solver: Exact shared solver used by Mistaken Action passes.
+        merge_cache_capacity: Request-local completed-state rows.
+        knowledge_cache_capacity: Request-local exact-knowledge cache rows.
+        knowledge_queries_enabled: Whether exact Knowledge Queries are present.
+        historical_license_row_capacity: Static Action License rows per history root.
+        historical_physical_predicate_width: Physical predicates per history license.
+        historical_physical_predicate_set_capacity: Historical predicate-set rows.
         boundary_zero: Whether to use the current-root-only projection and
             omit the unreachable Mistaken Action fixed point.
         mistaken_iteration_bound: Static maximum number of Mistaken Action
@@ -11078,7 +11063,13 @@ def _project_compiled_knowledge(
             multi_root.historical_dependencies,
             seed_result.mistaken_actions,
             iteration_bound=mistaken_iteration_bound,
-            exact_solver=multi_root_solver,
+            knowledge_cache_capacity=knowledge_cache_capacity,
+            knowledge_queries_enabled=knowledge_queries_enabled,
+            license_row_capacity=historical_license_row_capacity,
+            physical_predicate_width=historical_physical_predicate_width,
+            physical_predicate_set_capacity=(
+                historical_physical_predicate_set_capacity
+            ),
         )
     semantic_actor = projection.current_player[request.target_boundary]
     if boundary_zero:
@@ -11134,7 +11125,9 @@ def _project_compiled_knowledge(
         ),
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=selected_physical_predicate_width,
-        exact_solver=exact_solver,
+        merge_cache_capacity=merge_cache_capacity,
+        knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=knowledge_queries_enabled,
         correctness_capacities=correctness_capacities,
     )
     if isinstance(aggregate, HSMExactFullDiagnosticComputation):
@@ -11156,27 +11149,6 @@ def _project_compiled_knowledge(
     return projected
 
 
-def _bounded_historical_multi_root_solver(
-    solver: Callable[..., Any],
-    *,
-    num_players: int,
-    hand_size: int,
-) -> Callable[..., Any]:
-    """Bind the one-action predicate domain shared by historical roots."""
-
-    return partial(
-        solver,
-        license_row_capacity=root_action_license_count(
-            num_players,
-            hand_size,
-        ),
-        physical_predicate_width=hand_size,
-        physical_predicate_set_capacity=(
-            guarded_clue_physical_predicate_set_count(num_players)
-        ),
-    )
-
-
 def project_compiled_full_diagnostic(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -11187,16 +11159,8 @@ def project_compiled_full_diagnostic(
     current_license_capacity: int,
     current_physical_predicate_width: int,
     current_physical_predicate_set_capacity: int | None = None,
-    exact_solver=solve_exact_program,
-    multi_root_solver=solve_exact_multi_root,
 ) -> HSMExactFullDiagnosticComputation:
     """Project every correlated full-diagnostic row and universal consensus."""
-
-    historical_multi_root_solver = _bounded_historical_multi_root_solver(
-        multi_root_solver,
-        num_players=manifest.topology.num_players,
-        hand_size=manifest.topology.hand_size,
-    )
     predicate_set_capacity = (
         multi_root.program.physical_predicate_sets.valid.size
         if current_physical_predicate_set_capacity is None
@@ -11209,8 +11173,18 @@ def project_compiled_full_diagnostic(
         multi_root,
         materialize_diagnoses=True,
         selected_action_id=None,
-        exact_solver=exact_solver,
-        multi_root_solver=historical_multi_root_solver,
+        merge_cache_capacity=manifest.caches.merges,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
+        historical_license_row_capacity=root_action_license_count(
+            manifest.topology.num_players,
+            manifest.topology.hand_size,
+        ),
+        historical_physical_predicate_width=manifest.topology.hand_size,
+        historical_physical_predicate_set_capacity=(
+            guarded_clue_physical_predicate_set_count(
+                manifest.topology.num_players
+            )
+        ),
         correctness_capacities=manifest.correctness,
         mistaken_iteration_bound=manifest.history.target_bound,
         current_license_capacity=current_license_capacity,
@@ -11233,7 +11207,6 @@ def project_boundary_zero_full_diagnostic(
     current_license_capacity: int,
     current_physical_predicate_width: int,
     current_physical_predicate_set_capacity: int | None = None,
-    exact_solver=solve_exact_program,
 ) -> HSMExactFullDiagnosticComputation:
     """Project full Boundary-0 diagnostics without the Mistaken Action loop.
 
@@ -11244,8 +11217,6 @@ def project_boundary_zero_full_diagnostic(
         multi_root: Matching Boundary-0 current-root semantics.
         manifest: Capacity manifest selected for the request's topology and
             full-diagnostic output mode.
-        exact_solver: Exact solver used to materialize correlated diagnoses.
-
     Returns:
         Exact diagnoses, Physical Guards, consensus, and projected result.
     """
@@ -11262,7 +11233,8 @@ def project_boundary_zero_full_diagnostic(
         multi_root,
         materialize_diagnoses=True,
         selected_action_id=None,
-        exact_solver=exact_solver,
+        merge_cache_capacity=manifest.caches.merges,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
         correctness_capacities=manifest.correctness,
         boundary_zero=True,
         current_license_capacity=current_license_capacity,
@@ -11302,19 +11274,6 @@ def project_compiled_knowledge(
         manifest.topology.num_players,
         manifest.topology.hand_size,
     )
-    exact_solver = partial(
-        solve_exact_selected_program,
-        merge_cache_capacity=manifest.caches.merges,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-    )
-    multi_root_solver = partial(
-        solve_exact_multi_root,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-        license_row_capacity=selected_license_capacity,
-        physical_predicate_width=manifest.topology.hand_size,
-    )
     result = _project_compiled_knowledge(
         projection,
         request,
@@ -11322,8 +11281,11 @@ def project_compiled_knowledge(
         multi_root,
         materialize_diagnoses=False,
         selected_action_id=selected_action_id,
-        exact_solver=exact_solver,
-        multi_root_solver=multi_root_solver,
+        merge_cache_capacity=manifest.caches.merges,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
+        knowledge_queries_enabled=False,
+        historical_license_row_capacity=selected_license_capacity,
+        historical_physical_predicate_width=manifest.topology.hand_size,
         correctness_capacities=manifest.correctness,
         mistaken_iteration_bound=manifest.history.target_bound,
         selected_license_capacity=selected_license_capacity,
@@ -11347,18 +11309,6 @@ def project_profiled_catalogue_knowledge(
         manifest.topology.num_players,
         manifest.topology.hand_size,
     )
-    exact_solver = partial(
-        solve_exact_catalogue_program,
-        merge_cache_capacity=manifest.caches.merges,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-    )
-    multi_root_solver = partial(
-        solve_exact_multi_root,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-        license_row_capacity=selected_license_capacity,
-        physical_predicate_width=manifest.topology.hand_size,
-    )
     result = _project_compiled_knowledge(
         projection,
         request,
@@ -11367,8 +11317,11 @@ def project_profiled_catalogue_knowledge(
         materialize_diagnoses=False,
         catalogue_actions=True,
         selected_action_id=None,
-        exact_solver=exact_solver,
-        multi_root_solver=multi_root_solver,
+        merge_cache_capacity=manifest.caches.merges,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
+        knowledge_queries_enabled=False,
+        historical_license_row_capacity=selected_license_capacity,
+        historical_physical_predicate_width=manifest.topology.hand_size,
         correctness_capacities=manifest.correctness,
         mistaken_iteration_bound=manifest.history.target_bound,
     )
@@ -11507,72 +11460,3 @@ def project_modeled_self_beliefs(
             card_notes=notes,
         ),
     )
-
-
-def project_boundary_zero_knowledge(
-    projection: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
-    selected_action_id: jnp.ndarray,
-    manifest: CapacityManifest,
-) -> HSMResult:
-    """Project one Boundary-0 action without Mistaken Action fixed-point work.
-
-    Args:
-        projection: Privacy-safe observer projection for the request.
-        request: Evaluation coordinate whose target boundary must be zero.
-        compilation: Matching Boundary-0 chronological compilation.
-        multi_root: Matching Boundary-0 current-root semantics.
-        selected_action_id: Canonical action whose classification is requested.
-        manifest: Capacity manifest selected for the request's topology and
-            selected-action output mode.
-
-    Returns:
-        The selected action's exact projection from Boundary-0 semantics.
-    """
-
-    selected_license_capacity = selected_action_license_count(
-        manifest.topology.num_players,
-        manifest.topology.hand_size,
-    )
-    exact_solver = partial(
-        solve_exact_selected_program,
-        merge_cache_capacity=manifest.caches.merges,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-    )
-    result = _project_compiled_knowledge(
-        projection,
-        request,
-        compilation,
-        multi_root,
-        materialize_diagnoses=False,
-        selected_action_id=selected_action_id,
-        exact_solver=exact_solver,
-        correctness_capacities=manifest.correctness,
-        boundary_zero=True,
-        selected_license_capacity=selected_license_capacity,
-        selected_physical_predicate_width=manifest.topology.hand_size,
-    )
-    assert isinstance(result, HSMResult)
-    return result
-
-
-def validate_chronological_compilation(
-    compilation: ChronologicalKnowledgeCompilation,
-    manifest: CapacityManifest,
-) -> None:
-    """Validate every emitted row against the selected generated manifest.
-
-    Args:
-        compilation: Transient program and observer-facing hand projection.
-        manifest: Generated capacities used to allocate the program.
-
-    Raises:
-        ValueError: If any row violates the reviewed structural manifest.
-    """
-
-    validate_constraint_program(compilation.program, manifest)
-    validate_query_dependencies(compilation.program)
-    NUM_CLASSIFIERS,

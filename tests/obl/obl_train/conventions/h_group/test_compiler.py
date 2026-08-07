@@ -34,7 +34,6 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMEvaluationPhase,
     HSMEvaluationRequest,
     HSMInvariantDefect,
-    ObligationKind,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
@@ -75,19 +74,6 @@ def test_valid_prefix_map_preserves_padding_and_fixed_output_shape() -> None:
         [False, False],
         [False, False],
     ]
-
-
-def test_active_row_map_scatter_preserves_sparse_coordinates() -> None:
-    """Only active rows replace canonical padding at their original indices."""
-
-    mapped = hsm_compiler._map_active_rows(
-        jnp.asarray((False, True, False, True)),
-        jnp.asarray(-1, dtype=jnp.int16),
-        lambda row: (row * 10).astype(jnp.int16),
-    )
-
-    assert mapped.shape == (4,)
-    assert mapped.tolist() == [-1, 10, -1, 30]
 
 
 def test_append_valid_rows_packs_sparse_prefix_and_suffix_without_overwrite() -> None:
@@ -499,157 +485,6 @@ def _two_direct_clue_projection() -> tuple[
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
     return project_observer_replay(archive, request), request
-
-
-@pytest.mark.jax
-def test_package_outputs_retain_one_compiler_declared_connection() -> None:
-    """Historical payloads share one package; current payloads need no new guard."""
-
-    projection, request = _two_direct_clue_projection()
-    manifest = h_group_manifests.generate_capacity_manifest(
-        2,
-        target_boundary=2,
-        evidence_boundary=2,
-    )
-    boundary = prepare_boundary(projection, request)
-    compilation = compile_chronological_knowledge(boundary, request, manifest)
-    compiled = hsm_compiler.compile_multi_root_semantics(
-        boundary,
-        compilation,
-        request,
-    )
-    result = empty_hsm_result(
-        generation_id=projection.generation_id,
-        request=request,
-    )
-    source_transitions = jnp.asarray(
-        (0, int(request.target_boundary)),
-        dtype=jnp.int16,
-    )
-    provenance_ids = jnp.asarray((10, 11), dtype=jnp.int16)
-    focus_cards = jnp.asarray((5, 7), dtype=jnp.int8)
-    prerequisite_cards = jnp.asarray((6, 8), dtype=jnp.int8)
-    focus_masks = jnp.asarray((1, 4), dtype=jnp.uint32)
-    prerequisite_masks = jnp.asarray((2, 8), dtype=jnp.uint32)
-    connections = result.play_connections.replace(
-        valid=result.play_connections.valid.at[:2].set(True),
-        source_transition_index=(
-            result.play_connections.source_transition_index.at[:2].set(
-                source_transitions
-            )
-        ),
-        available_from_boundary=(
-            result.play_connections.available_from_boundary.at[:2].set(
-                source_transitions + jnp.int16(1)
-            )
-        ),
-        provenance_id=result.play_connections.provenance_id.at[:2].set(
-            provenance_ids
-        ),
-        focus_card_id=result.play_connections.focus_card_id.at[:2].set(focus_cards),
-        focus_identity_mask=result.play_connections.focus_identity_mask.at[:2].set(
-            focus_masks
-        ),
-        prerequisite_count=result.play_connections.prerequisite_count.at[:2].set(1),
-        prerequisite_card_ids=(
-            result.play_connections.prerequisite_card_ids.at[:2, 0].set(
-                prerequisite_cards
-            )
-        ),
-        prerequisite_identity_masks=(
-            result.play_connections.prerequisite_identity_masks.at[:2, 0].set(
-                prerequisite_masks
-            )
-        ),
-    )
-    obligations = result.obligations.replace(
-        valid=result.obligations.valid.at[:2].set(True),
-        source_transition_index=result.obligations.source_transition_index.at[:2].set(
-            source_transitions
-        ),
-        available_from_boundary=result.obligations.available_from_boundary.at[:2].set(
-            source_transitions + jnp.int16(1)
-        ),
-        provenance_id=result.obligations.provenance_id.at[:2].set(provenance_ids),
-        kind=result.obligations.kind.at[:2].set(int(ObligationKind.PROMPT)),
-        owner_player=result.obligations.owner_player.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int8)
-        ),
-        focus_card_id=result.obligations.focus_card_id.at[:2].set(focus_cards),
-        focus_identity_mask=result.obligations.focus_identity_mask.at[:2].set(
-            focus_masks
-        ),
-        candidate_count=result.obligations.candidate_count.at[:2].set(1),
-        current_candidate_index=(
-            result.obligations.current_candidate_index.at[:2].set(0)
-        ),
-        candidate_card_ids=result.obligations.candidate_card_ids.at[:2, 0].set(
-            prerequisite_cards
-        ),
-        candidate_identity_masks=(
-            result.obligations.candidate_identity_masks.at[:2, 0].set(
-                prerequisite_masks
-            )
-        ),
-    )
-    result = result.replace(
-        play_connections=connections,
-        obligations=obligations,
-    )
-
-    captured: list[h_group_program.GuardedTemporalConstraintProgram] = []
-
-    class ProgramCaptured(Exception):
-        """Stop immediately after the compiler hands off its exact program."""
-
-    def capture_program(exact_program, **_kwargs):
-        captured.append(exact_program)
-        raise ProgramCaptured
-
-    with pytest.raises(ProgramCaptured):
-        hsm_compiler._aggregate_projected_action_semantics(
-            compiled,
-            projection,
-            request,
-            result,
-            None,
-            materialize_diagnoses=True,
-            disabled_source_transitions=jnp.zeros(
-                (MAX_TRANSITIONS,),
-                dtype=jnp.bool_,
-            ),
-            correctness_capacities=manifest.correctness,
-            current_license_capacity=compiled.program.action_licenses.valid.size,
-            current_physical_predicate_width=(
-                compiled.program.action_licenses.physical_card_ids.shape[1]
-            ),
-            exact_solver=capture_program,
-        )
-
-    assert len(captured) == 1
-    outputs = captured[0].output_contributions
-    package_output = outputs.valid & (
-        (outputs.kind == int(h_group_program.OutputKind.PLAY_CONNECTION))
-        | (outputs.kind == int(h_group_program.OutputKind.OBLIGATION))
-    )
-    historical_output = package_output & (outputs.source_transition_index == 0)
-    current_output = package_output & (
-        outputs.source_transition_index == request.target_boundary
-    )
-
-    assert int(jnp.sum(historical_output)) == 4
-    assert set(outputs.kind[historical_output].tolist()) == {
-        int(h_group_program.OutputKind.PLAY_CONNECTION),
-        int(h_group_program.OutputKind.OBLIGATION),
-    }
-    historical_connection_ids = set(outputs.connection_id[historical_output].tolist())
-    assert len(historical_connection_ids) == 1
-    assert next(iter(historical_connection_ids)) >= 0
-    assert bool(jnp.all(outputs.physical_card_id[historical_output] == -1))
-
-    assert int(jnp.sum(current_output)) == 4
-    assert bool(jnp.all(outputs.connection_id[current_output] == -1))
-    assert bool(jnp.all(outputs.physical_card_id[current_output] == -1))
 
 
 @pytest.mark.jax

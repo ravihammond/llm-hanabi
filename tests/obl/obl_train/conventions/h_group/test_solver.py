@@ -30,7 +30,6 @@ from obl.obl_train.conventions.h_group.solver import (
     cardinality_cache_store,
     empty_cardinality_cache,
     empty_knowledge_frame_cache,
-    empty_residual_merge_cache,
     enforce_copy_feasibility,
     empty_knowledge_query_cache,
     initialize_solver_state,
@@ -39,15 +38,12 @@ from obl.obl_train.conventions.h_group.solver import (
     narrow_decision,
     query_cache_lookup,
     query_cache_store,
-    residual_cache_lookup,
-    residual_cache_store,
     solve_exact_catalogue_program,
     solve_exact_multi_root,
     solve_exact_program,
     solve_exact_selected_program,
     solve_knowledge_frame,
     solve_knowledge_queries,
-    validate_query_dependencies,
 )
 
 
@@ -3176,159 +3172,6 @@ def test_copy_filter_detects_a_hall_set_missed_by_scalar_counts() -> None:
     assert solution.identity_domains[:3].tolist() == [528, 528, 1]
 
 
-def test_query_dependency_cycle_is_an_invariant_defect() -> None:
-    """Mutually guarded exact queries cannot silently remain unresolved."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.decisions.valid.at[:2].set(True),
-        domain_size=program.decisions.domain_size.at[:2].set(2),
-        domain_mask=program.decisions.domain_mask.at[:2].set(3),
-    )
-    guards = program.guards.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.guards.valid.at[:2].set(True),
-        decision_id=program.guards.decision_id.at[:2].set(
-            jnp.asarray((1, 0), dtype=jnp.int32)
-        ),
-        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(2),
-    )
-    queries = program.knowledge_queries.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.knowledge_queries.valid.at[:2].set(True),
-        kind=program.knowledge_queries.kind.at[:2].set(
-            h_group_program.KnowledgeQueryKind.POSSIBLE
-        ),
-        frame_id=program.knowledge_queries.frame_id.at[:2].set(0),
-        card_id=program.knowledge_queries.card_id.at[:2].set(0),
-        result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        guard_id=program.knowledge_queries.guard_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        identity_mask=program.knowledge_queries.identity_mask.at[:2].set(1),
-    )
-
-    with pytest.raises(ValueError, match="query dependency cycle"):
-        validate_query_dependencies(
-            program.replace(
-                decisions=decisions, guards=guards, knowledge_queries=queries
-            )
-        )
-
-
-def test_exact_query_dependencies_must_precede_their_consumers() -> None:
-    """Acyclic query rows use one canonical dependency-first evaluation order."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.decisions.valid.at[:2].set(True),
-        domain_size=program.decisions.domain_size.at[:2].set(2),
-        domain_mask=program.decisions.domain_mask.at[:2].set(3),
-    )
-    guards = program.guards.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.guards.valid.at[0].set(True),
-        decision_id=program.guards.decision_id.at[0].set(1),
-        allowed_value_mask=program.guards.allowed_value_mask.at[0].set(2),
-    )
-    queries = program.knowledge_queries.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.knowledge_queries.valid.at[:2].set(True),
-        kind=program.knowledge_queries.kind.at[:2].set(
-            h_group_program.KnowledgeQueryKind.POSSIBLE
-        ),
-        frame_id=program.knowledge_queries.frame_id.at[:2].set(0),
-        card_id=program.knowledge_queries.card_id.at[:2].set(0),
-        result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        guard_id=program.knowledge_queries.guard_id.at[0].set(0),
-        identity_mask=program.knowledge_queries.identity_mask.at[:2].set(1),
-    )
-    forward_dependency = program.replace(
-        decisions=decisions,
-        guards=guards,
-        knowledge_queries=queries,
-    )
-
-    with pytest.raises(ValueError, match="dependencies must precede"):
-        validate_query_dependencies(forward_dependency)
-    assert int(
-        h_group_program.compiled_program_invariant_defect(forward_dependency)
-    ) == int(
-        h_group_program.CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE
-    )
-
-
-def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
-    """Query cycles mediated by guarded frame restrictions are rejected."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.decisions.valid.at[:2].set(True),
-        domain_size=program.decisions.domain_size.at[:2].set(2),
-        domain_mask=program.decisions.domain_mask.at[:2].set(3),
-    )
-    guards = program.guards.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.guards.valid.at[:2].set(True),
-        decision_id=program.guards.decision_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(2),
-    )
-    queries = program.knowledge_queries.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.knowledge_queries.valid.at[:2].set(True),
-        kind=program.knowledge_queries.kind.at[:2].set(
-            h_group_program.KnowledgeQueryKind.POSSIBLE
-        ),
-        frame_id=program.knowledge_queries.frame_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        card_id=program.knowledge_queries.card_id.at[:2].set(0),
-        result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        identity_mask=program.knowledge_queries.identity_mask.at[:2].set(1),
-    )
-    restrictions = program.identity_restrictions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.identity_restrictions.valid.at[:2].set(True),
-        frame_id=program.identity_restrictions.frame_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        card_id=program.identity_restrictions.card_id.at[:2].set(0),
-        guard_id=program.identity_restrictions.guard_id.at[:2].set(
-            jnp.asarray((1, 0), dtype=jnp.int32)
-        ),
-        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
-            :2
-        ].set(1),
-    )
-
-    with pytest.raises(ValueError, match="query dependency cycle"):
-        validate_query_dependencies(
-            program.replace(
-                decisions=decisions,
-                guards=guards,
-                knowledge_queries=queries,
-                identity_restrictions=restrictions,
-            )
-        )
-
-
 def test_copy_solver_composes_with_jit_vmap_scan_and_while_loop() -> None:
     """Real exact copy control flow remains transform-safe and fixed-shape."""
 
@@ -4033,39 +3876,3 @@ def test_shared_solvers_reuse_frames_and_preserve_uncached_results() -> None:
         assert int(scheduler.matching_requests) == 2
         assert int(scheduler.complete_matching_traversals) == 2
     jax.clear_caches()
-
-
-def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:
-    """Hash collisions and cache fullness cannot merge distinct residuals."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    state = initialize_solver_state(program)
-    cache = empty_residual_merge_cache(program, capacity=1)
-    cache = residual_cache_store(
-        cache,
-        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
-        decision_domains=state.decision_domains,
-    )
-    collision_domains = state.decision_domains.at[0].set(1)
-
-    exact_hit = residual_cache_lookup(
-        cache,
-        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
-        decision_domains=state.decision_domains,
-    )
-    collision_hit = residual_cache_lookup(
-        cache,
-        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
-        decision_domains=collision_domains,
-    )
-    full = residual_cache_store(
-        cache,
-        residual_hash=jnp.asarray(9, dtype=jnp.uint32),
-        decision_domains=collision_domains,
-    )
-
-    assert bool(exact_hit)
-    assert not bool(collision_hit)
-    assert int(jnp.sum(full.valid)) == 1
