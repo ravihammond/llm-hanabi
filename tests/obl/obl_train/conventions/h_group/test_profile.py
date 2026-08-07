@@ -1484,7 +1484,13 @@ def test_real_installed_boundary_zero_profile(
     assert "\nHSM REUSE AND SCHEDULING\n" in completed.stdout
     assert "\nJAX/XLA TIMING\n" not in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
-    assert structured["schema_version"] == 2
+    assert structured["schema_version"] == 3
+    hierarchy_work = structured["hsm"]["hierarchy_work"]
+    assert hierarchy_work["local_propagation_steps"] > 0
+    assert (
+        hierarchy_work["training_worlds_visited"]
+        <= hierarchy_work["profiler_worlds_visited"]
+    )
     assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
     assert [

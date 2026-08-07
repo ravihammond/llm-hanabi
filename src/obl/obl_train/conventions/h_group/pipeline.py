@@ -268,6 +268,7 @@ def _profile_telemetry_from_result(
         hierarchy_work = HierarchyWork(
             training_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
             profiler_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+            local_propagation_steps=jnp.asarray(0, dtype=jnp.int32),
         )
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
@@ -490,6 +491,7 @@ def _profile_telemetry_from_result(
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
         training_hierarchy_worlds_visited=hierarchy_work.training_worlds_visited,
         profiler_hierarchy_worlds_visited=hierarchy_work.profiler_worlds_visited,
+        local_propagation_steps=hierarchy_work.local_propagation_steps,
         program=telemetry.program.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=jnp.sum(current_roots, dtype=jnp.int32),

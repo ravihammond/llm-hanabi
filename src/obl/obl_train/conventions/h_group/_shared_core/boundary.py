@@ -335,6 +335,10 @@ def prepare_boundary(
                 identity_membership=jnp.eye(NUM_IDENTITIES, dtype=jnp.bool_),
                 minimum_counts=jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
                 maximum_counts=remaining_counts,
+                cell_incidence=(
+                    cell_valid[:, None]
+                    & ((candidate_masks[:, None] & identity_bits[None, :]) != 0)
+                ),
             ),
             fixed_evidence_feasible=jnp.all(
                 (projection.card_birth_boundary < 0)

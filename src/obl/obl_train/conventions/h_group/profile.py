@@ -421,7 +421,7 @@ def _render_seconds(value: float | None) -> str:
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
-_STRUCTURED_RESULT_SCHEMA_VERSION = 2
+_STRUCTURED_RESULT_SCHEMA_VERSION = 3
 _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: ("complete convention calculations"),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
@@ -950,6 +950,10 @@ def _technical_telemetry_rows(
         ),
         f"Observer-belief calculations: {int(search.knowledge_frame_solves)}",
         f"Card-count constraint passes run: {int(search.cardinality_passes_executed)}",
+        (
+            "Incident card-count constraints processed: "
+            f"{int(telemetry.local_propagation_steps)}"
+        ),
         f"Card-count constraint passes avoided: {int(search.cardinality_passes_avoided)}",
         f"Card-matching questions asked: {int(search.matching_requests)}",
         f"Complete card-matching traversals: {int(search.matching_traversals)}",
@@ -1377,6 +1381,7 @@ def _profile_structured_result(
                 "profiler_worlds_visited": int(
                     telemetry.profiler_hierarchy_worlds_visited
                 ),
+                "local_propagation_steps": int(telemetry.local_propagation_steps),
             },
             "program": _json_dataclass_fields(telemetry.program),
             "search": _json_dataclass_fields(telemetry.search),

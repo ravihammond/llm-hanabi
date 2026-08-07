@@ -53,7 +53,8 @@ class ExecutionSlices:
     """Compiler-owned action-local solver topology.
 
     Attributes:
-        search_order: Knowledge-query row IDs in solver decision order.
+        search_order: Knowledge-query row IDs in compiler-priority order. The
+            solver uses this stable order only to break equal MRV domain widths.
         relevance_closure: Applications relevant to each knowledge-query row.
         constraint_incidence: Meaning Constraints incident to each query row.
         query_dependency_order: Query IDs whose dependent applications are

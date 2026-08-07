@@ -96,10 +96,12 @@ class HierarchyWork:
     Attributes:
         training_worlds_visited: Branches training needs before the pair is final.
         profiler_worlds_visited: Branches the exhaustive profiler evaluates.
+        local_propagation_steps: Incident cardinality constraints processed.
     """
 
     training_worlds_visited: jnp.ndarray
     profiler_worlds_visited: jnp.ndarray
+    local_propagation_steps: jnp.ndarray
 
 
 @struct.dataclass
@@ -397,8 +399,9 @@ def _analyze_profiler_action(
     qualifying_clue_remains = jnp.any(
         result.action_classification.final_follow_mask & clue_meaning & ~tempo
     )
-    # A feasible false branch is the profiler evidence that training would stop
-    # after its first branch; otherwise training must also visit the true branch.
+    # A feasible false branch makes a Play violation final after one physical
+    # evaluation. Otherwise training attempts both semantic choices but counts
+    # only the branches whose propagated domains require a physical solve.
     training_worlds_visited = jnp.where(
         plan.active,
         jnp.where(
@@ -407,7 +410,7 @@ def _analyze_profiler_action(
             jnp.where(
                 worlds.feasible & ~worlds.query_known,
                 jnp.int8(1),
-                jnp.int8(2),
+                worlds.worlds_visited,
             ),
         ),
         jnp.int8(0),
@@ -423,6 +426,7 @@ def _analyze_profiler_action(
         hierarchy_work=HierarchyWork(
             training_worlds_visited=training_worlds_visited,
             profiler_worlds_visited=worlds.worlds_visited,
+            local_propagation_steps=worlds.local_propagation_steps,
         ),
     )
 
@@ -631,6 +635,10 @@ def project_profiler_catalogue(
             ),
             profiler_worlds_visited=jnp.sum(
                 analyzed.hierarchy_work.profiler_worlds_visited,
+                dtype=jnp.int32,
+            ),
+            local_propagation_steps=jnp.sum(
+                analyzed.hierarchy_work.local_propagation_steps,
                 dtype=jnp.int32,
             ),
         ),

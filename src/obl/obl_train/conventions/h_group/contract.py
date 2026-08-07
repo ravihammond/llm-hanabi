@@ -680,6 +680,8 @@ class HSMProfileTelemetry:
             visit across the legal catalogue before each pair became final.
         profiler_hierarchy_worlds_visited: Semantic branches exhaustively
             evaluated by the profiler across the legal catalogue.
+        local_propagation_steps: Incident cardinality constraints processed by
+            the current action-local exact solver.
         program: Bounded program-shape statistics from the same computation.
         search: Bounded aggregate search statistics from the same computation.
         decisions: Optional bounded per-decision work ledger.
@@ -701,6 +703,7 @@ class HSMProfileTelemetry:
     independent_outer_perspective_evaluations: jnp.ndarray
     training_hierarchy_worlds_visited: jnp.ndarray
     profiler_hierarchy_worlds_visited: jnp.ndarray
+    local_propagation_steps: jnp.ndarray
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger | None
@@ -1109,6 +1112,7 @@ def empty_hsm_profile_telemetry(
         independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
         training_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
         profiler_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+        local_propagation_steps=jnp.asarray(0, dtype=jnp.int32),
         program=HSMProfileProgramStatistics(
             historical_roots=scalar,
             current_roots=scalar,

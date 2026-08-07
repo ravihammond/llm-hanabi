@@ -25,12 +25,15 @@ class CardinalityRelations:
         identity_membership: Physical Card Identities counted by each row.
         minimum_counts: Inclusive minimum matching-cell counts.
         maximum_counts: Inclusive maximum matching-cell counts.
+        cell_incidence: Cardinality rows whose result can change when each
+            symbolic cell's domain changes.
     """
 
     cell_membership: jnp.ndarray
     identity_membership: jnp.ndarray
     minimum_counts: jnp.ndarray
     maximum_counts: jnp.ndarray
+    cell_incidence: jnp.ndarray
 
 
 @struct.dataclass
