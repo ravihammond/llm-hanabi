@@ -240,6 +240,73 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
 
 @pytest.mark.jax
+def test_semantic_choice_and_physical_witness_match_both_projections() -> None:
+    """Keep the semantic/physical correlation equal in both projections."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
+    history = adapter.initialize_history(
+        generation_id=199,
+        deck_order=deck,
+        num_players=2,
+        source_id="semantic-physical-correlation",
+    )
+    restrictions = (
+        (0, (1 << 0) | (1 << 4)),
+        (1, 1 << 0),
+        (2, 1 << 0),
+        (3, 1 << 0),
+    )
+    for card_id, allowed in restrictions:
+        history = adapter.admit_grounded_repair(
+            history,
+            h_group.GroundedRepair(
+                generation_id=jnp.asarray(199, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    selected = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=5,
+    )
+    assert bool(selected.success_valid)
+    assert not bool(selected.success.final_follow)
+    assert bool(selected.success.final_violation)
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    profiled = implementation.evaluate_hsm_profiled_catalogue(
+        history.archive,
+        request,
+    )
+    classification = profiled.telemetry.action_classification
+    assert bool(profiled.success_valid)
+    assert not bool(classification.final_follow_mask[5])
+    assert bool(classification.final_violation_mask[5])
+
+
+@pytest.mark.jax
 def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     """Reject jointly impossible domains despite nonempty local masks."""
 
