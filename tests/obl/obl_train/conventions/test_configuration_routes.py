@@ -27,11 +27,35 @@ from conventions.utils import (
 
 
 def test_canonical_h_group_package_owns_public_integration_names() -> None:
-    """The canonical package is the sole responsibility-named H-Group surface."""
+    """The package root exposes only the durable training contract."""
 
-    assert h_group.HGroupWrapper.__name__ == "HGroupWrapper"
-    assert h_group.HGroupWrapperState.__name__ == "HGroupWrapperState"
+    assert h_group.__all__ == ["FollowViolation", "HGroupRuntime"]
+    assert h_group.FollowViolation.__name__ == "FollowViolation"
     assert HGroupRuntime.__name__ == "HGroupRuntime"
+    for removed_name in (
+        "FullDiagnosticMode",
+        "api",
+        "HSMResult",
+        "SelectedActionMode",
+        "evaluate_full_diagnostic",
+        "evaluate_hsm",
+        "evaluate_selected_action",
+    ):
+        assert not hasattr(h_group, removed_name)
+
+
+def test_installed_hsm_profiler_remains_an_independent_process_interface() -> None:
+    """The profiler command remains callable without a root evaluator import."""
+
+    completed = subprocess.run(
+        ("hsm-profiler", "--help"),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0
+    assert "--json-output" in completed.stdout
 
 
 def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None:
@@ -44,8 +68,6 @@ def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None
     assert not hasattr(h_group, "HSMResultCacheIdentity")
     assert "solve_exact_program" not in h_group.__all__
     assert "query_cache_lookup" not in h_group.__all__
-    assert not hasattr(h_group.JAXMARLHSMAdapter, "evaluate")
-    assert not hasattr(h_group.HanabiLiveHSMAdapter, "evaluate")
 
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
@@ -68,28 +90,56 @@ def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
 
 
 def test_canonical_h_group_routes_to_complete_hsm() -> None:
-    """The canonical route selects replay-and-solve with its semantic profile."""
+    """The canonical route selects the replay-and-solve training integration."""
 
     runtime = get_convention_runtime(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": "level-1",
             "HSM_ENABLE_MCVP": True,
         }
     )
 
     assert isinstance(runtime, HGroupRuntime)
-    assert isinstance(runtime.implementation, h_group.ArchiveReplaySpine)
-    assert int(runtime.semantic_profile.profile_id) == 2
     assert runtime.labels == ("HSM",)
 
 
-def test_h_group_config_projection_owns_profile_defaults() -> None:
-    """Workflow adapters share one canonical profile projection."""
+def test_canonical_h_group_runtime_does_not_publish_the_profiler_owner() -> None:
+    """The root training contract does not expose a library profiler route."""
+
+    runtime = get_convention_runtime({"VERIFIER_TYPE": "h-group"})
+
+    assert isinstance(runtime, HGroupRuntime)
+    assert not hasattr(runtime, "implementation")
+
+
+def test_canonical_h_group_runtime_does_not_publish_a_profile_identity() -> None:
+    """MCVP configuration does not become a root-level profile identifier."""
+
+    runtime = get_convention_runtime(
+        {"VERIFIER_TYPE": "h-group", "HSM_ENABLE_MCVP": True}
+    )
+
+    assert isinstance(runtime, HGroupRuntime)
+    assert not hasattr(runtime, "semantic_profile")
+
+
+def test_canonical_h_group_route_rejects_the_removed_profile_name() -> None:
+    """The training configuration exposes MCVP without a profile selector."""
+
+    with pytest.raises(ValueError, match="HSM_SEMANTIC_PROFILE"):
+        get_convention_runtime(
+            {
+                "VERIFIER_TYPE": "h-group",
+                "HSM_SEMANTIC_PROFILE": "level-1",
+            }
+        )
+
+
+def test_h_group_config_projection_owns_static_semantic_options() -> None:
+    """Workflow adapters share the canonical static MCVP option."""
 
     assert h_group_config({"VERIFIER_TYPE": "h-group"}) == {
         "VERIFIER_TYPE": "h-group",
-        "HSM_SEMANTIC_PROFILE": "level-1",
         "HSM_ENABLE_MCVP": False,
     }
 
@@ -386,7 +436,6 @@ def test_h_group_route_rejects_legacy_fields_before_reporting_cutover(
         get_verifier(
             {
                 "VERIFIER_TYPE": "h-group",
-                "HSM_SEMANTIC_PROFILE": "level-1",
                 legacy_field: False,
             }
         )

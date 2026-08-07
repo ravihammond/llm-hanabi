@@ -10,8 +10,7 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .api import HSMImplementation
-from .archive import HSMArchiveState, generation_id_from_game_seed_key
+from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
     complete_h_group_step,
@@ -45,7 +44,7 @@ class HGroupWrapper(JaxMARLWrapper):
         self,
         env: MultiAgentEnv,
         *,
-        implementation: HSMImplementation[HSMArchiveState],
+        implementation: ArchiveReplaySpine,
     ) -> None:
         super().__init__(env)
         self._implementation = implementation

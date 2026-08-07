@@ -10,10 +10,22 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.archive import (
+    ArchiveReplaySpine,
+    HSMArchiveState,
+)
+from obl.obl_train.conventions.h_group.contract import (
+    BoundaryZeroGame,
+    GroundedRepair,
+)
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.workflow_adapters import (
+    boundary_zero_from_deck_order,
+)
+from obl.obl_train.conventions.h_group.wrapper import HGroupWrapper
 
 
-class _WidthOneSelectedHSM(h_group.ArchiveReplaySpine):
+class _WidthOneSelectedHSM(ArchiveReplaySpine):
     """Trace-safe width-one implementation for training adapter coverage."""
 
     def __init__(self) -> None:
@@ -23,9 +35,11 @@ class _WidthOneSelectedHSM(h_group.ArchiveReplaySpine):
 
     def evaluate_selected(
         self,
-        archive: h_group.HSMArchiveState,
+        archive: HSMArchiveState,
         selected_action_id: jnp.ndarray,
     ) -> h_group.FollowViolation:
+        """Return deterministic width-one classifications for public-seam tests."""
+
         del archive
         return h_group.FollowViolation(
             follows=selected_action_id == jnp.asarray(6, dtype=jnp.int8),
@@ -42,12 +56,12 @@ def _standard_deck() -> list[tuple[int, int]]:
     ]
 
 
-def _boundary_zero() -> h_group.BoundaryZeroGame:
-    return h_group.boundary_zero_from_deck_order(_standard_deck(), num_players=2)
+def _boundary_zero() -> BoundaryZeroGame:
+    return boundary_zero_from_deck_order(_standard_deck(), num_players=2)
 
 
 def _lane(
-    implementation: h_group.HSMImplementation[h_group.HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     generation_id: int = 39,
 ) -> h_group_runtime.HGroupLaneState:
     return h_group_runtime.initialize_h_group_lane(
@@ -108,7 +122,7 @@ def test_wrapper_carries_only_archive_and_selected_constraint_result() -> None:
     """Training wrapper omits diagnostics, failures, and profiler state."""
 
     implementation = _WidthOneSelectedHSM()
-    env = h_group.HGroupWrapper(
+    env = HGroupWrapper(
         jaxmarl.make("hanabi", num_agents=2),
         implementation=implementation,
     )
@@ -191,7 +205,7 @@ def test_h_group_lane_owns_grounded_repairs_without_diagnostic_state() -> None:
     lane = _lane(implementation, generation_id=71)
     card_id = int(lane.archive.hand_card_ids[0, 0, 0])
     identity = int(lane.archive.card_identity[card_id])
-    repair = h_group.GroundedRepair(
+    repair = GroundedRepair(
         generation_id=lane.archive.generation_id,
         available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
         card_id=jnp.asarray(card_id, dtype=jnp.int8),

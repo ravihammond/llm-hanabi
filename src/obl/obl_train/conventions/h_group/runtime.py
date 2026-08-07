@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -12,8 +10,7 @@ from flax import struct
 # import cycle. Import it once at runtime-module setup so JAX tracing never
 # creates module-level arrays while compiling selected-action evaluation.
 from . import compiler as _compiler  # noqa: F401
-from .api import HSMImplementation, HSMProfileImplementation
-from .archive import HSMArchiveState
+from .archive import ArchiveReplaySpine, HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
     MAX_ACTIONS,
@@ -25,15 +22,6 @@ from .contract import (
     HSMProfileTelemetry,
 )
 from .workflow_adapters import canonical_transition_from_action_id
-
-
-@dataclass(frozen=True)
-class HGroupRuntime:
-    """Resolved implementation and semantic profile for the canonical route."""
-
-    implementation: HSMImplementation[HSMArchiveState]
-    semantic_profile: SemanticProfile
-    labels: tuple[str, ...] = ("HSM",)
 
 
 @struct.dataclass
@@ -48,7 +36,7 @@ class HGroupLaneState:
 
 
 def initialize_h_group_lane(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     *,
     generation_id: jnp.ndarray,
     boundary_zero_game: BoundaryZeroGame,
@@ -69,7 +57,7 @@ def initialize_h_group_lane(
 
 
 def evaluate_h_group_selected_action(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
@@ -90,7 +78,7 @@ def evaluate_h_group_selected_action(
 
 
 def evaluate_h_group_profiled_catalogue(
-    implementation: HSMProfileImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     perspective_player: jnp.ndarray,
@@ -145,7 +133,7 @@ def evaluate_h_group_profiled_catalogue(
 
 
 def advance_h_group_lane(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
@@ -227,7 +215,7 @@ def h_group_constraint_info(
 
 
 def admit_h_group_repair(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     repair: GroundedRepair,
 ) -> HGroupLaneState:
@@ -240,7 +228,7 @@ def admit_h_group_repair(
 
 
 def step_h_group_lane(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
@@ -281,7 +269,7 @@ def step_h_group_lane(
 
 
 def complete_h_group_step(
-    implementation: HSMImplementation[HSMArchiveState],
+    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,

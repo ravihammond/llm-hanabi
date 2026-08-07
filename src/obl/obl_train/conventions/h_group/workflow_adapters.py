@@ -11,9 +11,7 @@ import jax.numpy as jnp
 
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
-from . import api
 from .archive import ArchiveReplaySpine, HSMArchiveState
-from .config import SemanticProfile
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -26,8 +24,6 @@ from .contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
-    HSMFullDiagnosticOutcome,
-    HSMSelectedActionOutcome,
 )
 
 
@@ -228,10 +224,8 @@ class _AuthorityAdapter:
             num_players=num_players,
             first_player=first_player,
         )
-        archive = api.initialize_archive(
-            self._implementation,
-            generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
-            boundary_zero_game=game,
+        archive = self._implementation.initialize_archive(
+            jnp.asarray(generation_id, dtype=jnp.uint32), game
         )
         return NormalizedHSMHistory(
             archive=archive,
@@ -239,95 +233,6 @@ class _AuthorityAdapter:
                 authority=self.authority,
                 source_id=str(source_id),
             ),
-        )
-
-    def evaluate_full_diagnostic(
-        self,
-        history: NormalizedHSMHistory,
-        *,
-        target_boundary: int,
-        evidence_boundary: int,
-        perspective_player: int,
-        legal_action_mask: jnp.ndarray,
-        semantic_profile: SemanticProfile,
-    ) -> HSMFullDiagnosticOutcome:
-        """Evaluate and preserve one complete correlated diagnostic outcome.
-
-        Args:
-            history: Normalized history to evaluate.
-            target_boundary: Replay boundary whose meaning is requested.
-            evidence_boundary: Equal or later boundary supplying evidence.
-            perspective_player: Observer seat for the result.
-            legal_action_mask: Authority legal actions on the canonical axis.
-            semantic_profile: Convention profile used by the HSM.
-
-        Returns:
-            Complete correlated success-or-typed-failure outcome.
-
-        Raises:
-            ValueError: If the legal-action projection is malformed.
-        """
-
-        num_players = int(history.archive.num_players)
-        hand_size = int(history.archive.hand_size)
-        action_count = canonical_action_count(num_players, hand_size)
-        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        return api.evaluate_full_diagnostic(
-            self._implementation,
-            history.archive,
-            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
-            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
-            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-            action_count=jnp.asarray(action_count, dtype=jnp.int8),
-            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-            legal_action_mask=legal,
-            semantic_profile=semantic_profile,
-        )
-
-    def evaluate_selected_action(
-        self,
-        history: NormalizedHSMHistory,
-        *,
-        target_boundary: int,
-        evidence_boundary: int,
-        perspective_player: int,
-        legal_action_mask: jnp.ndarray,
-        semantic_profile: SemanticProfile,
-        selected_action_id: int,
-    ) -> HSMSelectedActionOutcome:
-        """Evaluate one authority-legal action without constructing diagnoses.
-
-        Args:
-            history: Normalized history to evaluate.
-            target_boundary: Replay boundary whose meaning is requested.
-            evidence_boundary: Equal or later boundary supplying evidence.
-            perspective_player: Outer observer for the exact possible worlds.
-            legal_action_mask: Authority legal actions on the canonical axis.
-            semantic_profile: Convention profile used by the HSM.
-            selected_action_id: Authority-legal Canonical Action ID to project.
-
-        Returns:
-            Diagnosis-free selected-action success-or-typed-failure outcome.
-
-        Raises:
-            ValueError: If the legal-action projection or action is malformed.
-        """
-
-        num_players = int(history.archive.num_players)
-        hand_size = int(history.archive.hand_size)
-        action_count = canonical_action_count(num_players, hand_size)
-        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        return api.evaluate_selected_action(
-            self._implementation,
-            history.archive,
-            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
-            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
-            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-            action_count=jnp.asarray(action_count, dtype=jnp.int8),
-            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-            legal_action_mask=legal,
-            semantic_profile=semantic_profile,
-            selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         )
 
     def admit_grounded_repair(
@@ -348,11 +253,7 @@ class _AuthorityAdapter:
             ValueError: If the repair is malformed or physically inconsistent.
         """
 
-        archive = api.admit_grounded_repair(
-            self._implementation,
-            history.archive,
-            repair,
-        )
+        archive = self._implementation.admit_grounded_repair(history.archive, repair)
         return replace(history, archive=archive)
 
     def _record_transition(
@@ -360,11 +261,7 @@ class _AuthorityAdapter:
         history: NormalizedHSMHistory,
         transition: CanonicalTransition,
     ) -> NormalizedHSMHistory:
-        archive = api.record_transition(
-            self._implementation,
-            history.archive,
-            transition,
-        )
+        archive = self._implementation.record_transition(history.archive, transition)
         return replace(history, archive=archive)
 
 
@@ -455,11 +352,7 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         """
 
         game = boundary_zero_from_jaxmarl_state(state)
-        return api.initialize_archive(
-            self._implementation,
-            generation_id=generation_id,
-            boundary_zero_game=game,
-        )
+        return self._implementation.initialize_archive(generation_id, game)
 
     def record_action(
         self,
