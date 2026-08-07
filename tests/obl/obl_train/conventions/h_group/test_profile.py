@@ -15,12 +15,9 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import jaxmarl
-from flax.traverse_util import flatten_dict
 import psutil
 import pytest
-from safetensors.flax import save_file
 
-from obl.obl_train.networks import ActorCritic
 from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
     profile_instrumentation as hsm_profile_instrumentation,
@@ -91,64 +88,6 @@ _AUTHORITATIVE_HSM_COUNTERS = {
     "decision_choice_attempts": 7,
     "semantic_cells_verified": 4,
 }
-
-
-def _write_policy_checkpoint(path: Path, *, action_id: int) -> None:
-    """Write a fixed profiler policy that proposes one known legal action."""
-
-    environment = jaxmarl.make("hanabi", num_agents=2)
-    observations, authority_state = environment.reset(jax.random.PRNGKey(0))
-    actor_observations = jnp.stack(
-        [observations[agent_id] for agent_id in environment.agents]
-    )
-    available_actions = jnp.stack(
-        [
-            environment.get_legal_moves(authority_state)[agent_id]
-            for agent_id in environment.agents
-        ]
-    )
-    flattened_hands = authority_state.player_hands.reshape((2, -1))
-    config = {
-        **hsm_profile._profile_step_config(2),
-        "ACTOR_CRITIC_FOLDER": True,
-    }
-    policy = ActorCritic(
-        environment.action_space(environment.agents[0]).n,
-        config=config,
-    )
-    hidden = ActorCritic.initialize_hidden_state(
-        config["RNN"],
-        config["NUM_RNN_LAYERS"],
-        2,
-        config["LAYER_WIDTH"],
-    )
-    variables = policy.init(
-        jax.random.PRNGKey(1),
-        hidden,
-        (
-            actor_observations[None],
-            flattened_hands[None],
-            jnp.ones((1, 2), dtype=jnp.bool_),
-            available_actions[None],
-        ),
-    )
-    flattened = {
-        key: jnp.zeros_like(value)
-        for key, value in flatten_dict(variables, sep=",").items()
-    }
-    action_bias_keys = [
-        key
-        for key, value in flattened.items()
-        if key.endswith(",bias") and value.shape == (available_actions.shape[-1],)
-    ]
-    assert len(action_bias_keys) == 1
-    action_bias = jnp.full(
-        (available_actions.shape[-1],),
-        -1_000_000.0,
-        dtype=jnp.float32,
-    ).at[action_id].set(1_000_000.0)
-    flattened[action_bias_keys[0]] = action_bias
-    save_file(flattened, path)
 
 
 def _worker_source(*statements: str) -> str:
@@ -484,9 +423,7 @@ def test_live_pipeline_uses_compact_status_and_timer_when_very_narrow(
         "",
         output.getvalue().rsplit("\033[8F", 1)[-1],
     )
-    task_rows = [
-        row for row in final_render.splitlines() if row.endswith("0.154 s")
-    ]
+    task_rows = [row for row in final_render.splitlines() if row.endswith("0.154 s")]
     assert result.success
     assert len(task_rows) == 8
     assert all(len(row) <= 14 for row in task_rows)
@@ -700,12 +637,10 @@ def test_redirected_pipeline_is_line_oriented(tmp_path, monkeypatch) -> None:
     assert "\033[" not in text
     assert text
     assert all(
-        row.startswith("Progress — Starting the game —")
-        for row in text.splitlines()
+        row.startswith("Progress — Starting the game —") for row in text.splitlines()
     )
     assert all(
-        "convention calculations not available yet" in row
-        for row in text.splitlines()
+        "convention calculations not available yet" in row for row in text.splitlines()
     )
 
 
@@ -824,8 +759,6 @@ def test_worker_config_round_trip_preserves_preset_run_coordinates() -> None:
         run_seed=1300,
         game_index=7,
         replay_boundary=2,
-        model_seed=9,
-        policy_checkpoint="/models/policy.safetensors",
         preset_action_ids=(5, 6),
     )
 
@@ -875,8 +808,6 @@ def test_command_accepts_every_standard_player_topology(
             "4",
             "--replay-boundary",
             "2",
-            "--model-seed",
-            "7",
             "--preset-actions",
             "5,6",
             "--num-players",
@@ -886,7 +817,6 @@ def test_command_accepts_every_standard_player_topology(
 
     assert config.game_seed == 13
     assert config.replay_boundary == 2
-    assert config.model_seed == 7
     assert config.preset_action_ids == (5, 6)
     assert config.num_players == num_players
     with pytest.raises(SystemExit):
@@ -934,21 +864,21 @@ def test_command_accepts_every_standard_player_topology(
     assert boundary_zero.preset_action_ids == ()
 
 
-def test_command_defaults_to_no_policy_and_accepts_an_explicit_checkpoint() -> None:
-    """A policy exists only when its checkpoint is supplied explicitly."""
+def test_installed_command_has_no_policy_proposal_route(capsys) -> None:
+    """The profiler accepts only authority history and read-only inspection."""
 
-    default = parse_profile_args(("--preset-actions", ""))
-    supplied = parse_profile_args(
-        (
-            "--preset-actions",
-            "",
-            "--policy-checkpoint",
-            "models/policy.safetensors",
+    with pytest.raises(SystemExit) as exit_info:
+        parse_profile_args(
+            (
+                "--preset-actions",
+                "",
+                "--policy-checkpoint",
+                "models/policy.safetensors",
+            )
         )
-    )
 
-    assert default.policy_checkpoint is None
-    assert supplied.policy_checkpoint == "models/policy.safetensors"
+    assert exit_info.value.code == 2
+    assert "unrecognized arguments: --policy-checkpoint" in capsys.readouterr().err
 
 
 def test_command_exposes_no_unbounded_internal_timeline_capture() -> None:
@@ -963,9 +893,7 @@ def test_command_requires_an_explicit_option_for_decision_detail() -> None:
     """The bounded decision ledger is opt-in and has one supported detail kind."""
 
     default = parse_profile_args(("--preset-actions", ""))
-    detailed = parse_profile_args(
-        ("--preset-actions", "", "--show-search-choices")
-    )
+    detailed = parse_profile_args(("--preset-actions", "", "--show-search-choices"))
 
     assert default.hsm_detail is None
     assert detailed.hsm_detail == "decisions"
@@ -984,8 +912,7 @@ def test_command_help_explains_options_in_plain_english(capsys) -> None:
     assert "Explain one Hanabi turn" in output.out
     assert "--seed NUMBER" in output.out
     assert "--run-seed" not in output.out
-    assert "--policy-checkpoint" in output.out
-    assert "the proposal is not played" in output.out
+    assert "--policy-checkpoint" not in output.out
     assert "--show-search-choices" in output.out
     assert "Show how uncertain choices were explored" in output.out
     assert "--hsm-detail" not in output.out
@@ -1049,12 +976,8 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
     )
     assert not bool(jnp.any(telemetry.modeled_self_beliefs.player_valid))
     assert telemetry.legal_action_mask.shape == (MAX_ACTIONS,)
-    assert telemetry.action_classification.final_follow_mask.shape == (
-        MAX_ACTIONS,
-    )
-    assert telemetry.action_classification.final_violation_mask.shape == (
-        MAX_ACTIONS,
-    )
+    assert telemetry.action_classification.final_follow_mask.shape == (MAX_ACTIONS,)
+    assert telemetry.action_classification.final_violation_mask.shape == (MAX_ACTIONS,)
     assert telemetry.action_classification.clue_focus_slot.shape == (MAX_ACTIONS,)
     assert bool(jnp.all(telemetry.action_classification.clue_focus_slot == -1))
     assert telemetry.rule_candidate_mask.shape[1] == MAX_ACTIONS
@@ -1103,16 +1026,15 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                     )
                 ),
                 final_violation_mask=(
-                    classification.final_violation_mask.at[
-                        violation_action_id
-                    ].set(self._succeed)
+                    classification.final_violation_mask.at[violation_action_id].set(
+                        self._succeed
+                    )
                 ),
                 rule_follow_mask=(
                     classification.rule_follow_mask.at[
                         int(Classifier.PLAY_RESPONSE),
                         selected_action_id,
-                    ]
-                    .set(self._succeed)
+                    ].set(self._succeed)
                 ),
                 rule_violation_mask=(
                     classification.rule_violation_mask.at[
@@ -1124,8 +1046,7 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                     classification.semantic_evidence_mask.at[
                         selected_action_id,
                         int(EvidenceFlag.PLAY_READY),
-                    ]
-                    .set(self._succeed)
+                    ].set(self._succeed)
                 ),
             ),
             solver_diagnostics=result.solver_diagnostics.replace(
@@ -1173,9 +1094,7 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 .set(self._succeed)
             ),
             rule_follow_mask=(
-                classification.rule_follow_mask.at[
-                    int(Classifier.TRASH_BEFORE_CHOP), 0
-                ]
+                classification.rule_follow_mask.at[int(Classifier.TRASH_BEFORE_CHOP), 0]
                 .set(self._succeed)
                 .at[int(Classifier.EARLY_GAME), 0]
                 .set(self._succeed)
@@ -1245,9 +1164,9 @@ class _FastSelectedHSM(ArchiveReplaySpine):
         )
         counter_overflow = telemetry.search.counter_overflow
         if self._overflow_counter is not None:
-            counter_overflow = counter_overflow.at[
-                int(self._overflow_counter)
-            ].set(True)
+            counter_overflow = counter_overflow.at[int(self._overflow_counter)].set(
+                True
+            )
         telemetry = telemetry.replace(
             semantic_result_valid=outcome.success_valid,
             failure_category=outcome.failure.category,
@@ -1342,9 +1261,7 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                     telemetry.modeled_self_beliefs.player_valid.at[:2].set(True)
                 ),
                 card_notes=jax.tree.map(
-                    lambda padded, acting: (
-                        padded.at[0].set(acting).at[1].set(acting)
-                    ),
+                    lambda padded, acting: (padded.at[0].set(acting).at[1].set(acting)),
                     telemetry.modeled_self_beliefs.card_notes,
                     notes,
                 ),
@@ -1366,7 +1283,6 @@ def test_runner_inspects_the_boundary_without_playing_or_selecting_an_action() -
     run = run_profile(
         ProfileConfig(
             replay_boundary=1,
-            model_seed=37,
             preset_action_ids=(5,),
         ),
         implementation=_FastSelectedHSM(),
@@ -1376,7 +1292,6 @@ def test_runner_inspects_the_boundary_without_playing_or_selecting_an_action() -
     assert "Played actions: 5" in run.report
     assert "Inspected state: boundary 1" in run.report
     assert "Game steps run: 1" in run.report
-    assert "No policy supplied." in run.report
     assert "CHOSEN ACTION" not in run.report
     assert "POLICY WOULD CHOOSE" not in run.report
 
@@ -1410,37 +1325,10 @@ def test_profiler_game_seed_zero_uses_the_canonical_five_player_layout() -> None
 
 
 @pytest.mark.jax
-def test_explicit_policy_proposes_an_action_without_playing_it(tmp_path: Path) -> None:
-    """A supplied checkpoint annotates the unchanged boundary exactly once."""
-
-    checkpoint = tmp_path / "policy.safetensors"
-    _write_policy_checkpoint(checkpoint, action_id=5)
-
-    run = run_profile(
-        ProfileConfig(
-            replay_boundary=0,
-            preset_action_ids=(),
-            policy_checkpoint=str(checkpoint),
-        ),
-        implementation=_FastSelectedHSM(),
-    )
-
-    assert run.success
-    assert "Game steps run: 0" in run.report
-    assert "Boundary environment steps run: 0" in run.report
-    assert "Acting now: Alice" in run.report
-    assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in run.report
-    assert "Play card 0 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
-    assert run.report.count("POLICY WOULD CHOOSE") == 1
-    assert "No policy supplied." not in run.report
-    assert "CHOSEN ACTION" not in run.report
-
-
-@pytest.mark.jax
-def test_runner_reuses_one_compiled_step_and_evaluates_only_the_target(
+def test_runner_scans_raw_history_once_and_evaluates_only_the_target(
     monkeypatch,
 ) -> None:
-    """Boundary 1 dispatches the same executable twice and solves only once."""
+    """Preset replay is one raw scan and boundary inspection solves only once."""
 
     blocked_values = []
     block_until_ready = hsm_profile.jax.block_until_ready
@@ -1461,13 +1349,16 @@ def test_runner_reuses_one_compiled_step_and_evaluates_only_the_target(
 
     assert run.success
     assert "Games profiled: 1" in run.report
-    assert "Compiled step programs built: 1" in run.report
+    assert "Compiled step programs built: 2" in run.report
     assert "Game steps run: 1" in run.report
+    assert "Replay device dispatches: 1" in run.report
+    assert "Canonical archive transitions recorded: 1" in run.report
     assert "Boundary environment steps run: 0" in run.report
     assert "Earlier turns analyzed for conventions: 0" in run.report
     assert "Boundary action catalogues analyzed for conventions: 1" in run.report
-    assert "No policy supplied." in run.report
-    assert "Same compiled step reused across turns: yes" in run.report
+    assert (
+        "Preset replay implementation: one canonical raw-authority scan" in run.report
+    )
     assert "SHARED HSM STAGE LIFECYCLE" not in run.report
     assert "Full Diagnostic" not in run.report
     assert blocked_values
@@ -1549,10 +1440,7 @@ def test_action_catalogue_omits_illegal_actions() -> None:
     assert all("POLICY WOULD CHOOSE" not in line for line in lines)
     assert any("✓ FOLLOWS" in line for line in lines)
     assert any("✗ VIOLATES" in line for line in lines)
-    assert any(
-        re.fullmatch(r"Play card [0-4] \([5-9]\)", line)
-        for line in lines
-    )
+    assert any(re.fullmatch(r"Play card [0-4] \([5-9]\)", line) for line in lines)
 
 
 @pytest.mark.jax
@@ -1567,9 +1455,7 @@ def test_legal_plays_show_only_response_booleans() -> None:
     assert run.success
     lines = run.report.splitlines()
     followed_index = next(
-        index for index, line in enumerate(lines) if line.startswith(
-            "Play card 0 (5)"
-        )
+        index for index, line in enumerate(lines) if line.startswith("Play card 0 (5)")
     )
     next_entry = next(
         (
@@ -1581,17 +1467,14 @@ def test_legal_plays_show_only_response_booleans() -> None:
     )
     followed_calculation = "\n".join(lines[followed_index:next_entry])
     assert followed_calculation == (
-        "Play card 0 (5)  ✓ FOLLOWS\n"
-        "  Responses: Play ✓, Prompt ✗, Finesse ✗"
+        "Play card 0 (5)  ✓ FOLLOWS\n" "  Responses: Play ✓, Prompt ✗, Finesse ✗"
     )
     assert "Sub-convention checks" not in followed_calculation
     assert "Final convention result:" not in followed_calculation
     assert "rule_follow_mask" not in run.report
     assert "PLAY_RESPONSE" not in run.report
     neutral_index = lines.index("Play card 3 (8)")
-    assert lines[neutral_index + 1] == (
-        "  Responses: Play ✗, Prompt ✗, Finesse ✗"
-    )
+    assert lines[neutral_index + 1] == ("  Responses: Play ✗, Prompt ✗, Finesse ✗")
 
 
 @pytest.mark.jax
@@ -1659,9 +1542,7 @@ def test_legal_clue_appends_active_mcvp_to_its_checks_row() -> None:
     assert run.success, run.report
     lines = run.report.splitlines()
     clue_index = lines.index("Clue 1 to Bob (15)  ✓ FOLLOWS")
-    assert lines[clue_index + 4] == (
-        "  Checks: Good Touch ✓, Save Principle ✗, MCVP ✓"
-    )
+    assert lines[clue_index + 4] == ("  Checks: Good Touch ✓, Save Principle ✗, MCVP ✓")
 
 
 @pytest.mark.jax
@@ -1675,9 +1556,7 @@ def test_same_run_catalogue_retains_focus_for_every_legal_clue() -> None:
     assert run.success, run.report
     lines = run.report.splitlines()
     legal_clue_indices = [
-        index
-        for index, line in enumerate(lines)
-        if line.startswith("Clue ")
+        index for index, line in enumerate(lines) if line.startswith("Clue ")
     ]
     assert legal_clue_indices
     assert all(
@@ -1728,9 +1607,7 @@ def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
     assert run_actor_name is not None
     assert actions_actor_name is not None
     assert (
-        current_name.group(1)
-        == run_actor_name.group(1)
-        == actions_actor_name.group(1)
+        current_name.group(1) == run_actor_name.group(1) == actions_actor_name.group(1)
     )
     assert "Turn 0\n" in run.report[positions[1] : positions[2]]
     assert "Perspective: Alice" in run.report[positions[2] : positions[3]]
@@ -1775,7 +1652,12 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
     assert result["hsm"]["search"]["backpressure_descents"] == 15
     assert "transition_capacity" in result["hsm"]["capacity"]
     assert set(result["timings"]) == {"host", "jax_xla_regions"}
-    assert result["policy"] is None
+    assert result["replay"] == {
+        "device_dispatches": 1,
+        "canonical_transitions": 0,
+        "convention_evaluations": 0,
+        "policy_evaluations": 0,
+    }
     assert "Pruning rate: 25.0% (1/4)" in run.report
     assert "Contradiction rate: 28.6% (2/7)" in run.report
     assert "Semantic-cell survival rate: 80.0% (4/5)" in run.report
@@ -1813,8 +1695,7 @@ def test_game_state_renders_synchronized_authority_truth_before_hsm_beliefs() ->
 
     assert run.success
     game_panel = run.report[
-        run.report.index("GAME STATE") :
-        run.report.index("HSM CARD BELIEFS")
+        run.report.index("GAME STATE") : run.report.index("HSM CARD BELIEFS")
     ]
     assert "Turn 0\n" in game_panel
     assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in game_panel
@@ -2189,7 +2070,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
                 "W1,W2,W3,W4,W5,B1,B2,B3,B4,B5\\n\\n"
                 "ACTIONS\\n───────\\n"
                 "Actor: Alice\\n\\n"
-                "Play card 0 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
+                "Play card 0 (5)  ✓ FOLLOWS\\n"
                 "  Responses: Play ✓, Prompt ✗, Finesse ✗\\n"
                 "Play card 1 (6)  ✗ VIOLATES\\n"
                 "  Responses: Play ✗, Prompt ✓, Finesse ✗\\n"
@@ -2225,14 +2106,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     output = _SizedTtyStringIO()
     monkeypatch.setattr(sys, "stdout", output)
 
-    status = main(
-        (
-            "--preset-actions",
-            "",
-            "--policy-checkpoint",
-            "models/policy.safetensors",
-        )
-    )
+    status = main(("--preset-actions", ""))
 
     rendered = output.getvalue()
     plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", rendered)
@@ -2241,10 +2115,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "\x1b[1;37mRUN CONTEXT\x1b[0m" in rendered
     assert "\x1b[32m✓ FOLLOWS\x1b[0m" in rendered
     assert "\x1b[31m✗ VIOLATES\x1b[0m" in rendered
-    assert (
-        "\x1b[2;37m  Responses: Play \x1b[0m\x1b[32m✓\x1b[0m"
-        in rendered
-    )
+    assert "\x1b[2;37m  Responses: Play \x1b[0m\x1b[32m✓\x1b[0m" in rendered
     assert "\x1b[2;37m  Focus: Card 0 (Y1)\x1b[0m" in rendered
     assert "(\x1b[1;33mY1\x1b[0m)" not in rendered
     assert "Clue \x1b[1;31mRed\x1b[0m to Bob (10)" in rendered
@@ -2259,9 +2130,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "\x1b[1;37mCard 0 " in rendered
     assert "╭─" in plain
     assert "╰" in plain
-    assert all(
-        len(line) <= terminal_columns - 1 for line in plain.splitlines()
-    )
+    assert all(len(line) <= terminal_columns - 1 for line in plain.splitlines())
     assert max(map(len, plain.splitlines())) == terminal_columns - 1
     assert "Hanabi Convention Profiler" in plain
     assert "Preparing executable game logic" in plain
@@ -2512,7 +2381,9 @@ def test_real_installed_boundary_zero_profile(
     assert "Status: completed successfully" in completed.stdout
     assert "Played actions: none" in completed.stdout
     assert "Inspected state: boundary 0" in completed.stdout
-    assert "Compiled step programs built: 1" in completed.stdout
+    assert "Compiled step programs built: 2" in completed.stdout
+    assert "Replay device dispatches: 1" in completed.stdout
+    assert "Canonical archive transitions recorded: 0" in completed.stdout
     assert "Game steps run: 0" in completed.stdout
     assert "Boundary environment steps run: 0" in completed.stdout
     assert "Boundary action catalogues analyzed for conventions: 1" in completed.stdout
@@ -2557,14 +2428,9 @@ def test_real_installed_boundary_zero_profile(
     if num_players > 2:
         assert any(action_id > 20 for action_id in action_ids)
     assert any(
-        line.startswith("Clue ") and " to Bob " in line
-        for line in action_headers
+        line.startswith("Clue ") and " to Bob " in line for line in action_headers
     )
-    assert (
-        f"Exact solver invocations: {len(action_headers)}"
-        in completed.stdout
-    )
-    assert "No policy supplied." in completed.stdout
+    assert f"Exact solver invocations: {len(action_headers)}" in completed.stdout
     assert "CHOSEN ACTION" not in completed.stdout
     assert "POLICY WOULD CHOOSE" not in completed.stdout
     assert "Sub-convention checks" not in completed.stdout
@@ -2597,8 +2463,7 @@ def test_real_installed_boundary_zero_profile(
     assert structured["schema_version"] == 1
     assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
-    assert (
-        structured["hsm"]["search"]["exact_solver_invocations"]
-        == len(action_headers)
+    assert structured["hsm"]["search"]["exact_solver_invocations"] == len(
+        action_headers
     )
     assert "_mask" not in completed.stdout

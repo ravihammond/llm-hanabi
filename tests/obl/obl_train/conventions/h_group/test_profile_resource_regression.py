@@ -438,7 +438,6 @@ def _assert_complete_bounded_report(
             else "\nPlayed actions: 5\n"
         ),
         f"\nInspected state: boundary {replay_boundary}\n",
-        "\nNo policy supplied.\n",
         f"\nTurn {replay_boundary}\n",
         "\nPlayers: 2\n",
         "\nObserver: Alice\n",
@@ -455,16 +454,14 @@ def _assert_complete_bounded_report(
         "\nTECHNICAL APPENDIX\n",
         "\nGames profiled: 1\n",
         "\nAction storage: fixed size\n",
-        "\nCompiled step programs built: 1\n",
+        "\nCompiled step programs built: 2\n",
         f"\nGame steps run: {replay_boundary}\n",
+        "\nReplay device dispatches: 1\n",
+        f"\nCanonical archive transitions recorded: {replay_boundary}\n",
         "\nBoundary environment steps run: 0\n",
         "\nEarlier turns analyzed for conventions: 0\n",
         "\nBoundary action catalogues analyzed for conventions: 1\n",
-        (
-            "\nSame compiled step reused across turns: yes\n"
-            if replay_boundary
-            else "\nSame compiled step reused across turns: not applicable\n"
-        ),
+        "\nPreset replay implementation: one canonical raw-authority scan\n",
         "\nTIME MEASURED BY THIS COMPUTER\n",
         "\nJAX/XLA TIMING\n",
         "\nComplete convention analysis: n/a\n",
@@ -535,7 +532,6 @@ RUN CONTEXT
 Status: completed successfully
 Played actions: none
 Inspected state: boundary 0
-No policy supplied.
 Turn 0
 Players: 2
 Observer: Alice
@@ -562,12 +558,14 @@ Play slot 1 (ID 5)
 TECHNICAL APPENDIX
 Games profiled: 1
 Action storage: fixed size
-Compiled step programs built: 1
+Compiled step programs built: 2
 Game steps run: 0
+Replay device dispatches: 1
+Canonical archive transitions recorded: 0
 Boundary environment steps run: 0
 Earlier turns analyzed for conventions: 0
 Boundary action catalogues analyzed for conventions: 1
-Same compiled step reused across turns: not applicable
+Preset replay implementation: one canonical raw-authority scan
 
 TIME MEASURED BY THIS COMPUTER
 Start-up: 0.001 s
