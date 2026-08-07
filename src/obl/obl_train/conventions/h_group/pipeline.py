@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     )
     from .contract import (
         FullDiagnosticMode,
+        FollowViolation,
         HSMEvaluationRequest,
         HSMExactFullDiagnosticComputation,
         HSMFullDiagnosticOutcome,
@@ -541,12 +542,11 @@ def _solve_and_project_selected_action(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-) -> HSMSelectedActionOutcome:
+) -> FollowViolation:
     """Solve once and return the minimal selected-action outcome."""
 
     from .compiler import project_compiled_knowledge
-    from ._shared_core.analyzer import project_selected_action
-    from .outcomes import selected_action_outcome
+    from ._shared_core.analyzer import project_selected_follow_violation
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         selected_context = project_compiled_knowledge(
@@ -558,19 +558,12 @@ def _solve_and_project_selected_action(
             capacity_manifest,
         )
         result = selected_context.result
-        classification = project_selected_action(
+        return project_selected_follow_violation(
             boundary,
             request,
             selected_action_id,
             result,
             selected_context.qualifying_clue_remains,
-        )
-        result = result.replace(action_classification=classification)
-        return selected_action_outcome(
-            result,
-            request,
-            selected_action_id,
-            capacity_manifest=capacity_manifest,
         )
 
 
@@ -1083,7 +1076,7 @@ def _evaluate_selected_action_computation_jax(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-) -> HSMSelectedActionOutcome:
+) -> FollowViolation:
     """Compose one fixed-capacity selected-action HSM as pure JAX.
 
     The caller owns the outer ``jax.jit`` boundary. Keeping the four semantic
@@ -1098,53 +1091,16 @@ def _evaluate_selected_action_computation_jax(
         capacity_manifest: Static fixed-capacity selected-action layout.
 
     Returns:
-        One complete selected-action success or typed structural failure.
+        The selected action's hierarchy-resolved Follow and Violation pair.
 
     Raises:
         ValueError: If the manifest does not describe selected-action output.
     """
 
-    from .contract import (
-        HSMInvariantDefect,
-        HSMSelectedActionOutcome,
-        SelectedActionMode,
-    )
+    from .contract import FollowViolation
     from .manifests import OutputMode
-    from .outcomes import structural_preflight_failure_outcome
-    from .program import CompiledProgramInvariantDefect
-
     if capacity_manifest.output_mode is not OutputMode.SELECTED_ACTION:
         raise ValueError("pure-JAX selected-action evaluation requires its manifest")
-
-    def structural_failure(
-        defect: jnp.ndarray,
-    ) -> HSMSelectedActionOutcome:
-        published_defect = jnp.where(
-            defect
-            == jnp.asarray(
-                int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                dtype=defect.dtype,
-            ),
-            jnp.asarray(
-                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                dtype=jnp.uint8,
-            ),
-            jnp.asarray(
-                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-                dtype=jnp.uint8,
-            ),
-        )
-        outcome = structural_preflight_failure_outcome(
-            generation_id=archive.generation_id,
-            request=request,
-            output_mode=SelectedActionMode(),
-            selected_action_id=selected_action_id,
-            defect=published_defect,
-            topology_id=archive.num_players,
-            capacity_manifest=capacity_manifest,
-        )
-        assert isinstance(outcome, HSMSelectedActionOutcome)
-        return outcome
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
         projection = _project_observer_replay(
@@ -1157,52 +1113,27 @@ def _evaluate_selected_action_computation_jax(
             request,
             capacity_manifest=capacity_manifest,
         )
-        compilation, chronological_defect = _compile_chronological_knowledge(
+        compilation, _ = _compile_chronological_knowledge(
             boundary,
             request,
             capacity_manifest=capacity_manifest,
             knowledge_queries_enabled=False,
         )
 
-        def compile_semantics(_: None) -> HSMSelectedActionOutcome:
-            multi_root, semantic_defect = _compile_multi_root_semantics(
-                boundary,
-                compilation,
-                request,
-                selected_action_id,
-                capacity_manifest=capacity_manifest,
-            )
-
-            def solve(_: None) -> HSMSelectedActionOutcome:
-                return _solve_and_project_selected_action(
-                    boundary,
-                    request,
-                    compilation,
-                    multi_root,
-                    selected_action_id,
-                    capacity_manifest=capacity_manifest,
-                )
-
-            return jax.lax.cond(
-                semantic_defect
-                == jnp.asarray(
-                    int(CompiledProgramInvariantDefect.VALID),
-                    dtype=semantic_defect.dtype,
-                ),
-                solve,
-                lambda _: structural_failure(semantic_defect),
-                operand=None,
-            )
-
-        return jax.lax.cond(
-            chronological_defect
-            == jnp.asarray(
-                int(CompiledProgramInvariantDefect.VALID),
-                dtype=chronological_defect.dtype,
-            ),
-            compile_semantics,
-            lambda _: structural_failure(chronological_defect),
-            operand=None,
+        multi_root, _ = _compile_multi_root_semantics(
+            boundary,
+            compilation,
+            request,
+            selected_action_id,
+            capacity_manifest=capacity_manifest,
+        )
+        return _solve_and_project_selected_action(
+            boundary,
+            request,
+            compilation,
+            multi_root,
+            selected_action_id,
+            capacity_manifest=capacity_manifest,
         )
 
 
@@ -1212,8 +1143,8 @@ def evaluate_selected_action_jax(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-) -> HSMSelectedActionOutcome:
-    """Return the ordinary compact outcome without changing its public shape."""
+) -> FollowViolation:
+    """Return the width-one training projection."""
 
     return _evaluate_selected_action_computation_jax(
         archive,

@@ -60,6 +60,14 @@ class SelectedActionMode:
     """Static executable mode that projects exactly one selected action."""
 
 
+@struct.dataclass
+class FollowViolation:
+    """Width-one hierarchy result consumed by selected-action training."""
+
+    follows: jnp.ndarray
+    violates: jnp.ndarray
+
+
 class ActionKind(IntEnum):
     """Accepted, turn-advancing Canonical Transition action kinds."""
 

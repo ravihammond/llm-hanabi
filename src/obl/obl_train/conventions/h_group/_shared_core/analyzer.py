@@ -19,6 +19,7 @@ from ..contract import (
     ActionClassification,
     Classifier,
     EvidenceFlag,
+    FollowViolation,
     HSMEvaluationRequest,
     HSMResult,
     ObligationKind,
@@ -28,7 +29,7 @@ from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,
 )
-from .hierarchy import project_action_hierarchy
+from .hierarchy import project_action_hierarchy, reduce_hierarchy
 from .plan import SolverPlan, compile_action
 from .solver import (
     TrainingWorldFold,
@@ -487,6 +488,50 @@ def project_selected_action(
     )
     safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     return _project_current_action_facts(classification, analyzed, safe_action)
+
+
+def project_selected_follow_violation(
+    boundary: BoundaryPlan,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
+    result: HSMResult,
+    qualifying_clue_remains: jnp.ndarray,
+) -> FollowViolation:
+    """Reduce one selected action without publishing an action table."""
+
+    analyzed = analyze_action(
+        boundary,
+        request,
+        action_id,
+        result,
+        qualifying_clue_remains,
+    )
+    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    rule_follow = result.action_classification.rule_follow_mask[:, safe_action]
+    rule_violation = result.action_classification.rule_violation_mask[:, safe_action]
+    for classifier, follow, violation in (
+        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
+        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
+        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
+        (
+            Classifier.TRASH_BEFORE_CHOP,
+            analyzed.trash_follow,
+            analyzed.trash_violation,
+        ),
+        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
+    ):
+        row = int(classifier)
+        rule_follow = rule_follow.at[row].set(
+            jnp.where(analyzed.active, follow, rule_follow[row])
+        )
+        rule_violation = rule_violation.at[row].set(
+            jnp.where(analyzed.active, violation, rule_violation[row])
+        )
+    hierarchy = reduce_hierarchy(rule_follow, rule_violation)
+    return FollowViolation(
+        follows=hierarchy.follow,
+        violates=hierarchy.violation,
+    )
 
 
 def project_profiler_catalogue(

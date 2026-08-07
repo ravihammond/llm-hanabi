@@ -78,35 +78,20 @@ class ConventionRewardLogWrapper(JaxMARLWrapper):
         )
         return obs, state
 
-    @partial(
-        jax.jit,
-        static_argnums=(0,),
-        static_argnames=("evaluate_hsm",),
-    )
+    @partial(jax.jit, static_argnums=(0,))
     def step(
         self,
         key: chex.PRNGKey,
         state: LogEnvState,
         action: Union[int, float],
         adaptive_constraint_lambda: Any = jnp.array(0.0),
-        *,
-        evaluate_hsm: Any | None = None,
     ) -> Tuple[chex.Array, LogEnvState, float, bool, dict]:
-        if evaluate_hsm is None:
-            obs, env_state, reward, done, info = self._env.step(
-                key,
-                state.env_state,
-                action,
-                adaptive_constraint_lambda=adaptive_constraint_lambda,
-            )
-        else:
-            obs, env_state, reward, done, info = self._env.step(
-                key,
-                state.env_state,
-                action,
-                adaptive_constraint_lambda=adaptive_constraint_lambda,
-                evaluate_hsm=evaluate_hsm,
-            )
+        obs, env_state, reward, done, info = self._env.step(
+            key,
+            state.env_state,
+            action,
+            adaptive_constraint_lambda=adaptive_constraint_lambda,
+        )
         ep_done = done["__all__"]
         new_episode_return = state.episode_returns + self._batchify_floats(reward)
         new_episode_length = state.episode_lengths + 1
