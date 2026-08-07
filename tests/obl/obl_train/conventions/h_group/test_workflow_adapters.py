@@ -110,6 +110,51 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     assert int(archive.transition_clue_value[0]) == 3
 
 
+def test_four_player_replay_preserves_hand_local_clue_and_movement_facts() -> None:
+    """Clue chronology and Stable Card slots survive a padded four-seat hand."""
+
+    adapter = h_group_adapters.JAXMARLHSMAdapter()
+    history = adapter.initialize_history(
+        generation_id=33,
+        deck_order=_standard_deck(),
+        num_players=4,
+        source_id="four-player-replay",
+    )
+
+    # Seat 0 gives color 0 to seat 1, whose four live cards are Stable Card IDs
+    # 4 through 7. The fifth fixed-capacity hand entry is padding.
+    history = adapter.record_action(history, action_id=8)
+    assert jnp.flatnonzero(history.archive.touched_card_mask[0]).tolist() == [
+        4,
+        5,
+        6,
+        7,
+    ]
+    assert jnp.flatnonzero(history.archive.literal_gotten_before[1]).tolist() == [
+        4,
+        5,
+        6,
+        7,
+    ]
+
+    # Seat 1 plays slot 1. Its remaining Stable Cards compact directly and the
+    # replacement card occupies the newest live slot.
+    archive = jax.jit(adapter.record_action_archive)(
+        history.archive,
+        jnp.asarray(5, dtype=jnp.int32),
+    )
+    assert archive.hand_card_ids[2, 1].tolist() == [4, 6, 7, 16, -1]
+    assert archive.card_owner_seat[2, [4, 6, 7, 16]].tolist() == [
+        1,
+        1,
+        1,
+        1,
+    ]
+    assert archive.card_slot[2, [4, 6, 7, 16]].tolist() == [0, 1, 2, 3]
+    assert int(archive.card_owner_seat[2, 5]) == -1
+    assert int(archive.card_slot[2, 5]) == -1
+
+
 def test_jaxmarl_compiled_padding_never_becomes_a_transition() -> None:
     """A padded action-axis entry cannot advance a compiled archive."""
 

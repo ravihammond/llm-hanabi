@@ -13,7 +13,7 @@ from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
-    complete_h_group_step,
+    advance_h_group_lane,
     evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
@@ -107,18 +107,35 @@ class HGroupWrapper(JaxMARLWrapper):
             selected_action_id=selected_action,
         )
 
-        obs, next_env_state, reward, done, authority_info = self._env.step(
-            key, state.env_state, action
+        step_key, reset_key = jax.random.split(key)
+        stepped_obs, stepped_env_state, reward, done, authority_info = (
+            self._env.step_env(step_key, state.env_state, action)
         )
-        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
-        lane, generation_was_reset = complete_h_group_step(
+        advanced_lane = advance_h_group_lane(
             self._implementation,
             state.hsm_lane,
             selected_action_id=selected_action,
-            replacement_generation_id=next_generation_id,
-            replacement_boundary_zero_game=boundary_zero_from_jaxmarl_state(
-                next_env_state
-            ),
+        )
+        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
+
+        def reset_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
+            reset_obs, reset_env_state = self._env.reset(reset_key)
+            reset_lane = initialize_h_group_lane(
+                self._implementation,
+                generation_id=next_generation_id,
+                boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_env_state),
+            )
+            return reset_obs, reset_env_state, reset_lane
+
+        def keep_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
+            return stepped_obs, stepped_env_state, advanced_lane
+
+        generation_was_reset = done["__all__"]
+        obs, next_env_state, lane = jax.lax.cond(
+            generation_was_reset,
+            reset_generation,
+            keep_generation,
+            operand=None,
         )
         constraint_info = h_group_constraint_info(
             classification,
