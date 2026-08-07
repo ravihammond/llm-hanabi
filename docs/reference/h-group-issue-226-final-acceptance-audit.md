@@ -19,16 +19,24 @@ dependency in the H-Group runtime.
 
 Final baseline-relative acceptance is **not established in Sandcastle**. The
 issue #187 baseline explicitly records that no raw timing or resource samples
-were captured, and the issue #226 execution contract prohibits the JAX-marked,
-known-multi-minute, and performance runs needed to create or compare those
-samples. The same restriction leaves the real semantic parity, JAX composition,
-and installed-command corpus gates unexecuted here. No estimate, source shape,
-or fast substitute below is presented as that missing evidence.
+were captured, and the current Sandcastle review execution contract prohibits
+the JAX-marked, known-multi-minute, and performance runs needed to create or
+compare those samples. The same restriction leaves the real semantic parity,
+JAX composition, and installed-command corpus gates unexecuted here. No
+estimate, source shape, or fast substitute below is presented as that missing
+evidence.
+
+The missing baseline is also a sequencing failure, not only future evidence:
+PRD #185 and issue #187 required it before dependent replacement work began,
+but issues #188–#225 closed without that capture. A durable-host run can recover
+a before/after comparison from the retained commits, but cannot retroactively
+satisfy the required ordering. Issue #187 must record that deviation before
+the dependent tickets' baseline-relative acceptance can be reconsidered.
 
 The durable host must therefore complete the validation in [Durable-host
-handoff](#durable-host-handoff) before PRD #185 receives final acceptance. A
-failed host gate belongs to the implementation issue named there; issue #226
-must not absorb its fix.
+handoff](#durable-host-handoff), and the #187 and #210 deviations must be
+resolved, before PRD #185 receives final acceptance. A failed host gate belongs
+to the implementation issue named there; issue #226 must not absorb its fix.
 
 ## Retained architecture
 
@@ -68,9 +76,9 @@ progress, not injectable test controls.
 
 One inert production declaration remains: `contract.SelectedActionMode` has no
 call site, is not exported, and does not select an executable. It is therefore
-not a third pathway or a dynamic mode, but it is an orphan found by the manual
-dead-code audit. If zero orphaned mode vocabulary is required, that deletion
-belongs back in issue #210's public/API contraction rather than in this audit.
+not a third runtime pathway or dynamic selector, but its presence fails issue
+#210's explicit requirement to delete generic modes. Issue #210 must be
+reopened to remove the orphan; this audit does not apply that catchall fix.
 
 ## Acceptance evidence matrix
 
@@ -84,12 +92,12 @@ belongs back in issue #210's public/API contraction rather than in this audit.
 | One replay and one catalogue dispatch | Report model and source call path expose exactly those two dispatch fields; traversal convention count is separate. | Real warm command confirmation required. |
 | Exactly two compile-time projections, one source engine | Static call-graph and `RetainedProjection` inspection completed; no dynamic semantic selector found. | Pass by inspection. |
 | Minimal training lowering | Issue #209's checked-in lowering audit records the two-leaf output and absent profiler/catalogue/diagnostic state. No durable lowering-structure test remains. | Pass by prior audit; host resource comparison still required. |
-| Raw nested evaluation, normal live, Willflame | Raw proxy, no-HSM live, package/configuration, and real Willflame tests passed. Folder/self/cross/render routes were also inspected as raw evaluation callers. | Pass for fast adjacent seams; Docker/browser and full raw cross-play remain optional host evidence. |
+| Raw nested evaluation, normal live, Willflame | Raw proxy, no-HSM live, package/configuration, and real Willflame tests passed. Folder/self/cross/render routes were also inspected as raw evaluation callers. | Partial. Full raw cross-play through the real adjacent workflow is mandatory durable-host evidence; return a failure to #193. |
 | Versioned complete report and legal-only same-solve presentation | Structured schema, topology parsing, command help, optional bounded search detail, and absence of a policy route passed. | Real semantic report execution required. |
 | Protocol and supervision | Fifteen focused tests passed for bounded terminal framing, oversize rejection, malformed framing, crash, timeout, noisy streams, interrupt cleanup, late descendants, and command options. | Pass for fast process seams. |
-| Dead code and production test controls | Manual `rg`/call-site review found no H-Group imports from tests, fake implementations, test modes, removed diagnostic/sidecar/comparison names, or package-root compatibility facade. The unused, unexported `SelectedActionMode` declaration is recorded above. | One inert orphan referred to #210; no scanner or catchall fix was added. |
-| Latency, XLA bytes, host bytes, dispatches, sampled RSS | The checked-in baseline has a protocol and budget but explicitly has no raw samples. | Not measurable here; durable-host capture required. |
-| Complexity and documentation | Performance contract and runtime contract retain separate replay/shared/historical/action-local work and acknowledge exponential worst-case CSP complexity. | Pass by inspection. |
+| Dead code and production test controls | Manual `rg`/call-site review found no H-Group imports from tests, fake implementations, test modes, removed diagnostic/sidecar/comparison names, or package-root compatibility facade. The unused, unexported `SelectedActionMode` declaration is recorded above. | Fail: the orphan violates #210's deletion contract; reopen #210. No scanner or catchall fix was added here. |
+| Latency, XLA bytes, host bytes, dispatches, sampled RSS | The checked-in baseline has a protocol and budget but explicitly has no raw samples. | Fail: #187's required pre-replacement capture did not occur. A durable-host capture can recover comparison evidence, but not the required sequencing. |
+| Complexity and documentation | The profiler formula and exponential-CSP statement match issue #226. The retained #187 reference instead states training as `CurrentOrArchivePrepare(T) + SharedPrepare(T) + L_selected + N_selected + W_selected R`. | Partial: that training formula does not reproduce issue #226's required `ArchiveUpdate + Shared/CurrentPrepare + L_selected + N_selected + W_selected R`; reopen #187 to reconcile the authorities. |
 
 ## Directional line-count reconciliation
 
@@ -155,6 +163,11 @@ missing pre-shared-engine baseline at commit
 `e0e6613f7f9d752cf97c9e19e586569dd7f1dbba`; without that capture, a ratio to
 the 1.0 non-regression budget cannot be calculated.
 
+This recovery run does not cure the missed pre-replacement ordering. Issue
+#187 must be reopened to record the sequencing deviation and reconcile its
+training work formula with issue #226 before recovered comparisons are used to
+reconsider dependent-ticket acceptance.
+
 The same host run must establish:
 
 1. installed Boundary-zero and representative nonempty-preset success for
@@ -166,14 +179,48 @@ The same host run must establish:
    correlation/precedence, exact physical oracle, capacity, and deterministic
    witness gates;
 4. multi-game `jit`, outer `vmap`, `scan`, terminal archive replacement, and
-   lane independence; and
+   lane independence;
 5. exactly one replay and one catalogue dispatch per warm profiler run, zero
    convention evaluation during traversal, and separately reported historical
-   lowering/search/world/semantic work.
+   lowering/search/world/semantic work; and
+6. folder/render/self/cross/proxy evaluation through their real nested raw
+   workflows, including real Willflame raw cross-play, without HSM execution.
 
-Semantic/parity/oracle failures return to the owning shared-engine issues
-#195–#220; installed replay/catalogue failures return to #208; selected-action
-training failures return to #209; evaluation/live/Willflame failures return to
-#193–#194; report/protocol/supervision failures return to #223–#225. Resource
-non-regression failures return to the optimization issue that introduced the
-regression. This audit makes none of those catchall fixes.
+Failed gates have the following exact owners. This review does not mutate those
+issues; the merge/triage phase must reopen the named owner before applying a
+fix.
+
+| Failed gate | Owning issue |
+| --- | --- |
+| Missing pre-replacement baseline or conflicting work formula | #187 |
+| Semantic-anchor Follow/Violation, neither, or all-action parity | #188 |
+| Independent physical-oracle mismatch | #189 |
+| `jit`/`vmap`/`scan`, topology, terminal replacement, or lane independence | #190 |
+| Replay traversal or replay-dispatch behavior | #192 |
+| Raw evaluation or real Willflame cross-play | #193 |
+| Normal no-debug Hanabi.live | #194 |
+| Shared-core tracer or convergence | #195 and #207 respectively |
+| Shared preparation/privacy/chronology | #196 |
+| Physical identity domains or copy multiplicities | #197 |
+| Cardinality, matching support, or knowledge-query semantics | #198 |
+| Semantic choices, streamed worlds, or witnesses | #199 |
+| Action-local `SolverPlan` compilation | #200 |
+| Follow/Violation hierarchy reduction | #201 |
+| Play, discard, Trash, chop, or dead-suit semantics | #202 |
+| Focused clues, Good Touch, Save, or MCVP semantics | #203 |
+| Play Connection, Connection Obligation, or Prompt semantics | #204 |
+| Finesse, play response, readiness, or effective-gotten semantics | #205 |
+| Historical meanings or Mistaken Action fixed point | #206 |
+| Installed catalogue dispatch or selected training projection | #208 and #209 respectively |
+| Orphaned mode/API surface | #210 |
+| Capacity proof | #211 |
+| Full diagnostics or materialization residue | #212 |
+| Live-debug infrastructure or runtime-manifest residue | #213 |
+| Workflow-seam scenario/test migration | #214 |
+| Production test control or obsolete-test residue | #215 |
+| Trusted-core verification, semantic identity, or residual configuration | #216 |
+| Internal action scheduling or catalogue dispatch count | #222 |
+| Report, protocol, or supervisor behavior | #223, #224, and #225 respectively |
+| Replay, plan, physical-state, propagation, matching, scheduling, report, protocol, or supervisor resource regression | #217, #218, #219, #220, #221, #222, #223, #224, and #225 respectively |
+
+This audit makes none of those catchall fixes.
