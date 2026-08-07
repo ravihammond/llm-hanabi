@@ -103,6 +103,41 @@ def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
     )
 
 
+def _profiled_action_classification(
+    implementation: h_group.ArchiveReplaySpine,
+    history: h_group.NormalizedHSMHistory,
+    legal: jnp.ndarray,
+    action_id: int,
+) -> tuple[bool, bool]:
+    """Return one profiler catalogue row at Boundary 0."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    profiled = implementation.evaluate_hsm_profiled_catalogue(
+        history.archive,
+        request,
+    )
+    classification = profiled.telemetry.action_classification
+    assert bool(profiled.success_valid)
+    assert not bool(
+        jnp.any(
+            classification.final_follow_mask
+            & classification.final_violation_mask
+        )
+    )
+    return (
+        bool(classification.final_follow_mask[action_id]),
+        bool(classification.final_violation_mask[action_id]),
+    )
+
+
 @pytest.mark.jax
 def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
     """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
@@ -203,9 +238,8 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[1], deck[rank_five_index] = deck[rank_five_index], deck[1]
-    adapter = h_group.JAXMARLHSMAdapter(
-        h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    )
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=198,
         deck_order=deck,
@@ -239,6 +273,12 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
     assert not bool(outcome.failure_valid)
     assert bool(outcome.success.final_follow)
     assert not bool(outcome.success.final_violation)
+    assert _profiled_action_classification(
+        implementation,
+        history,
+        legal,
+        5,
+    ) == (True, False)
 
 
 @pytest.mark.jax
@@ -315,9 +355,8 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    adapter = h_group.JAXMARLHSMAdapter(
-        h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    )
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=197,
         deck_order=deck,
@@ -355,6 +394,12 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     assert not bool(outcome.failure_valid)
     assert not bool(outcome.success.final_follow)
     assert not bool(outcome.success.final_violation)
+    assert _profiled_action_classification(
+        implementation,
+        history,
+        legal,
+        5,
+    ) == (False, False)
 
 
 @pytest.mark.jax
@@ -459,3 +504,11 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
         action for action in structured["hsm"]["actions"] if action["action_id"] == 5
     )
     assert selected == {"action_id": 5, "follows": False, "violates": True}
+    assert all(
+        not (action["follows"] and action["violates"])
+        for action in structured["hsm"]["actions"]
+    )
+    assert structured["hsm"]["hierarchy_work"] == {
+        "training_worlds_visited": 5,
+        "profiler_worlds_visited": 10,
+    }

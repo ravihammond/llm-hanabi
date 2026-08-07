@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from jax import jit, lax
 
 from ._shared_core.boundary import BoundaryPlan
+from ._shared_core.hierarchy import project_action_hierarchy
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
@@ -349,23 +350,6 @@ def _known_duplicate_trash_identity_mask(
     )
     return jnp.bitwise_or.reduce(
         jnp.where(known_clued_copy_count >= 2, identity_bits, jnp.uint32(0))
-    )
-
-
-def _resolve_action_rules(
-    classification: ActionClassification,
-    rule_follow: jnp.ndarray,
-    rule_violation: jnp.ndarray,
-) -> ActionClassification:
-    """Apply the shared violation-wins hierarchy to per-rule action masks."""
-
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(rule_follow, axis=0)
-    return classification.replace(
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
     )
 
 
@@ -2065,7 +2049,7 @@ def _project_candidate_clues(
     evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
     evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
 
-    classification = _resolve_action_rules(
+    classification = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
     ).replace(
         focused_meaning_mask=focused_meanings,
@@ -2279,7 +2263,7 @@ def _project_play_responses(
         int(Classifier.PLAY_RESPONSE)
     ].set(play_follow)
     rule_violation = result.action_classification.rule_violation_mask
-    classification = _resolve_action_rules(
+    classification = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
     )
     return result.replace(action_classification=classification)
@@ -2486,7 +2470,7 @@ def _project_discards(
     evidence = evidence.at[slot_axis, int(EvidenceFlag.CHOP_DISCARD)].set(
         discard_legal & chop & has_chop
     )
-    classification = _resolve_action_rules(
+    classification = project_action_hierarchy(
         result.action_classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
         rule_violation,
@@ -3347,7 +3331,7 @@ def _project_obligation_responses(
     rule_follow = rule_follow.at[int(Classifier.PROMPT_RESPONSE)].set(prompt_follow)
     rule_follow = rule_follow.at[int(Classifier.FINESSE_RESPONSE)].set(finesse_follow)
     rule_violation = result.action_classification.rule_violation_mask
-    classification = _resolve_action_rules(
+    classification = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
     )
     candidate_mask = result.obligations.candidate_identity_masks[
@@ -3408,7 +3392,7 @@ def _project_closed_world_play_violations(
     rule_violation = result.action_classification.rule_violation_mask.at[
         int(Classifier.PLAY_RESPONSE)
     ].set(legal_play & ~valid_play)
-    classification = _resolve_action_rules(
+    classification = project_action_hierarchy(
         result.action_classification,
         rule_follow,
         rule_violation,

@@ -1382,6 +1382,14 @@ def _profile_structured_result(
         },
         "hsm": {
             "actions": actions,
+            "hierarchy_work": {
+                "training_worlds_visited": int(
+                    telemetry.training_hierarchy_worlds_visited
+                ),
+                "profiler_worlds_visited": int(
+                    telemetry.profiler_hierarchy_worlds_visited
+                ),
+            },
             "program": _json_dataclass_fields(telemetry.program),
             "search": _json_dataclass_fields(telemetry.search),
             "rates": _profile_rate_records(telemetry),

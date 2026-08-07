@@ -34,6 +34,8 @@ class WorldFold:
             feasible set.
         justification_states: Application states projected through canonical
             Justification Formula leaves.
+        worlds_visited: Number of semantic branches whose physical feasibility
+            was evaluated by this projection.
         witness_valid: Whether each false/true semantic choice has an exact
             physical witness.
         witness_identities: One exact normalized identity assignment for each
@@ -45,6 +47,7 @@ class WorldFold:
     query_possible: jnp.ndarray
     query_known: jnp.ndarray
     justification_states: jnp.ndarray
+    worlds_visited: jnp.ndarray
     witness_valid: jnp.ndarray
     witness_identities: jnp.ndarray
 
@@ -337,7 +340,7 @@ def _supported_identity_masks(
     return supported, feasible
 
 
-def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
+def _fold_feasible_worlds(plan: SolverPlan, *, exhaustive: bool) -> WorldFold:
     """Stream correlated semantic choices and physical witnesses into facts.
 
     The leading witness axis is ordered as query-false, then query-true.
@@ -347,6 +350,7 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
     Args:
         plan: Action-local physical domains, semantic rows, and compiler-owned
             execution topology.
+        exhaustive: Whether to continue after Violation is already immutable.
 
     Returns:
         Exact feasibility, support, query reductions, Justification Formula
@@ -359,12 +363,11 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
         plan.query_cells[query_id].astype(jnp.int32), 0, MAX_HAND_SIZE - 1
     )
     query_valid = plan.physical.cell_valid[safe_query_cell]
-    choice_axis = jnp.arange(2, dtype=jnp.int8)
 
     def visit_choice(
-        state: tuple[jnp.ndarray, ...],
         choice_id: jnp.ndarray,
-    ) -> tuple[tuple[jnp.ndarray, ...], None]:
+        state: tuple[jnp.ndarray, ...],
+    ) -> tuple[jnp.ndarray, ...]:
         """Narrow, propagate, solve, and fold one semantic CSP decision."""
 
         (
@@ -435,19 +438,63 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
             jnp.where(world_feasible, witness, jnp.int8(-1))
         )
         return (
-            (
-                any_feasible | world_feasible,
-                supported_union,
-                query_possible | (world_feasible & choice),
-                false_feasible | (world_feasible & ~choice),
-                application_any_true | (world_feasible & application_values),
-                application_any_false
-                | (world_feasible & active_applications & ~application_values),
-                witness_valid,
-                witnesses,
-            ),
-            None,
+            any_feasible | world_feasible,
+            supported_union,
+            query_possible | (world_feasible & choice),
+            false_feasible | (world_feasible & ~choice),
+            application_any_true | (world_feasible & application_values),
+            application_any_false
+            | (world_feasible & active_applications & ~application_values),
+            witness_valid,
+            witnesses,
         )
+
+    initial_fold = (
+        jnp.asarray(False, dtype=jnp.bool_),
+        jnp.zeros_like(plan.physical.identity_masks),
+        jnp.asarray(False, dtype=jnp.bool_),
+        jnp.asarray(False, dtype=jnp.bool_),
+        jnp.zeros_like(plan.applications.valid),
+        jnp.zeros_like(plan.applications.valid),
+        jnp.zeros((2,), dtype=jnp.bool_),
+        jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
+    )
+
+    def continue_training(state: tuple[jnp.ndarray, ...]) -> jnp.ndarray:
+        """Continue until exhausted or a Violation witness is final."""
+
+        choice_id, _, _, _, false_feasible, *_ = state
+        return plan.active & (choice_id < 2) & ~false_feasible
+
+    def fold_choice(state: tuple[jnp.ndarray, ...]) -> tuple[jnp.ndarray, ...]:
+        """Visit the next false/true semantic branch."""
+
+        choice_id, *fold_state = state
+        return (choice_id + jnp.int8(1), *visit_choice(choice_id, tuple(fold_state)))
+
+    if exhaustive:
+
+        def scan_choice(
+            state: tuple[jnp.ndarray, ...],
+            choice_id: jnp.ndarray,
+        ) -> tuple[tuple[jnp.ndarray, ...], None]:
+            """Visit one profiler branch in fixed exhaustive order."""
+
+            return visit_choice(choice_id, state), None
+
+        fold_state, _ = jax.lax.scan(
+            scan_choice,
+            initial_fold,
+            jnp.arange(2, dtype=jnp.int8),
+        )
+        worlds_visited = jnp.where(plan.active, jnp.int8(2), jnp.int8(0))
+    else:
+        training_state = jax.lax.while_loop(
+            continue_training,
+            fold_choice,
+            (jnp.asarray(0, dtype=jnp.int8), *initial_fold),
+        )
+        worlds_visited, *fold_state = training_state
 
     (
         feasible,
@@ -458,20 +505,7 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
         application_any_false,
         witness_valid,
         witnesses,
-    ), _ = jax.lax.scan(
-        visit_choice,
-        (
-            jnp.asarray(False, dtype=jnp.bool_),
-            jnp.zeros_like(plan.physical.identity_masks),
-            jnp.asarray(False, dtype=jnp.bool_),
-            jnp.asarray(False, dtype=jnp.bool_),
-            jnp.zeros_like(plan.applications.valid),
-            jnp.zeros_like(plan.applications.valid),
-            jnp.zeros((2,), dtype=jnp.bool_),
-            jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
-        ),
-        choice_axis,
-    )
+    ) = fold_state
     query_known = feasible & ~false_feasible
     application_states = jnp.where(
         application_any_true & application_any_false,
@@ -498,6 +532,19 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
         query_possible=query_possible,
         query_known=query_known,
         justification_states=justification_states,
+        worlds_visited=worlds_visited,
         witness_valid=witness_valid,
         witness_identities=witnesses,
     )
+
+
+def fold_training_worlds(plan: SolverPlan) -> WorldFold:
+    """Fold only until the selected-action pair is mathematically final."""
+
+    return _fold_feasible_worlds(plan, exhaustive=False)
+
+
+def fold_profiler_worlds(plan: SolverPlan) -> WorldFold:
+    """Exhaust every semantic branch needed by profiler-owned evidence."""
+
+    return _fold_feasible_worlds(plan, exhaustive=True)

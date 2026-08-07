@@ -702,6 +702,10 @@ class HSMProfileTelemetry:
     optionally annotates a separately evaluated policy proposal. It
     deliberately contains no selected-action HSM outcome, HSM Diagnosis rows,
     or correlated physical worlds.
+
+    ``training_hierarchy_worlds_visited`` reports how many semantic branches
+    the selected-action projection would visit across the legal catalogue;
+    ``profiler_hierarchy_worlds_visited`` reports the exhaustive profiler work.
     """
 
     semantic_result_valid: jnp.ndarray
@@ -710,6 +714,8 @@ class HSMProfileTelemetry:
     outer_observer_seat: jnp.ndarray
     historical_actor_frames: jnp.ndarray
     independent_outer_perspective_evaluations: jnp.ndarray
+    training_hierarchy_worlds_visited: jnp.ndarray
+    profiler_hierarchy_worlds_visited: jnp.ndarray
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger
@@ -1441,6 +1447,8 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
         outer_observer_seat=jnp.asarray(NULL_PLAYER_ID, dtype=jnp.int8),
         historical_actor_frames=jnp.asarray(0, dtype=jnp.int16),
         independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
+        training_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
+        profiler_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
         program=HSMProfileProgramStatistics(
             historical_roots=scalar,
             current_roots=scalar,

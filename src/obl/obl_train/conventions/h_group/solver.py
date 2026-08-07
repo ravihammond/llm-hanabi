@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from jax import lax
 import numpy as np
 
+from ._shared_core.hierarchy import reduce_hierarchy
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -1375,8 +1376,7 @@ def _retain_exact_diagnosis(
         application_active,
         output_identity_mask,
     )
-    final_violation = jnp.any(violation, axis=0)
-    final_follow = jnp.any(follow, axis=0) & ~final_violation
+    hierarchy = reduce_hierarchy(follow, violation)
     found = jnp.any(matches)
     diagnosis_capacity = diagnoses.valid.size
     target = jnp.where(found, jnp.argmax(matches), diagnoses.count)
@@ -1391,9 +1391,11 @@ def _retain_exact_diagnosis(
             rule_violation_mask=table.rule_violation_mask.at[safe_target].set(
                 violation
             ),
-            final_follow_mask=table.final_follow_mask.at[safe_target].set(final_follow),
+            final_follow_mask=table.final_follow_mask.at[safe_target].set(
+                hierarchy.follow
+            ),
             final_violation_mask=table.final_violation_mask.at[safe_target].set(
-                final_violation
+                hierarchy.violation
             ),
             application_active=table.application_active.at[safe_target].set(
                 application_active
@@ -4822,11 +4824,13 @@ def _interpretation_reducers(
     output_identity_mask = (
         jnp.zeros_like(outputs.identity_mask).at[order].set(reduced_masks)
     )
-    violation = scatter_kind(LicenseKind.VIOLATION)
-    follow = scatter_kind(LicenseKind.FOLLOW) & ~violation
+    hierarchy = reduce_hierarchy(
+        scatter_kind(LicenseKind.FOLLOW)[None],
+        scatter_kind(LicenseKind.VIOLATION)[None],
+    )
     return (
-        follow,
-        violation,
+        hierarchy.follow,
+        hierarchy.violation,
         application_active,
         output_active,
         output_identity_mask,
@@ -5476,9 +5480,11 @@ def _selected_interpretation_reducers(
         )
         return asserted & ~retracted
 
-    violation = reduce_kind(LicenseKind.VIOLATION)
-    follow = reduce_kind(LicenseKind.FOLLOW) & ~violation
-    return follow, violation
+    hierarchy = reduce_hierarchy(
+        reduce_kind(LicenseKind.FOLLOW)[None],
+        reduce_kind(LicenseKind.VIOLATION)[None],
+    )
+    return hierarchy.follow, hierarchy.violation
 
 
 def _future_relevant_decisions(
@@ -6049,8 +6055,7 @@ def _retain_completed_contribution(
     if not collect_semantic_output:
         return aggregate.replace(count=next_count)
     first = aggregate.count == 0
-    final_violation = jnp.any(violation, axis=0)
-    final_follow = jnp.any(follow, axis=0) & ~final_violation
+    hierarchy = reduce_hierarchy(follow, violation)
     next_diagnoses = (
         _retain_exact_diagnosis(
             aggregate.diagnoses,
@@ -6069,10 +6074,10 @@ def _retain_completed_contribution(
         violation=aggregate.violation | violation,
         final_follow=jnp.where(
             first,
-            final_follow,
-            aggregate.final_follow & final_follow,
+            hierarchy.follow,
+            aggregate.final_follow & hierarchy.follow,
         ),
-        final_violation=aggregate.final_violation | final_violation,
+        final_violation=aggregate.final_violation | hierarchy.violation,
         output_active=jnp.where(
             first,
             output_active,
@@ -7775,8 +7780,7 @@ def _enumerate_selected_program_with_work(
             else:
                 output_active = jnp.zeros((0,), dtype=jnp.bool_)
                 output_identity_mask = jnp.zeros((0,), dtype=jnp.uint32)
-            final_violation = jnp.any(rule_violation)
-            final_follow = jnp.any(rule_follow) & ~final_violation
+            hierarchy = reduce_hierarchy(rule_follow, rule_violation)
 
             def retain(value):
                 first = value.count == 0
@@ -7795,14 +7799,14 @@ def _enumerate_selected_program_with_work(
                     ),
                     final_follow=jnp.where(
                         first,
-                        final_follow,
-                        value.final_follow & final_follow,
+                        hierarchy.follow,
+                        value.final_follow & hierarchy.follow,
                     ),
-                    final_violation=value.final_violation | final_violation,
+                    final_violation=value.final_violation | hierarchy.violation,
                     universal_final_violation=jnp.where(
                         first,
-                        final_violation,
-                        value.universal_final_violation & final_violation,
+                        hierarchy.violation,
+                        value.universal_final_violation & hierarchy.violation,
                     ),
                     output_active=jnp.where(
                         first,
@@ -8756,7 +8760,10 @@ def _stream_multi_root_symbolic_cells(
             state=state,
             physical_identity_domains=constrained.identity_domains,
         )
-        final_violation = jnp.any(rule_violation)
+        final_violation = reduce_hierarchy(
+            jnp.zeros_like(rule_violation),
+            rule_violation,
+        ).violation
 
         def retain(
             value: _MultiRootInterpretationAggregate,
