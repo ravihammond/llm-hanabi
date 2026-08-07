@@ -32,7 +32,7 @@ NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 8
 STANDARD_IDENTITY_COPY_COUNTS = (3, 2, 2, 2, 1) * 5
 MAX_HSM_PROFILE_DECISIONS = 1474
-HSM_PROFILE_COUNTER_COUNT = 21
+HSM_PROFILE_COUNTER_COUNT = 18
 
 NULL_CARD_ID = -1
 NULL_PLAYER_ID = -1
@@ -124,9 +124,6 @@ class HSMProfileCounter(IntEnum):
     COMPLETED_STATE_REUSES = 15
     CACHE_MISSES = 16
     CACHE_FALLBACKS = 17
-    PARALLEL_LANE_FORKS = 18
-    BACKPRESSURE_DESCENTS = 19
-    PEAK_ACTIVE_LANES = 20
 
 
 class HSMApplicationRule(IntEnum):
@@ -468,7 +465,6 @@ class SolverDiagnostics:
         decision_count: Finite-domain decisions represented by the solve.
         propagation_count: Propagation work performed.
         exact_knowledge_query_count: Exact POSSIBLE/KNOWN queries performed.
-        branch_create_count: Child subtrees admitted to Work Arena lanes.
         completed_branch_count: Residual branches solved completely.
         reused_residual_count: Completed residuals reused by later routes.
         distinct_guard_reuse_count: New Physical Guards retained after reuse.
@@ -488,9 +484,6 @@ class SolverDiagnostics:
         exact_matching_reused_result_count: Edge answers from shared exact work.
         supported_identity_edge_count: Card/identity edges with full witnesses.
         matching_avoided_duplicate_work_count: Full edge traversals avoided.
-        branch_release_count: Retired Work Arena branches cleared.
-        peak_active_lane_count: Maximum concurrent active Work Arena lanes.
-        backpressure_count: Splits retained locally while all lanes were active.
         selected_exact_solver_invocation_count: Current action-local exact
             solves. A selected-action request contributes one; a catalogue
             contributes one for each authority-legal action.
@@ -514,7 +507,6 @@ class SolverDiagnostics:
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
     exact_knowledge_query_count: jnp.ndarray
-    branch_create_count: jnp.ndarray
     completed_branch_count: jnp.ndarray
     reused_residual_count: jnp.ndarray
     distinct_guard_reuse_count: jnp.ndarray
@@ -534,9 +526,6 @@ class SolverDiagnostics:
     exact_matching_reused_result_count: jnp.ndarray
     supported_identity_edge_count: jnp.ndarray
     matching_avoided_duplicate_work_count: jnp.ndarray
-    branch_release_count: jnp.ndarray
-    peak_active_lane_count: jnp.ndarray
-    backpressure_count: jnp.ndarray
     selected_exact_solver_invocation_count: jnp.ndarray
     mistaken_action_fixed_point_pass_count: jnp.ndarray
     historical_multi_root_solver_invocation_count: jnp.ndarray
@@ -597,7 +586,7 @@ class HSMProfileProgramStatistics:
 
 @struct.dataclass
 class HSMProfileSearchStatistics:
-    """Structured exact-search, feasibility, reuse, and scheduling counts."""
+    """Structured exact-search, feasibility, and reuse counts."""
 
     exact_solver_invocations: jnp.ndarray
     mistaken_action_fixed_point_passes: jnp.ndarray
@@ -617,9 +606,6 @@ class HSMProfileSearchStatistics:
     completed_state_reuses: jnp.ndarray
     cache_misses: jnp.ndarray
     cache_fallbacks: jnp.ndarray
-    parallel_lane_forks: jnp.ndarray
-    backpressure_descents: jnp.ndarray
-    peak_active_lanes: jnp.ndarray
     counter_overflow: jnp.ndarray
 
 
@@ -930,7 +916,6 @@ def empty_hsm_result(
             decision_count=jnp.asarray(0, dtype=jnp.int32),
             propagation_count=jnp.asarray(0, dtype=jnp.int32),
             exact_knowledge_query_count=jnp.asarray(0, dtype=jnp.int32),
-            branch_create_count=jnp.asarray(0, dtype=jnp.int32),
             completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
             reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
             distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
@@ -950,9 +935,6 @@ def empty_hsm_result(
             exact_matching_reused_result_count=jnp.asarray(0, dtype=jnp.int32),
             supported_identity_edge_count=jnp.asarray(0, dtype=jnp.int32),
             matching_avoided_duplicate_work_count=jnp.asarray(0, dtype=jnp.int32),
-            branch_release_count=jnp.asarray(0, dtype=jnp.int32),
-            peak_active_lane_count=jnp.asarray(0, dtype=jnp.int32),
-            backpressure_count=jnp.asarray(0, dtype=jnp.int32),
             selected_exact_solver_invocation_count=jnp.asarray(
                 0,
                 dtype=jnp.int32,
@@ -1095,9 +1077,6 @@ def empty_hsm_profile_telemetry(
         completed_state_reuses=scalar,
         cache_misses=scalar,
         cache_fallbacks=scalar,
-        parallel_lane_forks=scalar,
-        backpressure_descents=scalar,
-        peak_active_lanes=scalar,
         counter_overflow=jnp.zeros(
             (HSM_PROFILE_COUNTER_COUNT,),
             dtype=jnp.bool_,

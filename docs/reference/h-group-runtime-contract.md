@@ -88,8 +88,8 @@ the sums of propagated table rows times each propagator's reviewed incidence;
 GCC storage is 50 cards, 25 identities, and 1,250 card-identity edges. Formula
 edges are twice formula rows, provenance edges are four times provenance rows,
 and continuation frames are DFS frames plus two-sided knowledge queries plus
-Play Connections. The retained Work Arena width is 32 and never affects exact
-semantics; zero-capacity caches fall back to exact uncached computation.
+Play Connections. Exact action-local search uses one fixed-shape sequential DFS
+continuation; zero-capacity caches fall back to exact uncached computation.
 
 Estimated fixed device bytes, retained from the reviewed offline proof evidence,
 are:

@@ -473,9 +473,8 @@ def _assert_complete_bounded_report(
         "\nHSM CARD FEASIBILITY\n",
         "\nRule-and-card combinations tried:",
         "\nComplete card-matching traversals:",
-        "\nHSM REUSE AND SCHEDULING\n",
+        "\nHSM REUSE\n",
         "\nCompleted calculations reused:",
-        "\nMost simultaneous work branches:",
         "\nRESULT ACCOUNTING\n",
         "\nHow results are established:",
         "\nRESOURCE SAFETY\n",
@@ -589,9 +588,8 @@ HSM CARD FEASIBILITY
 Rule-and-card combinations tried: 1
 Complete card-matching traversals: 1
 
-HSM REUSE AND SCHEDULING
+HSM REUSE
 Completed calculations reused: 0
-Most simultaneous work branches: 1
 
 RESULT ACCOUNTING
 How results are established: every remaining explanation must agree.

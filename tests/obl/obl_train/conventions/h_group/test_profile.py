@@ -841,6 +841,32 @@ def test_command_accepts_every_standard_player_topology(
     assert boundary_zero.preset_action_ids == ()
 
 
+def test_command_result_does_not_expose_internal_action_scheduling() -> None:
+    """The profiler schema reports work without publishing its scheduler."""
+
+    from obl.obl_train.conventions.h_group.contract import (
+        empty_hsm_profile_telemetry,
+    )
+
+    config = ProfileConfig(replay_boundary=0, preset_action_ids=())
+    structured = hsm_profile._profile_structured_result(
+        config,
+        empty_hsm_profile_telemetry(),
+        timings={},
+        replay_device_dispatches=1,
+        catalogue_device_dispatches=1,
+        canonical_transitions=0,
+    )
+
+    assert structured["schema_version"] == 4
+    serialized = json.dumps(structured, sort_keys=True).lower()
+    assert "schedule" not in serialized
+    assert "arena" not in serialized
+    assert "tile" not in serialized
+    assert "parallel_lane" not in serialized
+    assert "backpressure" not in serialized
+
+
 def test_installed_command_has_no_policy_proposal_route(capsys) -> None:
     """The profiler accepts only authority history and read-only inspection."""
 
@@ -1481,10 +1507,10 @@ def test_real_installed_boundary_zero_profile(
     assert "RESOURCE SAFETY" in completed.stdout
     assert "\nHSM SEARCH\n" in completed.stdout
     assert "\nHSM CARD FEASIBILITY\n" in completed.stdout
-    assert "\nHSM REUSE AND SCHEDULING\n" in completed.stdout
+    assert "\nHSM REUSE\n" in completed.stdout
     assert "\nJAX/XLA TIMING\n" not in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
-    assert structured["schema_version"] == 3
+    assert structured["schema_version"] == 4
     hierarchy_work = structured["hsm"]["hierarchy_work"]
     assert hierarchy_work["local_propagation_steps"] > 0
     assert (
