@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import jax.numpy as jnp
 import pytest
@@ -23,7 +23,18 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
 
 @dataclass(frozen=True)
 class SelectedActionOracleCase:
-    """Valid training-workflow input paired with one tiny physical oracle."""
+    """Valid training-workflow input paired with one tiny physical oracle.
+
+    Attributes:
+        physical: Action-conditioned bounded physical feasibility problem. Its
+            domains may include the selected action's required identity set in
+            addition to evidence supplied through `repairs`.
+        visible_identities: Initial identities visible to the acting observer.
+        target_identities: Initial identities in the observer's hidden hand.
+        repairs: Stable Card IDs paired with grounded local identity domains.
+        expected_follow: Expected selected-action Follow classification.
+        expected_violation: Expected selected-action Violation classification.
+    """
 
     physical: PhysicalCSPCase
     visible_identities: tuple[int, ...]
@@ -31,18 +42,6 @@ class SelectedActionOracleCase:
     repairs: tuple[tuple[int, tuple[int, ...]], ...]
     expected_follow: bool
     expected_violation: bool
-
-
-UNSATISFIABLE_SELF_CHECK = PhysicalCSPCase(
-    name="globally-unsatisfiable-matching",
-    identity_copy_counts=(1,),
-    cell_domains=((0,), (0,)),
-    expected_assignments=(),
-    expected_supported_identities=((), ()),
-    queries=(
-        KnowledgeQuery(cell=0, identities=(0,), possible=False, known=False),
-    ),
-)
 
 
 SELECTED_ACTION_CASES = (
@@ -83,11 +82,11 @@ SELECTED_ACTION_CASES = (
     ),
     SelectedActionOracleCase(
         physical=PhysicalCSPCase(
-            name="exhausted-playable-edge",
+            name="unsatisfiable-playable-focus",
             identity_copy_counts=(0, 2),
-            cell_domains=((0, 1),),
-            expected_assignments=((1,),),
-            expected_supported_identities=((1,),),
+            cell_domains=((0,),),
+            expected_assignments=(),
+            expected_supported_identities=((),),
             queries=(
                 KnowledgeQuery(cell=0, identities=(0,), possible=False, known=False),
             ),
@@ -101,23 +100,6 @@ SELECTED_ACTION_CASES = (
     SelectedActionOracleCase(
         physical=PhysicalCSPCase(
             name="duplicate-copy-correlation-at-focus",
-            identity_copy_counts=(3, 2, 2, 2, 1),
-            cell_domains=((0, 4), (0, 4)),
-            expected_assignments=((0, 0), (0, 4), (4, 0)),
-            expected_supported_identities=((0, 4), (0, 4)),
-            queries=(
-                KnowledgeQuery(cell=0, identities=(0,), possible=True, known=False),
-            ),
-        ),
-        visible_identities=(10, 11, 12, 13, 14),
-        target_identities=(5, 6, 7, 4, 0),
-        repairs=((9, (0, 4)), (8, (0, 4))),
-        expected_follow=False,
-        expected_violation=True,
-    ),
-    SelectedActionOracleCase(
-        physical=PhysicalCSPCase(
-            name="matching-removes-focus-edge",
             identity_copy_counts=(3, 2, 2, 2, 1),
             cell_domains=((0, 4), (4,)),
             expected_assignments=((0, 4),),
@@ -135,29 +117,50 @@ SELECTED_ACTION_CASES = (
     ),
     SelectedActionOracleCase(
         physical=PhysicalCSPCase(
+            name="matching-removes-focus-edge",
+            # The selected Play conditions the focus to playable identity 0;
+            # the second grounded card already consumes its only remaining copy.
+            identity_copy_counts=(1,),
+            cell_domains=((0,), (0,)),
+            expected_assignments=(),
+            expected_supported_identities=((), ()),
+            queries=(
+                KnowledgeQuery(cell=0, identities=(0,), possible=False, known=False),
+            ),
+        ),
+        visible_identities=(0, 0, 10, 11, 12),
+        target_identities=(5, 6, 7, 0, 4),
+        repairs=((9, (0, 4)), (8, (0,))),
+        expected_follow=False,
+        expected_violation=True,
+    ),
+    SelectedActionOracleCase(
+        physical=PhysicalCSPCase(
             name="named-set-minimum-and-maximum",
-            identity_copy_counts=(1, 2),
-            cell_domains=((0, 1), (0, 1), (0, 1)),
+            # Keep the base multiplicity deliberately loose so this explicit
+            # relation independently models production's one-copy rank-five row.
+            identity_copy_counts=(3, 2, 2, 2, 2),
+            cell_domains=((0, 4), (4,)),
             cardinalities=(
                 CardinalityRelation(
-                    cells=(0, 1, 2),
-                    identities=(0,),
+                    cells=(0, 1),
+                    identities=(4,),
                     minimum=1,
                     maximum=1,
                 ),
             ),
-            expected_assignments=((0, 1, 1), (1, 0, 1), (1, 1, 0)),
-            expected_supported_identities=((0, 1), (0, 1), (0, 1)),
-            exact_copy_usage=True,
+            expected_assignments=((0, 4),),
+            expected_supported_identities=((0,), (4,)),
             queries=(
-                KnowledgeQuery(cell=0, identities=(0,), possible=True, known=False),
+                KnowledgeQuery(cell=0, identities=(0,), possible=True, known=True),
+                KnowledgeQuery(cell=0, identities=(4,), possible=False, known=False),
             ),
         ),
-        visible_identities=(0, 0, 10, 11, 12),
-        target_identities=(5, 6, 1, 1, 0),
-        repairs=((9, (0, 1)), (8, (0, 1)), (7, (0, 1))),
-        expected_follow=False,
-        expected_violation=True,
+        visible_identities=(10, 11, 12, 13, 14),
+        target_identities=(5, 6, 7, 4, 0),
+        repairs=((9, (0, 4)), (8, (4,))),
+        expected_follow=True,
+        expected_violation=False,
     ),
     SelectedActionOracleCase(
         physical=PhysicalCSPCase(
@@ -195,41 +198,80 @@ def _standard_deck_with_initial_identities(
         for _ in range(copies)
     ]
     for destination, identity in enumerate(identities):
+        # Restricting the search to the unplaced suffix preserves every identity
+        # already fixed in the requested initial-deal prefix.
         source = deck.index(identity, destination)
         deck[destination], deck[source] = deck[source], deck[destination]
     return [divmod(identity, 5) for identity in deck]
 
 
-def test_unsatisfiable_oracle_queries_are_not_vacuously_known() -> None:
-    """Empty physical feasibility has no supported, possible, or known value."""
+def _assert_oracle_case(case: PhysicalCSPCase) -> None:
+    """Assert literal worlds, support, and knowledge for one bounded case."""
 
-    assignments = enumerate_feasible_assignments(UNSATISFIABLE_SELF_CHECK)
-    assert assignments == ()
-    assert supported_identities(UNSATISFIABLE_SELF_CHECK, assignments) == ((), ())
-    assert evaluate_query(
-        assignments,
-        UNSATISFIABLE_SELF_CHECK.queries[0],
-    ) == (False, False)
+    assignments = enumerate_feasible_assignments(case)
+    assert assignments == case.expected_assignments
+    assert supported_identities(case, assignments) == (
+        case.expected_supported_identities
+    )
+    for query in case.queries:
+        assert evaluate_query(assignments, query) == (
+            query.possible,
+            query.known,
+        )
 
 
 def test_selected_action_inputs_retain_literal_oracle_results() -> None:
     """Every workflow case has independently enumerated worlds and queries."""
 
     for workflow_case in SELECTED_ACTION_CASES:
-        case = workflow_case.physical
-        assignments = enumerate_feasible_assignments(case)
-        assert assignments == case.expected_assignments
-        assert supported_identities(case, assignments) == (
-            case.expected_supported_identities
-        )
-        for query in case.queries:
-            assert evaluate_query(assignments, query) == (
-                query.possible,
-                query.known,
-            )
+        _assert_oracle_case(workflow_case.physical)
     assert all(
         len(workflow_case.physical.cell_domains) <= 3
         for workflow_case in SELECTED_ACTION_CASES
+    )
+
+
+def test_global_constraint_cases_remove_a_locally_plausible_focus_edge() -> None:
+    """Global-constraint fixtures distinguish local from exact support."""
+
+    discriminating_case_names = {
+        "duplicate-copy-correlation-at-focus",
+        "matching-removes-focus-edge",
+        "named-set-minimum-and-maximum",
+    }
+    cases = {
+        workflow_case.physical.name: workflow_case.physical
+        for workflow_case in SELECTED_ACTION_CASES
+        if workflow_case.physical.name in discriminating_case_names
+    }
+
+    assert cases.keys() == discriminating_case_names
+    for case in cases.values():
+        assignments = enumerate_feasible_assignments(case)
+        assert supported_identities(case, assignments)[0] != case.cell_domains[0]
+
+    cardinality_case = cases["named-set-minimum-and-maximum"]
+    assert enumerate_feasible_assignments(
+        replace(cardinality_case, cardinalities=())
+    ) != cardinality_case.expected_assignments
+
+
+def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
+    """Empty action-conditioned feasibility reaches the training workflow."""
+
+    unsatisfiable_cases = [
+        workflow_case
+        for workflow_case in SELECTED_ACTION_CASES
+        if not workflow_case.physical.expected_assignments
+    ]
+
+    assert unsatisfiable_cases
+    assert all(not case.expected_follow for case in unsatisfiable_cases)
+    assert all(case.expected_violation for case in unsatisfiable_cases)
+    assert any(
+        len(case.physical.cell_domains) > 1
+        and all(case.physical.cell_domains)
+        for case in unsatisfiable_cases
     )
 
 
@@ -244,10 +286,7 @@ def test_selected_action_training_matches_bounded_physical_oracle(
 ) -> None:
     """Training Follow/Violation observes exact globally supported identities."""
 
-    assignments = enumerate_feasible_assignments(case.physical)
-    assert assignments == case.physical.expected_assignments
-    for query in case.physical.queries:
-        assert evaluate_query(assignments, query) == (query.possible, query.known)
+    _assert_oracle_case(case.physical)
 
     adapter = h_group.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
@@ -258,8 +297,13 @@ def test_selected_action_training_matches_bounded_physical_oracle(
         num_players=2,
         source_id=f"physical-csp-oracle:{case.physical.name}",
     )
+    # Canonical Action ID 10 is the ordinary red clue. Its public touch geometry
+    # supplies positive restrictions to touched cards and negative restrictions
+    # to untouched cards without any production-only oracle hook.
     history = adapter.record_action(history, action_id=10)
     for card_id, domain in case.repairs:
+        # Identity values are bit positions in the production Candidate Identity
+        # Mask, so summing distinct powers of two encodes the oracle domain.
         history = adapter.admit_grounded_repair(
             history,
             h_group.GroundedRepair(
