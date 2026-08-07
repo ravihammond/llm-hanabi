@@ -740,7 +740,7 @@ class HSMProfileTelemetry:
     profiler_hierarchy_worlds_visited: jnp.ndarray
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
-    decisions: HSMProfileDecisionLedger
+    decisions: HSMProfileDecisionLedger | None
     game_state: HSMProfileGameState
     policy_action_valid: jnp.ndarray
     policy_action_id: jnp.ndarray
@@ -1160,14 +1160,6 @@ class HSMSelectedActionOutcome:
 
 
 @struct.dataclass
-class HSMProfiledSelectedActionComputation:
-    """Compact selected-action outcome paired with same-run profile telemetry."""
-
-    outcome: HSMSelectedActionOutcome
-    telemetry: HSMProfileTelemetry
-
-
-@struct.dataclass
 class HSMProfiledCatalogueComputation:
     """Diagnosis-free all-action profiler result with same-run telemetry."""
 
@@ -1408,8 +1400,11 @@ def empty_hsm_result(
     )
 
 
-def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
-    """Return canonical inactive storage for profiler branches and failures."""
+def empty_hsm_profile_telemetry(
+    *,
+    include_decisions: bool = False,
+) -> HSMProfileTelemetry:
+    """Return inactive profiler storage for the requested compile-time detail."""
 
     scalar = jnp.asarray(0, dtype=jnp.int32)
     hand_valid = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)
@@ -1425,16 +1420,45 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
     modeled_hand_masks = jnp.zeros(
         (MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32
     )
-    decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
-    decision_int16 = jnp.full(
-        (MAX_HSM_PROFILE_DECISIONS,),
-        -1,
-        dtype=jnp.int16,
-    )
-    decision_counts = jnp.zeros(
-        (MAX_HSM_PROFILE_DECISIONS,),
-        dtype=jnp.int32,
-    )
+    decisions = None
+    if include_decisions:
+        decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
+        decision_int16 = jnp.full(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            -1,
+            dtype=jnp.int16,
+        )
+        decision_counts = jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        )
+        decisions = HSMProfileDecisionLedger(
+            valid=decision_valid,
+            decision_index=decision_int16,
+            kind=jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.uint8),
+            card_id=jnp.full(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                NULL_CARD_ID,
+                dtype=jnp.int8,
+            ),
+            source_id=decision_int16,
+            root_boundary=decision_int16,
+            rule_id=decision_int16,
+            domain_width=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.uint8,
+            ),
+            relevant=decision_valid,
+            choice_attempts=decision_counts,
+            feasible_children=decision_counts,
+            contradictory_children=decision_counts,
+            completed_residuals=decision_counts,
+            counter_overflow=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS, 4),
+                dtype=jnp.bool_,
+            ),
+            truncated=jnp.asarray(False, dtype=jnp.bool_),
+        )
     search = HSMProfileSearchStatistics(
         exact_solver_invocations=scalar,
         mistaken_action_fixed_point_passes=scalar,
@@ -1482,33 +1506,7 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
             pruned_decisions=scalar,
         ),
         search=search,
-        decisions=HSMProfileDecisionLedger(
-            valid=decision_valid,
-            decision_index=decision_int16,
-            kind=jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.uint8),
-            card_id=jnp.full(
-                (MAX_HSM_PROFILE_DECISIONS,),
-                NULL_CARD_ID,
-                dtype=jnp.int8,
-            ),
-            source_id=decision_int16,
-            root_boundary=decision_int16,
-            rule_id=decision_int16,
-            domain_width=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
-                dtype=jnp.uint8,
-            ),
-            relevant=decision_valid,
-            choice_attempts=decision_counts,
-            feasible_children=decision_counts,
-            contradictory_children=decision_counts,
-            completed_residuals=decision_counts,
-            counter_overflow=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS, 4),
-                dtype=jnp.bool_,
-            ),
-            truncated=jnp.asarray(False, dtype=jnp.bool_),
-        ),
+        decisions=decisions,
         game_state=HSMProfileGameState(
             first_player=jnp.asarray(-1, dtype=jnp.int8),
             current_player=jnp.asarray(-1, dtype=jnp.int8),

@@ -149,6 +149,7 @@ def evaluate_h_group_profiled_catalogue(
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
     semantic_profile: SemanticProfile,
+    include_decisions: bool,
 ) -> tuple[HGroupLaneState, jnp.ndarray, HSMProfileTelemetry]:
     """Evaluate the unchanged lane's complete action catalogue."""
 
@@ -169,6 +170,7 @@ def evaluate_h_group_profiled_catalogue(
         implementation.evaluate_hsm_profiled_catalogue(
             lane.archive,
             request,
+            include_decisions=include_decisions,
         )
     )
     updated = lane.replace(

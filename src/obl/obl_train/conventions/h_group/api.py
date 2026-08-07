@@ -17,7 +17,6 @@ from .contract import (
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
     HSMProfiledCatalogueComputation,
-    HSMProfiledSelectedActionComputation,
     HSMResult,
     HSMSelectedActionOutcome,
     SelectedActionMode,
@@ -72,24 +71,16 @@ class HSMImplementation(Protocol[ArchiveState]):
 
 
 class HSMProfileImplementation(HSMImplementation[ArchiveState], Protocol):
-    """Profiler-only extension retaining diagnosis-free same-run sidecars."""
+    """Profiler-only extension for the complete legal-action catalogue."""
 
     def evaluate_hsm_profiled_catalogue(
         self,
         archive: ArchiveState,
         request: HSMEvaluationRequest,
+        *,
+        include_decisions: bool,
     ) -> HSMProfiledCatalogueComputation:
         """Evaluate the complete action catalogue without selecting an action."""
-
-    def evaluate_hsm_profiled(
-        self,
-        archive: ArchiveState,
-        request: HSMEvaluationRequest,
-        *,
-        selected_action_id: jnp.ndarray,
-    ) -> HSMProfiledSelectedActionComputation:
-        """Return the compact outcome and telemetry from the same solve."""
-
 
 def initialize_archive(
     implementation: HSMImplementation[ArchiveState],

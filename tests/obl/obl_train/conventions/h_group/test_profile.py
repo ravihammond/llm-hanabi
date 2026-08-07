@@ -927,8 +927,8 @@ def test_command_help_explains_options_in_plain_english(capsys) -> None:
     assert output.err == ""
 
 
-def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
-    """The all-action sidecar remains fixed, bounded, and diagnosis-free."""
+def test_profile_telemetry_allocates_bounded_decisions_only_when_requested() -> None:
+    """Default profiling omits the opt-in bounded search-choice ledger."""
 
     from obl.obl_train.conventions.h_group.contract import (
         HSM_PROFILE_COUNTER_COUNT,
@@ -936,13 +936,8 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
         MAX_HSM_PROFILE_DECISIONS,
         empty_hsm_profile_telemetry,
     )
-    from obl.obl_train.conventions.h_group.manifests import (
-        ProgramTable,
-        generate_fixed_profile_catalogue_manifest,
-        generate_fixed_selected_action_manifest,
-    )
-
     telemetry = empty_hsm_profile_telemetry()
+    detailed = empty_hsm_profile_telemetry(include_decisions=True)
 
     assert int(telemetry.program.historical_roots) == 0
     assert int(telemetry.program.current_roots) == 0
@@ -954,19 +949,15 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
     assert int(telemetry.search.semantic_cells_verified) == 0
     assert telemetry.search.counter_overflow.shape == (HSM_PROFILE_COUNTER_COUNT,)
     assert not bool(jnp.any(telemetry.search.counter_overflow))
-    assert telemetry.decisions.valid.shape == (MAX_HSM_PROFILE_DECISIONS,)
-    assert MAX_HSM_PROFILE_DECISIONS == max(
-        generate_fixed_selected_action_manifest(players).compiler.table_rows[
-            ProgramTable.DECISIONS
-        ]
-        for players in range(2, 6)
-    )
-    assert telemetry.decisions.choice_attempts.shape == (MAX_HSM_PROFILE_DECISIONS,)
-    assert telemetry.decisions.counter_overflow.shape == (
+    assert telemetry.decisions is None
+    assert detailed.decisions is not None
+    assert detailed.decisions.valid.shape == (MAX_HSM_PROFILE_DECISIONS,)
+    assert detailed.decisions.choice_attempts.shape == (MAX_HSM_PROFILE_DECISIONS,)
+    assert detailed.decisions.counter_overflow.shape == (
         MAX_HSM_PROFILE_DECISIONS,
         4,
     )
-    assert not bool(telemetry.decisions.truncated)
+    assert not bool(detailed.decisions.truncated)
     assert telemetry.card_notes.candidate_identity_mask.shape == (5,)
     assert telemetry.modeled_self_beliefs.player_valid.shape == (5,)
     assert telemetry.modeled_self_beliefs.card_notes.valid.shape == (5, 5)
@@ -986,13 +977,6 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
     assert not bool(telemetry.policy_action_valid)
     assert int(telemetry.policy_action_id) == -1
     assert not hasattr(telemetry, "selected_action_id")
-    profile_manifest = generate_fixed_profile_catalogue_manifest(2)
-    selected_manifest = generate_fixed_selected_action_manifest(2)
-    assert (
-        profile_manifest.compiler.table_rows[ProgramTable.ACTION_LICENSES]
-        > selected_manifest.compiler.table_rows[ProgramTable.ACTION_LICENSES]
-    )
-    assert profile_manifest.output_mode is selected_manifest.output_mode
     assert not bool(telemetry.semantic_result_valid)
 
 
@@ -1075,6 +1059,8 @@ class _FastSelectedHSM(ArchiveReplaySpine):
         self,
         archive,
         request,
+        *,
+        include_decisions,
     ):
         from obl.obl_train.conventions.h_group.contract import (
             HSMProfiledCatalogueComputation,
@@ -1145,7 +1131,7 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 result.card_notes.finesse_identity_mask.at[0].set(1 << 6)
             ),
         )
-        telemetry = empty_hsm_profile_telemetry()
+        telemetry = empty_hsm_profile_telemetry(include_decisions=True)
         violation_action_id = jnp.where(selected_action_id == 5, 6, 5)
         boundary = request.target_boundary
         rule_candidate_mask = (
@@ -1268,6 +1254,8 @@ class _FastSelectedHSM(ArchiveReplaySpine):
             ),
             capacity_diagnostics=result.capacity_diagnostics,
         )
+        if not include_decisions:
+            telemetry = telemetry.replace(decisions=None)
         return HSMProfiledCatalogueComputation(
             success_valid=outcome.success_valid,
             failure_valid=outcome.failure_valid,
@@ -1661,6 +1649,7 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
         "convention_evaluations": 0,
         "policy_evaluations": 0,
     }
+    assert result["catalogue"] == {"device_dispatches": 1}
     assert "Pruning rate: 25.0% (1/4)" in run.report
     assert "Contradiction rate: 28.6% (2/7)" in run.report
     assert "Semantic-cell survival rate: 80.0% (4/5)" in run.report
@@ -1939,6 +1928,7 @@ def test_installed_command_replays_one_worked_canonical_transition(
         "convention_evaluations": 0,
         "policy_evaluations": 0,
     }
+    assert structured["catalogue"] == {"device_dispatches": 1}
 
 
 @pytest.mark.jax
@@ -2544,7 +2534,12 @@ def test_real_installed_boundary_zero_profile(
     assert structured["schema_version"] == 1
     assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
+    assert [
+        action["action_id"] for action in structured["hsm"]["actions"]
+    ] == action_ids
     assert structured["hsm"]["search"]["exact_solver_invocations"] == len(
         action_headers
     )
+    assert structured["replay"]["device_dispatches"] == 1
+    assert structured["catalogue"]["device_dispatches"] == 1
     assert "_mask" not in completed.stdout
