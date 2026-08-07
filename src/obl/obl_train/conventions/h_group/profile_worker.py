@@ -6,10 +6,9 @@ import argparse
 import base64
 import json
 import os
-import traceback
 from typing import TYPE_CHECKING, Any
 
-from .profile_protocol import PROTOCOL_FD_ENV, PROTOCOL_VERSION
+from .profile_protocol import PROTOCOL_FD_ENV, ProtocolFrameKind, encode_frame
 from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
 
 if TYPE_CHECKING:
@@ -72,13 +71,32 @@ class _ProtocolWriter:
     def __init__(self, stream: Any) -> None:
         self._stream = stream
 
-    def send(self, kind: str, **payload: Any) -> None:
-        message = {"version": PROTOCOL_VERSION, "kind": kind, **payload}
-        self._stream.write(json.dumps(message, separators=(",", ":")) + "\n")
+    def _write(
+        self,
+        kind: ProtocolFrameKind,
+        payload: dict[str, Any],
+    ) -> None:
+        self._stream.write(encode_frame(kind, payload))
         self._stream.flush()
 
     def phase(self, phase: ProfileWorkerPhase) -> None:
-        self.send("phase", phase=phase.value)
+        self._write(ProtocolFrameKind.PHASE, {"phase": phase.value})
+
+    def success(self, **payload: Any) -> None:
+        """Write the worker's sole successful terminal envelope."""
+
+        self._write(
+            ProtocolFrameKind.TERMINAL,
+            {"outcome": "success", **payload},
+        )
+
+    def failure(self, **payload: Any) -> None:
+        """Write the worker's sole failed terminal envelope."""
+
+        self._write(
+            ProtocolFrameKind.TERMINAL,
+            {"outcome": "failure", **payload},
+        )
 
 
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
@@ -96,11 +114,12 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         run_profile,
     )
 
+    exit_status = 0
+    config: ProfileConfig | None = None
     with os.fdopen(
         protocol_fd,
-        mode="w",
-        encoding="utf-8",
-        buffering=1,
+        mode="wb",
+        buffering=0,
     ) as stream:
         writer = _ProtocolWriter(stream)
         try:
@@ -135,8 +154,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     structured_result=structured_result,
                 )
             if result.success:
-                writer.send(
-                    "result",
+                writer.success(
                     report=result.report,
                     timings=result.timings,
                     hsm_search_counters=result.hsm_search_counters,
@@ -144,22 +162,48 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                 )
             else:
                 assert result.failure_kind is not None
-                writer.send(
-                    "failure",
+                writer.failure(
                     failure_type=result.failure_kind.value,
                     report=result.report,
                     timings=result.timings,
                     structured_result=result.structured_result,
                 )
+                exit_status = 1
         except BaseException as error:
-            writer.send(
-                "exception",
-                exception_type=type(error).__name__,
-                message=str(error),
-                traceback=traceback.format_exc(),
-            )
-        writer.send("exit")
-    return 0
+            message_bytes = len(str(error).encode("utf-8"))
+            if config is None:
+                report = ""
+                structured_result = {}
+            else:
+                report = _format_production_failure_report(
+                    config,
+                    failure="UNEXPECTED_EXCEPTION",
+                    message="The calculation ended unexpectedly.",
+                    executable_compilations=0,
+                )
+                structured_result = _failure_structured_result(
+                    config,
+                    failure="UNEXPECTED_EXCEPTION",
+                    message="The calculation ended unexpectedly.",
+                    timings={},
+                )
+                structured_result["outcome"]["presentations"] = {
+                    "text": report
+                }
+            try:
+                writer.failure(
+                    failure_type=(ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION.value),
+                    report=report,
+                    timings={},
+                    structured_result=structured_result,
+                    private_error={
+                        "message_bytes": message_bytes,
+                    },
+                )
+            except (OSError, ValueError):
+                pass
+            exit_status = 1
+    return exit_status
 
 
 if __name__ == "__main__":

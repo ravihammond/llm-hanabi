@@ -14,11 +14,16 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Sequence, TextIO
+from typing import Any, BinaryIO, Sequence, TextIO
 
 import psutil
 
-from .profile_protocol import PROTOCOL_FD_ENV, PROTOCOL_VERSION
+from .profile_protocol import (
+    FRAME_HEADER_BYTES,
+    PROTOCOL_FD_ENV,
+    ProtocolFrameKind,
+    decode_header,
+)
 
 DEFAULT_MEMORY_LIMIT_BYTES = 8 * 1024**3
 DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -161,10 +166,7 @@ class _ProtocolState:
     phases: list[ProfileWorkerPhase] = field(default_factory=list)
     report: str | None = None
     failure_kind: ProfileWorkerFailureKind | None = None
-    orderly_exit: bool = False
-    exception_type: str | None = None
-    exception_message_bytes: int = 0
-    exception_traceback_bytes: int = 0
+    terminal_received: bool = False
     timings: dict[str, float | None] = field(default_factory=dict)
     hsm_search_counters: dict[str, int] = field(default_factory=dict)
     structured_result: dict[str, Any] = field(default_factory=dict)
@@ -329,13 +331,29 @@ def _validated_hsm_search_counters(message: dict[str, Any]) -> dict[str, int]:
     return {name: int(counters[name]) for name in _HSM_SEARCH_COUNTER_KEYS}
 
 
-def _read_message(line: str) -> dict[str, Any]:
+def _validated_failure_result(message: dict[str, Any]) -> dict[str, Any]:
+    """Validate only the failure report boundary and its privacy invariant."""
+
+    structured_result = message.get("structured_result", {})
+    if not isinstance(structured_result, dict):
+        raise _ProtocolError("worker structured result is malformed")
+    if not structured_result:
+        return {}
+    outcome = structured_result.get("outcome")
+    if not isinstance(outcome, dict) or outcome.get("kind") != "failure":
+        raise _ProtocolError("worker failure outcome is malformed")
+    if {"beliefs", "classifications"} & set(outcome):
+        raise _ProtocolError("worker failure published unavailable results")
+    return structured_result
+
+
+def _read_message(payload: bytes | bytearray) -> dict[str, Any]:
     try:
-        message = json.loads(line)
-    except json.JSONDecodeError as error:
+        message = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise _ProtocolError("worker emitted malformed JSON") from error
-    if not isinstance(message, dict) or message.get("version") != PROTOCOL_VERSION:
-        raise _ProtocolError("worker emitted an unsupported protocol message")
+    if not isinstance(message, dict):
+        raise _ProtocolError("worker emitted a malformed protocol payload")
     return message
 
 
@@ -349,16 +367,64 @@ def _close_descriptors(*descriptors: int) -> None:
             pass
 
 
-def _read_protocol(stream: TextIO, messages: queue.Queue[tuple[str, Any]]) -> None:
-    """Read a blocking pipe outside the sampling loop."""
+def _read_exact(stream: BinaryIO, size: int) -> bytearray:
+    """Read one already-bounded field or fail on premature pipe closure."""
+
+    payload = bytearray(size)
+    view = memoryview(payload)
+    offset = 0
+    while offset < size:
+        received = stream.readinto(view[offset:])
+        if not received:
+            raise _ProtocolError("worker closed in the middle of a protocol frame")
+        offset += received
+    return payload
+
+
+def _queue_protocol_event(
+    messages: queue.Queue[tuple[str, Any]],
+    stop: threading.Event,
+    event: tuple[str, Any],
+) -> bool:
+    """Queue one event with backpressure until the supervisor stops reading."""
+
+    while not stop.is_set():
+        try:
+            messages.put(event, timeout=0.05)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _read_protocol(
+    stream: BinaryIO,
+    messages: queue.Queue[tuple[str, Any]],
+    stop: threading.Event,
+) -> None:
+    """Incrementally read bounded frames outside the sampling loop."""
 
     try:
-        for line in stream:
-            messages.put(("line", line))
+        while True:
+            first = stream.read(1)
+            if not first:
+                break
+            header = first + bytes(_read_exact(stream, FRAME_HEADER_BYTES - 1))
+            try:
+                kind, payload_bytes = decode_header(header)
+            except ValueError as error:
+                raise _ProtocolError(str(error)) from error
+            payload = _read_exact(stream, payload_bytes)
+            if not _queue_protocol_event(
+                messages,
+                stop,
+                ("frame", (kind, payload)),
+            ):
+                return
     except (OSError, ValueError) as error:
-        messages.put(("error", str(error)))
+        _queue_protocol_event(messages, stop, ("error", str(error)))
     finally:
-        messages.put(("eof", None))
+        _queue_protocol_event(messages, stop, ("eof", None))
 
 
 def _process_tree_sample(worker_pid: int) -> _TreeSample:
@@ -389,14 +455,14 @@ def _process_tree_sample(worker_pid: int) -> _TreeSample:
 
 
 def _apply_message(
+    frame_kind: ProtocolFrameKind,
     message: dict[str, Any],
     state: _ProtocolState,
 ) -> str | None:
     """Apply one protocol message to the parent-owned terminal state."""
 
-    kind = message.get("kind")
-    if kind == "phase":
-        if state.orderly_exit or state.report is not None:
+    if frame_kind is ProtocolFrameKind.PHASE:
+        if state.terminal_received:
             raise _ProtocolError("worker emitted a phase after completion")
         try:
             phase = ProfileWorkerPhase(message.get("phase"))
@@ -410,14 +476,12 @@ def _apply_message(
             raise _ProtocolError("worker phases are out of order")
         state.phases.append(phase)
         return None
-    if kind in {"result", "failure", "exception"}:
-        if (
-            state.orderly_exit
-            or state.report is not None
-            or state.failure_kind is not None
-        ):
+    if frame_kind is ProtocolFrameKind.TERMINAL:
+        if state.terminal_received:
             raise _ProtocolError("worker repeated its terminal result")
-        if kind == "result":
+        state.terminal_received = True
+        outcome = message.get("outcome")
+        if outcome == "success":
             value = message.get("report")
             if not isinstance(value, str):
                 raise _ProtocolError("worker result report is not text")
@@ -436,7 +500,7 @@ def _apply_message(
                 raise _ProtocolError("worker structured result is malformed")
             state.structured_result = structured_result
             return None
-        if kind == "failure":
+        if outcome == "failure":
             try:
                 state.failure_kind = ProfileWorkerFailureKind(
                     message.get("failure_type")
@@ -453,54 +517,9 @@ def _apply_message(
                 message,
                 require_complete=False,
             )
-            structured_result = message.get("structured_result", {})
-            if not isinstance(structured_result, dict):
-                raise _ProtocolError("worker structured result is malformed")
-            state.structured_result = structured_result
+            state.structured_result = _validated_failure_result(message)
             return None
-        exception_type = message.get("exception_type")
-        exception_message = message.get("message")
-        traceback_text = message.get("traceback")
-        if not all(
-            isinstance(value, str)
-            for value in (exception_type, exception_message, traceback_text)
-        ):
-            raise _ProtocolError("worker exception fields must contain text")
-        state.failure_kind = ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION
-        state.exception_type = exception_type
-        state.exception_message_bytes = len(exception_message.encode("utf-8"))
-        state.exception_traceback_bytes = len(traceback_text.encode("utf-8"))
-        state.report = "\n".join(
-            (
-                "HANABI CONVENTION PROFILER",
-                "",
-                "RUN CONTEXT",
-                "───────────",
-                "Status: could not complete",
-                "",
-                "WHAT HAPPENED",
-                "─────────────",
-                "The calculation ended unexpectedly.",
-                "No partial card belief or action result was published.",
-                "",
-                "TECHNICAL APPENDIX",
-                "──────────────────",
-                (
-                    "Private details captured and withheld: "
-                    f"message={state.exception_message_bytes} bytes, "
-                    f"traceback={state.exception_traceback_bytes} bytes"
-                ),
-                "",
-            )
-        )
-        return None
-    if kind == "exit":
-        if state.orderly_exit:
-            raise _ProtocolError("worker repeated its orderly exit")
-        if state.report is None:
-            raise _ProtocolError("worker exited before a terminal result")
-        state.orderly_exit = True
-        return None
+        raise _ProtocolError("worker terminal outcome is not recognized")
     raise _ProtocolError("worker emitted an unknown message kind")
 
 
@@ -790,13 +809,25 @@ def _failure_evidence_report(
 def _plain_protocol_issue(message: str) -> str:
     """Translate a protocol diagnostic into one bounded public explanation."""
 
+    if "size bound" in message:
+        return "A progress update exceeded the protocol's safe size limit."
+    if "framing is not recognized" in message:
+        return "A progress update's framing was not recognized."
+    if "unavailable results" in message:
+        return "A failed calculation tried to publish unavailable results."
+    if "exited without a result" in message:
+        return "The calculation ended without a final progress update."
+    if "repeated its terminal result" in message:
+        return "The calculation sent more than one final progress update."
+    if "malformed JSON" in message or "malformed protocol payload" in message:
+        return "A bounded progress-update payload could not be decoded."
     if "authoritative timing rows" in message:
         return "The completed run was missing timing measurements."
     if "authoritative HSM search counters" in message:
         return "The completed run was missing calculation totals."
     if "complete unified phase sequence" in message:
         return "The completed run skipped one or more progress steps."
-    if "unknown message kind" in message or "unsupported protocol message" in message:
+    if "message kind" in message or "unsupported protocol message" in message:
         return "A progress update used an unsupported format."
     if "phase" in message:
         return "The progress steps arrived in an invalid order."
@@ -1274,11 +1305,13 @@ def supervise_profile_worker(
                 failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
             )
         _close_descriptors(write_fd)
-        messages: queue.Queue[tuple[str, Any]] = queue.Queue()
-        with os.fdopen(read_fd, mode="r", encoding="utf-8") as stream:
+        # One queued frame plus the frame being decoded bounds reader materialization.
+        messages: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+        stop_reader = threading.Event()
+        with os.fdopen(read_fd, mode="rb") as stream:
             reader = threading.Thread(
                 target=_read_protocol,
-                args=(stream, messages),
+                args=(stream, messages, stop_reader),
                 name="hsm-profiler-protocol-reader",
                 daemon=True,
             )
@@ -1296,16 +1329,33 @@ def supervise_profile_worker(
                         event, payload = messages.get_nowait()
                     except queue.Empty:
                         break
-                    if event == "line":
+                    if event == "frame":
                         try:
                             previous_phase = _resource_phase(state)
-                            message = _read_message(payload)
+                            frame_kind, encoded_payload = payload
+                            message = _read_message(encoded_payload)
                             _apply_message(
+                                frame_kind,
                                 message,
                                 state,
                             )
                             transition_elapsed = time.monotonic() - started
-                            live_pipeline.observe(message, transition_elapsed)
+                            display_message = {
+                                "kind": (
+                                    "phase"
+                                    if frame_kind is ProtocolFrameKind.PHASE
+                                    else (
+                                        "result"
+                                        if message.get("outcome") == "success"
+                                        else "failure"
+                                    )
+                                ),
+                                **message,
+                            }
+                            live_pipeline.observe(
+                                display_message,
+                                transition_elapsed,
+                            )
                             current_phase = _resource_phase(state)
                             if current_phase is not previous_phase:
                                 worker_phase_observations.setdefault(
@@ -1394,6 +1444,7 @@ def supervise_profile_worker(
                 )
 
             if resource_reason is not None or protocol_error is not None:
+                stop_reader.set()
                 termination_actions = _terminate_process_group(
                     process,
                     tuple(observed.values()),
@@ -1406,6 +1457,7 @@ def supervise_profile_worker(
                     tuple(observed.values()),
                     grace_seconds=termination_grace_seconds,
                 )
+            stop_reader.set()
             reader.join(timeout=termination_grace_seconds)
             terminal_elapsed = time.monotonic() - started
             terminal_phase = _resource_phase(state)
@@ -1424,7 +1476,7 @@ def supervise_profile_worker(
         resource_reason is None
         and protocol_error is None
         and worker_exit_code == 0
-        and state.orderly_exit
+        and state.terminal_received
         and state.report is not None
         and state.failure_kind is None
     )
@@ -1452,16 +1504,7 @@ def supervise_profile_worker(
                 worker_exit_code=worker_exit_code,
                 termination_actions=termination_actions,
                 phases=state.phases,
-                exception_details=(
-                    (
-                        f"{state.exception_type}; "
-                        f"message={state.exception_message_bytes} bytes and "
-                        f"traceback={state.exception_traceback_bytes} bytes captured; "
-                        "content withheld by Observer-Legal privacy boundary"
-                    )
-                    if state.exception_type is not None
-                    else None
-                ),
+                exception_details=None,
                 phase_observations=phase_observations,
                 captured_worker_error_bytes=len(captured_stderr.encode("utf-8")),
             ),
@@ -1500,7 +1543,7 @@ def supervise_profile_worker(
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
         )
-    if worker_exit_code != 0:
+    if worker_exit_code != 0 and state.failure_kind is None:
         return SupervisedProfileRun(
             success=False,
             report=(
@@ -1526,9 +1569,9 @@ def supervise_profile_worker(
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
         )
-    if not state.orderly_exit:
+    if not state.terminal_received or state.report is None:
         return _malformed_run(
-            "worker closed without an orderly exit message",
+            "worker exited without a result",
             phases=state.phases,
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
@@ -1539,9 +1582,9 @@ def supervise_profile_worker(
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
         )
-    if state.report is None:
+    if state.failure_kind is not None and worker_exit_code == 0:
         return _malformed_run(
-            "worker exited without a result",
+            "worker failure terminal used a successful process exit",
             phases=state.phases,
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
