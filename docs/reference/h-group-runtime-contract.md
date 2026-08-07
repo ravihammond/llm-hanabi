@@ -200,6 +200,10 @@ Card Beliefs or action classifications as valid output.
 
 ## Removed and unsupported pathways
 
+The [integration-boundary inventory](h-group-integration-boundaries.md)
+characterizes the pre-disconnection production routes and assigns their
+removal to issues #193 and #194.
+
 The following are removed rather than deprecated or hidden behind modes:
 
 - full-diagnostic evaluation and materialized HSM Diagnoses;
