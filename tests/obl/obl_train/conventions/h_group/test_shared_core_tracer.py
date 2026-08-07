@@ -619,6 +619,67 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
 
 
 @pytest.mark.jax
+def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
+    """Keep Early Game after exact support identifies an untouched Trash card."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=_deck_with_prefix(
+            (
+                0,
+                0,
+                10,
+                20,
+                1,
+                5,
+                15,
+                2,
+                7,
+                12,
+                6,
+                17,
+                2,
+                22,
+                3,
+                8,
+                4,
+                13,
+                5,
+                18,
+                11,
+            )
+        ),
+        num_players=2,
+        source_id="current-correlated-early-game-migration",
+    )
+    # Negative rank evidence and exact copy support identify player 0's
+    # untouched slot 0 as Trash. Discarding it must not end Early Game.
+    for action_id in (6, 5, 6, 5, 6, 16, 6, 17, 6, 18, 6, 19, 0):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=13,
+        evidence_boundary=13,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True)
+        .at[19]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=0,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.success.final_follow)
+    assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
 def test_post_opening_chop_discard_matches_installed_profiler(
     tmp_path: Path,
 ) -> None:
@@ -656,10 +717,48 @@ def test_post_opening_chop_discard_matches_installed_profiler(
         re.MULTILINE,
     )
     structured = json.loads(json_output.read_text(encoding="utf-8"))
+    profiled_actions = structured["hsm"]["actions"]
     selected = next(
-        action for action in structured["hsm"]["actions"] if action["action_id"] == 1
+        action for action in profiled_actions if action["action_id"] == 1
     )
     assert selected == {"action_id": 1, "follows": True, "violates": False}
+
+    deck, first_player = _seed_zero_deck()
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=deck,
+        num_players=2,
+        source_id="current-profiler-parity-migration",
+        first_player=first_player,
+    )
+    for action_id in (10, 1, 10):
+        history = adapter.record_action(history, action_id=action_id)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in profiled_actions],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    for profiled in profiled_actions:
+        action_id = profiled["action_id"]
+        training = adapter.evaluate_selected_action(
+            history,
+            target_boundary=3,
+            evidence_boundary=3,
+            perspective_player=1,
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=action_id,
+        )
+        assert bool(training.success_valid)
+        assert {
+            "action_id": action_id,
+            "follows": bool(training.success.final_follow),
+            "violates": bool(training.success.final_violation),
+        } == profiled
 
 
 @pytest.mark.jax

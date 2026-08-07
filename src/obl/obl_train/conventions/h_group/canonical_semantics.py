@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
+from .archive import ObserverReplayProjection
 from .contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -812,6 +813,59 @@ def canonical_trash_identity_mask(
             jnp.uint32(0),
         ),
         axis=-1,
+    )
+
+
+def known_duplicate_trash_identity_mask(
+    archive: ObserverReplayProjection,
+    boundary: jnp.ndarray,
+    observer: jnp.ndarray,
+    observer_hand_masks: jnp.ndarray,
+    known_identity_masks_by_card: jnp.ndarray,
+    already_gotten_by_card: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return identities represented by two known, already-gotten copies.
+
+    The observer's own hand remains symbolic while other hands use visible
+    Physical Card Identities. Counting exact singleton masks preserves copy
+    correlation without treating Candidate Identity Masks as probabilities.
+
+    Args:
+        archive: Observer Replay Projection containing current hand geometry.
+        boundary: Replay Boundary whose hands and evidence are inspected.
+        observer: Player whose own hand remains hidden.
+        observer_hand_masks: Candidate Identity Masks for that hidden hand.
+        known_identity_masks_by_card: Card-indexed identity masks from this
+            observer's information perspective.
+        already_gotten_by_card: Stable-Card-indexed gotten mask.
+
+    Returns:
+        Packed identities having at least two known gotten copies.
+    """
+
+    hands = archive.hand_card_ids[boundary]
+    valid = hands >= 0
+    safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
+    gotten = valid & already_gotten_by_card[safe_hands]
+    visible_masks = known_identity_masks_by_card[safe_hands]
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    known_masks = jnp.where(
+        player_axis[:, None] == observer,
+        observer_hand_masks[None, :],
+        visible_masks,
+    )
+    exact = (known_masks != 0) & ((known_masks & (known_masks - 1)) == 0)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    known_gotten_copies = jnp.sum(
+        gotten[:, :, None]
+        & exact[:, :, None]
+        & (known_masks[:, :, None] == identity_bits[None, None, :]),
+        axis=(0, 1),
+        dtype=jnp.int8,
+    )
+    return jnp.bitwise_or.reduce(
+        jnp.where(known_gotten_copies >= 2, identity_bits, jnp.uint32(0))
     )
 
 

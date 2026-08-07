@@ -34,6 +34,7 @@ from .canonical_semantics import (
     canonical_two_save_visible_copy_eligibility,
     canonical_two_save_visible_copy_dnf,
     canonical_visible_copy_matches,
+    known_duplicate_trash_identity_mask,
 )
 from .focused_clues import (
     select_chop_slot,
@@ -305,40 +306,6 @@ def _representative_identity(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
     possible = (domains[..., None] & identity_bits) != 0
     return jnp.argmax(possible, axis=-1).astype(jnp.int16)
-
-
-def _known_duplicate_trash_identity_mask(
-    archive: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    observer: jnp.ndarray,
-    observer_hand_masks: jnp.ndarray,
-    already_gotten_by_card: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return identities with at least two currently gotten known copies."""
-
-    hands = archive.hand_card_ids[boundary]
-    valid = hands >= 0
-    safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = valid & already_gotten_by_card[safe_hands]
-    physical_masks = archive.card_identity_mask[safe_hands]
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    known_masks = jnp.where(
-        player_axis[:, None] == observer,
-        observer_hand_masks[None, :],
-        physical_masks,
-    )
-    exact = (known_masks != 0) & ((known_masks & (known_masks - 1)) == 0)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-    known_clued_copy_count = jnp.sum(
-        gotten[:, :, None]
-        & exact[:, :, None]
-        & (known_masks[:, :, None] == identity_bits[None, None, :]),
-        axis=(0, 1),
-    )
-    return jnp.bitwise_or.reduce(
-        jnp.where(known_clued_copy_count >= 2, identity_bits, jnp.uint32(0))
-    )
 
 
 def _source_observer_identity_domains(
@@ -1571,11 +1538,12 @@ def _project_historical_card_notes(
         archive.fireworks[request.target_boundary],
         archive.discard_counts[request.target_boundary],
     )
-    trash_bits |= _known_duplicate_trash_identity_mask(
+    trash_bits |= known_duplicate_trash_identity_mask(
         archive,
         request.target_boundary,
         semantic_actor,
         card_notes.candidate_identity_mask,
+        archive.card_identity_mask,
         timeline.already_gotten_before[request.target_boundary],
     )
     return card_notes.replace(
@@ -11587,7 +11555,20 @@ def project_compiled_knowledge(
     selected_action_id: jnp.ndarray,
     manifest: CapacityManifest,
 ) -> SelectedKnowledgeProjection:
-    """Project one selected action through the diagnosis-free executable."""
+    """Project one selected action and its current-action clue dependency.
+
+    Args:
+        projection: Observer Replay Projection for the requested coordinate.
+        request: Selected-action evaluation coordinate and legal-action mask.
+        compilation: Chronological knowledge shared by semantic roots.
+        multi_root: Compiled historical and current semantic roots.
+        selected_action_id: Authority-legal Canonical Action ID to solve.
+        manifest: Static topology and solver capacities for this executable.
+
+    Returns:
+        Diagnosis-free result plus whether a non-Tempo focused clue remains to
+        veto an Early Game chop discard.
+    """
 
     selected_license_capacity = selected_action_license_count(
         manifest.topology.num_players,

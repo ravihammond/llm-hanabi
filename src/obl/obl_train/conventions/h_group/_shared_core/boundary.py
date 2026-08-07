@@ -7,17 +7,24 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..archive import ObserverReplayProjection
-from ..canonical_semantics import canonical_trash_identity_mask
+from ..canonical_semantics import (
+    canonical_trash_identity_mask,
+    known_duplicate_trash_identity_mask,
+)
 from ..contract import (
     HSMEvaluationRequest,
-    MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     NUM_IDENTITIES,
     ActionKind,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .physical import CardinalityRelations, PhysicalDomains
+from ..focused_clues import select_chop_slot
+from .physical import (
+    CardinalityRelations,
+    PhysicalDomains,
+    copy_supported_identity_masks,
+)
 
 
 @struct.dataclass
@@ -54,19 +61,6 @@ class BoundaryPlan:
     physical: PhysicalDomains
 
 
-def _select_chop_slot(
-    card_valid: jnp.ndarray,
-    already_gotten: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return the oldest valid card that is neither gotten nor known Trash."""
-
-    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    return jnp.min(
-        jnp.where(card_valid & ~already_gotten, slot_axis, MAX_HAND_SIZE),
-        axis=-1,
-    )
-
-
 def _known_trash(
     candidate_masks: jnp.ndarray,
     trash_identity_mask: jnp.ndarray,
@@ -79,78 +73,143 @@ def _known_trash(
     )
 
 
-def _duplicate_trash_identity_mask(
-    projection: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    actor: jnp.ndarray,
-    actor_hand_masks: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return identities represented by two known, literally gotten copies."""
-
-    hands = projection.hand_card_ids[boundary]
-    valid = hands >= 0
-    safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = valid & projection.literal_gotten_before[boundary][safe_hands]
-    visible_masks = projection.card_identity_mask[safe_hands]
-    player_axis = jnp.arange(projection.hand_card_ids.shape[1], dtype=jnp.int8)
-    known_masks = jnp.where(
-        player_axis[:, None] == actor,
-        actor_hand_masks[None, :],
-        visible_masks,
-    )
-    exact = (known_masks != 0) & ((known_masks & (known_masks - 1)) == 0)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-    known_gotten_copies = jnp.sum(
-        gotten[:, :, None]
-        & exact[:, :, None]
-        & (known_masks[:, :, None] == identity_bits[None, None, :]),
-        axis=(0, 1),
-        dtype=jnp.int8,
-    )
-    return jnp.bitwise_or.reduce(
-        jnp.where(known_gotten_copies >= 2, identity_bits, jnp.uint32(0))
-    )
-
-
 def _is_early_game(
     projection: ObserverReplayProjection,
     target: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Determine whether public history contains a non-Trash chop discard."""
+    """Determine whether public history contains a non-Trash chop discard.
 
-    transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
+    Historical hands use the acting player's pre-action literal knowledge.
+    Padded transitions and slots are clipped only for fixed-shape indexing and
+    remain excluded from semantics by their validity masks.
 
-    def classify_prior(index: jnp.ndarray) -> jnp.ndarray:
-        actor = jnp.clip(
-            projection.transition_actor[index],
-            0,
-            projection.hand_card_ids.shape[1] - 1,
-        )
-        hands = projection.hand_card_ids[index, actor]
-        valid = hands >= 0
-        safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-        candidate_masks = projection.literal_identity_mask_before[
-            index, actor, safe_hands
-        ]
-        trash_mask = canonical_trash_identity_mask(
-            projection.fireworks[index],
-            projection.discard_counts[index],
-        )
-        known_trash = _known_trash(candidate_masks, trash_mask, valid)
-        gotten = projection.literal_gotten_before[index][safe_hands]
-        chop_slot = _select_chop_slot(valid, gotten | known_trash)
-        safe_chop = jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
-        chop_card = hands[safe_chop]
-        return (
-            (index < target)
-            & (projection.transition_action_kind[index] == int(ActionKind.DISCARD))
-            & (chop_slot < projection.hand_size)
-            & (projection.transition_card_id[index] == chop_card)
-            & ~known_trash[safe_chop]
-        )
+    Args:
+        projection: Observer Replay Projection containing public chronology.
+        target: Replay Boundary after the history being classified.
 
-    return ~jnp.any(jax.vmap(classify_prior)(transition_axis))
+    Returns:
+        Whether no earlier ordinary chop discard ended Early Game.
+    """
+
+    def classify_prior(
+        index: jnp.ndarray,
+        early_game: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Inspect one prior discard while Early Game can still end."""
+
+        def classify_discard(current: jnp.ndarray) -> jnp.ndarray:
+            """Return whether one historical discard preserves Early Game.
+
+            The historical actor's pre-action knowledge combines literal clue
+            domains, remembered visible identities, and Grounded Repairs that
+            were available at this Replay Boundary. Exact copy support is then
+            solved jointly before reconstructing that actor's ordinary chop.
+
+            Args:
+                current: Whether no earlier discard has ended Early Game.
+
+            Returns:
+                ``current`` cleared only by a non-Trash ordinary chop discard.
+            """
+
+            actor = jnp.clip(
+                projection.transition_actor[index],
+                0,
+                projection.hand_card_ids.shape[1] - 1,
+            )
+            hands = projection.hand_card_ids[index, actor]
+            valid = hands >= 0
+            safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
+            literal_domains = projection.literal_identity_mask_before[index, actor]
+            remembered_domains = projection.remembered_identity_mask_before[
+                index, actor
+            ]
+            grounded_valid = projection.grounded_repair_valid[index]
+            full_identity_mask = jnp.asarray(
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
+            )
+            grounded_domains = jnp.where(
+                grounded_valid,
+                projection.grounded_allowed_identity_mask[index],
+                full_identity_mask,
+            ) & ~jnp.where(
+                grounded_valid,
+                projection.grounded_excluded_identity_mask[index],
+                jnp.uint32(0),
+            )
+            actor_domains = (
+                jnp.where(
+                    remembered_domains != 0,
+                    remembered_domains,
+                    literal_domains,
+                )
+                & grounded_domains
+            )
+            candidate_masks = actor_domains[safe_hands]
+            singleton = (actor_domains != 0) & (
+                (actor_domains & (actor_domains - 1)) == 0
+            )
+            identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+            identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+            card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
+            hand_membership = jnp.any(
+                valid[None, :]
+                & (card_axis[:, None] == safe_hands.astype(jnp.int16)[None, :]),
+                axis=1,
+            )
+            visible_counts = jnp.sum(
+                singleton[:, None]
+                & ~hand_membership[:, None]
+                & (actor_domains[:, None] == identity_bits[None, :]),
+                axis=0,
+                dtype=jnp.int8,
+            )
+            remaining_counts = jnp.asarray(
+                STANDARD_IDENTITY_COPY_COUNTS,
+                dtype=jnp.int8,
+            ) - visible_counts
+            # Historical known-Trash uses the same exact copy-capacity CSP as
+            # current selected and profiler action folds.
+            candidate_masks = copy_supported_identity_masks(
+                candidate_masks,
+                valid,
+                remaining_counts,
+            )
+            trash_mask = canonical_trash_identity_mask(
+                projection.fireworks[index],
+                projection.discard_counts[index],
+            )
+            trash_mask |= known_duplicate_trash_identity_mask(
+                projection,
+                index,
+                actor,
+                candidate_masks,
+                actor_domains,
+                projection.literal_gotten_before[index],
+            )
+            known_trash = _known_trash(candidate_masks, trash_mask, valid)
+            gotten = projection.literal_gotten_before[index][safe_hands]
+            chop_slot = select_chop_slot(valid, gotten | known_trash)
+            safe_chop = jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
+            is_non_trash_chop = (
+                (chop_slot < projection.hand_size)
+                & (projection.transition_card_id[index] == hands[safe_chop])
+                & ~known_trash[safe_chop]
+            )
+            return current & ~is_non_trash_chop
+
+        inspect = early_game & (
+            projection.transition_action_kind[index] == int(ActionKind.DISCARD)
+        )
+        return jax.lax.cond(inspect, classify_discard, lambda current: current, early_game)
+
+    return jax.lax.fori_loop(
+        0,
+        target.astype(jnp.int32),
+        classify_prior,
+        jnp.asarray(True, dtype=jnp.bool_),
+    )
 
 
 def prepare_boundary(
@@ -220,11 +279,13 @@ def prepare_boundary(
     trash_identity_mask = canonical_trash_identity_mask(
         projection.fireworks[request.target_boundary],
         projection.discard_counts[request.target_boundary],
-    ) | _duplicate_trash_identity_mask(
+    ) | known_duplicate_trash_identity_mask(
         projection,
         request.target_boundary,
         actor,
         candidate_masks,
+        projection.card_identity_mask,
+        projection.literal_gotten_before[request.target_boundary],
     )
     return BoundaryPlan(
         replay=projection,

@@ -33,7 +33,7 @@ from .solver import (
 
 
 @struct.dataclass
-class Classification:
+class CurrentActionFacts:
     """Migrated current-action facts from one action-local solve.
 
     Attributes:
@@ -68,7 +68,7 @@ class ProfiledClassification:
         hierarchy_work: Training-equivalent and exhaustive profiler branch work.
     """
 
-    classification: Classification
+    classification: CurrentActionFacts
     hierarchy_work: "HierarchyWork"
 
 
@@ -103,7 +103,20 @@ def _ready_play_slot(
     result: HSMResult,
     slot: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return whether one Stable Card owns an established ready Play."""
+    """Return whether the Stable Card in one HSM Hand Slot has a ready Play.
+
+    A Play Connection is ready only after every identity allowed for each
+    valid prerequisite is already below the corresponding firework. The slot
+    is resolved to its Stable Card ID only for matching the connection focus.
+
+    Args:
+        boundary: Prepared observer-relative hand geometry and public stacks.
+        result: Retained semantic result containing established connections.
+        slot: Scalar HSM Hand Slot selected by the play action.
+
+    Returns:
+        Whether an established ready connection owns the selected Stable Card.
+    """
 
     connections = result.play_connections
     identity_axis = jnp.arange(25, dtype=jnp.int16)
@@ -143,8 +156,20 @@ def _classify_action(
     worlds: WorldFold | TrainingWorldFold,
     action_id: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
-) -> Classification:
-    """Derive current play/discard facts from one exact physical fold."""
+) -> CurrentActionFacts:
+    """Derive current play/discard facts from one exact physical fold.
+
+    Args:
+        boundary: Once-prepared observer-relative Replay Boundary.
+        result: Retained semantic facts from historical/clue migration routes.
+        plan: Action-local physical and semantic SolverPlan.
+        worlds: Exact selected or exhaustive feasible-world fold.
+        action_id: Canonical Action ID represented by ``plan``.
+        qualifying_clue_remains: Whether Early Game still has a clue veto.
+
+    Returns:
+        Current-action rule and evidence facts before hierarchy reduction.
+    """
 
     action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     slot = plan.slot.astype(jnp.int32)
@@ -210,7 +235,7 @@ def _classify_action(
         & qualifying_clue_remains
         & ~known_trash
     )
-    return Classification(
+    return CurrentActionFacts(
         active=plan.active,
         play_follow=play_follow,
         play_violation=play_violation,
@@ -229,8 +254,19 @@ def analyze_action(
     action_id: jnp.ndarray,
     result: HSMResult,
     qualifying_clue_remains: jnp.ndarray,
-) -> Classification:
-    """Analyze one action from the workflow's once-prepared boundary."""
+) -> CurrentActionFacts:
+    """Analyze one selected action through the shared physical world fold.
+
+    Args:
+        boundary: Workflow's once-prepared observer-relative boundary.
+        request: Evaluation coordinate and authority legal-action mask.
+        action_id: Selected authority-legal Canonical Action ID.
+        result: Retained historical and clue semantics used by current actions.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        Current-action facts ready for hierarchy projection.
+    """
 
     plan = compile_action(boundary, request, action_id)
     return _classify_action(
@@ -249,7 +285,17 @@ def _analyze_profiler_action(
     action_id: jnp.ndarray,
     result: HSMResult,
 ) -> ProfiledClassification:
-    """Exhaust one action and derive its equivalent training work."""
+    """Exhaust one profiler action and derive equivalent training work.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary.
+        request: Profiler coordinate and authority legal-action mask.
+        action_id: Canonical Action ID independently solved by the catalogue.
+        result: Retained all-action historical and clue semantics.
+
+    Returns:
+        Current-action facts and branch counts for both projections.
+    """
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_profiler_worlds(plan)
@@ -294,24 +340,22 @@ def _analyze_profiler_action(
     )
 
 
-def project_selected_action(
-    boundary: BoundaryPlan,
-    request: HSMEvaluationRequest,
-    action_id: jnp.ndarray,
-    result: HSMResult,
-    qualifying_clue_remains: jnp.ndarray,
+def _project_current_action_facts(
+    classification: ActionClassification,
+    analyzed: CurrentActionFacts,
+    action_id: jnp.ndarray | None = None,
 ) -> ActionClassification:
-    """Apply the training specialization to exactly one selected action."""
+    """Install current-action facts and run the sole hierarchy reducer.
 
-    classification = result.action_classification
-    analyzed = analyze_action(
-        boundary,
-        request,
-        action_id,
-        result,
-        qualifying_clue_remains,
-    )
-    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    Args:
+        classification: Retained action rows and evidence to update.
+        analyzed: Scalar selected-action facts or catalogue-width facts.
+        action_id: Scalar selected action, or ``None`` for catalogue-width data.
+
+    Returns:
+        Hierarchy-resolved Action Classification with migrated facts installed.
+    """
+
     rule_follow = classification.rule_follow_mask
     rule_violation = classification.rule_violation_mask
     for classifier, follow, violation in (
@@ -324,27 +368,39 @@ def project_selected_action(
         (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
     ):
         row = int(classifier)
-        rule_follow = rule_follow.at[row, safe_action].set(
-            jnp.where(analyzed.active, follow, rule_follow[row, safe_action])
-        )
-        rule_violation = rule_violation.at[row, safe_action].set(
-            jnp.where(analyzed.active, violation, rule_violation[row, safe_action])
-        )
+        if action_id is None:
+            rule_follow = rule_follow.at[row].set(
+                jnp.where(analyzed.active, follow, rule_follow[row])
+            )
+            rule_violation = rule_violation.at[row].set(
+                jnp.where(analyzed.active, violation, rule_violation[row])
+            )
+        else:
+            rule_follow = rule_follow.at[row, action_id].set(
+                jnp.where(analyzed.active, follow, rule_follow[row, action_id])
+            )
+            rule_violation = rule_violation.at[row, action_id].set(
+                jnp.where(
+                    analyzed.active,
+                    violation,
+                    rule_violation[row, action_id],
+                )
+            )
+
     evidence = classification.semantic_evidence_mask
-    evidence = evidence.at[safe_action, int(EvidenceFlag.KNOWN_TRASH_DISCARD)].set(
-        jnp.where(
-            analyzed.active,
-            analyzed.known_trash,
-            evidence[safe_action, int(EvidenceFlag.KNOWN_TRASH_DISCARD)],
-        )
-    )
-    evidence = evidence.at[safe_action, int(EvidenceFlag.CHOP_DISCARD)].set(
-        jnp.where(
-            analyzed.active,
-            analyzed.chop,
-            evidence[safe_action, int(EvidenceFlag.CHOP_DISCARD)],
-        )
-    )
+    for flag, value in (
+        (EvidenceFlag.KNOWN_TRASH_DISCARD, analyzed.known_trash),
+        (EvidenceFlag.CHOP_DISCARD, analyzed.chop),
+    ):
+        column = int(flag)
+        if action_id is None:
+            evidence = evidence.at[:, column].set(
+                jnp.where(analyzed.active, value, evidence[:, column])
+            )
+        else:
+            evidence = evidence.at[action_id, column].set(
+                jnp.where(analyzed.active, value, evidence[action_id, column])
+            )
     return project_action_hierarchy(
         classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
@@ -352,12 +408,57 @@ def project_selected_action(
     )
 
 
+def project_selected_action(
+    boundary: BoundaryPlan,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
+    result: HSMResult,
+    qualifying_clue_remains: jnp.ndarray,
+) -> ActionClassification:
+    """Project current-action facts onto one selected training action.
+
+    Only the selected Canonical Action ID is overwritten. Other statically
+    shaped rows remain unchanged, and the shared hierarchy reducer resolves
+    Violation precedence after all migrated rule rows are installed.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary.
+        request: Evaluation coordinate and authority legal-action mask.
+        action_id: Selected authority-legal Canonical Action ID.
+        result: Retained semantic result to update.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        Action Classification with current-action rows and evidence projected.
+    """
+
+    classification = result.action_classification
+    analyzed = analyze_action(
+        boundary,
+        request,
+        action_id,
+        result,
+        qualifying_clue_remains,
+    )
+    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
+    return _project_current_action_facts(classification, analyzed, safe_action)
+
+
 def project_profiler_catalogue(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     result: HSMResult,
 ) -> CatalogueProjection:
-    """Apply the profiler specialization as independent action-local solves."""
+    """Project independently solved current-action facts onto the catalogue.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary shared by actions.
+        request: Profiler coordinate and authority legal-action mask.
+        result: Retained all-action semantics to update.
+
+    Returns:
+        Hierarchy-resolved catalogue plus aggregate selected/exhaustive work.
+    """
 
     classification = result.action_classification
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
@@ -370,52 +471,10 @@ def project_profiler_catalogue(
         )
     )(action_axis)
     action_classification = analyzed.classification
-    rule_follow = classification.rule_follow_mask
-    rule_violation = classification.rule_violation_mask
-    for classifier, follow, violation in (
-        (
-            Classifier.PLAY_RESPONSE,
-            action_classification.play_follow,
-            action_classification.play_violation,
-        ),
-        (
-            Classifier.TRASH_BEFORE_CHOP,
-            action_classification.trash_follow,
-            action_classification.trash_violation,
-        ),
-        (
-            Classifier.EARLY_GAME,
-            action_classification.early_follow,
-            action_classification.early_violation,
-        ),
-    ):
-        row = int(classifier)
-        rule_follow = rule_follow.at[row].set(
-            jnp.where(action_classification.active, follow, rule_follow[row])
-        )
-        rule_violation = rule_violation.at[row].set(
-            jnp.where(action_classification.active, violation, rule_violation[row])
-        )
-    evidence = classification.semantic_evidence_mask
-    evidence = evidence.at[:, int(EvidenceFlag.KNOWN_TRASH_DISCARD)].set(
-        jnp.where(
-            action_classification.active,
-            action_classification.known_trash,
-            evidence[:, int(EvidenceFlag.KNOWN_TRASH_DISCARD)],
-        )
-    )
-    evidence = evidence.at[:, int(EvidenceFlag.CHOP_DISCARD)].set(
-        jnp.where(
-            action_classification.active,
-            action_classification.chop,
-            evidence[:, int(EvidenceFlag.CHOP_DISCARD)],
-        )
-    )
     return CatalogueProjection(
-        classification=project_action_hierarchy(
-            classification.replace(semantic_evidence_mask=evidence),
-            rule_follow,
-            rule_violation,
+        classification=_project_current_action_facts(
+            classification,
+            action_classification,
         ),
         hierarchy_work=HierarchyWork(
             training_worlds_visited=jnp.sum(
