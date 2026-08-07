@@ -115,21 +115,24 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     "profiling initialization failed "
                     f"({type(error).__name__})"
                 )
+                report = _format_production_failure_report(
+                    config,
+                    failure="INITIALIZATION",
+                    message=message,
+                    executable_compilations=0,
+                )
+                structured_result = _failure_structured_result(
+                    config,
+                    failure="INITIALIZATION",
+                    message=message,
+                    timings={},
+                )
+                structured_result["outcome"]["presentations"] = {"text": report}
                 result = ProfileRun(
                     success=False,
-                    report=_format_production_failure_report(
-                        config,
-                        failure="INITIALIZATION",
-                        message=message,
-                        executable_compilations=0,
-                    ),
+                    report=report,
                     failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
-                    structured_result=_failure_structured_result(
-                        config,
-                        failure="INITIALIZATION",
-                        message=message,
-                        timings={},
-                    ),
+                    structured_result=structured_result,
                 )
             if result.success:
                 writer.send(

@@ -535,13 +535,30 @@ def _action_description(
     num_players: int,
     player_names_by_seat: tuple[str, ...],
 ) -> str:
-    """Return the named, topology-aware display label for one legal action."""
+    """Return the named display label for one authority-legal action.
+
+    Canonical Action IDs use zero-based HSM Hand Slots for discards and plays,
+    followed by recipient-relative colour blocks and then rank blocks. The
+    caller supplies a legal non-NOOP ID for the selected topology and names
+    indexed by physical Seat ID.
+
+    Args:
+        action_id: Authority action-space ID excluding the final NOOP entry.
+        acting_seat: Physical Seat ID of the current actor.
+        num_players: Supported standard-Hanabi player count.
+        player_names_by_seat: Display names indexed by physical Seat ID.
+
+    Returns:
+        A slot-explicit discard/play label or a named clue-recipient label.
+    """
 
     hand_size = 5 if num_players <= 3 else 4
     if action_id < hand_size:
         return f"Discard card {action_id}"
     if action_id < 2 * hand_size:
         return f"Play card {action_id - hand_size}"
+    # Authority groups clue IDs first by clue kind and then by the recipient's
+    # actor-relative offset; convert that offset back to a physical Seat ID.
     color_base = 2 * hand_size
     rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
     if action_id < rank_base:
@@ -1413,6 +1430,10 @@ def _profile_structured_result(
         replay_device_dispatches: Device executions used by preset replay.
         catalogue_device_dispatches: Device executions used by inspection.
         canonical_transitions: Accepted transitions appended during replay.
+        identity_context: Optional host identity mapping for names and Seat IDs.
+        authority_hands: Display-only Physical Truth Overlay by HSM Hand Slot.
+        host_transfer_bytes: Bytes in the single synchronized host snapshot.
+        xla_result_bytes: Compiled catalogue executable output size in bytes.
 
     Returns:
         The command-owned, JSON-serializable structured profiler result.
@@ -1647,7 +1668,7 @@ def _finish_failure(
     earlier_hsm_evaluations: int,
     target_hsm_evaluations: int,
     clock_ns: Callable[[], int],
-    materialization_started: int,
+    rendering_started: int,
     failure_kind: ProfileWorkerFailureKind,
     telemetry: HSMProfileTelemetry | None = None,
 ) -> ProfileRun:
@@ -1663,27 +1684,26 @@ def _finish_failure(
         target_hsm_evaluations=target_hsm_evaluations,
         telemetry=telemetry,
     )
-    timings["rendering"] = _seconds(
-        materialization_started,
-        clock_ns(),
-    )
+    timings["rendering"] = _seconds(rendering_started, clock_ns())
     timings["materialization"] = timings["rendering"]
     report = report.replace(
         "Rendering: n/a",
         f"Rendering: {_render_seconds(timings['rendering'])}",
     )
+    structured_result = _failure_structured_result(
+        config,
+        failure=failure,
+        message=message,
+        timings=timings,
+        telemetry=telemetry,
+    )
+    structured_result["outcome"]["presentations"] = {"text": report}
     return ProfileRun(
         success=False,
         report=report,
         failure_kind=failure_kind,
         timings=timings,
-        structured_result=_failure_structured_result(
-            config,
-            failure=failure,
-            message=message,
-            timings=timings,
-            telemetry=telemetry,
-        ),
+        structured_result=structured_result,
     )
 
 
@@ -1821,7 +1841,7 @@ def run_profile(
     total_step_executions = earlier_step_executions
     timings["host_projection"] = _seconds(host_projection_started, clock_ns())
     phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-    materialization_started = clock_ns()
+    rendering_started = clock_ns()
     if illegal_traversal_index is not None:
         return _finish_failure(
             config,
@@ -1836,7 +1856,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
     if terminal_traversal_index is not None:
@@ -1852,7 +1872,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
     if (
@@ -1868,7 +1888,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
     if earlier_hsm_evaluations != 0 or target_hsm_evaluations != 1:
@@ -1881,7 +1901,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
     if bool(target_metrics.hsm_failure_valid):
@@ -1894,7 +1914,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.HSM_EVALUATION,
             telemetry=target_metrics.hsm_profile_telemetry,
         )
@@ -1933,7 +1953,7 @@ def run_profile(
         xla_result_bytes=xla_result_bytes,
     )
     timings["host_projection"] = _seconds(host_projection_started, clock_ns())
-    materialization_started = clock_ns()
+    rendering_started = clock_ns()
     report = _format_production_success_report(
         config,
         identity_context=identity_context,
@@ -1947,7 +1967,7 @@ def run_profile(
         xla_result_bytes=xla_result_bytes,
     )
     timings["rendering"] = _seconds(
-        materialization_started,
+        rendering_started,
         clock_ns(),
     )
     timings["materialization"] = timings["rendering"]
@@ -1956,6 +1976,7 @@ def run_profile(
         f"Rendering: {_render_seconds(timings['rendering'])}",
     )
     structured_result["outcome"]["timings"] = _report_timings(timings)
+    structured_result["outcome"]["presentations"] = {"text": report}
     return ProfileRun(
         success=True,
         report=report,
@@ -2002,14 +2023,12 @@ def parse_profile_args(
     """Parse the installed standard-Hanabi profiler command."""
 
     arguments = tuple(sys.argv[1:] if argv is None else argv)
-    # Preserve older spellings without advertising implementation-oriented
-    # vocabulary in the reader-facing help.
+    # Preserve coordinate spellings that remain part of the command contract.
     argv = tuple(
         {
             "--run-seed": "--seed",
             "--replay-boundary": "--turn",
             "--preset-action-ids": "--preset-actions",
-            "--hsm-detail": "--legacy-detail",
         }.get(argument, argument)
         for argument in arguments
     )
@@ -2069,12 +2088,6 @@ def parse_profile_args(
         const="decisions",
         default=None,
         help="Show how uncertain choices were explored.",
-    )
-    parser.add_argument(
-        "--legacy-detail",
-        dest="hsm_detail",
-        choices=("decisions",),
-        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--json-output",
@@ -2155,12 +2168,15 @@ def _profile_worker_command(config: ProfileConfig) -> tuple[str, ...]:
 
 def _format_supervision_summary(
     config: ProfileConfig,
-    result: Any,
+    envelope: dict[str, Any],
 ) -> str:
-    """Render successful parent-owned resource measurements."""
+    """Render parent-owned resource measurements from the report envelope."""
 
+    outcome = envelope["outcome"]
+    resources = outcome["resources"]
     observations = {
-        observation.phase: observation for observation in result.phase_observations
+        ProfileWorkerPhase(observation["phase"]): observation
+        for observation in resources["phase_observations"]
     }
     labels = (
         (ProfileWorkerPhase.STARTUP, "Starting the game"),
@@ -2182,23 +2198,25 @@ def _format_supervision_summary(
     for phase, label in labels:
         observation = observations.get(phase)
         duration = (
-            "n/a" if observation is None else f"{observation.elapsed_seconds:.3f} s"
+            "n/a"
+            if observation is None
+            else f"{observation['elapsed_seconds']:.3f} s"
         )
         peak_memory = (
             "n/a"
-            if observation is None or observation.sample_count == 0
-            else f"{observation.peak_memory_bytes / 1024**2:.3f} MiB"
+            if observation is None or observation["sample_count"] == 0
+            else f"{observation['sampled_rss_bytes'] / 1024**2:.3f} MiB"
         )
         peak_processes = (
             "n/a"
-            if observation is None or observation.sample_count == 0
-            else str(observation.peak_process_count)
+            if observation is None or observation["sample_count"] == 0
+            else str(observation["sampled_process_count"])
         )
         phase_rows.append(
             f"{label:<32}{duration:>10}{peak_memory:>16}{peak_processes:>16}"
         )
     available = [
-        (label, observations[phase].elapsed_seconds)
+        (label, observations[phase]["elapsed_seconds"])
         for phase, label in labels
         if phase in observations
     ]
@@ -2220,15 +2238,15 @@ def _format_supervision_summary(
             f"Progress update interval: {config.heartbeat_interval_seconds:.3f} s",
             f"Resource check interval: {config.sample_interval_seconds:.3f} s",
             f"Time allowed for a clean shutdown: {config.termination_grace_seconds:.3f} s",
-            f"Whole command time: {result.elapsed_seconds:.3f} s",
+            f"Whole command time: {outcome['timings']['whole_command']:.3f} s",
             (
                 "Highest sampled combined RSS: "
-                f"{result.peak_memory_bytes} bytes "
-                f"({result.peak_memory_bytes / 1024**3:.3f} GiB)"
+                f"{resources['sampled_rss_bytes']} bytes "
+                f"({resources['sampled_rss_bytes'] / 1024**3:.3f} GiB)"
             ),
             (
                 "Most calculation processes running at once: "
-                f"{result.peak_process_count}"
+                f"{resources['sampled_process_count']}"
             ),
             "",
             "RESOURCES BY STEP",
@@ -2248,31 +2266,39 @@ def _with_supervision_observations(
     """Add parent-observed timing and sampled resources to one report envelope."""
 
     envelope = dict(result.structured_result)
-    if not envelope and not result.success:
+    if not envelope:
         failure_kind = result.failure_kind
         envelope = {
             "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
             "outcome": {
-                "kind": "failure",
-                "code": (
-                    "unknown_failure"
-                    if failure_kind is None
-                    else failure_kind.value
+                "kind": "success" if result.success else "failure",
+                **(
+                    {}
+                    if result.success
+                    else {
+                        "code": (
+                            "unknown_failure"
+                            if failure_kind is None
+                            else failure_kind.value
+                        ),
+                        "message": "The profiler command did not complete.",
+                    }
                 ),
-                "message": "The profiler command did not complete.",
                 "timings": dict(getattr(result, "timings", {})),
             },
         }
     outcome = dict(envelope.get("outcome", {}))
     if not outcome:
         return envelope
-    timings = dict(outcome.get("timings", {}))
+    timings = dict(getattr(result, "timings", {}))
+    timings.update(outcome.get("timings", {}))
     timings["whole_command"] = float(result.elapsed_seconds)
     outcome["timings"] = timings
     outcome["resources"] = {
         "sampled_rss_bytes": int(result.peak_memory_bytes),
         "sampled_process_count": int(result.peak_process_count),
         "sample_interval_seconds": config.sample_interval_seconds,
+        "supervision_elapsed_seconds": float(result.elapsed_seconds),
         "phase_observations": [
             {
                 "phase": observation.phase.value,
@@ -2284,6 +2310,9 @@ def _with_supervision_observations(
             for observation in result.phase_observations
         ],
     }
+    presentations = dict(outcome.get("presentations", {}))
+    presentations.setdefault("text", result.report)
+    outcome["presentations"] = presentations
     envelope["outcome"] = outcome
     return envelope
 
@@ -2506,6 +2535,16 @@ def _render_completed_terminal_report(report: str, stream: Any) -> str:
     return "\n".join(rendered) + "\n"
 
 
+def _replace_report_duration(report: str, label: str, seconds: float) -> str:
+    """Replace one provisional report duration with its final measurement."""
+
+    return re.sub(
+        rf"({re.escape(label)}: )(?:n/a|[0-9]+(?:\.[0-9]+)? s)",
+        rf"\g<1>{seconds:.3f} s",
+        report,
+    )
+
+
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     """Run the installed profiler command and return a process exit status."""
 
@@ -2523,6 +2562,67 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         command_started=command_started,
     )
     structured_result = _with_supervision_observations(config, result)
+    outcome = structured_result.get("outcome", {})
+    presentations = dict(outcome.get("presentations", {}))
+    report = str(presentations.get("text", result.report)).rstrip("\n")
+    parent_rendering_started = monotonic()
+    if result.success:
+        completed_report = report + _format_supervision_summary(
+            config,
+            structured_result,
+        )
+        if _terminal_presentation_enabled(sys.stdout):
+            rendered_report = _render_completed_terminal_report(
+                completed_report,
+                sys.stdout,
+            )
+        else:
+            rendered_report = completed_report
+    else:
+        resource_summary = (
+            ""
+            if "\nRESOURCE SAFETY\n" in report
+            else _format_supervision_summary(config, structured_result)
+        )
+        completed_report = report + resource_summary
+        if _terminal_presentation_enabled(sys.stderr):
+            rendered_report = _render_completed_terminal_report(
+                completed_report,
+                sys.stderr,
+            )
+        else:
+            rendered_report = completed_report
+
+    timings = dict(outcome.get("timings", {}))
+    worker_rendering = timings.get("rendering")
+    timings["rendering"] = max(0.0, float(worker_rendering or 0.0)) + (
+        monotonic() - parent_rendering_started
+    )
+    timings["whole_command"] = monotonic() - command_started
+    outcome["timings"] = timings
+    completed_report = _replace_report_duration(
+        completed_report,
+        "Rendering",
+        timings["rendering"],
+    )
+    completed_report = _replace_report_duration(
+        completed_report,
+        "Whole command time",
+        timings["whole_command"],
+    )
+    rendered_report = _replace_report_duration(
+        rendered_report,
+        "Rendering",
+        timings["rendering"],
+    )
+    rendered_report = _replace_report_duration(
+        rendered_report,
+        "Whole command time",
+        timings["whole_command"],
+    )
+    presentations["text"] = completed_report
+    outcome["presentations"] = presentations
+    structured_result["outcome"] = outcome
     if config.json_output is not None and structured_result:
         Path(config.json_output).expanduser().write_text(
             json.dumps(structured_result, indent=2, sort_keys=True) + "\n",
@@ -2530,31 +2630,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         )
     if result.success:
         print(result.worker_stdout, end="", file=sys.stdout)
-        completed_report = result.report.rstrip("\n") + _format_supervision_summary(
-            config,
-            result,
-        )
-        if _terminal_presentation_enabled(sys.stdout):
-            print(
-                _render_completed_terminal_report(completed_report, sys.stdout),
-                end="",
-                file=sys.stdout,
-            )
-        else:
-            print(completed_report, end="", file=sys.stdout)
+        print(rendered_report, end="", file=sys.stdout)
     else:
-        resource_summary = (
-            ""
-            if "\nRESOURCE SAFETY\n" in result.report
-            else _format_supervision_summary(config, result)
-        )
-        completed_report = result.report.rstrip("\n") + resource_summary
-        if _terminal_presentation_enabled(sys.stderr):
-            print(
-                _render_completed_terminal_report(completed_report, sys.stderr),
-                end="",
-                file=sys.stderr,
-            )
-        else:
-            print(completed_report, end="", file=sys.stderr)
+        print(rendered_report, end="", file=sys.stderr)
     return 0 if result.success else 1

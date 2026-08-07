@@ -135,6 +135,9 @@ class SupervisedProfileRun:
         peak_memory_bytes: Peak combined RSS of the worker process tree.
         peak_process_count: Peak number of processes in the worker tree.
         phase_observations: Resource observations ordered by stable phase enum.
+        timings: Worker phase timings used to enrich the report envelope.
+        hsm_search_counters: Compact counters used by live supervision.
+        structured_result: Versioned command-owned report envelope.
     """
 
     success: bool
@@ -148,6 +151,8 @@ class SupervisedProfileRun:
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
     phase_observations: tuple[ProfilePhaseObservation, ...] = ()
+    timings: dict[str, float | None] = field(default_factory=dict)
+    hsm_search_counters: dict[str, int] = field(default_factory=dict)
     structured_result: dict[str, Any] = field(default_factory=dict)
 
 
@@ -1559,5 +1564,7 @@ def supervise_profile_worker(
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
         phase_observations=public_observations,
+        timings=state.timings,
+        hsm_search_counters=state.hsm_search_counters,
         structured_result=state.structured_result,
     )

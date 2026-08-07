@@ -912,6 +912,19 @@ def test_command_requires_an_explicit_option_for_decision_detail() -> None:
         parse_profile_args(("--preset-actions", "", "--show-search-choices", "events"))
 
 
+@pytest.mark.parametrize(
+    "removed_switch",
+    ("--hsm-detail", "--legacy-detail"),
+)
+def test_installed_command_rejects_removed_search_detail_switches(
+    removed_switch: str,
+) -> None:
+    """Only the command-owned search-choice switch selects detailed output."""
+
+    with pytest.raises(SystemExit):
+        main(("--preset-actions", "", removed_switch, "decisions"))
+
+
 def test_command_help_explains_options_in_plain_english(capsys) -> None:
     """The installed command's help belongs to the same reader-facing design."""
 
@@ -1110,6 +1123,7 @@ def test_installed_command_routes_supervised_success_to_stdout(
 def test_installed_command_writes_compact_failure_envelope(
     tmp_path,
     monkeypatch,
+    capsys,
 ) -> None:
     """A failed installed run publishes only the report fields it has."""
 
@@ -1139,21 +1153,28 @@ def test_installed_command_writes_compact_failure_envelope(
     status = main(("--preset-actions", "", "--json-output", str(json_output)))
 
     assert status == 1
+    output = capsys.readouterr()
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["schema_version"] == 5
     assert structured["outcome"]["kind"] == "failure"
     assert structured["outcome"]["code"] == "ARCHIVE_REPLAY"
     assert "beliefs" not in structured["outcome"]
     assert "classifications" not in structured["outcome"]
+    assert structured["outcome"]["presentations"]["text"] == output.err
 
 
 def test_installed_command_adds_parent_resources_to_success_envelope(
     tmp_path,
     monkeypatch,
+    capsys,
 ) -> None:
-    """JSON and text share the parent's whole-command resource observation."""
+    """One envelope owns final presentation, resources, and honest timings."""
 
     worker = tmp_path / "successful_report_worker.py"
+    worker_envelope = {
+        "schema_version": 5,
+        "outcome": {"kind": "success", "timings": _AUTHORITATIVE_TIMINGS},
+    }
     worker.write_text(
         _worker_source(
             *(
@@ -1164,8 +1185,7 @@ def test_installed_command_adds_parent_resources_to_success_envelope(
                 "send({'kind': 'result', 'report': 'worker report\\n', "
                 f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
                 f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
-                "'structured_result': {'schema_version': 5, 'outcome': {"
-                "'kind': 'success', 'timings': {}}}})"
+                f"'structured_result': {worker_envelope!r}}})"
             ),
             "send({'kind': 'exit'})",
             "stream.close()",
@@ -1182,12 +1202,19 @@ def test_installed_command_adds_parent_resources_to_success_envelope(
     status = main(("--preset-actions", "", "--json-output", str(json_output)))
 
     assert status == 0
+    output = capsys.readouterr()
     outcome = json.loads(json_output.read_text(encoding="utf-8"))["outcome"]
     assert outcome["kind"] == "success"
-    assert outcome["timings"]["whole_command"] >= 0
+    assert (
+        outcome["timings"]["whole_command"]
+        > outcome["resources"]["supervision_elapsed_seconds"]
+    )
+    assert outcome["timings"]["rendering"] > _AUTHORITATIVE_TIMINGS["rendering"]
     assert outcome["resources"]["sampled_rss_bytes"] >= 0
     assert outcome["resources"]["sampled_process_count"] >= 0
     assert outcome["resources"]["sample_interval_seconds"] == 0.25
+    assert outcome["presentations"]["text"] == output.out
+    assert output.err == ""
 
 
 @pytest.mark.parametrize("terminal_columns", (60, 80, 120))
