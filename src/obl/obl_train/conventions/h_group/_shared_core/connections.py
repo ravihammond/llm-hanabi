@@ -10,6 +10,7 @@ from ..contract import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
+    ObligationKind,
 )
 
 
@@ -41,6 +42,151 @@ class PromptConnectionPlan:
     prompt_owner_count: jnp.ndarray
     prompt_owner: jnp.ndarray
     prompt_found: jnp.ndarray
+
+
+def finesse_qualifying_owner_mask(
+    *,
+    finesse_card_by_owner: jnp.ndarray,
+    finesse_identity_mask_by_owner: jnp.ndarray,
+    prerequisite_identity: jnp.ndarray,
+    blocked_owner_mask: jnp.ndarray,
+) -> jnp.ndarray:
+    """Qualify exact Finesse-position owners for one prerequisite.
+
+    Args:
+        finesse_card_by_owner: Finesse-position Stable Card by owner.
+        finesse_identity_mask_by_owner: Observer-legal domain by owner.
+        prerequisite_identity: Required connector identity.
+        blocked_owner_mask: Owners with an unresolved Finesse already.
+
+    Returns:
+        Owners whose Finesse-position card can satisfy the prerequisite.
+    """
+
+    prerequisite_bits = jnp.left_shift(
+        jnp.uint32(1),
+        prerequisite_identity.astype(jnp.uint32),
+    )
+    return (
+        (finesse_card_by_owner >= 0)
+        & ((finesse_identity_mask_by_owner & prerequisite_bits[..., None]) != 0)
+        & ~blocked_owner_mask
+    )
+
+
+def select_finesse_owner(
+    *,
+    giver: jnp.ndarray,
+    recipient: jnp.ndarray,
+    num_players: jnp.ndarray,
+    qualifying_owner_mask: jnp.ndarray,
+    prompt_candidate_exists: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Select the unique intervening owner after applying Prompt precedence.
+
+    Args:
+        giver: Clue giver seat.
+        recipient: Clue recipient seat.
+        num_players: Number of active seats.
+        qualifying_owner_mask: Candidate Finesse owners on the player axis.
+        prompt_candidate_exists: Whether Prompt already owns the prerequisite.
+
+    Returns:
+        Selected owner (or -1) and whether a Finesse is established.
+    """
+
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    turn_distance = (player_axis - giver[..., None]) % num_players.astype(jnp.int8)
+    recipient_distance = (recipient - giver) % num_players.astype(jnp.int8)
+    strictly_between = (
+        (player_axis < num_players)
+        & (turn_distance > 0)
+        & (turn_distance < recipient_distance[..., None])
+    )
+    qualifying = qualifying_owner_mask & strictly_between
+    established = (~prompt_candidate_exists) & (
+        jnp.sum(qualifying, axis=-1, dtype=jnp.int8) == 1
+    )
+    owner = jnp.argmax(qualifying, axis=-1).astype(jnp.int8)
+    return jnp.where(established, owner, -1).astype(jnp.int8), established
+
+
+def effective_gotten(
+    literal_gotten_by_card: jnp.ndarray,
+    *,
+    obligation_valid: jnp.ndarray,
+    obligation_kind: jnp.ndarray,
+    obligation_candidate_card_ids: jnp.ndarray,
+    obligation_current_candidate_index: jnp.ndarray,
+) -> jnp.ndarray:
+    """Combine literal clues with each surviving obligation's live candidate.
+
+    Args:
+        literal_gotten_by_card: Literal clue-touch membership by Stable Card.
+        obligation_valid: Surviving obligation rows.
+        obligation_kind: Prompt/Finesse kind by obligation.
+        obligation_candidate_card_ids: Ordered candidates by obligation.
+        obligation_current_candidate_index: Live candidate index by obligation.
+
+    Returns:
+        Effective-gotten membership on the Stable Card axis.
+    """
+
+    safe_candidate_index = jnp.clip(
+        obligation_current_candidate_index,
+        0,
+        MAX_HAND_SIZE - 1,
+    )
+    current_candidate = jnp.take_along_axis(
+        obligation_candidate_card_ids,
+        safe_candidate_index[..., None],
+        axis=-1,
+    )[..., 0]
+    supported_kind = (
+        obligation_kind == int(ObligationKind.PROMPT)
+    ) | (obligation_kind == int(ObligationKind.FINESSE))
+    active_candidate = obligation_valid & supported_kind & (current_candidate >= 0)
+    card_axis = jnp.arange(MAX_CARDS, dtype=current_candidate.dtype)
+    obligated = jnp.any(
+        active_candidate[..., :, None]
+        & (current_candidate[..., :, None] == card_axis),
+        axis=-2,
+    )
+    return literal_gotten_by_card | obligated
+
+
+def successful_play_identity_outcome(
+    successful_play: jnp.ndarray,
+    candidate_identity_domain: jnp.ndarray,
+    expected_identity: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return exact match/nonmatch evidence from a successful public play.
+
+    Args:
+        successful_play: Whether each candidate played successfully.
+        candidate_identity_domain: Observer-legal post-play identity domain.
+        expected_identity: Required singleton Physical Card Identity.
+
+    Returns:
+        Proven matching and proven nonmatching masks.
+    """
+
+    expected_bit = jnp.left_shift(
+        jnp.uint32(1),
+        jnp.clip(expected_identity, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
+    )
+    nonempty = candidate_identity_domain != 0
+    proved_match = (
+        successful_play
+        & nonempty
+        & ((candidate_identity_domain & ~expected_bit) == 0)
+    )
+    proved_nonmatch = (
+        successful_play
+        & nonempty
+        & ((candidate_identity_domain & expected_bit) == 0)
+    )
+    return proved_match, proved_nonmatch
 
 
 def _prefer_exact_identity_candidates(

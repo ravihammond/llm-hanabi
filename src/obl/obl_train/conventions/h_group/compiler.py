@@ -12,24 +12,26 @@ import jax.numpy as jnp
 from jax import jit, lax
 
 from ._shared_core.boundary import BoundaryPlan
-from ._shared_core.connections import compile_prompt_connections
+from ._shared_core.connections import (
+    compile_prompt_connections,
+    effective_gotten,
+    finesse_qualifying_owner_mask,
+    select_finesse_owner,
+    successful_play_identity_outcome,
+)
 from ._shared_core.hierarchy import project_action_hierarchy
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
-    canonical_already_gotten,
     canonical_clue_identity_bits,
     canonical_focused_save_meanings,
     canonical_gtp_duplicate_projection,
     canonical_gtp_unary_duplicate_identity_masks,
-    canonical_finesse_qualifying_owner_mask,
-    canonical_finesse_owner,
     canonical_hidden_source_finesse_uniqueness,
     canonical_gtp,
     canonical_gtp_identity_domain,
     canonical_gtp_payload,
     canonical_save_principle,
-    canonical_successful_play_identity_outcome,
     canonical_trash_identity_mask,
     canonical_two_save_visible_copy_eligibility,
     canonical_two_save_visible_copy_dnf,
@@ -457,7 +459,7 @@ def _canonical_play_connection_projection(
         0,
         MAX_CARDS - 1,
     )
-    qualifying_finesse_owner = canonical_finesse_qualifying_owner_mask(
+    qualifying_finesse_owner = finesse_qualifying_owner_mask(
         finesse_card_by_owner=finesse_card_by_owner[None, :],
         finesse_identity_mask_by_owner=(
             finesse_identity_domains[safe_finesse_card][None, :]
@@ -465,7 +467,7 @@ def _canonical_play_connection_projection(
         prerequisite_identity=prerequisite_identities[:, 0],
         blocked_owner_mask=blocked_finesse_owner[None, :],
     )
-    finesse_owner, finesse_established = canonical_finesse_owner(
+    finesse_owner, finesse_established = select_finesse_owner(
         giver=giver,
         recipient=recipient,
         num_players=num_players,
@@ -875,7 +877,7 @@ def _project_historical_sources_at_boundary(
         boundary,
         safe_candidate_cards,
     ]
-    _, successful_nonmatching = canonical_successful_play_identity_outcome(
+    _, successful_nonmatching = successful_play_identity_outcome(
         candidate_successful_play,
         candidate_identity_domain,
         prerequisite_identity[:, :, :, None],
@@ -957,7 +959,7 @@ def _project_historical_sources_at_boundary(
     (
         current_candidate_played_correctly,
         _,
-    ) = canonical_successful_play_identity_outcome(
+    ) = successful_play_identity_outcome(
         current_candidate_successful_play,
         current_candidate_identity_domain,
         prerequisite_identity,
@@ -1226,7 +1228,7 @@ def _effective_geometry_from_projection(
         -1,
         dtype=jnp.int8,
     ).at[:, 0].set(reference_card)
-    already_gotten = canonical_already_gotten(
+    already_gotten = effective_gotten(
         literal_gotten,
         obligation_valid=unconditional_obligation,
         obligation_kind=reference_kind,
@@ -2887,13 +2889,18 @@ def _project_historical_connections(
 
 
 @jit
-def _project_obligation_responses(
+def _project_obligation_notes(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
     semantic_actor: jnp.ndarray,
 ) -> HSMResult:
-    """Classify current Prompt and Finesse candidates without action priority."""
+    """Project current Prompt and Finesse candidates into profiler notes.
+
+    Selected-action and catalogue response classifications are owned by the
+    shared analyzer so both durable workflows pass through one hierarchy
+    reducer. This projection retains only same-solve explanatory card notes.
+    """
 
     obligation_axis = jnp.arange(result.obligations.valid.shape[0])
     current_index = jnp.clip(
@@ -2901,58 +2908,10 @@ def _project_obligation_responses(
     )
     candidate = result.obligations.candidate_card_ids[obligation_axis, current_index]
     current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
-    candidate_slot = jnp.argmax(current_hand[None, :] == candidate[:, None], axis=1)
     owned = (
         result.obligations.valid
         & (result.obligations.owner_player == semantic_actor)
         & jnp.any(current_hand[None, :] == candidate[:, None], axis=1)
-    )
-    action_id = archive.hand_size.astype(jnp.int32) + candidate_slot
-    safe_action_id = jnp.clip(action_id, 0, request.legal_action_mask.shape[0] - 1)
-    legal = (
-        result.action_classification.available
-        & owned
-        & request.legal_action_mask[safe_action_id]
-    )
-    prompt = legal & (result.obligations.kind == int(ObligationKind.PROMPT))
-    finesse = legal & (result.obligations.kind == int(ObligationKind.FINESSE))
-    prompt_follow = (
-        jnp.zeros_like(request.legal_action_mask).at[safe_action_id].max(prompt)
-    )
-    finesse_follow = (
-        jnp.zeros_like(request.legal_action_mask).at[safe_action_id].max(finesse)
-    )
-    rule_follow = result.action_classification.rule_follow_mask
-    rule_follow = rule_follow.at[int(Classifier.PROMPT_RESPONSE)].set(prompt_follow)
-    rule_follow = rule_follow.at[int(Classifier.FINESSE_RESPONSE)].set(finesse_follow)
-    rule_violation = result.action_classification.rule_violation_mask
-    reduced = project_action_hierarchy(
-        result.action_classification, rule_follow, rule_violation
-    )
-    # Direct clue and Prompt facts are compiled into an immutable Post-Clue
-    # Projection, but their final hierarchy result belongs to the shared
-    # analyzer used by selected training and the installed profiler. Finesse
-    # classification remains on this legacy route until its dedicated
-    # migration, so preserve only that completed header here.
-    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
-    clue_action = (
-        (action_axis >= 2 * archive.hand_size.astype(jnp.int32))
-        & (action_axis < request.noop_action_id.astype(jnp.int32))
-    )
-    clue_evidence = result.action_classification.semantic_evidence_mask
-    deferred_connection = clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
-    direct_clue = clue_action & ~deferred_connection
-    classification = reduced.replace(
-        final_follow_mask=jnp.where(
-            direct_clue,
-            result.action_classification.final_follow_mask,
-            reduced.final_follow_mask,
-        ),
-        final_violation_mask=jnp.where(
-            direct_clue,
-            result.action_classification.final_violation_mask,
-            reduced.final_violation_mask,
-        ),
     )
     candidate_mask = result.obligations.candidate_identity_masks[
         obligation_axis, current_index
@@ -2980,10 +2939,7 @@ def _project_obligation_responses(
         prompt_identity_mask=prompt_note,
         finesse_identity_mask=finesse_note,
     )
-    return result.replace(
-        action_classification=classification,
-        card_notes=card_notes,
-    )
+    return result.replace(card_notes=card_notes)
 
 
 @struct.dataclass
@@ -10780,7 +10736,7 @@ def _project_base_knowledge(
         result,
         historical_result,
     )
-    result = _project_obligation_responses(archive, request, result, semantic_actor)
+    result = _project_obligation_notes(archive, request, result, semantic_actor)
     result = _apply_evidence_grounding(archive, request, result)
     return ProjectedBaseKnowledge(
         result=result,
@@ -10835,7 +10791,7 @@ def _project_boundary_zero_base_knowledge(
         None,
         include_history=False,
     )
-    result = _project_obligation_responses(archive, request, result, semantic_actor)
+    result = _project_obligation_notes(archive, request, result, semantic_actor)
     return _apply_evidence_grounding(archive, request, result)
 
 
@@ -11702,7 +11658,7 @@ def project_modeled_self_beliefs(
             historical_replay,
         )
         historical = historical.replace(card_notes=notes)
-        return _project_obligation_responses(
+        return _project_obligation_notes(
             projection,
             request,
             historical,
