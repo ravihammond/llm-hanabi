@@ -50,6 +50,7 @@ class _SizedTtyStringIO(_TtyStringIO):
 
 
 _AUTHORITATIVE_TIMINGS = {
+    "initialization": 0.079,
     "startup": 0.079,
     "preparation": 1.128,
     "lowering": 8.808,
@@ -57,6 +58,11 @@ _AUTHORITATIVE_TIMINGS = {
     "boundary_advancement": 0.021,
     "target_dispatch": 0.013,
     "target_synchronization": 5.044,
+    "replay": 0.021,
+    "catalogue_dispatch": 0.013,
+    "catalogue_synchronization": 5.044,
+    "host_projection": 0.011,
+    "rendering": 0.005,
     "materialization": 0.016,
 }
 
@@ -858,7 +864,10 @@ def test_command_result_does_not_expose_internal_action_scheduling() -> None:
         canonical_transitions=0,
     )
 
-    assert structured["schema_version"] == 4
+    assert structured["schema_version"] == 5
+    assert structured["outcome"]["kind"] == "success"
+    assert structured["outcome"]["coordinates"]["replay_boundary"] == 0
+    assert "search_choices" not in structured["outcome"]
     serialized = json.dumps(structured, sort_keys=True).lower()
     assert "schedule" not in serialized
     assert "arena" not in serialized
@@ -901,6 +910,19 @@ def test_command_requires_an_explicit_option_for_decision_detail() -> None:
     assert detailed.hsm_detail == "decisions"
     with pytest.raises(SystemExit):
         parse_profile_args(("--preset-actions", "", "--show-search-choices", "events"))
+
+
+@pytest.mark.parametrize(
+    "removed_switch",
+    ("--hsm-detail", "--legacy-detail"),
+)
+def test_installed_command_rejects_removed_search_detail_switches(
+    removed_switch: str,
+) -> None:
+    """Only the command-owned search-choice switch selects detailed output."""
+
+    with pytest.raises(SystemExit):
+        main(("--preset-actions", "", removed_switch, "decisions"))
 
 
 def test_command_help_explains_options_in_plain_english(capsys) -> None:
@@ -983,7 +1005,11 @@ def test_installed_command_rejects_illegal_preset_without_publishing_result(
     assert "Status: could not complete" in completed.stderr
     assert "Action ID 0 was not legal at that turn." in completed.stderr
     assert "Status: completed successfully" not in (completed.stdout + completed.stderr)
-    assert not json_output.exists()
+    failure = json.loads(json_output.read_text(encoding="utf-8"))["outcome"]
+    assert failure["kind"] == "failure"
+    assert failure["code"] == "TRAVERSAL_ILLEGAL_ACTION"
+    assert "beliefs" not in failure
+    assert "classifications" not in failure
 
 
 @pytest.mark.jax
@@ -1021,8 +1047,9 @@ def test_installed_command_replays_one_worked_canonical_transition(
     assert "Board: score 0/25, clues 8/8, lives 2/3, deck 39" in completed.stdout
     assert "Discards: W3" in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
-    assert structured["coordinates"]["replay_boundary"] == 1
-    assert [action["action_id"] for action in structured["hsm"]["actions"]] == [
+    outcome = structured["outcome"]
+    assert outcome["coordinates"]["replay_boundary"] == 1
+    assert [action["action_id"] for action in outcome["classifications"]] == [
         5,
         6,
         7,
@@ -1037,17 +1064,20 @@ def test_installed_command_replays_one_worked_canonical_transition(
         18,
         19,
     ]
-    assert structured["hsm"]["actions"][0] == {
+    assert {
+        key: outcome["classifications"][0][key]
+        for key in ("action_id", "follows", "violates")
+    } == {
         "action_id": 5,
         "follows": False,
         "violates": True,
     }
-    assert structured["replay"] == {
+    assert outcome["replay"] == {
         "device_dispatches": 1,
         "canonical_transitions": 1,
         "convention_evaluations": 0,
     }
-    assert structured["catalogue"] == {"device_dispatches": 1}
+    assert outcome["catalogue"] == {"device_dispatches": 1}
 
 
 def test_installed_command_routes_supervised_success_to_stdout(
@@ -1087,6 +1117,103 @@ def test_installed_command_routes_supervised_success_to_stdout(
     assert output.out.startswith("worker report\n")
     assert "\nRESOURCE SAFETY\n" in output.out
     assert "Compiling the game logic" in output.out
+    assert output.err == ""
+
+
+def test_installed_command_writes_compact_failure_envelope(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """A failed installed run publishes only the report fields it has."""
+
+    worker = tmp_path / "failed_report_worker.py"
+    worker.write_text(
+        _worker_source(
+            (
+                "send({'kind': 'failure', 'failure_type': 'run_failure', "
+                "'report': 'HANABI CONVENTION PROFILER\\n\\n'"
+                ", 'timings': {}, 'structured_result': {"
+                "'schema_version': 5, 'outcome': {"
+                "'kind': 'failure', 'code': 'ARCHIVE_REPLAY', "
+                "'message': 'history diverged', 'timings': {}}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+    json_output = tmp_path / "failed-profile.json"
+
+    status = main(("--preset-actions", "", "--json-output", str(json_output)))
+
+    assert status == 1
+    output = capsys.readouterr()
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    assert structured["schema_version"] == 5
+    assert structured["outcome"]["kind"] == "failure"
+    assert structured["outcome"]["code"] == "ARCHIVE_REPLAY"
+    assert "beliefs" not in structured["outcome"]
+    assert "classifications" not in structured["outcome"]
+    assert structured["outcome"]["presentations"]["text"] == output.err
+
+
+def test_installed_command_adds_parent_resources_to_success_envelope(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """One envelope owns final presentation, resources, and honest timings."""
+
+    worker = tmp_path / "successful_report_worker.py"
+    worker_envelope = {
+        "schema_version": 5,
+        "outcome": {"kind": "success", "timings": _AUTHORITATIVE_TIMINGS},
+    }
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'worker report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
+                f"'structured_result': {worker_envelope!r}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+    json_output = tmp_path / "successful-profile.json"
+
+    status = main(("--preset-actions", "", "--json-output", str(json_output)))
+
+    assert status == 0
+    output = capsys.readouterr()
+    outcome = json.loads(json_output.read_text(encoding="utf-8"))["outcome"]
+    assert outcome["kind"] == "success"
+    assert (
+        outcome["timings"]["whole_command"]
+        > outcome["resources"]["supervision_elapsed_seconds"]
+    )
+    assert outcome["timings"]["rendering"] > _AUTHORITATIVE_TIMINGS["rendering"]
+    assert outcome["resources"]["sampled_rss_bytes"] >= 0
+    assert outcome["resources"]["sampled_process_count"] >= 0
+    assert outcome["resources"]["sample_interval_seconds"] == 0.25
+    assert outcome["presentations"]["text"] == output.out
     assert output.err == ""
 
 
@@ -1510,34 +1637,41 @@ def test_real_installed_boundary_zero_profile(
     assert "\nHSM REUSE\n" in completed.stdout
     assert "\nJAX/XLA TIMING\n" not in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
-    assert structured["schema_version"] == 4
-    hierarchy_work = structured["hsm"]["hierarchy_work"]
+    assert structured["schema_version"] == 5
+    outcome = structured["outcome"]
+    hierarchy_work = outcome["calculation"]["hierarchy_work"]
     assert hierarchy_work["local_propagation_steps"] > 0
     assert (
         hierarchy_work["training_worlds_visited"]
         <= hierarchy_work["profiler_worlds_visited"]
     )
-    assert structured["coordinates"]["num_players"] == num_players
-    assert structured["coordinates"]["replay_boundary"] == 0
+    assert outcome["coordinates"]["num_players"] == num_players
+    assert outcome["coordinates"]["replay_boundary"] == 0
     assert [
-        action["action_id"] for action in structured["hsm"]["actions"]
+        action["action_id"] for action in outcome["classifications"]
     ] == action_ids
     if num_players == 2:
         assert action_ids == [5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18]
         actions_by_id = {
-            action["action_id"]: action for action in structured["hsm"]["actions"]
+            action["action_id"]: action for action in outcome["classifications"]
         }
         for action_id in range(5, 10):
-            assert actions_by_id[action_id] == {
+            assert {
+                key: actions_by_id[action_id][key]
+                for key in ("action_id", "follows", "violates")
+            } == {
                 "action_id": action_id,
                 "follows": False,
                 "violates": True,
             }
-        assert actions_by_id[15] == {
+        assert {
+            key: actions_by_id[15][key]
+            for key in ("action_id", "follows", "violates")
+        } == {
             "action_id": 15,
             "follows": False,
             "violates": True,
         }
-    assert structured["replay"]["device_dispatches"] == 1
-    assert structured["catalogue"]["device_dispatches"] == 1
+    assert outcome["replay"]["device_dispatches"] == 1
+    assert outcome["catalogue"]["device_dispatches"] == 1
     assert "_mask" not in completed.stdout

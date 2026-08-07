@@ -38,6 +38,7 @@ from .contract import (
     HSMEvaluationPhase,
     HSMProfileCounter,
     HSMProfileTelemetry,
+    empty_hsm_profile_telemetry,
 )
 from ._runtime_shapes import standard_topology_shape
 from .profile_supervisor import (
@@ -195,6 +196,7 @@ class _ProfileStepState(NamedTuple):
     hsm_lane: HGroupLaneState
     rng: jnp.ndarray
     active: jnp.ndarray
+    replay_valid: jnp.ndarray
 
 
 class _ReplayMetrics(NamedTuple):
@@ -237,6 +239,7 @@ def _initialize_profile_environment(
         hsm_lane=hsm_lane,
         rng=runtime_key_from_game_seed(config.game_seed),
         active=jnp.asarray(True, dtype=jnp.bool_),
+        replay_valid=jnp.asarray(True, dtype=jnp.bool_),
     )
     return authority, hsm, state
 
@@ -317,6 +320,7 @@ def _make_replay_scan(
                 hsm_lane=current.hsm_lane.replace(archive=next_archive),
                 rng=next_rng,
                 active=~returned_episode,
+                replay_valid=current.replay_valid,
             )
             return next_state, _ReplayMetrics(
                 step_executed=jnp.asarray(True, dtype=jnp.bool_),
@@ -331,7 +335,10 @@ def _make_replay_scan(
 
             # Once inactive, the scan preserves the first rejection while
             # reporting later padded iterations as inert rather than illegal.
-            next_state = current._replace(active=jnp.asarray(False, dtype=jnp.bool_))
+            next_state = current._replace(
+                active=jnp.asarray(False, dtype=jnp.bool_),
+                replay_valid=jnp.asarray(False, dtype=jnp.bool_),
+            )
             metrics = _ReplayMetrics(
                 step_executed=jnp.asarray(False, dtype=jnp.bool_),
                 authority_action_legal=(~current.active) | authority_action_legal,
@@ -383,7 +390,7 @@ def _make_boundary_inspection(
 
     adapter = JAXMARLHSMAdapter(implementation)
 
-    def inspect_boundary(
+    def evaluate_boundary(
         state: _ProfileStepState,
     ) -> tuple[_ProfileStepState, _BoundaryInspectionMetrics]:
         """Evaluate the legal catalogue without advancing either state owner."""
@@ -412,6 +419,32 @@ def _make_boundary_inspection(
             hsm_profile_telemetry=profile_telemetry,
         )
 
+    def reject_boundary(
+        state: _ProfileStepState,
+    ) -> tuple[_ProfileStepState, _BoundaryInspectionMetrics]:
+        """Skip semantics when preset replay did not reach its boundary."""
+
+        return state, _BoundaryInspectionMetrics(
+            hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
+            hsm_failure_valid=jnp.asarray(False, dtype=jnp.bool_),
+            acting_roster_player=jnp.asarray(-1, dtype=jnp.int8),
+            hsm_profile_telemetry=empty_hsm_profile_telemetry(
+                include_decisions=include_decisions
+            ),
+        )
+
+    def inspect_boundary(
+        state: _ProfileStepState,
+    ) -> tuple[_ProfileStepState, _BoundaryInspectionMetrics]:
+        """Evaluate only a Replay Boundary accepted by the raw scan."""
+
+        return jax.lax.cond(
+            state.replay_valid,
+            evaluate_boundary,
+            reject_boundary,
+            state,
+        )
+
     return inspect_boundary
 
 
@@ -421,7 +454,15 @@ def _render_seconds(value: float | None) -> str:
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
-_STRUCTURED_RESULT_SCHEMA_VERSION = 4
+_STRUCTURED_RESULT_SCHEMA_VERSION = 5
+_REPORT_TIMING_KEYS = (
+    "initialization",
+    "replay",
+    "catalogue_dispatch",
+    "catalogue_synchronization",
+    "host_projection",
+    "rendering",
+)
 _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: ("complete convention calculations"),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
@@ -487,6 +528,49 @@ def _identity_possibilities(identity_mask: int) -> str:
     )
 
 
+def _action_description(
+    action_id: int,
+    *,
+    acting_seat: int,
+    num_players: int,
+    player_names_by_seat: tuple[str, ...],
+) -> str:
+    """Return the named display label for one authority-legal action.
+
+    Canonical Action IDs use zero-based HSM Hand Slots for discards and plays,
+    followed by recipient-relative colour blocks and then rank blocks. The
+    caller supplies a legal non-NOOP ID for the selected topology and names
+    indexed by physical Seat ID.
+
+    Args:
+        action_id: Authority action-space ID excluding the final NOOP entry.
+        acting_seat: Physical Seat ID of the current actor.
+        num_players: Supported standard-Hanabi player count.
+        player_names_by_seat: Display names indexed by physical Seat ID.
+
+    Returns:
+        A slot-explicit discard/play label or a named clue-recipient label.
+    """
+
+    hand_size = 5 if num_players <= 3 else 4
+    if action_id < hand_size:
+        return f"Discard card {action_id}"
+    if action_id < 2 * hand_size:
+        return f"Play card {action_id - hand_size}"
+    # Authority groups clue IDs first by clue kind and then by the recipient's
+    # actor-relative offset; convert that offset back to a physical Seat ID.
+    color_base = 2 * hand_size
+    rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
+    if action_id < rank_base:
+        relative_target = (action_id - color_base) // 5
+        clue = _COLOR_NAMES[(action_id - color_base) % 5].title()
+    else:
+        relative_target = (action_id - rank_base) // 5
+        clue = str((action_id - rank_base) % 5 + 1)
+    target_seat = (acting_seat + relative_target + 1) % num_players
+    return f"Clue {clue} to {player_names_by_seat[target_seat]}"
+
+
 def _action_catalogue_rows(
     telemetry: HSMProfileTelemetry,
     *,
@@ -500,23 +584,13 @@ def _action_catalogue_rows(
     hand_size = 5 if num_players <= 3 else 4
     actions = []
     for action_id in _canonical_action_ids(num_players):
-        if action_id < hand_size:
-            description = f"Discard card {action_id} ({action_id})"
-        elif action_id < 2 * hand_size:
-            slot = action_id - hand_size
-            description = f"Play card {slot} ({action_id})"
-        else:
-            color_base = 2 * hand_size
-            rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
-            if action_id < rank_base:
-                relative_target = (action_id - color_base) // 5
-                clue = _COLOR_NAMES[(action_id - color_base) % 5].title()
-            else:
-                relative_target = (action_id - rank_base) // 5
-                clue = str((action_id - rank_base) % 5 + 1)
-            target_seat = (acting_seat + relative_target + 1) % num_players
-            target_name = player_names_by_seat[target_seat]
-            description = f"Clue {clue} to {target_name} ({action_id})"
+        description = _action_description(
+            action_id,
+            acting_seat=acting_seat,
+            num_players=num_players,
+            player_names_by_seat=player_names_by_seat,
+        )
+        description = f"{description} ({action_id})"
         actions.append((action_id, description))
 
     classification = telemetry.action_classification
@@ -987,6 +1061,8 @@ def _format_production_success_report(
     authority_hands: tuple[_AuthorityHandSnapshot, ...] = (),
     replay_device_dispatches: int = 1,
     canonical_transitions: int | None = None,
+    host_transfer_bytes: int = 0,
+    xla_result_bytes: int = 0,
 ) -> str:
     """Render one human-first report with a complete technical appendix."""
 
@@ -1064,17 +1140,24 @@ def _format_production_success_report(
             "Earlier turns analyzed for conventions: 0",
             "Boundary action catalogues analyzed for conventions: 1",
             "Preset replay implementation: one canonical raw-authority scan",
+            "Bulk synchronized host snapshots: 1",
+            f"Host transfer: {host_transfer_bytes} bytes",
+            f"XLA catalogue result: {xla_result_bytes} bytes",
             "",
             "TIME MEASURED BY THIS COMPUTER",
             "──────────────────────────────",
-            f"Start-up: {_render_seconds(timings['startup'])}",
-            f"Preparing the run: {_render_seconds(timings['preparation'])}",
-            f"Turning the game step into executable work: {_render_seconds(timings['lowering'])}",
-            f"Compiling the game logic: {_render_seconds(timings['compilation'])}",
-            f"Advancing to the requested turn: {_render_seconds(timings['boundary_advancement'])}",
-            f"Starting boundary inspection: {_render_seconds(timings['target_dispatch'])}",
-            f"Waiting for boundary inspection: {_render_seconds(timings['target_synchronization'])}",
-            f"Building this report: {_render_seconds(timings['materialization'])}",
+            f"Initialization: {_render_seconds(timings.get('initialization'))}",
+            f"Replay: {_render_seconds(timings.get('replay'))}",
+            (
+                "Catalogue dispatch: "
+                f"{_render_seconds(timings.get('catalogue_dispatch'))}"
+            ),
+            (
+                "Catalogue synchronization: "
+                f"{_render_seconds(timings.get('catalogue_synchronization'))}"
+            ),
+            f"Host projection: {_render_seconds(timings.get('host_projection'))}",
+            f"Rendering: {_render_seconds(timings.get('rendering'))}",
             *(
                 ()
                 if telemetry is None
@@ -1119,23 +1202,15 @@ def _format_production_failure_report(
             "",
             "TIME MEASURED BY THIS COMPUTER",
             "──────────────────────────────",
-            f"Start-up: {_render_seconds(timings['startup'])}",
-            f"Preparing the run: {_render_seconds(timings['preparation'])}",
+            f"Initialization: {_render_seconds(timings.get('initialization'))}",
+            f"Replay: {_render_seconds(timings.get('replay'))}",
+            f"Catalogue dispatch: {_render_seconds(timings.get('catalogue_dispatch'))}",
             (
-                "Turning the game step into executable work: "
-                f"{_render_seconds(timings['lowering'])}"
+                "Catalogue synchronization: "
+                f"{_render_seconds(timings.get('catalogue_synchronization'))}"
             ),
-            f"Compiling the game logic: {_render_seconds(timings['compilation'])}",
-            (
-                "Advancing to the requested turn: "
-                f"{_render_seconds(timings['boundary_advancement'])}"
-            ),
-            f"Starting boundary inspection: {_render_seconds(timings['target_dispatch'])}",
-            (
-                "Waiting for boundary inspection: "
-                f"{_render_seconds(timings['target_synchronization'])}"
-            ),
-            ("Building this report: " f"{_render_seconds(timings['materialization'])}"),
+            f"Host projection: {_render_seconds(timings.get('host_projection'))}",
+            f"Rendering: {_render_seconds(timings.get('rendering'))}",
         )
     )
     partial_rows: tuple[str, ...] = ()
@@ -1234,7 +1309,7 @@ def _compact_authority_game_rows(
 ) -> tuple[str, ...]:
     """Materialize the synchronized, unchanged JAXMARL authority state."""
 
-    authority_state = jax.device_get(profile_state.authority_state)
+    authority_state = profile_state.authority_state
     authority_turn = int(authority_state.turn)
     if authority_turn != config.replay_boundary:
         raise AssertionError(
@@ -1256,7 +1331,7 @@ def _authority_hand_snapshot(
 ) -> tuple[_AuthorityHandSnapshot, ...]:
     """Materialize display-only physical truth by Seat ID and HSM Hand Slot."""
 
-    authority_state = jax.device_get(profile_state.authority_state)
+    authority_state = profile_state.authority_state
     hands = np.asarray(authority_state.player_hands)
     return tuple(
         _AuthorityHandSnapshot(
@@ -1284,7 +1359,7 @@ def _identity_context(
 ) -> _IdentityContext:
     """Materialize the shared host-side identity coordinates for the report."""
 
-    authority_state = jax.device_get(profile_state.authority_state)
+    authority_state = profile_state.authority_state
     first_seat = int(telemetry.game_state.first_player)
     names_by_seat = [""] * config.num_players
     for offset in range(config.num_players):
@@ -1301,9 +1376,9 @@ def _identity_context(
 
 
 def _json_value(value: Any) -> Any:
-    """Convert one device-backed scalar or array to JSON-native data."""
+    """Convert one synchronized host scalar or array to JSON-native data."""
 
-    host = np.asarray(jax.device_get(value))
+    host = np.asarray(value)
     return host.item() if host.ndim == 0 else host.tolist()
 
 
@@ -1316,6 +1391,20 @@ def _json_dataclass_fields(value: Any) -> dict[str, Any]:
     }
 
 
+def _report_timings(
+    timings: dict[str, float | None],
+) -> dict[str, float | None]:
+    """Project only the non-overlapping command report phases."""
+
+    return {key: timings.get(key) for key in _REPORT_TIMING_KEYS}
+
+
+def _host_snapshot_bytes(value: Any) -> int:
+    """Return the exact bytes materialized by one synchronized host snapshot."""
+
+    return sum(np.asarray(leaf).nbytes for leaf in jax.tree.leaves(value))
+
+
 def _profile_structured_result(
     config: ProfileConfig,
     telemetry: HSMProfileTelemetry,
@@ -1324,6 +1413,10 @@ def _profile_structured_result(
     replay_device_dispatches: int,
     catalogue_device_dispatches: int,
     canonical_transitions: int,
+    identity_context: _IdentityContext | None = None,
+    authority_hands: tuple[_AuthorityHandSnapshot, ...] = (),
+    host_transfer_bytes: int = 0,
+    xla_result_bytes: int = 0,
 ) -> dict[str, Any]:
     """Build the versioned structured result underlying the human report.
 
@@ -1337,23 +1430,82 @@ def _profile_structured_result(
         replay_device_dispatches: Device executions used by preset replay.
         catalogue_device_dispatches: Device executions used by inspection.
         canonical_transitions: Accepted transitions appended during replay.
+        identity_context: Optional host identity mapping for names and Seat IDs.
+        authority_hands: Display-only Physical Truth Overlay by HSM Hand Slot.
+        host_transfer_bytes: Bytes in the single synchronized host snapshot.
+        xla_result_bytes: Compiled catalogue executable output size in bytes.
 
     Returns:
         The command-owned, JSON-serializable structured profiler result.
     """
 
     classification = telemetry.action_classification
+    names_by_seat = (
+        identity_context.names_by_seat
+        if identity_context is not None
+        else _PLAYER_NAMES[: config.num_players]
+    )
     actions = [
         {
             "action_id": action_id,
+            "description": _action_description(
+                action_id,
+                acting_seat=int(telemetry.game_state.current_player),
+                num_players=config.num_players,
+                player_names_by_seat=names_by_seat,
+            ),
             "follows": bool(classification.final_follow_mask[action_id]),
             "violates": bool(classification.final_violation_mask[action_id]),
+            "rule_candidates": _json_value(
+                telemetry.rule_candidate_mask[:, action_id]
+            ),
+            "rule_follows": _json_value(
+                classification.rule_follow_mask[:, action_id]
+            ),
+            "rule_violations": _json_value(
+                classification.rule_violation_mask[:, action_id]
+            ),
+            "semantic_evidence": _json_value(
+                classification.semantic_evidence_mask[action_id]
+            ),
+            "focused_meanings": _json_value(
+                classification.focused_meaning_mask[action_id]
+            ),
+            "focus_slot": int(classification.clue_focus_slot[action_id]),
         }
         for action_id in _canonical_action_ids(config.num_players)
         if bool(telemetry.legal_action_mask[action_id])
     ]
-    return {
-        "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
+    modeled = telemetry.modeled_self_beliefs
+    physical_by_coordinate = {
+        (hand.seat, card.slot): card.physical_identity
+        for hand in authority_hands
+        for card in hand.cards
+    }
+    beliefs = [
+        {
+            "seat": seat,
+            "hand_slot": slot,
+            "candidate_identity_mask": int(
+                modeled.card_notes.candidate_identity_mask[seat, slot]
+            ),
+            "semantic_evidence": {
+                label: int(getattr(modeled.card_notes, field)[seat, slot])
+                for label, field in _CARD_ANNOTATIONS
+            },
+            **(
+                {"physical_truth_overlay": physical_by_coordinate[(seat, slot)]}
+                if (seat, slot) in physical_by_coordinate
+                else {}
+            ),
+        }
+        for seat in range(config.num_players)
+        if bool(modeled.player_valid[seat])
+        for slot in range(modeled.card_notes.valid.shape[1])
+        if bool(modeled.card_notes.valid[seat, slot])
+    ]
+    outcome: dict[str, Any] = {
+        "kind": "success",
         "coordinates": {
             "run_seed": config.run_seed,
             "game_index": config.game_index,
@@ -1364,8 +1516,47 @@ def _profile_structured_result(
             "observer_player": int(telemetry.outer_observer_seat),
             "current_player": int(telemetry.game_state.current_player),
         },
-        "hsm": {
-            "actions": actions,
+        "turn_order": list(_PLAYER_NAMES[: config.num_players]),
+        "players": [
+            {
+                "name": names_by_seat[seat],
+                "seat": seat,
+                **(
+                    {
+                        "roster_player": identity_context.roster_player_by_seat[seat]
+                    }
+                    if identity_context is not None
+                    else {}
+                ),
+            }
+            for seat in range(config.num_players)
+        ],
+        "authority": {
+            "game_state": _json_dataclass_fields(telemetry.game_state),
+            "hands": [
+                {
+                    "player_name": hand.player_name,
+                    "seat": hand.seat,
+                    "cards": [
+                        {
+                            "hand_slot": card.slot,
+                            "physical_identity": card.physical_identity,
+                        }
+                        for card in hand.cards
+                    ],
+                }
+                for hand in authority_hands
+            ],
+        },
+        "beliefs": beliefs,
+        "classifications": actions,
+        "summary": {
+            "replay_boundary": config.replay_boundary,
+            "legal_action_count": len(actions),
+            "follow_count": sum(action["follows"] for action in actions),
+            "violation_count": sum(action["violates"] for action in actions),
+        },
+        "calculation": {
             "hierarchy_work": {
                 "training_worlds_visited": int(
                     telemetry.training_hierarchy_worlds_visited
@@ -1380,7 +1571,12 @@ def _profile_structured_result(
             "rates": _profile_rate_records(telemetry),
             "capacity": _json_dataclass_fields(telemetry.capacity_diagnostics),
         },
-        "timings": {"host": dict(timings)},
+        "timings": _report_timings(timings),
+        "transfer": {
+            "host_snapshot_count": 1,
+            "host_transfer_bytes": host_transfer_bytes,
+            "xla_result_bytes": xla_result_bytes,
+        },
         "replay": {
             "device_dispatches": replay_device_dispatches,
             "canonical_transitions": canonical_transitions,
@@ -1389,6 +1585,12 @@ def _profile_structured_result(
         "catalogue": {
             "device_dispatches": catalogue_device_dispatches,
         },
+    }
+    if config.hsm_detail == "decisions" and telemetry.decisions is not None:
+        outcome["search_choices"] = _json_dataclass_fields(telemetry.decisions)
+    return {
+        "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
+        "outcome": outcome,
     }
 
 
@@ -1403,6 +1605,7 @@ def _base_timings(
     compilation_finished: int,
 ) -> dict[str, float | None]:
     return {
+        "initialization": _seconds(started, compilation_finished),
         "startup": _seconds(started, startup_finished),
         "preparation": _seconds(startup_finished, preparation_finished),
         "lowering": _seconds(lowering_started, lowering_finished),
@@ -1410,7 +1613,48 @@ def _base_timings(
         "boundary_advancement": None,
         "target_dispatch": None,
         "target_synchronization": None,
+        "replay": None,
+        "catalogue_dispatch": None,
+        "catalogue_synchronization": None,
+        "host_projection": None,
+        "rendering": None,
         "materialization": None,
+    }
+
+
+def _failure_structured_result(
+    config: ProfileConfig,
+    *,
+    failure: str,
+    message: str,
+    timings: dict[str, float | None],
+    telemetry: HSMProfileTelemetry | None = None,
+) -> dict[str, Any]:
+    """Build a compact discriminated failure without unavailable semantics."""
+
+    outcome: dict[str, Any] = {
+        "kind": "failure",
+        "code": failure,
+        "message": message,
+        "coordinates": {
+            "run_seed": config.run_seed,
+            "game_index": config.game_index,
+            "game_seed": config.game_seed,
+            "replay_boundary": config.replay_boundary,
+            "num_players": config.num_players,
+        },
+        "timings": _report_timings(timings),
+        "summary": {"completed": False, "code": failure},
+    }
+    if telemetry is not None:
+        outcome["partial_calculation"] = {
+            "failure_phase": int(telemetry.failure_phase),
+            "failure_category": int(telemetry.failure_category),
+            "search": _json_dataclass_fields(telemetry.search),
+        }
+    return {
+        "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
+        "outcome": outcome,
     }
 
 
@@ -1424,13 +1668,13 @@ def _finish_failure(
     earlier_hsm_evaluations: int,
     target_hsm_evaluations: int,
     clock_ns: Callable[[], int],
-    materialization_started: int,
+    rendering_started: int,
     failure_kind: ProfileWorkerFailureKind,
     telemetry: HSMProfileTelemetry | None = None,
 ) -> ProfileRun:
-    """Materialize a failure twice so its displayed duration is authoritative."""
+    """Render one compact failure and preserve its structured envelope."""
 
-    _format_production_failure_report(
+    report = _format_production_failure_report(
         config,
         failure=failure,
         message=message,
@@ -1440,24 +1684,26 @@ def _finish_failure(
         target_hsm_evaluations=target_hsm_evaluations,
         telemetry=telemetry,
     )
-    timings["materialization"] = _seconds(
-        materialization_started,
-        clock_ns(),
+    timings["rendering"] = _seconds(rendering_started, clock_ns())
+    timings["materialization"] = timings["rendering"]
+    report = report.replace(
+        "Rendering: n/a",
+        f"Rendering: {_render_seconds(timings['rendering'])}",
     )
+    structured_result = _failure_structured_result(
+        config,
+        failure=failure,
+        message=message,
+        timings=timings,
+        telemetry=telemetry,
+    )
+    structured_result["outcome"]["presentations"] = {"text": report}
     return ProfileRun(
         success=False,
-        report=_format_production_failure_report(
-            config,
-            failure=failure,
-            message=message,
-            timings=timings,
-            step_executions=step_executions,
-            earlier_hsm_evaluations=earlier_hsm_evaluations,
-            target_hsm_evaluations=target_hsm_evaluations,
-            telemetry=telemetry,
-        ),
+        report=report,
         failure_kind=failure_kind,
         timings=timings,
+        structured_result=structured_result,
     )
 
 
@@ -1487,6 +1733,7 @@ def run_profile(
     started = clock_ns()
     phase_callback(ProfileWorkerPhase.STARTUP)
     environment, hsm, profile_state = _initialize_profile_environment(config)
+    jax.block_until_ready(profile_state)
     startup_finished = clock_ns()
 
     phase_callback(ProfileWorkerPhase.PREPARATION)
@@ -1538,89 +1785,7 @@ def run_profile(
         boundary_advancement_started,
         boundary_advancement_finished,
     )
-
-    earlier_hsm_evaluations = 0
-    earlier_step_executions = sum(
-        int(value) for value in np.asarray(traversal_metrics.step_executed)
-    )
-    illegal_traversal_index = next(
-        (
-            index
-            for index, value in enumerate(
-                np.asarray(traversal_metrics.authority_action_legal)
-            )
-            if not bool(value)
-        ),
-        None,
-    )
-    terminal_traversal_index = next(
-        (
-            index
-            for index, value in enumerate(
-                np.asarray(traversal_metrics.returned_episode)
-            )
-            if bool(value) and index < config.replay_boundary - 1
-        ),
-        None,
-    )
-    if illegal_traversal_index is not None:
-        phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-        materialization_started = clock_ns()
-        return _finish_failure(
-            config,
-            failure="TRAVERSAL_ILLEGAL_ACTION",
-            message=(
-                "Action ID "
-                f"{config.preset_action_ids[illegal_traversal_index]} "
-                "was not legal at that turn."
-            ),
-            timings=timings,
-            step_executions=earlier_step_executions,
-            earlier_hsm_evaluations=earlier_hsm_evaluations,
-            target_hsm_evaluations=0,
-            clock_ns=clock_ns,
-            materialization_started=materialization_started,
-            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
-        )
-    if terminal_traversal_index is not None:
-        phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-        materialization_started = clock_ns()
-        return _finish_failure(
-            config,
-            failure="EARLY_TERMINAL",
-            message=(
-                "The game ended before Replay Boundary "
-                f"{config.replay_boundary} could be inspected."
-            ),
-            timings=timings,
-            step_executions=earlier_step_executions,
-            earlier_hsm_evaluations=earlier_hsm_evaluations,
-            target_hsm_evaluations=0,
-            clock_ns=clock_ns,
-            materialization_started=materialization_started,
-            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
-        )
-
-    archive_transition_count = int(profile_state.hsm_lane.archive.transition_count)
-    authority_turn = int(profile_state.authority_state.turn)
-    if (
-        archive_transition_count != config.replay_boundary
-        or authority_turn != config.replay_boundary
-    ):
-        phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-        materialization_started = clock_ns()
-        return _finish_failure(
-            config,
-            failure="ARCHIVE_REPLAY",
-            message="Raw authority and canonical archive boundaries diverged.",
-            timings=timings,
-            step_executions=earlier_step_executions,
-            earlier_hsm_evaluations=earlier_hsm_evaluations,
-            target_hsm_evaluations=0,
-            clock_ns=clock_ns,
-            materialization_started=materialization_started,
-            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
-        )
+    timings["replay"] = timings["boundary_advancement"]
 
     phase_callback(ProfileWorkerPhase.TARGET_DISPATCH)
     target_dispatch_started = clock_ns()
@@ -1640,11 +1805,92 @@ def run_profile(
         target_synchronization_started,
         target_synchronized,
     )
+    timings["catalogue_dispatch"] = timings["target_dispatch"]
+    timings["catalogue_synchronization"] = timings["target_synchronization"]
 
+    host_projection_started = clock_ns()
+    profile_state, traversal_metrics, target_metrics = jax.device_get(
+        (profile_state, traversal_metrics, target_metrics)
+    )
+    host_transfer_bytes = _host_snapshot_bytes(
+        (profile_state, traversal_metrics, target_metrics)
+    )
+    earlier_hsm_evaluations = 0
+    earlier_step_executions = sum(
+        int(value) for value in np.asarray(traversal_metrics.step_executed)
+    )
+    illegal_traversal_index = next(
+        (
+            index
+            for index, value in enumerate(traversal_metrics.authority_action_legal)
+            if not bool(value)
+        ),
+        None,
+    )
+    terminal_traversal_index = next(
+        (
+            index
+            for index, value in enumerate(traversal_metrics.returned_episode)
+            if bool(value) and index < config.replay_boundary - 1
+        ),
+        None,
+    )
+    archive_transition_count = int(profile_state.hsm_lane.archive.transition_count)
+    authority_turn = int(profile_state.authority_state.turn)
     target_hsm_evaluations = int(bool(target_metrics.hsm_evaluated))
     total_step_executions = earlier_step_executions
+    timings["host_projection"] = _seconds(host_projection_started, clock_ns())
     phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-    materialization_started = clock_ns()
+    rendering_started = clock_ns()
+    if illegal_traversal_index is not None:
+        return _finish_failure(
+            config,
+            failure="TRAVERSAL_ILLEGAL_ACTION",
+            message=(
+                "Action ID "
+                f"{config.preset_action_ids[illegal_traversal_index]} "
+                "was not legal at that turn."
+            ),
+            timings=timings,
+            step_executions=earlier_step_executions,
+            earlier_hsm_evaluations=earlier_hsm_evaluations,
+            target_hsm_evaluations=target_hsm_evaluations,
+            clock_ns=clock_ns,
+            rendering_started=rendering_started,
+            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+        )
+    if terminal_traversal_index is not None:
+        return _finish_failure(
+            config,
+            failure="EARLY_TERMINAL",
+            message=(
+                "The game ended before Replay Boundary "
+                f"{config.replay_boundary} could be inspected."
+            ),
+            timings=timings,
+            step_executions=earlier_step_executions,
+            earlier_hsm_evaluations=earlier_hsm_evaluations,
+            target_hsm_evaluations=target_hsm_evaluations,
+            clock_ns=clock_ns,
+            rendering_started=rendering_started,
+            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+        )
+    if (
+        archive_transition_count != config.replay_boundary
+        or authority_turn != config.replay_boundary
+    ):
+        return _finish_failure(
+            config,
+            failure="ARCHIVE_REPLAY",
+            message="Raw authority and canonical archive boundaries diverged.",
+            timings=timings,
+            step_executions=earlier_step_executions,
+            earlier_hsm_evaluations=earlier_hsm_evaluations,
+            target_hsm_evaluations=target_hsm_evaluations,
+            clock_ns=clock_ns,
+            rendering_started=rendering_started,
+            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+        )
     if earlier_hsm_evaluations != 0 or target_hsm_evaluations != 1:
         return _finish_failure(
             config,
@@ -1655,7 +1901,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
     if bool(target_metrics.hsm_failure_valid):
@@ -1668,7 +1914,7 @@ def run_profile(
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
             clock_ns=clock_ns,
-            materialization_started=materialization_started,
+            rendering_started=rendering_started,
             failure_kind=ProfileWorkerFailureKind.HSM_EVALUATION,
             telemetry=target_metrics.hsm_profile_telemetry,
         )
@@ -1688,7 +1934,27 @@ def run_profile(
         config,
         identity_context,
     )
-    _format_production_success_report(
+    memory_analysis = inspection_executable.memory_analysis()
+    xla_result_bytes = (
+        0
+        if memory_analysis is None
+        else int(memory_analysis.output_size_in_bytes)
+    )
+    structured_result = _profile_structured_result(
+        config,
+        telemetry,
+        timings=timings,
+        replay_device_dispatches=replay_device_dispatches,
+        catalogue_device_dispatches=catalogue_device_dispatches,
+        canonical_transitions=archive_transition_count,
+        identity_context=identity_context,
+        authority_hands=authority_hands,
+        host_transfer_bytes=host_transfer_bytes,
+        xla_result_bytes=xla_result_bytes,
+    )
+    timings["host_projection"] = _seconds(host_projection_started, clock_ns())
+    rendering_started = clock_ns()
+    report = _format_production_success_report(
         config,
         identity_context=identity_context,
         timings=timings,
@@ -1697,37 +1963,30 @@ def run_profile(
         authority_hands=authority_hands,
         replay_device_dispatches=replay_device_dispatches,
         canonical_transitions=archive_transition_count,
+        host_transfer_bytes=host_transfer_bytes,
+        xla_result_bytes=xla_result_bytes,
     )
-    timings["materialization"] = _seconds(
-        materialization_started,
+    timings["rendering"] = _seconds(
+        rendering_started,
         clock_ns(),
     )
+    timings["materialization"] = timings["rendering"]
+    report = report.replace(
+        "Rendering: n/a",
+        f"Rendering: {_render_seconds(timings['rendering'])}",
+    )
+    structured_result["outcome"]["timings"] = _report_timings(timings)
+    structured_result["outcome"]["presentations"] = {"text": report}
     return ProfileRun(
         success=True,
-        report=_format_production_success_report(
-            config,
-            identity_context=identity_context,
-            timings=timings,
-            telemetry=telemetry,
-            game_rows=game_rows,
-            authority_hands=authority_hands,
-            replay_device_dispatches=replay_device_dispatches,
-            canonical_transitions=archive_transition_count,
-        ),
+        report=report,
         timings=timings,
         hsm_search_counters={
             "exact_solver_invocations": int(telemetry.search.exact_solver_invocations),
             "decision_choice_attempts": int(telemetry.search.decision_choice_attempts),
             "semantic_cells_verified": int(telemetry.search.semantic_cells_verified),
         },
-        structured_result=_profile_structured_result(
-            config,
-            telemetry,
-            timings=timings,
-            replay_device_dispatches=replay_device_dispatches,
-            catalogue_device_dispatches=catalogue_device_dispatches,
-            canonical_transitions=archive_transition_count,
-        ),
+        structured_result=structured_result,
     )
 
 
@@ -1764,14 +2023,12 @@ def parse_profile_args(
     """Parse the installed standard-Hanabi profiler command."""
 
     arguments = tuple(sys.argv[1:] if argv is None else argv)
-    # Preserve older spellings without advertising implementation-oriented
-    # vocabulary in the reader-facing help.
+    # Preserve coordinate spellings that remain part of the command contract.
     argv = tuple(
         {
             "--run-seed": "--seed",
             "--replay-boundary": "--turn",
             "--preset-action-ids": "--preset-actions",
-            "--hsm-detail": "--legacy-detail",
         }.get(argument, argument)
         for argument in arguments
     )
@@ -1833,16 +2090,10 @@ def parse_profile_args(
         help="Show how uncertain choices were explored.",
     )
     parser.add_argument(
-        "--legacy-detail",
-        dest="hsm_detail",
-        choices=("decisions",),
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
         "--json-output",
         default=None,
         metavar="PATH",
-        help="write the complete structured comparison result as JSON",
+        help="write the versioned report envelope as JSON",
     )
     parser.add_argument(
         "--memory-limit-gib",
@@ -1917,12 +2168,15 @@ def _profile_worker_command(config: ProfileConfig) -> tuple[str, ...]:
 
 def _format_supervision_summary(
     config: ProfileConfig,
-    result: Any,
+    envelope: dict[str, Any],
 ) -> str:
-    """Render successful parent-owned resource measurements."""
+    """Render parent-owned resource measurements from the report envelope."""
 
+    outcome = envelope["outcome"]
+    resources = outcome["resources"]
     observations = {
-        observation.phase: observation for observation in result.phase_observations
+        ProfileWorkerPhase(observation["phase"]): observation
+        for observation in resources["phase_observations"]
     }
     labels = (
         (ProfileWorkerPhase.STARTUP, "Starting the game"),
@@ -1944,23 +2198,25 @@ def _format_supervision_summary(
     for phase, label in labels:
         observation = observations.get(phase)
         duration = (
-            "n/a" if observation is None else f"{observation.elapsed_seconds:.3f} s"
+            "n/a"
+            if observation is None
+            else f"{observation['elapsed_seconds']:.3f} s"
         )
         peak_memory = (
             "n/a"
-            if observation is None or observation.sample_count == 0
-            else f"{observation.peak_memory_bytes / 1024**2:.3f} MiB"
+            if observation is None or observation["sample_count"] == 0
+            else f"{observation['sampled_rss_bytes'] / 1024**2:.3f} MiB"
         )
         peak_processes = (
             "n/a"
-            if observation is None or observation.sample_count == 0
-            else str(observation.peak_process_count)
+            if observation is None or observation["sample_count"] == 0
+            else str(observation["sampled_process_count"])
         )
         phase_rows.append(
             f"{label:<32}{duration:>10}{peak_memory:>16}{peak_processes:>16}"
         )
     available = [
-        (label, observations[phase].elapsed_seconds)
+        (label, observations[phase]["elapsed_seconds"])
         for phase, label in labels
         if phase in observations
     ]
@@ -1982,25 +2238,83 @@ def _format_supervision_summary(
             f"Progress update interval: {config.heartbeat_interval_seconds:.3f} s",
             f"Resource check interval: {config.sample_interval_seconds:.3f} s",
             f"Time allowed for a clean shutdown: {config.termination_grace_seconds:.3f} s",
-            f"Whole command time: {result.elapsed_seconds:.3f} s",
+            f"Whole command time: {outcome['timings']['whole_command']:.3f} s",
             (
-                "Highest memory used while calculating: "
-                f"{result.peak_memory_bytes} bytes "
-                f"({result.peak_memory_bytes / 1024**3:.3f} GiB)"
+                "Highest sampled combined RSS: "
+                f"{resources['sampled_rss_bytes']} bytes "
+                f"({resources['sampled_rss_bytes'] / 1024**3:.3f} GiB)"
             ),
             (
                 "Most calculation processes running at once: "
-                f"{result.peak_process_count}"
+                f"{resources['sampled_process_count']}"
             ),
             "",
             "RESOURCES BY STEP",
             "─────────────────",
-            (f"{'Step':<32}{'Time':>10}" f"{'Most memory':>16}{'Most processes':>16}"),
+            (f"{'Step':<32}{'Time':>10}" f"{'Sampled RSS':>16}{'Most processes':>16}"),
             *phase_rows,
             f"Slowest step: {slowest}",
             "",
         )
     )
+
+
+def _with_supervision_observations(
+    config: ProfileConfig,
+    result: Any,
+) -> dict[str, Any]:
+    """Add parent-observed timing and sampled resources to one report envelope."""
+
+    envelope = dict(result.structured_result)
+    if not envelope:
+        failure_kind = result.failure_kind
+        envelope = {
+            "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
+            "outcome": {
+                "kind": "success" if result.success else "failure",
+                **(
+                    {}
+                    if result.success
+                    else {
+                        "code": (
+                            "unknown_failure"
+                            if failure_kind is None
+                            else failure_kind.value
+                        ),
+                        "message": "The profiler command did not complete.",
+                    }
+                ),
+                "timings": dict(getattr(result, "timings", {})),
+            },
+        }
+    outcome = dict(envelope.get("outcome", {}))
+    if not outcome:
+        return envelope
+    timings = dict(getattr(result, "timings", {}))
+    timings.update(outcome.get("timings", {}))
+    timings["whole_command"] = float(result.elapsed_seconds)
+    outcome["timings"] = timings
+    outcome["resources"] = {
+        "sampled_rss_bytes": int(result.peak_memory_bytes),
+        "sampled_process_count": int(result.peak_process_count),
+        "sample_interval_seconds": config.sample_interval_seconds,
+        "supervision_elapsed_seconds": float(result.elapsed_seconds),
+        "phase_observations": [
+            {
+                "phase": observation.phase.value,
+                "elapsed_seconds": observation.elapsed_seconds,
+                "sampled_rss_bytes": observation.peak_memory_bytes,
+                "sampled_process_count": observation.peak_process_count,
+                "sample_count": observation.sample_count,
+            }
+            for observation in result.phase_observations
+        ],
+    }
+    presentations = dict(outcome.get("presentations", {}))
+    presentations.setdefault("text", result.report)
+    outcome["presentations"] = presentations
+    envelope["outcome"] = outcome
+    return envelope
 
 
 def _terminal_presentation_enabled(stream: Any) -> bool:
@@ -2221,6 +2535,16 @@ def _render_completed_terminal_report(report: str, stream: Any) -> str:
     return "\n".join(rendered) + "\n"
 
 
+def _replace_report_duration(report: str, label: str, seconds: float) -> str:
+    """Replace one provisional report duration with its final measurement."""
+
+    return re.sub(
+        rf"({re.escape(label)}: )(?:n/a|[0-9]+(?:\.[0-9]+)? s)",
+        rf"\g<1>{seconds:.3f} s",
+        report,
+    )
+
+
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     """Run the installed profiler command and return a process exit status."""
 
@@ -2237,38 +2561,76 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         termination_grace_seconds=config.termination_grace_seconds,
         command_started=command_started,
     )
+    structured_result = _with_supervision_observations(config, result)
+    outcome = structured_result.get("outcome", {})
+    presentations = dict(outcome.get("presentations", {}))
+    report = str(presentations.get("text", result.report)).rstrip("\n")
+    parent_rendering_started = monotonic()
     if result.success:
-        if config.json_output is not None:
-            Path(config.json_output).expanduser().write_text(
-                json.dumps(result.structured_result, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-        print(result.worker_stdout, end="", file=sys.stdout)
-        completed_report = result.report.rstrip("\n") + _format_supervision_summary(
+        completed_report = report + _format_supervision_summary(
             config,
-            result,
+            structured_result,
         )
         if _terminal_presentation_enabled(sys.stdout):
-            print(
-                _render_completed_terminal_report(completed_report, sys.stdout),
-                end="",
-                file=sys.stdout,
+            rendered_report = _render_completed_terminal_report(
+                completed_report,
+                sys.stdout,
             )
         else:
-            print(completed_report, end="", file=sys.stdout)
+            rendered_report = completed_report
     else:
         resource_summary = (
             ""
-            if "\nRESOURCE SAFETY\n" in result.report
-            else _format_supervision_summary(config, result)
+            if "\nRESOURCE SAFETY\n" in report
+            else _format_supervision_summary(config, structured_result)
         )
-        completed_report = result.report.rstrip("\n") + resource_summary
+        completed_report = report + resource_summary
         if _terminal_presentation_enabled(sys.stderr):
-            print(
-                _render_completed_terminal_report(completed_report, sys.stderr),
-                end="",
-                file=sys.stderr,
+            rendered_report = _render_completed_terminal_report(
+                completed_report,
+                sys.stderr,
             )
         else:
-            print(completed_report, end="", file=sys.stderr)
+            rendered_report = completed_report
+
+    timings = dict(outcome.get("timings", {}))
+    worker_rendering = timings.get("rendering")
+    timings["rendering"] = max(0.0, float(worker_rendering or 0.0)) + (
+        monotonic() - parent_rendering_started
+    )
+    timings["whole_command"] = monotonic() - command_started
+    outcome["timings"] = timings
+    completed_report = _replace_report_duration(
+        completed_report,
+        "Rendering",
+        timings["rendering"],
+    )
+    completed_report = _replace_report_duration(
+        completed_report,
+        "Whole command time",
+        timings["whole_command"],
+    )
+    rendered_report = _replace_report_duration(
+        rendered_report,
+        "Rendering",
+        timings["rendering"],
+    )
+    rendered_report = _replace_report_duration(
+        rendered_report,
+        "Whole command time",
+        timings["whole_command"],
+    )
+    presentations["text"] = completed_report
+    outcome["presentations"] = presentations
+    structured_result["outcome"] = outcome
+    if config.json_output is not None and structured_result:
+        Path(config.json_output).expanduser().write_text(
+            json.dumps(structured_result, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    if result.success:
+        print(result.worker_stdout, end="", file=sys.stdout)
+        print(rendered_report, end="", file=sys.stdout)
+    else:
+        print(rendered_report, end="", file=sys.stderr)
     return 0 if result.success else 1

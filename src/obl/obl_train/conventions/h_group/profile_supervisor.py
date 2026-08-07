@@ -67,6 +67,7 @@ def _phase_display_name(value: str | ProfileWorkerPhase) -> str:
 
 
 _PROFILE_TIMING_KEYS = (
+    "initialization",
     "startup",
     "preparation",
     "lowering",
@@ -74,6 +75,11 @@ _PROFILE_TIMING_KEYS = (
     "boundary_advancement",
     "target_dispatch",
     "target_synchronization",
+    "replay",
+    "catalogue_dispatch",
+    "catalogue_synchronization",
+    "host_projection",
+    "rendering",
     "materialization",
 )
 _HSM_SEARCH_COUNTER_KEYS = (
@@ -129,6 +135,9 @@ class SupervisedProfileRun:
         peak_memory_bytes: Peak combined RSS of the worker process tree.
         peak_process_count: Peak number of processes in the worker tree.
         phase_observations: Resource observations ordered by stable phase enum.
+        timings: Worker phase timings used to enrich the report envelope.
+        hsm_search_counters: Compact counters used by live supervision.
+        structured_result: Versioned command-owned report envelope.
     """
 
     success: bool
@@ -142,6 +151,8 @@ class SupervisedProfileRun:
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
     phase_observations: tuple[ProfilePhaseObservation, ...] = ()
+    timings: dict[str, float | None] = field(default_factory=dict)
+    hsm_search_counters: dict[str, int] = field(default_factory=dict)
     structured_result: dict[str, Any] = field(default_factory=dict)
 
 
@@ -442,6 +453,10 @@ def _apply_message(
                 message,
                 require_complete=False,
             )
+            structured_result = message.get("structured_result", {})
+            if not isinstance(structured_result, dict):
+                raise _ProtocolError("worker structured result is malformed")
+            state.structured_result = structured_result
             return None
         exception_type = message.get("exception_type")
         exception_message = message.get("message")
@@ -983,7 +998,7 @@ class _LivePipeline:
         if self._active_key is not None:
             self._pause(elapsed_seconds, completed=False)
         for key, authoritative_elapsed in (timings or {}).items():
-            if authoritative_elapsed is None:
+            if authoritative_elapsed is None or key not in self._tasks:
                 continue
             task = self._tasks[key]
             task.elapsed_seconds = authoritative_elapsed
@@ -1549,5 +1564,7 @@ def supervise_profile_worker(
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
         phase_observations=public_observations,
+        timings=state.timings,
+        hsm_search_counters=state.hsm_search_counters,
         structured_result=state.structured_result,
     )
