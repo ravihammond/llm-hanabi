@@ -42,9 +42,9 @@ class ProductionStepControl(NamedTuple):
         authority_action_override: Environment-axis Canonical Action IDs
             applied to each lane's current acting roster player. ``-1`` leaves
             the actor-axis choice unchanged.
-        evaluate_hsm: Runtime scalar selecting HSM work for the whole
-            environment batch. Training uses true; one-game profiler traversal
-            uses false until the target turn.
+        evaluate_hsm: Runtime scalar requesting HSM work. Each lane combines
+            this request with its own authority legality. Training uses true;
+            one-game profiler traversal uses false until the target turn.
     """
 
     action_override: jnp.ndarray
@@ -238,14 +238,14 @@ def make_production_step(
                     safe_acting_action,
                 ].astype(jnp.bool_)
             )
-            # The vmapped HSM branch is batch-atomic. Production policy actions
-            # are legal by construction; invalid forced actions select the
-            # no-HSM branch for every lane so no per-lane ``cond`` is batched
-            # into eager work from both branches.
-            evaluate_hsm_batch = control.evaluate_hsm & jnp.all(acting_action_legal)
+            evaluate_hsm_by_lane = control.evaluate_hsm & acting_action_legal
 
-            def step_batch(evaluate_hsm: bool):
-                def step_lane(key, state, lane_action):
+            def step_batch():
+                """Advance each lane with its authority-local HSM gate."""
+
+                def step_lane(key, state, lane_action, evaluate_hsm):
+                    """Advance one authority lane and its selected-action seam."""
+
                     return env.step(
                         key,
                         state,
@@ -259,6 +259,7 @@ def make_production_step(
                         environment_keys[0],
                         jax.tree.map(lambda value: value[0], env_state),
                         jax.tree.map(lambda value: value[0], environment_actions),
+                        evaluate_hsm_by_lane[0],
                     )
                     return jax.tree.map(
                         lambda value: jnp.expand_dims(value, axis=0),
@@ -268,6 +269,7 @@ def make_production_step(
                     environment_keys,
                     env_state,
                     environment_actions,
+                    evaluate_hsm_by_lane,
                 )
 
             (
@@ -276,12 +278,7 @@ def make_production_step(
                 reward_by_agent,
                 next_done_by_agent,
                 info_by_agent,
-            ) = jax.lax.cond(
-                evaluate_hsm_batch,
-                lambda _: step_batch(True),
-                lambda _: step_batch(False),
-                operand=None,
-            )
+            ) = step_batch()
         else:
             (
                 next_observations,

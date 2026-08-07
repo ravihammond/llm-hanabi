@@ -645,12 +645,12 @@ def test_h_group_lane_rejects_selected_action_outside_authority_legal_mask() -> 
 
 
 @pytest.mark.jax
-def test_selected_training_jit_vmap_scan_has_lane_local_gates() -> None:
-    """Valid lanes survive empty peers; vmap is not fault isolation.
+def test_selected_training_jit_vmap_scan_resets_terminal_generations() -> None:
+    """Verify selected-action composition and terminal generation reset.
 
     Divergent solver loops may execute in lockstep until the slowest lane
-    completes. This test promises independent semantic results, not independent
-    scheduling or recovery from an unexpected device failure.
+    completes. ``vmap`` is not fault isolation, so this test promises neither
+    independent scheduling nor recovery from an unexpected device failure.
     """
 
     implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
@@ -671,49 +671,36 @@ def test_selected_training_jit_vmap_scan_has_lane_local_gates() -> None:
         )
     )(jnp.asarray((51, 61), dtype=jnp.uint32), games)
     legal = _legal_mask(5)
-    lane_should_evaluate = jnp.asarray((True, False), dtype=jnp.bool_)
 
     def rollout_step(lane_batch, step_index):
-        def lane_step(lane, replacement_game, lane_index, should_evaluate):
+        """Advance every game lane for one scanned rollout step."""
+
+        def lane_step(lane, replacement_game, lane_index):
+            """Evaluate and advance one lane through the selected-action seam."""
+
             actor = lane.archive.current_player[lane.archive.transition_count]
             selected_action = jnp.asarray(5, dtype=jnp.int8)
-
-            evaluated, action_time_record, success = jax.lax.cond(
-                should_evaluate,
-                lambda _: h_group_runtime.evaluate_h_group_selected_action(
+            active_lane, action_time_record, terminal = (
+                h_group_runtime.step_h_group_lane(
                     implementation,
                     lane,
                     perspective_player=actor,
                     legal_action_mask=legal,
                     selected_action_id=selected_action,
+                    replacement_generation_id=(
+                        jnp.asarray(100, dtype=jnp.uint32)
+                        + lane_index.astype(jnp.uint32)
+                        + step_index.astype(jnp.uint32)
+                    ),
+                    replacement_boundary_zero_game=replacement_game,
                     semantic_profile=profile,
-                ),
-                lambda _: h_group_runtime.skip_h_group_selected_action(
-                    lane,
-                    perspective_player=actor,
-                    selected_action_id=selected_action,
-                    semantic_profile=profile,
-                ),
-                operand=None,
-            )
-            lane, terminal = h_group_runtime.complete_h_group_step(
-                implementation,
-                evaluated,
-                selected_action_id=selected_action,
-                evaluation_succeeded=success,
-                replacement_generation_id=(
-                    jnp.asarray(100, dtype=jnp.uint32)
-                    + lane_index.astype(jnp.uint32)
-                    + step_index.astype(jnp.uint32)
-                ),
-                replacement_boundary_zero_game=replacement_game,
-                semantic_profile=profile,
+                )
             )
             constraint_info = h_group_runtime.h_group_constraint_info(
                 action_time_record,
                 num_agents=2,
             )
-            return lane, (
+            return active_lane, (
                 action_time_record,
                 terminal,
                 constraint_info["hsm_violation"],
@@ -723,7 +710,6 @@ def test_selected_training_jit_vmap_scan_has_lane_local_gates() -> None:
             lane_batch,
             replacement_games,
             jnp.arange(2, dtype=jnp.uint32),
-            lane_should_evaluate,
         )
 
     final_lanes, (action_time_records, terminals, hsm_costs) = jax.jit(
@@ -745,14 +731,31 @@ def test_selected_training_jit_vmap_scan_has_lane_local_gates() -> None:
         [2, 2],
     ]
     assert action_time_records.selected_action_id.tolist() == [[5, 5]] * 3
-    assert action_time_records.final_follow[:, 1].tolist() == [False] * 3
-    assert action_time_records.final_violation[:, 1].tolist() == [False] * 3
-    assert action_time_records.final_follow[:, 0].tolist() == [False] * 3
-    assert action_time_records.final_violation[:, 0].tolist() == [True] * 3
-    assert hsm_costs[:, 1].tolist() == [[0.0, 0.0]] * 3
-    assert hsm_costs[:, 0].tolist() == [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
-    assert final_lanes.archive.transition_count.tolist() == [0, 0]
-    assert final_lanes.archive.generation_id.tolist() == [102, 103]
+    assert action_time_records.final_follow.tolist() == [[False, False]] * 3
+    assert action_time_records.final_violation.tolist() == [[True, True]] * 3
+    assert hsm_costs.tolist() == [
+        [[1.0, 0.0], [1.0, 0.0]],
+        [[0.0, 1.0], [0.0, 1.0]],
+        [[1.0, 0.0], [1.0, 0.0]],
+    ]
+    expected_lanes = jax.vmap(
+        lambda generation_id, game: h_group_runtime.initialize_h_group_lane(
+            implementation,
+            generation_id=generation_id,
+            boundary_zero_game=game,
+            semantic_profile=profile,
+        )
+    )(jnp.asarray((102, 103), dtype=jnp.uint32), replacement_games)
+    # Full pytree equality proves that no terminal archive or generation-local
+    # failure state leaks into the replacement Archive Generation.
+    assert all(
+        bool(jnp.array_equal(actual, expected))
+        for actual, expected in zip(
+            jax.tree.leaves(final_lanes),
+            jax.tree.leaves(expected_lanes),
+            strict=True,
+        )
+    )
     assert not hasattr(final_lanes, "cached_result")
 
 
