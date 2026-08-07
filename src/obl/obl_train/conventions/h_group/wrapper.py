@@ -36,7 +36,7 @@ class HGroupWrapper(JaxMARLWrapper):
     """Run canonical HSM classification without changing Hanabi authority.
 
     The wrapper owns one archive per environment lane. It observes the
-    unmodified authority legal mask before selection, records the accepted
+    already-authority-legal action selected by the policy, records its accepted
     transition before any auto-reset replacement, and adds only the detached
     selected-action classification to step ``info``.
     """
@@ -81,6 +81,7 @@ class HGroupWrapper(JaxMARLWrapper):
             state: Authority and HSM lane state.
             action: Per-agent authority actions.
             adaptive_constraint_lambda: Unused caller-owned constraint state.
+
         Returns:
             Standard JAXMARL step outputs with detached HSM metrics.
         """

@@ -62,7 +62,12 @@ class SelectedActionMode:
 
 @struct.dataclass
 class FollowViolation:
-    """Width-one hierarchy result consumed by selected-action training."""
+    """Width-one hierarchy result consumed by selected-action training.
+
+    Attributes:
+        follows: Whether the selected action follows the convention hierarchy.
+        violates: Whether the selected action violates the convention hierarchy.
+    """
 
     follows: jnp.ndarray
     violates: jnp.ndarray

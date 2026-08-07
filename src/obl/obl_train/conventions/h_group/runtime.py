@@ -38,7 +38,11 @@ class HGroupRuntime:
 
 @struct.dataclass
 class HGroupLaneState:
-    """HSM Archive State owned by exactly one environment lane."""
+    """HSM Archive State owned by exactly one environment lane.
+
+    Attributes:
+        archive: Current generation-scoped archive for this lane.
+    """
 
     archive: HSMArchiveState
 
@@ -55,6 +59,7 @@ def initialize_h_group_lane(
         implementation: Canonical replay-and-solve implementation.
         generation_id: Nonzero opaque identity for this lane generation.
         boundary_zero_game: Authority-normalized initial physical layout.
+
     Returns:
         Fixed-shape lane state suitable for ``jit``, ``vmap``, and ``scan``.
     """
@@ -151,6 +156,7 @@ def advance_h_group_lane(
         implementation: Canonical replay-and-solve implementation.
         lane: Lane whose current archive governed policy choice.
         selected_action_id: Accepted Canonical Action ID selected by the policy.
+
     Returns:
         Advanced lane.
     """
@@ -172,7 +178,7 @@ def h_group_constraint_info(
     num_agents: int,
     acting_agent_index: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
-    """Project one detached selected-action record onto the constraint boundary.
+    """Project one detached selected-action result onto the constraint boundary.
 
     The canonical HSM supplies only semantic classification. This projection
     therefore emits raw binary Follow and Violation with their acting-agent
@@ -189,8 +195,8 @@ def h_group_constraint_info(
         ``[num_agents]``.
 
     Raises:
-        ValueError: If eager code supplies an unsupported player count or an
-            action-time perspective outside that topology.
+        ValueError: If the player count or acting-agent index violates the
+            supported scalar schema.
     """
 
     if num_agents < 2 or num_agents > 5:
@@ -253,8 +259,9 @@ def step_h_group_lane(
         selected_action_id: Accepted Canonical Action ID selected by the policy.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.
+
     Returns:
-        Active post-step lane, detached old-generation action-time record, and
+        Active post-step lane, detached old-generation classification, and
         whether the old generation ended and was replaced.
     """
 
@@ -281,11 +288,11 @@ def complete_h_group_step(
     replacement_generation_id: jnp.ndarray,
     replacement_boundary_zero_game: BoundaryZeroGame,
 ) -> tuple[HGroupLaneState, jnp.ndarray]:
-    """Advance a successful selected action and replace a terminal generation.
+    """Advance an accepted selected action and replace a terminal generation.
 
     Args:
         implementation: Canonical replay-and-solve implementation.
-        lane: Lane containing the selected-action evaluation outcome.
+        lane: Lane containing the pre-action HSM Archive State.
         selected_action_id: Authority-accepted Canonical Action ID.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.

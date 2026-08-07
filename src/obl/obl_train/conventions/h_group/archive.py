@@ -505,10 +505,7 @@ class ArchiveReplaySpine:
             semantic_profile: Static Level-1 training configuration.
         """
 
-        from .manifests import (
-            generate_fixed_profile_catalogue_manifest,
-            generate_fixed_selected_action_manifest,
-        )
+        from .manifests import generate_fixed_selected_action_manifest
 
         self._stage_executor = stage_executor
         if semantic_profile is None:
@@ -521,18 +518,24 @@ class ArchiveReplaySpine:
             if selected_action_num_players is not None
             else None
         )
-        self._profile_catalogue_manifest = (
-            generate_fixed_profile_catalogue_manifest(selected_action_num_players)
-            if selected_action_num_players is not None
-            else None
-        )
 
     def evaluate_selected(
         self,
         archive: HSMArchiveState,
         selected_action_id: jnp.ndarray,
     ) -> FollowViolation:
-        """Classify one trusted selected action through the width-one projection."""
+        """Classify one trusted selected action through the width-one projection.
+
+        Args:
+            archive: HSM Archive State at the pre-action Replay Boundary.
+            selected_action_id: Already-authority-legal Canonical Action ID.
+
+        Returns:
+            The hierarchy-resolved Follow and Violation pair.
+
+        Raises:
+            TypeError: If traced evaluation has no configured static topology.
+        """
 
         from .manifests import generate_fixed_selected_action_manifest
         from .pipeline import evaluate_selected_action_jax
@@ -1824,16 +1827,21 @@ class ArchiveReplaySpine:
         ):
             raise ValueError("evaluation request violates its fixed scalar schema")
 
-        capacity_manifest = self._profile_catalogue_manifest
-        if capacity_manifest is None:
-            if isinstance(archive.num_players, jax.core.Tracer):
-                raise TypeError(
-                    "traced catalogue evaluation requires "
-                    "selected_action_num_players to configure a static topology"
-                )
-            capacity_manifest = generate_fixed_profile_catalogue_manifest(
-                int(archive.num_players)
+        selected_manifest = self._selected_action_manifest
+        if selected_manifest is not None:
+            catalogue_num_players = selected_manifest.topology.num_players
+        elif isinstance(archive.num_players, jax.core.Tracer):
+            raise TypeError(
+                "traced catalogue evaluation requires "
+                "selected_action_num_players to configure a static topology"
             )
+        else:
+            catalogue_num_players = int(archive.num_players)
+        # The detailed manifest is profiler-owned and is constructed only when
+        # the profiler projection is requested, never by the training route.
+        capacity_manifest = generate_fixed_profile_catalogue_manifest(
+            catalogue_num_players
+        )
 
         max_transitions = jnp.asarray(
             capacity_manifest.topology.max_transitions,

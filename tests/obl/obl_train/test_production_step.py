@@ -18,6 +18,8 @@ class _FastSelectedHSM(h_group.ArchiveReplaySpine):
     """Trace-safe selected-action fixture for the production boundary."""
 
     def __init__(self) -> None:
+        """Skip heavyweight compiler setup for this production-seam fixture."""
+
         pass
 
     def evaluate_selected(
@@ -36,6 +38,8 @@ class _FastSelectedHSM(h_group.ArchiveReplaySpine):
 
 
 def _policy_apply(params, hidden_state, inputs):
+    """Return deterministic policy outputs with the production actor shapes."""
+
     del params
     _, _, _, legal_actions = inputs
     logits = jnp.where(legal_actions, 0.0, -1.0e9)
@@ -44,12 +48,16 @@ def _policy_apply(params, hidden_state, inputs):
 
 
 def _belief_apply(params, hidden_state, observations, done, *, method=None):
+    """Return deterministic encoded observations with the production shape."""
+
     del params, done, method
     encoded = jnp.zeros((observations.shape[0], 1), dtype=jnp.float32)
     return hidden_state + 2, encoded
 
 
 def _runner(num_envs: int, seed: int):
+    """Build one batched production-step runner around the public HSM seam."""
+
     env = ConventionRewardLogWrapper(
         h_group.HGroupWrapper(
             jaxmarl.make("hanabi", num_agents=2),

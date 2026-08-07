@@ -1,4 +1,4 @@
-"""Reusable JAX production step shared by training and profiling."""
+"""Reusable JAX production step for policy and belief-model training."""
 
 from __future__ import annotations
 
@@ -213,32 +213,18 @@ def make_production_step(
         rng, environment_key = jax.random.split(rng)
         environment_keys = jax.random.split(environment_key, num_envs)
         rollout_lambda = rollout_lambda_fn(controller_state)
-        if h_group_route:
-            (
-                next_observations,
-                next_env_state,
-                reward_by_agent,
-                next_done_by_agent,
-                info_by_agent,
-            ) = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
-                environment_keys,
-                env_state,
-                environment_actions,
-                rollout_lambda,
-            )
-        else:
-            (
-                next_observations,
-                next_env_state,
-                reward_by_agent,
-                next_done_by_agent,
-                info_by_agent,
-            ) = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
-                environment_keys,
-                env_state,
-                environment_actions,
-                rollout_lambda,
-            )
+        (
+            next_observations,
+            next_env_state,
+            reward_by_agent,
+            next_done_by_agent,
+            info_by_agent,
+        ) = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
+            environment_keys,
+            env_state,
+            environment_actions,
+            rollout_lambda,
+        )
 
         reward = batchify(reward_by_agent, env.agents, num_actors).squeeze()
         next_done = batchify(

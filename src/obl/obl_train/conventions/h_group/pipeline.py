@@ -557,12 +557,11 @@ def _solve_and_project_selected_action(
             selected_action_id,
             capacity_manifest,
         )
-        result = selected_context.result
         return project_selected_follow_violation(
             boundary,
             request,
             selected_action_id,
-            result,
+            selected_context.semantics,
             selected_context.qualifying_clue_remains,
         )
 

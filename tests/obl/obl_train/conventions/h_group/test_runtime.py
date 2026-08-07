@@ -17,6 +17,8 @@ class _WidthOneSelectedHSM(h_group.ArchiveReplaySpine):
     """Trace-safe width-one implementation for training adapter coverage."""
 
     def __init__(self) -> None:
+        """Skip heavyweight compiler setup for this runtime-seam fixture."""
+
         pass
 
     def evaluate_selected(
