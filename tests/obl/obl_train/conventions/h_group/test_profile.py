@@ -1861,6 +1861,84 @@ def test_illegal_preset_stops_before_target_hsm_dispatch() -> None:
 
 
 @pytest.mark.jax
+def test_installed_command_rejects_illegal_preset_without_publishing_result(
+    tmp_path: Path,
+) -> None:
+    """An authority-illegal history fails at the installed process seam."""
+
+    json_output = tmp_path / "illegal-profile.json"
+    completed = subprocess.run(
+        (
+            "uv",
+            "run",
+            "hsm-profiler",
+            "--turn",
+            "2",
+            "--preset-actions",
+            "0,5",
+            "--json-output",
+            str(json_output),
+            "--timeout-seconds",
+            "300",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=310,
+    )
+
+    assert completed.returncode != 0
+    assert "Status: could not complete" in completed.stderr
+    assert "Action ID 0 was not legal at that turn." in completed.stderr
+    assert "Status: completed successfully" not in (completed.stdout + completed.stderr)
+    assert not json_output.exists()
+
+
+@pytest.mark.jax
+def test_installed_command_replays_one_worked_canonical_transition(
+    tmp_path: Path,
+) -> None:
+    """One accepted play reaches its independently worked final boundary."""
+
+    json_output = tmp_path / "boundary-one-profile.json"
+    completed = subprocess.run(
+        (
+            "uv",
+            "run",
+            "hsm-profiler",
+            "--seed",
+            "0",
+            "--turn",
+            "1",
+            "--preset-actions",
+            "5",
+            "--json-output",
+            str(json_output),
+            "--timeout-seconds",
+            "300",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=310,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "Inspected state: boundary 1" in completed.stdout
+    assert "Turn 1" in completed.stdout
+    assert "Board: score 0/25, clues 8/8, lives 2/3, deck 39" in completed.stdout
+    assert "Discards: W3" in completed.stdout
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    assert structured["coordinates"]["replay_boundary"] == 1
+    assert structured["replay"] == {
+        "device_dispatches": 1,
+        "canonical_transitions": 1,
+        "convention_evaluations": 0,
+        "policy_evaluations": 0,
+    }
+
+
+@pytest.mark.jax
 def test_target_hsm_failure_is_typed_without_partial_semantic_output() -> None:
     """The unified target returns one canonical HSM failure report."""
 

@@ -96,8 +96,7 @@ class ProfileConfig:
             < 0
         ):
             raise ValueError(
-                "run number, game number, turn, and model number must be "
-                "zero or greater"
+                "run number, game number, and turn must be zero or greater"
             )
         game_seed_from_run_coordinates(self.run_seed, self.game_index)
         if self.preset_action_ids is None:
@@ -254,11 +253,37 @@ def _initialize_profile_environment(
     return authority, hsm, state
 
 
+def _acting_legal_actions(
+    environment: Any,
+    authority_state: Any,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return the acting Roster Player and authority-legal action mask.
+
+    Returns:
+        The acting Roster Player index and its one-dimensional Boolean mask in
+        authority action-space order.
+    """
+
+    actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
+    acting_roster_player = authority_state.seat_order[actor_seat].astype(jnp.int8)
+    legal_moves = environment.get_legal_moves(authority_state)
+    legal_by_agent = jnp.stack(
+        [legal_moves[agent_id] for agent_id in environment.agents]
+    )
+    return acting_roster_player, legal_by_agent[acting_roster_player].astype(jnp.bool_)
+
+
 def _make_replay_scan(
     environment: Any,
     implementation: api.HSMProfileImplementation[Any],
 ) -> Callable[[_ProfileStepState, jnp.ndarray], tuple[_ProfileStepState, Any]]:
-    """Build the canonical raw-authority preset replay scan."""
+    """Build the canonical raw-authority preset replay scan.
+
+    The returned operation consumes a one-dimensional Canonical Action ID array
+    and threads raw authority plus HSM Archive State through one ``lax.scan``.
+    An illegal action or an action after a terminal boundary makes the remaining
+    scan elements inert so no rejected suffix can enter the archive.
+    """
 
     adapter = JAXMARLHSMAdapter(implementation)
 
@@ -266,15 +291,15 @@ def _make_replay_scan(
         state: _ProfileStepState,
         action_id: jnp.ndarray,
     ) -> tuple[_ProfileStepState, _ReplayMetrics]:
-        actor_seat = jnp.argmax(state.authority_state.cur_player_idx).astype(jnp.int8)
-        acting_roster_player = state.authority_state.seat_order[actor_seat].astype(
-            jnp.int8
+        """Apply one accepted preset action to authority and archive state."""
+
+        _, acting_legal = _acting_legal_actions(
+            environment,
+            state.authority_state,
         )
-        legal_moves = environment.get_legal_moves(state.authority_state)
-        legal_by_agent = jnp.stack(
-            [legal_moves[agent_id] for agent_id in environment.agents]
-        )
-        acting_legal = legal_by_agent[acting_roster_player].astype(jnp.bool_)
+        # NOOP is the final authority action and cannot be an accepted Canonical
+        # Transition. Clipping keeps traced indexing in bounds without making an
+        # invalid ID legal.
         action_in_range = (action_id >= 0) & (action_id < acting_legal.shape[0] - 1)
         safe_action_id = jnp.clip(action_id, 0, acting_legal.shape[0] - 1)
         authority_action_legal = action_in_range & acting_legal[safe_action_id]
@@ -283,6 +308,8 @@ def _make_replay_scan(
         def advance(
             current: _ProfileStepState,
         ) -> tuple[_ProfileStepState, _ReplayMetrics]:
+            """Advance both state owners after authority accepts the action."""
+
             actions = {
                 agent_id: action_id.astype(jnp.int32) for agent_id in environment.agents
             }
@@ -309,7 +336,13 @@ def _make_replay_scan(
                 returned_episode=returned_episode,
             )
 
-        def skip(current: _ProfileStepState):
+        def skip(
+            current: _ProfileStepState,
+        ) -> tuple[_ProfileStepState, _ReplayMetrics]:
+            """Reject this action and keep every later scan element inert."""
+
+            # Once inactive, the scan preserves the first rejection while
+            # reporting later padded iterations as inert rather than illegal.
             next_state = current._replace(active=jnp.asarray(False, dtype=jnp.bool_))
             metrics = _ReplayMetrics(
                 step_executed=jnp.asarray(False, dtype=jnp.bool_),
@@ -329,6 +362,8 @@ def _make_replay_scan(
         state: _ProfileStepState,
         action_ids: jnp.ndarray,
     ) -> tuple[_ProfileStepState, Any]:
+        """Replay the fixed-length action vector in one compiled scan."""
+
         return jax.lax.scan(replay_one, state, action_ids)
 
     return replay_scan
@@ -342,25 +377,28 @@ def _make_boundary_inspection(
 ) -> Callable[
     [_ProfileStepState], tuple[_ProfileStepState, _BoundaryInspectionMetrics]
 ]:
-    """Build one read-only catalogue inspection over the replay result."""
+    """Build one read-only catalogue inspection over the replay result.
+
+    The returned operation derives the acting player's legal catalogue from the
+    synchronized authority/archive boundary and returns the input state
+    unchanged alongside the sole HSM evaluation result.
+    """
 
     adapter = JAXMARLHSMAdapter(implementation)
 
     def inspect_boundary(
         state: _ProfileStepState,
     ) -> tuple[_ProfileStepState, _BoundaryInspectionMetrics]:
+        """Evaluate the legal catalogue without advancing either state owner."""
+
         archive = state.hsm_lane.archive
-        legal_moves = environment.get_legal_moves(state.authority_state)
-        legal_by_agent = jnp.stack(
-            [legal_moves[agent_id] for agent_id in environment.agents]
-        )
-        actor_seat = jnp.argmax(state.authority_state.cur_player_idx).astype(jnp.int8)
-        acting_roster_player = state.authority_state.seat_order[actor_seat].astype(
-            jnp.int8
+        acting_roster_player, acting_legal = _acting_legal_actions(
+            environment,
+            state.authority_state,
         )
         fixed_legal = adapter.project_legal_actions_archive(
             archive,
-            legal_by_agent[acting_roster_player].astype(jnp.bool_),
+            acting_legal,
         )
         perspective = archive.current_player[archive.transition_count].astype(jnp.int8)
         _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
