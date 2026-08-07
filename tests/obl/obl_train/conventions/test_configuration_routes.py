@@ -18,7 +18,6 @@ if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from conventions.utils import (
     HGroupRuntime,
     get_convention_runtime,
@@ -91,28 +90,56 @@ def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
 
 
 def test_canonical_h_group_routes_to_complete_hsm() -> None:
-    """The canonical route selects replay-and-solve with its semantic profile."""
+    """The canonical route selects the replay-and-solve training integration."""
 
     runtime = get_convention_runtime(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": "level-1",
             "HSM_ENABLE_MCVP": True,
         }
     )
 
     assert isinstance(runtime, HGroupRuntime)
-    assert isinstance(runtime.implementation, ArchiveReplaySpine)
-    assert int(runtime.semantic_profile.profile_id) == 2
     assert runtime.labels == ("HSM",)
 
 
-def test_h_group_config_projection_owns_profile_defaults() -> None:
-    """Workflow adapters share one canonical profile projection."""
+def test_canonical_h_group_runtime_does_not_publish_the_profiler_owner() -> None:
+    """The root training contract does not expose a library profiler route."""
+
+    runtime = get_convention_runtime({"VERIFIER_TYPE": "h-group"})
+
+    assert isinstance(runtime, HGroupRuntime)
+    assert not hasattr(runtime, "implementation")
+
+
+def test_canonical_h_group_runtime_does_not_publish_a_profile_identity() -> None:
+    """MCVP configuration does not become a root-level profile identifier."""
+
+    runtime = get_convention_runtime(
+        {"VERIFIER_TYPE": "h-group", "HSM_ENABLE_MCVP": True}
+    )
+
+    assert isinstance(runtime, HGroupRuntime)
+    assert not hasattr(runtime, "semantic_profile")
+
+
+def test_canonical_h_group_route_rejects_the_removed_profile_name() -> None:
+    """The training configuration exposes MCVP without a profile selector."""
+
+    with pytest.raises(ValueError, match="HSM_SEMANTIC_PROFILE"):
+        get_convention_runtime(
+            {
+                "VERIFIER_TYPE": "h-group",
+                "HSM_SEMANTIC_PROFILE": "level-1",
+            }
+        )
+
+
+def test_h_group_config_projection_owns_static_semantic_options() -> None:
+    """Workflow adapters share the canonical static MCVP option."""
 
     assert h_group_config({"VERIFIER_TYPE": "h-group"}) == {
         "VERIFIER_TYPE": "h-group",
-        "HSM_SEMANTIC_PROFILE": "level-1",
         "HSM_ENABLE_MCVP": False,
     }
 
@@ -409,7 +436,6 @@ def test_h_group_route_rejects_legacy_fields_before_reporting_cutover(
         get_verifier(
             {
                 "VERIFIER_TYPE": "h-group",
-                "HSM_SEMANTIC_PROFILE": "level-1",
                 legacy_field: False,
             }
         )

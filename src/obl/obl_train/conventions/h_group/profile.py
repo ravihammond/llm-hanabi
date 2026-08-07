@@ -1522,7 +1522,22 @@ def run_profile(
     clock_ns: Callable[[], int] = perf_counter_ns,
     phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> ProfileRun:
-    """Replay the preset history and inspect its unchanged boundary once."""
+    """Replay the preset history and inspect its unchanged boundary once.
+
+    Args:
+        config: Validated command-owned replay and report configuration.
+        clock_ns: Monotonic nanosecond clock used to measure profiler phases.
+        phase_callback: Observer notified when each worker phase begins.
+
+    Returns:
+        The complete text and structured report, or a command-owned evaluation
+        failure report when replay or semantic inspection cannot complete.
+
+    Raises:
+        OSError: If profiler initialization cannot access a required resource.
+        RuntimeError: If JAX lowering, compilation, or execution fails.
+        ValueError: If command input violates the profiler contract.
+    """
 
     started = clock_ns()
     phase_callback(ProfileWorkerPhase.STARTUP)

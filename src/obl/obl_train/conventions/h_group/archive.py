@@ -476,7 +476,7 @@ def project_observer_replay(
 
 
 class ArchiveReplaySpine:
-    """Authority-neutral implementation of physical archive operations."""
+    """Shared replay-and-solve owner for training and profiler projections."""
 
     def __init__(
         self,
@@ -484,7 +484,7 @@ class ArchiveReplaySpine:
         selected_action_num_players: int | None = None,
         semantic_profile: SemanticProfile | None = None,
     ) -> None:
-        """Initialize the replay spine with the shared stage lifecycle.
+        """Initialize the replay spine for its two static projections.
 
         Args:
             selected_action_num_players: Optional static topology for directly

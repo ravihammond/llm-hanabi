@@ -33,7 +33,6 @@ def test_proxy_evaluation_uses_raw_authority_inside_log_wrapper() -> None:
             authority,
             {
                 "VERIFIER_TYPE": "h-group",
-                "HSM_SEMANTIC_PROFILE": "level-1",
                 "HSM_ENABLE_MCVP": False,
                 "ENV_KWARGS": {"num_agents": 2},
             },

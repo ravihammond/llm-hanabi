@@ -31,15 +31,18 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import HGroupRuntime, get_verifier
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from wrappers import ConventionRewardLogWrapper
 
 train = importlib.import_module("train")
 
 
-class _FastHGroup(h_group.ArchiveReplaySpine):
+class _FastHGroup(ArchiveReplaySpine):
     """Conforming exact evaluator for the canonical training smoke test."""
 
     def evaluate_selected(self, archive, selected_action_id):
+        """Return the minimal neutral classification used by the smoke test."""
+
         del archive, selected_action_id
         return h_group.FollowViolation(
             follows=jnp.asarray(False, dtype=jnp.bool_),
@@ -134,13 +137,11 @@ def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
     config.update(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": "level-1",
             "HSM_ENABLE_MCVP": False,
         }
     )
     runtime = HGroupRuntime(
-        implementation=_FastHGroup(),
-        semantic_profile=h_group.semantic_profile_from_config(config),
+        _implementation=_FastHGroup(),
     )
     monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
     monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
@@ -177,14 +178,12 @@ def test_h_group_training_runs_only_raw_score_evaluation(
     config.update(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": "level-1",
             "HSM_ENABLE_MCVP": False,
             "EVAL_NUM_GAMES": 1,
         }
     )
     runtime = HGroupRuntime(
-        implementation=_FastHGroup(),
-        semantic_profile=h_group.semantic_profile_from_config(config),
+        _implementation=_FastHGroup(),
     )
     logged: list[dict] = []
     monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
@@ -228,7 +227,6 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
     config.update(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": "level-1",
             "HSM_ENABLE_MCVP": False,
             "TRAIN_POLICY": False,
             "TRAIN_BELIEF_MODEL": True,
@@ -238,8 +236,7 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
         }
     )
     runtime = HGroupRuntime(
-        implementation=_FastHGroup(),
-        semantic_profile=h_group.semantic_profile_from_config(config),
+        _implementation=_FastHGroup(),
     )
 
     def reject_belief_evaluation(*args, **kwargs):

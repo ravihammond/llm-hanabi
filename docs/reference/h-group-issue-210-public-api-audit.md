@@ -2,8 +2,10 @@
 
 Issue #210 implements the public-surface contraction in PRD #185. The package
 root exports only `HGroupRuntime` and `FollowViolation`. Training imports its
-wrapper and archive owners directly; the installed profiler imports its archive,
-runtime, protocol, and report owners directly.
+owners through the training runtime, which exposes only environment wrapping and
+labels; the installed profiler imports its archive, runtime, protocol, and report
+owners directly. Canonical training configuration exposes MCVP as one static
+default-off option without a semantic profile name or identifier.
 
 ## Call-graph result
 

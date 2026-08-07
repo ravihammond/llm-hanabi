@@ -1,3 +1,5 @@
+"""Resolve configured convention implementations for training workflows."""
+
 from dataclasses import dataclass
 from typing import Any, Union
 
@@ -26,6 +28,7 @@ _H_GROUP_FIELDS = frozenset(
         "HSM_ENABLE_MCVP",
     }
 )
+_REMOVED_H_GROUP_FIELDS = frozenset({"HSM_SEMANTIC_PROFILE"})
 _LEGACY_H_GROUP_FIELDS = frozenset(
     {
         "CONVENTIONS",
@@ -54,13 +57,12 @@ class FlatVerifierRuntime:
 
 
 def h_group_config(config: Any) -> dict[str, Any]:
-    """Project the canonical route and semantic-profile configuration."""
+    """Project the canonical route and its static MCVP option."""
 
     if config.get("VERIFIER_TYPE") != CANONICAL_H_GROUP:
         raise ValueError("canonical HSM projection requires VERIFIER_TYPE h-group")
     return {
         "VERIFIER_TYPE": CANONICAL_H_GROUP,
-        "HSM_SEMANTIC_PROFILE": config.get("HSM_SEMANTIC_PROFILE", "level-1"),
         "HSM_ENABLE_MCVP": config.get("HSM_ENABLE_MCVP", False),
     }
 
@@ -174,18 +176,22 @@ def get_convention_runtime(
     elif verifier_type == CANONICAL_H_GROUP:
         _reject_mixed_fields(
             config,
+            forbidden_fields=_REMOVED_H_GROUP_FIELDS,
+            route=CANONICAL_H_GROUP,
+        )
+        _reject_mixed_fields(
+            config,
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
             route=CANONICAL_H_GROUP,
         )
         semantic_profile = semantic_profile_from_config(config)
         return HGroupRuntime(
-            implementation=ArchiveReplaySpine(
+            _implementation=ArchiveReplaySpine(
                 selected_action_num_players=int(
                     config.get("ENV_KWARGS", {}).get("num_agents", 2)
                 ),
                 semantic_profile=semantic_profile,
             ),
-            semantic_profile=semantic_profile,
         )
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

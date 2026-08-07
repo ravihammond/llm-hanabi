@@ -38,6 +38,8 @@ class _WidthOneSelectedHSM(ArchiveReplaySpine):
         archive: HSMArchiveState,
         selected_action_id: jnp.ndarray,
     ) -> h_group.FollowViolation:
+        """Return deterministic width-one classifications for public-seam tests."""
+
         del archive
         return h_group.FollowViolation(
             follows=selected_action_id == jnp.asarray(6, dtype=jnp.int8),
