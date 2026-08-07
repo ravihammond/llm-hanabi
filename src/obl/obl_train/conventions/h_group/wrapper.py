@@ -119,6 +119,8 @@ class HGroupWrapper(JaxMARLWrapper):
         next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
 
         def reset_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
+            """Construct replacement authority and archive state after terminal."""
+
             reset_obs, reset_env_state = self._env.reset(reset_key)
             reset_lane = initialize_h_group_lane(
                 self._implementation,

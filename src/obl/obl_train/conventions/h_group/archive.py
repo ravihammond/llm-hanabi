@@ -233,10 +233,12 @@ class HSMArchiveState:
 class ObserverReplayProjection:
     """Privacy-safe physical replay input for one HSM evaluation coordinate.
 
-    The projection contains public chronology and only the Physical Card
-    Identity domains available to the selected outer observer by the evidence
-    Replay Boundary. It deliberately has no draw-order or omniscient scalar
-    identity field.
+    The projection forwards the archive's maintained public chronology
+    checkpoints without rebuilding a masked prefix. Semantic consumers must
+    bound chronology access by the request's target or evidence Replay
+    Boundary. Physical Card Identity domains are reduced to evidence available
+    to the selected outer observer, and the projection deliberately has no
+    draw-order or omniscient scalar identity field.
 
     Attributes:
         generation_id: Archive Generation ID owning the projection.
@@ -245,20 +247,21 @@ class ObserverReplayProjection:
         perspective_player: Selected outer observer seat.
         num_players: Number of live seats.
         hand_size: Number of live HSM Hand Slots per seat.
-        current_player: Next actor at each legally visible boundary.
-        hand_card_ids: Stable Card IDs by visible boundary, seat, and slot.
-        card_zone: Physical card zones at visible boundaries.
-        card_owner_seat: Card owners at visible boundaries.
-        card_slot: HSM Hand Slots at visible boundaries.
-        card_birth_boundary: Birth boundaries known by the evidence boundary.
+        current_player: Next actor at each maintained boundary checkpoint.
+        hand_card_ids: Stable Card IDs by boundary checkpoint, seat, and slot.
+        card_zone: Physical card zones at each boundary checkpoint.
+        card_owner_seat: Card owners at each boundary checkpoint.
+        card_slot: HSM Hand Slots at each boundary checkpoint.
+        card_birth_boundary: Immutable birth boundary for each Stable Card ID;
+            consumers must filter births by the requested evidence boundary.
         card_identity_mask: Evidence-pruned Physical Card Identity domains.
-        information_tokens: Public clue-token count at visible boundaries.
-        life_tokens: Public remaining-life count at visible boundaries.
-        fireworks: Public firework progress at visible boundaries.
-        discard_counts: Public discard multiplicities at visible boundaries.
-        terminal: Public terminal state at visible boundaries.
-        final_turns_remaining: Public final-round countdown at visible boundaries.
-        transition_action_kind: Public action kinds before the evidence boundary.
+        information_tokens: Public clue-token count by boundary checkpoint.
+        life_tokens: Public remaining-life count by boundary checkpoint.
+        fireworks: Public firework progress by boundary checkpoint.
+        discard_counts: Public discard multiplicities by boundary checkpoint.
+        terminal: Public terminal state by boundary checkpoint.
+        final_turns_remaining: Public final-round countdown by checkpoint.
+        transition_action_kind: Maintained public action kinds.
         transition_card_id: Public acted-on Stable Card IDs.
         transition_target_player: Public clue-recipient seats.
         transition_clue_value: Public literal clue values.
@@ -267,12 +270,13 @@ class ObserverReplayProjection:
         play_successful: Public play consequences.
         touched_card_mask: Public clue-touch geometry.
         focus_card_id: Literal clue-focus Stable Card IDs.
-        grounded_repair_valid: Evidence-bounded cumulative Grounded Repair validity.
+        grounded_repair_valid: Cumulative Grounded Repair validity checkpoints;
+            consumers must index no later than the evidence boundary.
         grounded_allowed_identity_mask: Grounded allowed identity domains.
         grounded_excluded_identity_mask: Grounded excluded identity domains.
-        remembered_identity_mask_before: Canonical remembered visible identities.
-        literal_gotten_before: Canonical clue-touch chronology.
-        literal_identity_mask_before: Canonical positive/negative clue domains.
+        remembered_identity_mask_before: Remembered-identity checkpoints.
+        literal_gotten_before: Canonical clue-touch chronology checkpoints.
+        literal_identity_mask_before: Positive/negative clue-domain checkpoints.
     """
 
     generation_id: jnp.ndarray
@@ -322,7 +326,7 @@ def project_observer_replay(
         request: Complete observer-relative evaluation coordinate.
 
     Returns:
-        The privacy-safe replay projection consumed by semantic stages.
+        The replay projection consumed by evidence-bounded semantic stages.
     """
 
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
@@ -876,6 +880,8 @@ class ArchiveReplaySpine:
         hands = hands.at[post, actor].set(compacted)
 
         compacted_valid = compacted != NULL_CARD_ID
+        # `MAX_CARDS` is one past the Stable Card ID axis. ``mode="drop"``
+        # therefore ignores padded hand slots while live cards scatter locally.
         compacted_card_ids = jnp.where(
             compacted_valid,
             compacted,
@@ -1018,6 +1024,8 @@ class ArchiveReplaySpine:
         touched_slots = (target_cards != NULL_CARD_ID) & (
             attributes == transition.clue_value
         )
+        # Map fixed-capacity padding one past the Stable Card ID axis so each
+        # ``mode="drop"`` scatter writes only the recipient's live hand.
         scatter_card_ids = jnp.where(
             target_cards != NULL_CARD_ID,
             target_cards,
