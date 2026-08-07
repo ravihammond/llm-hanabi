@@ -18,6 +18,7 @@ from flax import struct
 from ..contract import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
+    ActionKind,
     ActionClassification,
     Classifier,
     EvidenceFlag,
@@ -187,7 +188,9 @@ def _classify_action(
         Current-action rule and evidence facts before hierarchy reduction.
     """
 
-    slot = plan.slot.astype(jnp.int32)
+    slot = plan.condition_cells[0].astype(jnp.int32)
+    is_play = plan.action_kind == int(ActionKind.PLAY)
+    is_discard = plan.action_kind == int(ActionKind.DISCARD)
     known_query = worlds.feasible & worlds.query_known
     save_peer = (
         (semantics.five_save_identity_mask[slot] != 0)
@@ -196,7 +199,7 @@ def _classify_action(
     )
     play_follow = (
         plan.active
-        & plan.is_play
+        & is_play
         & (known_query | _ready_play_slot(boundary, semantics, slot))
         & ~save_peer
     )
@@ -209,7 +212,7 @@ def _classify_action(
     )
     selected_obligation = (
         plan.active
-        & plan.is_play
+        & is_play
         & semantics.obligation_valid
         & (semantics.obligation_owner_player == boundary.actor)
         & (current_candidate == boundary.hand_card_ids[slot])
@@ -222,7 +225,7 @@ def _classify_action(
         selected_obligation
         & (semantics.obligation_kind == int(ObligationKind.FINESSE))
     )
-    play_violation = plan.active & plan.is_play & ~(
+    play_violation = plan.active & is_play & ~(
         play_follow | prompt_follow | finesse_follow
     )
 
@@ -255,27 +258,27 @@ def _classify_action(
             MAX_HAND_SIZE,
         )
     )
-    known_trash = plan.active & plan.is_discard & known_trash_by_slot[slot]
+    known_trash = plan.active & is_discard & known_trash_by_slot[slot]
     chop = (
         plan.active
-        & plan.is_discard
+        & is_discard
         & (slot == chop_slot)
         & (chop_slot < boundary.hand_size)
     )
     has_known_trash = jnp.any(known_trash_by_slot)
     discard_target = jnp.where(has_known_trash, known_trash, chop)
-    trash_follow = plan.active & plan.is_discard & discard_target
-    trash_violation = plan.active & plan.is_discard & ~discard_target
+    trash_follow = plan.active & is_discard & discard_target
+    trash_violation = plan.active & is_discard & ~discard_target
 
     early_follow = (
         plan.active
-        & plan.is_discard
+        & is_discard
         & boundary.early_game
         & (known_trash | (chop & ~qualifying_clue_remains))
     )
     early_violation = (
         plan.active
-        & plan.is_discard
+        & is_discard
         & boundary.early_game
         & chop
         & qualifying_clue_remains
@@ -395,7 +398,7 @@ def _analyze_profiler_action(
     training_worlds_visited = jnp.where(
         plan.active,
         jnp.where(
-            plan.exhaustive_training,
+            plan.action_kind == int(ActionKind.DISCARD),
             worlds.worlds_visited,
             jnp.where(
                 worlds.feasible & ~worlds.query_known,

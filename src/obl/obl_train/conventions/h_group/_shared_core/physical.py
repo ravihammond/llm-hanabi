@@ -19,15 +19,16 @@ _CELL_SUBSET_SIZES = tuple(
 class CardinalityRelations:
     """Exact inclusive bounds over named cell and identity sets.
 
+    Every retained identity owns one row, so row validity is structural in the
+    fixed identity axis rather than repeated in a parallel Boolean array.
+
     Attributes:
-        valid: Structurally present relation rows.
         cell_membership: Named active cells participating in each row.
         identity_masks: Physical Card Identities counted by each row.
         minimum_counts: Inclusive minimum matching-cell counts.
         maximum_counts: Inclusive maximum matching-cell counts.
     """
 
-    valid: jnp.ndarray
     cell_membership: jnp.ndarray
     identity_masks: jnp.ndarray
     minimum_counts: jnp.ndarray
