@@ -421,7 +421,7 @@ def _render_seconds(value: float | None) -> str:
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
-_STRUCTURED_RESULT_SCHEMA_VERSION = 3
+_STRUCTURED_RESULT_SCHEMA_VERSION = 4
 _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: ("complete convention calculations"),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
@@ -451,11 +451,6 @@ _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.COMPLETED_STATE_REUSES: "completed calculations reused",
     HSMProfileCounter.CACHE_MISSES: "reusable-result lookups missed",
     HSMProfileCounter.CACHE_FALLBACKS: ("full recalculations after storage filled"),
-    HSMProfileCounter.PARALLEL_LANE_FORKS: "parallel work branches started",
-    HSMProfileCounter.BACKPRESSURE_DESCENTS: (
-        "times work continued after parallel slots filled"
-    ),
-    HSMProfileCounter.PEAK_ACTIVE_LANES: ("most simultaneous work branches"),
 }
 _MAJOR_REPORT_SECTIONS = (
     "RUN CONTEXT",
@@ -958,15 +953,12 @@ def _technical_telemetry_rows(
         f"Card-matching questions asked: {int(search.matching_requests)}",
         f"Complete card-matching traversals: {int(search.matching_traversals)}",
         "",
-        "HSM REUSE AND SCHEDULING",
-        "────────────────────────",
+        "HSM REUSE",
+        "─────────",
         f"Completed calculations reused: {int(search.completed_state_reuses)}",
         f"Reusable-result lookups missed: {int(search.cache_misses)}",
         _format_rate("Cache reuse rate", rates["cache_reuse"]),
         f"Full recalculations after storage filled: {int(search.cache_fallbacks)}",
-        f"Parallel work branches started: {int(search.parallel_lane_forks)}",
-        f"Backpressure count: {int(search.backpressure_descents)}",
-        f"Most simultaneous work branches: {int(search.peak_active_lanes)}",
         f"Counts that reached their storage limit: {overflow_label}",
         "",
         "RESULT ACCOUNTING",

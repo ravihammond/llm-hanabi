@@ -13,11 +13,6 @@ from functools import lru_cache
 
 from .contract import NUM_CLASSIFIERS
 
-# This is a reviewed static XLA-shape ceiling, not a runtime tuning knob. It
-# keeps every compiled lane array inside the proof-derived executable capacity.
-MAX_ACTIVE_WORK_WINDOW = 32
-
-
 class RetainedProjection(str, Enum):
     """The two compile-time-specialized retained result families."""
 

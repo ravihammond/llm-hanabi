@@ -193,9 +193,6 @@ class KnowledgeWorkCounts:
         completed_state_reuses: Exact completed states replayed.
         cache_misses: Completed-state index misses.
         cache_fallbacks: Exact recomputations caused by index capacity.
-        parallel_lane_forks: Child subtrees admitted to additional lanes.
-        backpressure_descents: Work kept local while lanes were occupied.
-        peak_active_lanes: Maximum concurrent active Work Arena lanes.
         search_decision_mask: Decisions retained by relevance slicing.
         per_decision_choice_attempts: Attempts attributed per Decision.
         per_decision_feasible_children: Consistent children per Decision.
@@ -232,9 +229,6 @@ class KnowledgeWorkCounts:
     completed_state_reuses: jnp.ndarray
     cache_misses: jnp.ndarray
     cache_fallbacks: jnp.ndarray
-    parallel_lane_forks: jnp.ndarray
-    backpressure_descents: jnp.ndarray
-    peak_active_lanes: jnp.ndarray
     search_decision_mask: jnp.ndarray
     per_decision_choice_attempts: jnp.ndarray
     per_decision_feasible_children: jnp.ndarray
@@ -276,9 +270,6 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         completed_state_reuses=zero,
         cache_misses=zero,
         cache_fallbacks=zero,
-        parallel_lane_forks=zero,
-        backpressure_descents=zero,
-        peak_active_lanes=zero,
         search_decision_mask=jnp.zeros(
             (MAX_HSM_PROFILE_DECISIONS,),
             dtype=jnp.bool_,
@@ -335,28 +326,17 @@ class MultiRootExactSummary:
 
 
 @struct.dataclass
-class WorkArena:
-    """Fixed-shape concurrent lanes for resumable exact DFS.
-
-    A lane owns one disjoint search subtree. ``base_depth`` is the split depth
-    that created the lane; exhausting that depth retires the lane instead of
-    crossing back into a sibling owned elsewhere. When no lane is free, the
-    ordinary per-depth continuation cursor provides lossless backpressure.
+class DepthFirstSearchState:
+    """Fixed-shape continuation state for one sequential exact DFS.
 
     Attributes:
-        active: Lanes containing unfinished subtrees.
-        base_depth: Lowest Decision depth owned by each lane.
-        depth: Current Decision depth in each lane.
-        decision_domains: Per-lane propagated finite domains.
-        guard_status: Per-lane propagated Guard status.
-        consistent: Per-lane propagation consistency.
+        active: Whether the search has unfinished work.
+        depth: Current Decision depth.
+        decision_domains: Propagated finite domains at the current depth.
+        guard_status: Propagated Guard status at the current depth.
+        consistent: Whether the current state remains feasible.
         cursor: Next value position for each Decision depth.
         trail_domain: Restorable parent domain at each Decision depth.
-        peak_active: Maximum simultaneously active lanes observed.
-        fork_count: Number of child subtrees admitted to a free lane.
-        backpressure_count: Splits retained as local continuations because all
-            lanes were occupied.
-        branch_release_count: Retired lanes whose storage was cleared.
         choice_attempt_count: Candidate Decision values attempted.
         immediately_inconsistent_choice_count: Choices rejected by propagation.
         completed_residual_count: Search leaves handed to the residual reducer.
@@ -370,17 +350,12 @@ class WorkArena:
     """
 
     active: jnp.ndarray
-    base_depth: jnp.ndarray
     depth: jnp.ndarray
     decision_domains: jnp.ndarray
     guard_status: jnp.ndarray
     consistent: jnp.ndarray
     cursor: jnp.ndarray
     trail_domain: jnp.ndarray
-    peak_active: jnp.ndarray
-    fork_count: jnp.ndarray
-    backpressure_count: jnp.ndarray
-    branch_release_count: jnp.ndarray
     choice_attempt_count: jnp.ndarray
     immediately_inconsistent_choice_count: jnp.ndarray
     completed_residual_count: jnp.ndarray
@@ -563,7 +538,7 @@ class ExactSolveResult:
             combined into this result.
         decision_count: Number of finite decisions represented by the solve.
         propagation_count: Saturating diagnostic propagation-work count.
-        scheduler: Actual concurrent-lane/backpressure measurements.
+        scheduler: Exact search and cache work measurements.
     """
 
     satisfiable: jnp.ndarray
@@ -584,18 +559,14 @@ class ExactSolveResult:
 
 @struct.dataclass
 class SchedulerDiagnostics:
-    """Honest measurements emitted by the exact Work Arena.
+    """Honest measurements emitted by the exact search.
 
     Attributes:
-        peak_active: Maximum simultaneously active subtree lanes.
-        fork_count: Child subtrees admitted to free lanes.
-        backpressure_count: Splits retained locally while every lane was full.
         completed_branch_count: Residual branches solved completely.
         reused_residual_count: Completed residuals reused by later routes.
         distinct_guard_reuse_count: New route guards retained after reuse.
         cache_miss_count: Residuals absent from the completed-state index.
         cache_fallback_count: Exact recomputations caused by disabled/full index.
-        branch_release_count: Retired Work Arena lanes cleared on backtracking.
         knowledge_frame_solve_requests: Complete frame answers requested.
         knowledge_frame_cache_hits: Complete exact frame-key hits.
         knowledge_frame_cache_misses: Complete exact frame-key misses.
@@ -624,15 +595,11 @@ class SchedulerDiagnostics:
             counters in attempt, feasible, contradictory, residual order.
     """
 
-    peak_active: jnp.ndarray
-    fork_count: jnp.ndarray
-    backpressure_count: jnp.ndarray
     completed_branch_count: jnp.ndarray
     reused_residual_count: jnp.ndarray
     distinct_guard_reuse_count: jnp.ndarray
     cache_miss_count: jnp.ndarray
     cache_fallback_count: jnp.ndarray
-    branch_release_count: jnp.ndarray
     knowledge_frame_solve_requests: jnp.ndarray
     knowledge_frame_cache_hits: jnp.ndarray
     knowledge_frame_cache_misses: jnp.ndarray
@@ -757,15 +724,11 @@ def _empty_scheduler_diagnostics(
     zero = jnp.asarray(0, dtype=jnp.int32)
     decision_capacity = program.decisions.valid.shape[0]
     return SchedulerDiagnostics(
-        peak_active=zero,
-        fork_count=zero,
-        backpressure_count=zero,
         completed_branch_count=zero,
         reused_residual_count=zero,
         distinct_guard_reuse_count=zero,
         cache_miss_count=zero,
         cache_fallback_count=zero,
-        branch_release_count=zero,
         knowledge_frame_solve_requests=zero,
         knowledge_frame_cache_hits=zero,
         knowledge_frame_cache_misses=zero,
@@ -825,14 +788,11 @@ def _add_scheduler_diagnostics(
         right,
     )
     scalar_count_fields = (
-        "fork_count",
-        "backpressure_count",
         "completed_branch_count",
         "reused_residual_count",
         "distinct_guard_reuse_count",
         "cache_miss_count",
         "cache_fallback_count",
-        "branch_release_count",
         "knowledge_frame_solve_requests",
         "knowledge_frame_cache_hits",
         "knowledge_frame_cache_misses",
@@ -876,7 +836,6 @@ def _add_scheduler_diagnostics(
         decision_overflow.append(overflow)
 
     return combined.replace(
-        peak_active=jnp.maximum(left.peak_active, right.peak_active),
         decision_choice_attempt_count=decision_counts[0],
         decision_feasible_child_count=decision_counts[1],
         decision_contradictory_child_count=decision_counts[2],
@@ -950,9 +909,6 @@ def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
         completed_state_reuses=jnp.asarray(0, dtype=jnp.int32),
         cache_misses=jnp.asarray(0, dtype=jnp.int32),
         cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-        parallel_lane_forks=jnp.asarray(0, dtype=jnp.int32),
-        backpressure_descents=jnp.asarray(0, dtype=jnp.int32),
-        peak_active_lanes=jnp.asarray(0, dtype=jnp.int32),
         search_decision_mask=jnp.zeros(
             (MAX_HSM_PROFILE_DECISIONS,),
             dtype=jnp.bool_,
@@ -996,12 +952,7 @@ def add_knowledge_work_counts(
         left,
         right,
     )
-    return combined.replace(
-        peak_active_lanes=jnp.maximum(
-            left.peak_active_lanes,
-            right.peak_active_lanes,
-        )
-    )
+    return combined
 
 
 def empty_knowledge_query_cache(
@@ -5048,7 +4999,7 @@ def profile_decision_coordinates(
     return normalize(card), normalize(source), normalize(root), normalize(rule)
 
 
-def _run_decision_work_arena(
+def _run_sequential_decision_search(
     program: GuardedTemporalConstraintProgram,
     *,
     root: SolverState,
@@ -5057,18 +5008,17 @@ def _run_decision_work_arena(
     aggregate: Any,
     retain_leaf: Callable[[SolverState, Any], Any],
     reverse_values: bool,
-    active_work_window: int,
 ) -> tuple[Any, SchedulerDiagnostics]:
     """Enumerate one exact decision tree into an arbitrary PyTree reducer.
 
     This is the shared exact search spine. Callers decide what a
-    completed decision state means by supplying ``retain_leaf``; the Work Arena
-    itself schedules each exact decision subtree once and never invokes another
-    public solver.
+    completed decision state means by supplying ``retain_leaf``. The retained
+    implementation walks one action-local tree in deterministic depth-first
+    order.
 
     Args:
         program: Compiled constraint program whose decision and guard axes own
-            the Work Arena shapes.
+            the fixed continuation shapes.
         root: Propagated solver state used to initialize every active lane.
         decision_ids: Fixed-width search order over the program decision axis.
         search_decision_count: Scalar number of valid entries in
@@ -5078,8 +5028,6 @@ def _run_decision_work_arena(
             state with the current aggregate without changing its PyTree shape.
         reverse_values: Whether each finite decision domain is traversed from
             its highest identity bit to its lowest.
-        active_work_window: Positive static lane count for bounded subtree
-            scheduling.
 
     Returns:
         The final reducer state and saturating scheduler diagnostics.
@@ -5092,32 +5040,14 @@ def _run_decision_work_arena(
         .at[decision_ids]
         .set(decision_axis < search_decision_count)
     )
-    lane_axis = jnp.arange(active_work_window, dtype=jnp.int32)
-    initial_arena = WorkArena(
-        active=lane_axis == 0,
-        base_depth=jnp.zeros((active_work_window,), dtype=jnp.int32),
-        depth=jnp.zeros((active_work_window,), dtype=jnp.int32),
-        decision_domains=jnp.broadcast_to(
-            root.decision_domains,
-            (active_work_window,) + root.decision_domains.shape,
-        ),
-        guard_status=jnp.broadcast_to(
-            root.guard_status,
-            (active_work_window,) + root.guard_status.shape,
-        ),
-        consistent=jnp.broadcast_to(root.consistent, (active_work_window,)),
-        cursor=jnp.zeros(
-            (active_work_window, decision_capacity),
-            dtype=jnp.int8,
-        ),
-        trail_domain=jnp.zeros(
-            (active_work_window, decision_capacity),
-            dtype=jnp.uint32,
-        ),
-        peak_active=jnp.asarray(1, dtype=jnp.int32),
-        fork_count=jnp.asarray(0, dtype=jnp.int32),
-        backpressure_count=jnp.asarray(0, dtype=jnp.int32),
-        branch_release_count=jnp.asarray(0, dtype=jnp.int32),
+    initial_search = DepthFirstSearchState(
+        active=jnp.asarray(True, dtype=jnp.bool_),
+        depth=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=root.decision_domains,
+        guard_status=root.guard_status,
+        consistent=root.consistent,
+        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
+        trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32),
         choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
         immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
         completed_residual_count=jnp.asarray(0, dtype=jnp.int32),
@@ -5144,24 +5074,24 @@ def _run_decision_work_arena(
         ),
     )
 
-    def advance_lane(
-        lane: jnp.ndarray,
-        carry: tuple[WorkArena, Any],
-    ) -> tuple[WorkArena, Any]:
-        arena, current_aggregate = carry
+    def advance(
+        carry: tuple[DepthFirstSearchState, Any],
+    ) -> tuple[DepthFirstSearchState, Any]:
+        search, current_aggregate = carry
 
-        def advance_active(value: tuple[WorkArena, Any]) -> tuple[WorkArena, Any]:
-            current_arena, active_aggregate = value
-            depth = current_arena.depth[lane]
-            base_depth = current_arena.base_depth[lane]
+        def advance_active(
+            value: tuple[DepthFirstSearchState, Any],
+        ) -> tuple[DepthFirstSearchState, Any]:
+            current_search, active_aggregate = value
+            depth = current_search.depth
             state = SolverState(
-                decision_domains=current_arena.decision_domains[lane],
-                guard_status=current_arena.guard_status[lane],
-                consistent=current_arena.consistent[lane],
+                decision_domains=current_search.decision_domains,
+                guard_status=current_search.guard_status,
+                consistent=current_search.consistent,
             )
             decision_id = decision_ids[depth]
-            cursor_by_depth = current_arena.cursor[lane]
-            trail_by_depth = current_arena.trail_domain[lane]
+            cursor_by_depth = current_search.cursor
+            trail_by_depth = current_search.trail_domain
             domain = jnp.where(
                 cursor_by_depth[depth] == 0,
                 state.decision_domains[decision_id],
@@ -5177,41 +5107,43 @@ def _run_decision_work_arena(
             cursor = jnp.argmax(eligible).astype(jnp.int8)
             bit = bits[cursor.astype(jnp.int32)]
 
-            def choose(chosen: tuple[WorkArena, Any]) -> tuple[WorkArena, Any]:
-                chosen_arena, chosen_aggregate = chosen
+            def choose(
+                chosen: tuple[DepthFirstSearchState, Any],
+            ) -> tuple[DepthFirstSearchState, Any]:
+                chosen_search, chosen_aggregate = chosen
                 next_cursor = cursor_by_depth.at[depth].set(cursor + 1)
                 next_trail = trail_by_depth.at[depth].set(domain)
-                chosen_arena = chosen_arena.replace(
-                    cursor=chosen_arena.cursor.at[lane].set(next_cursor),
-                    trail_domain=chosen_arena.trail_domain.at[lane].set(next_trail),
+                chosen_search = chosen_search.replace(
+                    cursor=next_cursor,
+                    trail_domain=next_trail,
                 )
                 child = narrow_decision(state, program, decision_id, bit)
                 leaf = depth + 1 == search_decision_count
                 choice_attempt_count, choice_overflow = _saturating_add_with_overflow(
-                    chosen_arena.choice_attempt_count,
+                    chosen_search.choice_attempt_count,
                     jnp.int32(1),
                 )
                 inconsistent_choice_count, inconsistent_overflow = (
                     _saturating_add_with_overflow(
-                        chosen_arena.immediately_inconsistent_choice_count,
+                        chosen_search.immediately_inconsistent_choice_count,
                         (~child.consistent).astype(jnp.int32),
                     )
                 )
                 completed_residual_count, residual_overflow = (
                     _saturating_add_with_overflow(
-                        chosen_arena.completed_residual_count,
+                        chosen_search.completed_residual_count,
                         leaf.astype(jnp.int32),
                     )
                 )
                 decision_choice_attempt, decision_choice_overflow = (
                     _saturating_add_with_overflow(
-                        chosen_arena.decision_choice_attempt_count[decision_id],
+                        chosen_search.decision_choice_attempt_count[decision_id],
                         jnp.int32(1),
                     )
                 )
                 decision_feasible_child, decision_feasible_overflow = (
                     _saturating_add_with_overflow(
-                        chosen_arena.decision_feasible_child_count[decision_id],
+                        chosen_search.decision_feasible_child_count[decision_id],
                         child.consistent.astype(jnp.int32),
                     )
                 )
@@ -5219,7 +5151,7 @@ def _run_decision_work_arena(
                     decision_contradictory_child,
                     decision_contradictory_overflow,
                 ) = _saturating_add_with_overflow(
-                    chosen_arena.decision_contradictory_child_count[decision_id],
+                    chosen_search.decision_contradictory_child_count[decision_id],
                     (~child.consistent).astype(jnp.int32),
                 )
                 residual_increment = (search_decision_mask & leaf).astype(jnp.int32)
@@ -5227,172 +5159,118 @@ def _run_decision_work_arena(
                     decision_completed_residual,
                     decision_residual_overflow,
                 ) = _saturating_add_with_overflow(
-                    chosen_arena.decision_completed_residual_count,
+                    chosen_search.decision_completed_residual_count,
                     residual_increment,
                 )
-                chosen_arena = chosen_arena.replace(
+                chosen_search = chosen_search.replace(
                     choice_attempt_count=choice_attempt_count,
                     immediately_inconsistent_choice_count=(inconsistent_choice_count),
                     completed_residual_count=completed_residual_count,
                     decision_choice_attempt_count=(
-                        chosen_arena.decision_choice_attempt_count.at[decision_id].set(
+                        chosen_search.decision_choice_attempt_count.at[decision_id].set(
                             decision_choice_attempt
                         )
                     ),
                     decision_feasible_child_count=(
-                        chosen_arena.decision_feasible_child_count.at[decision_id].set(
+                        chosen_search.decision_feasible_child_count.at[decision_id].set(
                             decision_feasible_child
                         )
                     ),
                     decision_contradictory_child_count=(
-                        chosen_arena.decision_contradictory_child_count.at[
+                        chosen_search.decision_contradictory_child_count.at[
                             decision_id
                         ].set(decision_contradictory_child)
                     ),
                     decision_completed_residual_count=decision_completed_residual,
                     counter_overflow=(
-                        chosen_arena.counter_overflow
+                        chosen_search.counter_overflow
                         | choice_overflow
                         | inconsistent_overflow
                         | residual_overflow
                     ),
                     decision_counter_overflow=(
-                        chosen_arena.decision_counter_overflow.at[decision_id, 0]
+                        chosen_search.decision_counter_overflow.at[decision_id, 0]
                         .set(
-                            chosen_arena.decision_counter_overflow[decision_id, 0]
+                            chosen_search.decision_counter_overflow[decision_id, 0]
                             | decision_choice_overflow
                         )
                         .at[decision_id, 1]
                         .set(
-                            chosen_arena.decision_counter_overflow[decision_id, 1]
+                            chosen_search.decision_counter_overflow[decision_id, 1]
                             | decision_feasible_overflow
                         )
                         .at[decision_id, 2]
                         .set(
-                            chosen_arena.decision_counter_overflow[decision_id, 2]
+                            chosen_search.decision_counter_overflow[decision_id, 2]
                             | decision_contradictory_overflow
                         )
                         .at[:, 3]
                         .set(
-                            chosen_arena.decision_counter_overflow[:, 3]
+                            chosen_search.decision_counter_overflow[:, 3]
                             | decision_residual_overflow
                         )
                     ),
                 )
 
-                def retain(retained: tuple[WorkArena, Any]) -> tuple[WorkArena, Any]:
-                    retained_arena, retained_aggregate = retained
-                    return retained_arena, retain_leaf(child, retained_aggregate)
+                def retain(
+                    retained: tuple[DepthFirstSearchState, Any],
+                ) -> tuple[DepthFirstSearchState, Any]:
+                    retained_search, retained_aggregate = retained
+                    return retained_search, retain_leaf(child, retained_aggregate)
 
-                def schedule(
-                    scheduled: tuple[WorkArena, Any],
-                ) -> tuple[WorkArena, Any]:
-                    scheduled_arena, scheduled_aggregate = scheduled
-                    free = ~scheduled_arena.active
-                    has_free_lane = jnp.any(free)
-                    free_lane = jnp.argmax(free).astype(jnp.int32)
-
-                    def fork(forked: WorkArena) -> WorkArena:
-                        child_depth = depth + 1
-                        return forked.replace(
-                            active=forked.active.at[free_lane].set(True),
-                            base_depth=forked.base_depth.at[free_lane].set(child_depth),
-                            depth=forked.depth.at[free_lane].set(child_depth),
-                            decision_domains=forked.decision_domains.at[free_lane].set(
-                                child.decision_domains
-                            ),
-                            guard_status=forked.guard_status.at[free_lane].set(
-                                child.guard_status
-                            ),
-                            consistent=forked.consistent.at[free_lane].set(
-                                child.consistent
-                            ),
-                            cursor=forked.cursor.at[free_lane].set(
-                                jnp.zeros((decision_capacity,), dtype=jnp.int8)
-                            ),
-                            trail_domain=forked.trail_domain.at[free_lane].set(
-                                jnp.zeros((decision_capacity,), dtype=jnp.uint32)
-                            ),
-                            fork_count=_saturating_add_count(
-                                forked.fork_count,
-                                jnp.int32(1),
-                            ),
-                        )
-
-                    def descend(descended: WorkArena) -> WorkArena:
-                        child_depth = depth + 1
-                        child_cursor = next_cursor.at[child_depth].set(0)
-                        return descended.replace(
-                            depth=descended.depth.at[lane].set(child_depth),
-                            decision_domains=descended.decision_domains.at[lane].set(
-                                child.decision_domains
-                            ),
-                            guard_status=descended.guard_status.at[lane].set(
-                                child.guard_status
-                            ),
-                            consistent=descended.consistent.at[lane].set(
-                                child.consistent
-                            ),
-                            cursor=descended.cursor.at[lane].set(child_cursor),
-                            backpressure_count=_saturating_add_count(
-                                descended.backpressure_count,
-                                jnp.int32(1),
-                            ),
-                        )
-
+                def descend(
+                    pending: tuple[DepthFirstSearchState, Any],
+                ) -> tuple[DepthFirstSearchState, Any]:
+                    pending_search, pending_aggregate = pending
+                    child_depth = depth + 1
+                    child_cursor = next_cursor.at[child_depth].set(0)
                     return (
-                        lax.cond(
-                            has_free_lane,
-                            fork,
-                            descend,
-                            scheduled_arena,
+                        pending_search.replace(
+                            depth=child_depth,
+                            decision_domains=child.decision_domains,
+                            guard_status=child.guard_status,
+                            consistent=child.consistent,
+                            cursor=child_cursor,
                         ),
-                        scheduled_aggregate,
+                        pending_aggregate,
                     )
 
                 return lax.cond(
                     leaf,
                     retain,
-                    lambda scheduled: lax.cond(
+                    lambda pending: lax.cond(
                         child.consistent,
-                        schedule,
+                        descend,
                         lambda unchanged: unchanged,
-                        scheduled,
+                        pending,
                     ),
-                    (chosen_arena, chosen_aggregate),
+                    (chosen_search, chosen_aggregate),
                 )
 
             def backtrack(
-                exhausted: tuple[WorkArena, Any],
-            ) -> tuple[WorkArena, Any]:
-                exhausted_arena, exhausted_aggregate = exhausted
-                retire = depth == base_depth
+                exhausted: tuple[DepthFirstSearchState, Any],
+            ) -> tuple[DepthFirstSearchState, Any]:
+                exhausted_search, exhausted_aggregate = exhausted
+                retire = depth == 0
 
-                def retire_lane(retired: WorkArena) -> WorkArena:
+                def finish(
+                    retired: DepthFirstSearchState,
+                ) -> DepthFirstSearchState:
                     return retired.replace(
-                        active=retired.active.at[lane].set(False),
-                        base_depth=retired.base_depth.at[lane].set(0),
-                        depth=retired.depth.at[lane].set(0),
-                        decision_domains=retired.decision_domains.at[lane].set(
-                            jnp.zeros_like(retired.decision_domains[lane])
-                        ),
-                        guard_status=retired.guard_status.at[lane].set(
-                            jnp.zeros_like(retired.guard_status[lane])
-                        ),
-                        consistent=retired.consistent.at[lane].set(False),
-                        cursor=retired.cursor.at[lane].set(
-                            jnp.zeros((decision_capacity,), dtype=jnp.int8)
-                        ),
-                        trail_domain=retired.trail_domain.at[lane].set(
-                            jnp.zeros((decision_capacity,), dtype=jnp.uint32)
-                        ),
-                        branch_release_count=_saturating_add_count(
-                            retired.branch_release_count,
-                            jnp.int32(1),
+                        active=jnp.asarray(False, dtype=jnp.bool_),
+                        depth=jnp.asarray(0, dtype=jnp.int32),
+                        decision_domains=jnp.zeros_like(retired.decision_domains),
+                        guard_status=jnp.zeros_like(retired.guard_status),
+                        consistent=jnp.asarray(False, dtype=jnp.bool_),
+                        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
+                        trail_domain=jnp.zeros(
+                            (decision_capacity,), dtype=jnp.uint32
                         ),
                     )
 
-                def restore_parent(restored: WorkArena) -> WorkArena:
+                def restore_parent(
+                    restored: DepthFirstSearchState,
+                ) -> DepthFirstSearchState:
                     parent_depth = depth - 1
                     parent_decision = decision_ids[parent_depth]
                     parent_domain = trail_by_depth[parent_depth]
@@ -5402,65 +5280,50 @@ def _run_decision_work_arena(
                     parent = _restore_solver_state(program, parent_domains)
                     next_cursor = cursor_by_depth.at[depth].set(0)
                     return restored.replace(
-                        depth=restored.depth.at[lane].set(parent_depth),
-                        decision_domains=restored.decision_domains.at[lane].set(
-                            parent.decision_domains
-                        ),
-                        guard_status=restored.guard_status.at[lane].set(
-                            parent.guard_status
-                        ),
-                        consistent=restored.consistent.at[lane].set(parent.consistent),
-                        cursor=restored.cursor.at[lane].set(next_cursor),
+                        depth=parent_depth,
+                        decision_domains=parent.decision_domains,
+                        guard_status=parent.guard_status,
+                        consistent=parent.consistent,
+                        cursor=next_cursor,
                     )
 
                 return (
-                    lax.cond(retire, retire_lane, restore_parent, exhausted_arena),
+                    lax.cond(retire, finish, restore_parent, exhausted_search),
                     exhausted_aggregate,
                 )
 
-            next_arena, next_aggregate = lax.cond(
+            next_search, next_aggregate = lax.cond(
                 has_value,
                 choose,
                 backtrack,
-                (current_arena, active_aggregate),
+                (current_search, active_aggregate),
             )
-            active_count = jnp.sum(next_arena.active, dtype=jnp.int32)
-            next_arena = next_arena.replace(
-                peak_active=jnp.maximum(next_arena.peak_active, active_count)
-            )
-            return next_arena, next_aggregate
+            return next_search, next_aggregate
 
         return lax.cond(
-            arena.active[lane],
+            search.active,
             advance_active,
             lambda value: value,
-            (arena, current_aggregate),
+            (search, current_aggregate),
         )
 
-    def arena_condition(state: tuple[WorkArena, Any]) -> jnp.ndarray:
-        return jnp.any(state[0].active)
+    def search_condition(state: tuple[DepthFirstSearchState, Any]) -> jnp.ndarray:
+        return state[0].active
 
-    def arena_round(state: tuple[WorkArena, Any]) -> tuple[WorkArena, Any]:
-        return lax.fori_loop(0, active_work_window, advance_lane, state)
-
-    def enumerate_work_arena(value: Any) -> tuple[Any, SchedulerDiagnostics]:
-        final_arena, result = lax.while_loop(
-            arena_condition,
-            arena_round,
-            (initial_arena, value),
+    def enumerate_sequential_search(value: Any) -> tuple[Any, SchedulerDiagnostics]:
+        final_search, result = lax.while_loop(
+            search_condition,
+            advance,
+            (initial_search, value),
         )
         return (
             result,
             SchedulerDiagnostics(
-                peak_active=final_arena.peak_active,
-                fork_count=final_arena.fork_count,
-                backpressure_count=final_arena.backpressure_count,
-                completed_branch_count=final_arena.completed_residual_count,
+                completed_branch_count=final_search.completed_residual_count,
                 reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
                 distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-                branch_release_count=final_arena.branch_release_count,
                 knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
                 knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
                 knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
@@ -5476,26 +5339,26 @@ def _run_decision_work_arena(
                 supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
                 matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
                 search_decision_mask=search_decision_mask,
-                choice_attempt_count=final_arena.choice_attempt_count,
+                choice_attempt_count=final_search.choice_attempt_count,
                 immediately_inconsistent_choice_count=(
-                    final_arena.immediately_inconsistent_choice_count
+                    final_search.immediately_inconsistent_choice_count
                 ),
                 semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
                 semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
                 decision_choice_attempt_count=(
-                    final_arena.decision_choice_attempt_count
+                    final_search.decision_choice_attempt_count
                 ),
                 decision_feasible_child_count=(
-                    final_arena.decision_feasible_child_count
+                    final_search.decision_feasible_child_count
                 ),
                 decision_contradictory_child_count=(
-                    final_arena.decision_contradictory_child_count
+                    final_search.decision_contradictory_child_count
                 ),
                 decision_completed_residual_count=(
-                    final_arena.decision_completed_residual_count
+                    final_search.decision_completed_residual_count
                 ),
-                counter_overflow=final_arena.counter_overflow,
-                decision_counter_overflow=(final_arena.decision_counter_overflow),
+                counter_overflow=final_search.counter_overflow,
+                decision_counter_overflow=(final_search.decision_counter_overflow),
             ),
         )
 
@@ -5504,15 +5367,11 @@ def _run_decision_work_arena(
         lambda value: (
             retain_leaf(root, value),
             SchedulerDiagnostics(
-                peak_active=jnp.asarray(1, dtype=jnp.int32),
-                fork_count=jnp.asarray(0, dtype=jnp.int32),
-                backpressure_count=jnp.asarray(0, dtype=jnp.int32),
                 completed_branch_count=jnp.asarray(1, dtype=jnp.int32),
                 reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
                 distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-                branch_release_count=jnp.asarray(1, dtype=jnp.int32),
                 knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
                 knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
                 knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
@@ -5558,7 +5417,7 @@ def _run_decision_work_arena(
                 ),
             ),
         ),
-        enumerate_work_arena,
+        enumerate_sequential_search,
         aggregate,
     )
 
@@ -5689,7 +5548,6 @@ def _enumerate_selected_program_with_work(
     reverse_values: bool,
     most_constrained_first: bool,
     enable_relevance_pruning: bool,
-    active_work_window: int,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
@@ -5705,7 +5563,6 @@ def _enumerate_selected_program_with_work(
         reverse_values: Whether to reverse finite-domain traversal order.
         most_constrained_first: Whether narrower domains are searched first.
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        active_work_window: Fixed number of concurrent Work Arena lanes.
         merge_cache_capacity: Completed-state, contribution, and route rows.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
@@ -6221,7 +6078,7 @@ def _enumerate_selected_program_with_work(
             (aggregate, index),
         )
 
-    (aggregate, completed_index), scheduler = _run_decision_work_arena(
+    (aggregate, completed_index), scheduler = _run_sequential_decision_search(
         program,
         root=root,
         decision_ids=decision_ids,
@@ -6229,7 +6086,6 @@ def _enumerate_selected_program_with_work(
         aggregate=(empty, empty_index),
         retain_leaf=retain_leaf,
         reverse_values=reverse_values,
-        active_work_window=active_work_window,
     )
     scheduler = scheduler.replace(
         completed_branch_count=completed_index.completed_branch_count,
@@ -6329,7 +6185,6 @@ def _enumerate_selected_program(
     reverse_values: bool,
     most_constrained_first: bool,
     enable_relevance_pruning: bool,
-    active_work_window: int,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
@@ -6343,7 +6198,6 @@ def _enumerate_selected_program(
         reverse_values=reverse_values,
         most_constrained_first=most_constrained_first,
         enable_relevance_pruning=enable_relevance_pruning,
-        active_work_window=active_work_window,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
@@ -6969,7 +6823,6 @@ def _enumerate_multi_root_program(
     reverse_values: bool,
     most_constrained_first: bool,
     enable_relevance_pruning: bool,
-    active_work_window: int,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
     license_row_capacity: int | None = None,
@@ -6990,7 +6843,6 @@ def _enumerate_multi_root_program(
         reverse_values: Whether finite values are enumerated in reverse.
         most_constrained_first: Whether narrower domains sort first.
         enable_relevance_pruning: Whether semantic don't-cares collapse.
-        active_work_window: Positive shared Work Arena lane count.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
@@ -7196,7 +7048,7 @@ def _enumerate_multi_root_program(
             (aggregate, work),
         )
 
-    (aggregate, work), scheduler = _run_decision_work_arena(
+    (aggregate, work), scheduler = _run_sequential_decision_search(
         program,
         root=root,
         decision_ids=decision_ids,
@@ -7210,7 +7062,6 @@ def _enumerate_multi_root_program(
         ),
         retain_leaf=retain_leaf,
         reverse_values=reverse_values,
-        active_work_window=active_work_window,
     )
     satisfiable = exact_root_valid & (aggregate.count > 0)
     work_counts = knowledge_work_counts(work).replace(
@@ -7223,9 +7074,6 @@ def _enumerate_multi_root_program(
         completed_state_reuses=scheduler.reused_residual_count,
         cache_misses=scheduler.cache_miss_count,
         cache_fallbacks=scheduler.cache_fallback_count,
-        parallel_lane_forks=scheduler.fork_count,
-        backpressure_descents=scheduler.backpressure_count,
-        peak_active_lanes=scheduler.peak_active,
         search_decision_mask=_pad_profile_decision_axis(scheduler.search_decision_mask),
         per_decision_choice_attempts=_pad_profile_decision_axis(
             scheduler.decision_choice_attempt_count
@@ -7263,7 +7111,6 @@ def _enumerate_multi_root_program(
     static_argnames=(
         "merge_cache_capacity",
         "knowledge_cache_capacity",
-        "active_work_window",
     ),
 )
 def solve_exact_catalogue_program(
@@ -7276,7 +7123,6 @@ def solve_exact_catalogue_program(
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    active_work_window: int = 1,
 ) -> ExactSolveResult:
     """Combine independent action-local exact searches into one catalogue.
 
@@ -7291,7 +7137,6 @@ def solve_exact_catalogue_program(
         merge_cache_capacity: Completed-state rows available per action.
         knowledge_cache_capacity: Exact-knowledge rows shared across
             action-local searches.
-        active_work_window: Positive fixed number of Work Arena lanes.
 
     Returns:
         One fixed-shape aggregate of independent exact action results.
@@ -7369,7 +7214,6 @@ def solve_exact_catalogue_program(
                 knowledge_cache_capacity=max(knowledge_cache_capacity, 1),
                 knowledge_queries_enabled=True,
                 collect_outputs=True,
-                active_work_window=active_work_window,
                 initial_knowledge_work=knowledge_work,
             )
             selected = selected_with_outputs.selected
@@ -7498,7 +7342,6 @@ def solve_exact_catalogue_program(
         "merge_cache_capacity",
         "knowledge_cache_capacity",
         "knowledge_queries_enabled",
-        "active_work_window",
     ),
 )
 def solve_exact_selected_program(
@@ -7512,7 +7355,6 @@ def solve_exact_selected_program(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-    active_work_window: int = 1,
 ) -> ExactSelectedSolveResult:
     """Solve one selected action with minimal result storage.
 
@@ -7532,7 +7374,6 @@ def solve_exact_selected_program(
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
             of the static program shape.
-        active_work_window: Positive fixed number of Work Arena lanes.
 
     Returns:
         The exact fixed-shape selected-action aggregate.
@@ -7553,14 +7394,12 @@ def solve_exact_selected_program(
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
-        active_work_window=active_work_window,
     )
 
 
 @partial(
     jax.jit,
     static_argnames=(
-        "active_work_window",
         "knowledge_cache_capacity",
         "knowledge_queries_enabled",
         "license_row_capacity",
@@ -7581,7 +7420,6 @@ def solve_exact_multi_root(
     reverse_values: bool = False,
     most_constrained_first: bool = True,
     enable_relevance_pruning: bool = True,
-    active_work_window: int = 1,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
     license_row_capacity: int | None = None,
@@ -7612,7 +7450,6 @@ def solve_exact_multi_root(
         reverse_values: Whether finite values are enumerated in reverse.
         most_constrained_first: Whether narrower domains sort first.
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        active_work_window: Positive shared Work Arena lane count.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
@@ -7628,8 +7465,8 @@ def solve_exact_multi_root(
         Per-root satisfiability and universal violation facts only.
 
     Raises:
-        ValueError: If a root axis, transition axis, or Work Arena size is
-            inconsistent with the compiled schema.
+        ValueError: If a root or transition axis is inconsistent with the
+            compiled schema.
     """
 
     if knowledge_cache_capacity < 0:
@@ -7668,7 +7505,6 @@ def solve_exact_multi_root(
         reverse_values=reverse_values,
         most_constrained_first=most_constrained_first,
         enable_relevance_pruning=enable_relevance_pruning,
-        active_work_window=active_work_window,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
         license_row_capacity=license_row_capacity,

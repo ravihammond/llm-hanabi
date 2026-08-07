@@ -309,9 +309,6 @@ def _profile_telemetry_from_result(
         diagnostics.reused_residual_count.astype(jnp.int32),
         diagnostics.cache_miss_count.astype(jnp.int32),
         diagnostics.cache_fallback_count.astype(jnp.int32),
-        diagnostics.branch_create_count.astype(jnp.int32),
-        diagnostics.backpressure_count.astype(jnp.int32),
-        diagnostics.peak_active_lane_count.astype(jnp.int32),
     )
     if len(search_values) != HSM_PROFILE_COUNTER_COUNT:
         raise AssertionError("profile counter schema is out of sync")
@@ -438,11 +435,6 @@ def _profile_telemetry_from_result(
         ],
         cache_misses=search_values[int(HSMProfileCounter.CACHE_MISSES)],
         cache_fallbacks=search_values[int(HSMProfileCounter.CACHE_FALLBACKS)],
-        parallel_lane_forks=search_values[int(HSMProfileCounter.PARALLEL_LANE_FORKS)],
-        backpressure_descents=search_values[
-            int(HSMProfileCounter.BACKPRESSURE_DESCENTS)
-        ],
-        peak_active_lanes=search_values[int(HSMProfileCounter.PEAK_ACTIVE_LANES)],
         counter_overflow=counter_overflow,
     )
     licenses = program.action_licenses
