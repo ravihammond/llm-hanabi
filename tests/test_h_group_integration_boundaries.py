@@ -1,4 +1,4 @@
-"""Exercise the pre-disconnection H-Group evaluation boundary.
+"""Exercise the disconnected H-Group evaluation boundary.
 
 The proxy evaluator is a script-style entry point whose sibling network module
 is resolved from its own directory when the script is installed or executed.
@@ -15,9 +15,6 @@ import jax
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper
 
-from obl.obl_train.conventions import h_group
-
-
 PROXY_EVAL_ROOT = (
     Path(__file__).resolve().parents[1] / "src" / "obl" / "obl_train" / "proxy_eval"
 )
@@ -27,8 +24,8 @@ if str(PROXY_EVAL_ROOT) not in sys.path:
 from obl.obl_train.proxy_eval import sample_crossplay
 
 
-def test_proxy_evaluation_initializes_nested_hsm_wrapper_stack() -> None:
-    """Verify HSM initialization through the production proxy composition."""
+def test_proxy_evaluation_uses_raw_authority_inside_log_wrapper() -> None:
+    """H-Group checkpoints evaluate without an HSM wrapper or metric route."""
 
     authority = jaxmarl.make("hanabi", num_agents=2)
     wrapped, has_convention_wrapper, labels = (
@@ -45,7 +42,8 @@ def test_proxy_evaluation_initializes_nested_hsm_wrapper_stack() -> None:
     env = LogWrapper(wrapped)
     _, state = env.reset(jax.random.PRNGKey(7))
 
-    assert has_convention_wrapper
-    assert labels
-    assert isinstance(state.env_state, h_group.HGroupWrapperState)
-    assert int(state.env_state.hsm_lane.archive.transition_count) == 0
+    assert wrapped is authority
+    assert not has_convention_wrapper
+    assert labels is None
+    assert state.env_state.__class__ is authority.reset(jax.random.PRNGKey(7))[1].__class__
+    assert not hasattr(state.env_state, "hsm_lane")

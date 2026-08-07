@@ -1,4 +1,15 @@
-# crossplay_eval_rlbc_rlvae_only.py
+"""Evaluate proxy policies in headless Hanabi self-play and cross-play.
+
+The script loads BC, VAE, or convention-trained policy checkpoints and scores
+them through raw JAXMARL Game Authority unless legacy convention metrics are
+explicitly requested.
+
+Example:
+    python sample_crossplay.py --num_players 2 --num_rollouts 4096 \
+        --seed 0 --use_jit 1 --eval_mode greedy \
+        --pol1_cfg eval_configs/bc.yaml --pol2_cfg eval_configs/conv.yaml
+"""
+
 import argparse
 import os
 import sys
@@ -21,17 +32,7 @@ from llm_hanabi.game_seed import (
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
-from obl.obl_train.conventions import h_group
 from multi_layer_lstm import LstmCellWithHiddenStateReset
-
-"""
-e.g.
-
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_cfg eval_configs/bc.yaml \
-  --pol2_cfg eval_configs/conv.yaml
-"""
 
 # -------------------------
 # Utilities
@@ -41,42 +42,6 @@ def unwrap_state(s):
     while hasattr(s, "env_state"):
         s = getattr(s, "env_state")
     return s
-
-
-def _observe_hsm_decision(
-    state,
-    raw_state,
-    legal_moves,
-    actions,
-    agents,
-    semantic_profile,
-):
-    """Observe an already-selected proxy action through the canonical HSM.
-
-    Args:
-        state: Current compiled HSM evaluation state.
-        raw_state: Authoritative pre-action JAXMARL state.
-        legal_moves: Unmodified authority legal moves by agent.
-        actions: Actions already selected by the proxy policies.
-        agents: Stable JAXMARL agent identifiers.
-        semantic_profile: Canonical semantic profile.
-
-    Returns:
-        Compiled evaluation state advanced by the valid acting decision.
-    """
-
-    actor_seat = state.archive.current_player[state.archive.transition_count]
-    authority_agent = raw_state.seat_order[actor_seat]
-    legal_by_agent = jnp.stack([legal_moves[agent] for agent in agents])
-    action_by_agent = jnp.stack([actions[agent] for agent in agents])
-    return h_group.observe_jaxmarl_diagnostic_decision(
-        h_group.ArchiveReplaySpine(),
-        state,
-        authority_legal_mask=legal_by_agent[authority_agent].astype(jnp.bool_),
-        selected_action_id=action_by_agent[authority_agent].astype(jnp.int8),
-        semantic_profile=semantic_profile,
-        workflow="proxy",
-    )
 
 
 def ensure_train_code_on_path():
@@ -218,8 +183,7 @@ def parse_policy_cfg(path: str) -> dict:
 
 
 def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[dict]:
-    """
-    Infer convention settings (verifier + conventions + r_mix) from a policy cfg.
+    """Infer convention settings from a policy configuration.
 
     This supports:
     - a policy cfg with `type: rl_conv` + `train_config[_yaml_path]`
@@ -250,10 +214,7 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
         return None
 
     if train_cfg["VERIFIER_TYPE"] == "h-group":
-        ensure_train_code_on_path()
-        from conventions.utils import h_group_config
-
-        return h_group_config(train_cfg)
+        return {"VERIFIER_TYPE": "h-group"}
     if "CONVENTIONS" not in train_cfg:
         return None
 
@@ -270,30 +231,22 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
 
 
 def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
-    """
-    Wrap env with `BaseConventionRewardWrapper` (like `obl_train/eval.py`) so that
-    `info` contains convention metrics: applies/played/broken/action_taken.
-    Returns (env, has_wrapper, convention_strs) with convention_strs used to label per-convention metrics.
+    """Wrap raw authority when legacy convention metrics are requested.
+
+    Canonical HSM configuration returns the original authority unchanged.
+    Legacy configuration returns a reward wrapper and labels used to report
+    applies, played, broken, and action-taken metrics.
     """
     if not convention_cfg:
+        return base_env, False, None
+    if convention_cfg.get("VERIFIER_TYPE") == "h-group":
         return base_env, False, None
 
     ensure_train_code_on_path()
     from conventions.base import BaseConventionRewardWrapper  # noqa: WPS433 (import inside for path hack)
-    from conventions.utils import (  # noqa: WPS433
-        FlatVerifierRuntime,
-        HGroupRuntime,
-        get_convention_runtime,
-    )
+    from conventions.utils import FlatVerifierRuntime, get_convention_runtime  # noqa: WPS433
 
     convention_runtime = get_convention_runtime(convention_cfg)
-    if isinstance(convention_runtime, HGroupRuntime):
-        env = h_group.HGroupWrapper(
-            base_env,
-            implementation=convention_runtime.implementation,
-            semantic_profile=convention_runtime.semantic_profile,
-        )
-        return env, True, list(convention_runtime.labels)
     assert isinstance(convention_runtime, FlatVerifierRuntime)
     r_mix = convention_cfg.get("R_MIX")
     if r_mix is False:
@@ -305,20 +258,6 @@ def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
         r_mix=r_mix,
     )
     return env, True, list(convention_runtime.labels)
-
-
-def _selected_hsm_metric_rows(infos):
-    """Reduce one detached canonical classification for evaluation metrics."""
-
-    action_time = infos["hsm_action_time"]
-    follow = action_time.final_follow[0].astype(jnp.float32)
-    violation = action_time.final_violation[0].astype(jnp.float32)
-    classified = jnp.logical_or(
-        action_time.final_follow[0], action_time.final_violation[0]
-    ).astype(jnp.float32)
-    return jnp.stack(
-        [jnp.ones_like(follow), follow, violation, classified], axis=0
-    )[None, :]
 
 
 def load_flax_safetensors(path: str):
@@ -605,10 +544,7 @@ class RLConvPolicy:
         ensure_train_code_on_path()
 
         from agent import Agent as TrainAgent  # noqa: WPS433 (import inside for path hack)
-        from conventions.utils import (  # noqa: WPS433
-            HGroupRuntime,
-            get_convention_runtime,
-        )
+        from conventions.utils import get_convention_runtime  # noqa: WPS433
         from safetensors.flax import load_file as st_load_flax  # noqa: WPS433
 
         if config_dict is None and config_yaml_path is None:
@@ -681,11 +617,11 @@ class RLConvPolicy:
 
         # Canonical HSM never changes policy availability. Legacy checkpoints
         # retain only their explicitly configured reproduction masking.
-        convention_runtime = get_convention_runtime(config)
-        if isinstance(convention_runtime, HGroupRuntime):
+        if config.get("VERIFIER_TYPE") == "h-group":
             self.verifier = None
             self.mask_type = None
         else:
+            convention_runtime = get_convention_runtime(config)
             self.verifier = convention_runtime.verifier
             self.mask_type = config.get("CONV_PI_INJECTION", None)
 
@@ -1005,7 +941,33 @@ def get_agents(args, env, action_dim: int):
 # -------------------------
 # Cross-play harness
 # -------------------------
+def _convention_metric_rows(infos):
+    """Project legacy wrapper info into canonical aggregate metric columns."""
+
+    all_info = infos["all_info"]
+    return jnp.stack(
+        [
+            all_info["convention_applies"][0],
+            all_info["convention_played"][0],
+            all_info["convention_broken"][0],
+            all_info["convention_action_taken"][0],
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
 def play_game(rng, args, env):
+    """Play one proxy-evaluation game and return score plus legacy metrics.
+
+    Args:
+        rng: JAX Game Seed key for the authoritative reset.
+        args: Parsed policy, execution, and metric configuration.
+        env: Raw or legacy-convention-wrapped Hanabi environment.
+
+    Returns:
+        Tuple containing the raw game score and per-verifier convention rates.
+    """
+
     agents = get_agents(args, env, action_dim=args.action_dim)
     hidden_states = []
     for agent in agents:
@@ -1019,28 +981,11 @@ def play_game(rng, args, env):
         hidden_states.append(agent.initialize_hidden_state(len(env.agents)))
 
     use_jit = bool(args.use_jit)
-    hsm_diagnostics = bool(getattr(args, "hsm_diagnostics", False))
-    h_group_route = isinstance(
-        env, h_group.HGroupWrapper
-    )
-    hsm_profile = h_group.semantic_profile_from_config(
-        {"HSM_ENABLE_MCVP": bool(getattr(args, "hsm_enable_mcvp", False))}
-    )
     with jax.disable_jit(not use_jit):
         game_seed_key = rng
         rng = runtime_key_from_game_seed_key(game_seed_key)
         obs, env_state = env.reset(game_seed_key)
         legal_moves = env.get_legal_moves(unwrap_state(env_state))
-        if hsm_diagnostics:
-            hsm_archive = h_group.initialize_jaxmarl_evaluation_archive(
-                h_group.ArchiveReplaySpine(),
-                generation_id=h_group.evaluation_generation_id(game_seed_key),
-                state=unwrap_state(env_state),
-            )
-            hsm_state = h_group.initialize_jaxmarl_evaluation_state(
-                hsm_archive
-            )
-
         @jax.jit
         def _step_env(rng, env_state, actions):
             rng, _rng = jax.random.split(rng)
@@ -1054,10 +999,7 @@ def play_game(rng, args, env):
             return jnp.logical_not(done)
 
         def body_fn(val):
-            base_val = val[:-1] if hsm_diagnostics else val
-            cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = base_val
-            if hsm_diagnostics:
-                hsm_state = val[-1]
+            cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = val
 
             rng, _rng = jax.random.split(rng)
             curr_player = jnp.argmax(unwrap_state(env_state).cur_player_idx)  # 0..B-1
@@ -1104,16 +1046,6 @@ def play_game(rng, args, env):
                 operand=None,
             )
 
-            if hsm_diagnostics:
-                hsm_state = _observe_hsm_decision(
-                    hsm_state,
-                    unwrap_state(env_state),
-                    legal_moves,
-                    actions,
-                    env.agents,
-                    hsm_profile,
-                )
-
             rng, env_state, obs, reward, dones, legal_moves, infos = _step_env(rng, env_state, actions)
             done = dones["__all__"]
 
@@ -1121,27 +1053,12 @@ def play_game(rng, args, env):
                 # If the convention wrapper is enabled, use the true env reward for the score.
                 # (The wrapper may shape rewards via R_MIX; metrics do not require shaping.)
                 cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-                if h_group_route:
-                    conv_sums = conv_sums + _selected_hsm_metric_rows(infos)
-                else:
-                    all_info = infos["all_info"]
-                    conv_sums = conv_sums + jnp.stack(
-                        [
-                            all_info["convention_applies"][0],
-                            all_info["convention_played"][0],
-                            all_info["convention_broken"][0],
-                            all_info["convention_action_taken"][0],
-                        ],
-                        axis=-1,
-                    ).astype(jnp.float32)
+                conv_sums = conv_sums + _convention_metric_rows(infos)
                 steps = steps + 1.0
             else:
                 cum_rew = cum_rew + reward["__all__"]
 
-            next_val = (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
-            if hsm_diagnostics:
-                return (*next_val, hsm_state)
-            return next_val
+            return (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
 
         num_verifiers = getattr(args, "num_verifiers", 0)
         init_val = (
@@ -1155,17 +1072,8 @@ def play_game(rng, args, env):
             legal_moves,
             tuple(hidden_states),
         )
-        if hsm_diagnostics:
-            init_val = (*init_val, hsm_state)
         loop_result = jax.lax.while_loop(cond_fn, body_fn, init_val)
         cum_rew, conv_sums, steps = loop_result[:3]
-        if hsm_diagnostics:
-            hsm_state = loop_result[-1]
-            h_group.log_evaluation_metrics(
-                hsm_state.metric_totals,
-                workflow="proxy",
-                valid=hsm_state.valid,
-            )
 
         if getattr(args, "collect_convention_metrics", False) and num_verifiers > 0:
             # Match `utils.py` convention metric semantics per verifier:
@@ -1184,16 +1092,12 @@ def play_game(rng, args, env):
             result = (cum_rew, conv_rates)
         else:
             result = (cum_rew, jnp.zeros((4,), dtype=jnp.float32))
-        if hsm_diagnostics:
-            return (*result, hsm_state.valid)
         return result
 
 
 def play_games(rng_keys, args, env):
     play_game_vec = jax.vmap(lambda r: play_game(r, args, env), in_axes=(0,))
     results = play_game_vec(rng_keys)
-    if getattr(args, "hsm_diagnostics", False):
-        h_group.require_valid_evaluation(results[2])
     returns = results[0]
     conv_fracs = results[1]
 
@@ -1219,19 +1123,24 @@ def play_games(rng_keys, args, env):
 # -------------------------
 
 def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_skeleton, env, eval_mode, num_verifiers):
-    """
-    Pure-functional game loop where params are explicit arguments (vmap-friendly).
+    """Play one vmap-friendly game with explicit policy parameters.
 
-    pol1_skeleton / pol2_skeleton: pre-built agent objects (RLConvPolicy or Agent).
-        Architecture, verifier, masking config come from these; params are overridden.
-    pol1_params / pol2_params: JAX pytrees of params to use instead of skeleton.params.
+    Args:
+        rng: JAX Game Seed key for the authoritative reset.
+        pol1_params: Explicit parameters for the first policy skeleton.
+        pol2_params: Explicit parameters for the second policy skeleton.
+        pol1_skeleton: First policy's architecture and masking configuration.
+        pol2_skeleton: Second policy's architecture and masking configuration.
+        env: Raw or legacy-convention-wrapped Hanabi environment.
+        eval_mode: Greedy or sampled policy execution mode.
+        num_verifiers: Number of legacy convention metric rows to accumulate.
+
+    Returns:
+        Raw cumulative game score.
     """
     agents = [pol1_skeleton, pol2_skeleton]
     agent_params = [pol1_params, pol2_params]
 
-    h_group_route = isinstance(
-        env, h_group.HGroupWrapper
-    )
     hidden_states = []
     for agent in agents:
         if hasattr(agent, "initialize_hidden_state"):
@@ -1307,19 +1216,7 @@ def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_s
 
         if num_verifiers > 0:
             cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-            if h_group_route:
-                conv_sums = conv_sums + _selected_hsm_metric_rows(infos)
-            else:
-                all_info = infos["all_info"]
-                conv_sums = conv_sums + jnp.stack(
-                    [
-                        all_info["convention_applies"][0],
-                        all_info["convention_played"][0],
-                        all_info["convention_broken"][0],
-                        all_info["convention_action_taken"][0],
-                    ],
-                    axis=-1,
-                ).astype(jnp.float32)
+            conv_sums = conv_sums + _convention_metric_rows(infos)
             steps = steps + 1.0
         else:
             cum_rew = cum_rew + reward["__all__"]
@@ -1461,17 +1358,6 @@ def main():
     parser.add_argument("--num_rollouts", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--use_jit", type=int, default=1)
-    parser.add_argument(
-        "--hsm-diagnostics",
-        action="store_true",
-        help="Run canonical HSM as a diagnostic-only observer.",
-    )
-    parser.add_argument(
-        "--hsm-enable-mcvp",
-        action="store_true",
-        help="Enable MCVP in the diagnostic HSM semantic profile.",
-    )
-
     # Network architecture (must match checkpoints)
     parser.add_argument("--preprocessing_features", type=int, nargs="+", default=[1024])
     parser.add_argument("--lstm_features", type=int, nargs="+", default=[512])
@@ -1615,10 +1501,7 @@ def main():
         if args.convention_cfg:
             conv_raw = load_yaml_dict_resolved(args.convention_cfg)
             if conv_raw.get("VERIFIER_TYPE") == "h-group":
-                ensure_train_code_on_path()
-                from conventions.utils import h_group_config
-
-                conv_cfg = h_group_config(conv_raw)
+                conv_cfg = {"VERIFIER_TYPE": "h-group"}
             else:
                 r_mix = conv_raw.get("R_MIX")
                 if r_mix is False:

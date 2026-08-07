@@ -171,6 +171,110 @@ def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
     assert "update_states" in out
 
 
+def test_h_group_training_runs_only_raw_score_evaluation(
+    monkeypatch, capsys
+) -> None:
+    """HSM training schedules one raw score pass without convention metrics."""
+
+    config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
+    config["XP_LOGGING"] = True
+    for field in (
+        "CONVENTIONS",
+        "R_MIX",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
+        "CONV_PI_INJECTION",
+        "CONV_ACTION_LOSS_MASKS",
+        "CONV_ACTION_MASKING_COEF",
+    ):
+        config.pop(field, None)
+    config.update(
+        {
+            "VERIFIER_TYPE": "h-group",
+            "HSM_SEMANTIC_PROFILE": "level-1",
+            "HSM_ENABLE_MCVP": False,
+            "EVAL_NUM_GAMES": 1,
+        }
+    )
+    runtime = HGroupRuntime(
+        implementation=_FastHGroup(),
+        semantic_profile=h_group.semantic_profile_from_config(config),
+    )
+    logged: list[dict] = []
+    monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
+    monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
+    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
+
+    train.make_train(
+        config,
+        run_name="h-group-eval-smoke",
+        wandb_run_name="h-group-eval-smoke",
+    )(jax.random.PRNGKey(0))
+
+    output = capsys.readouterr().out
+    assert output.count("[eval] Joint policies") == 1
+    assert not any(
+        "FracConvention" in key
+        for values in logged
+        for key in values
+    )
+
+
+def test_h_group_belief_training_does_not_schedule_belief_evaluation(
+    monkeypatch,
+) -> None:
+    """HSM belief training omits the unsupported convention-evaluation job."""
+
+    config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
+    for field in (
+        "CONVENTIONS",
+        "R_MIX",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
+        "CONV_PI_INJECTION",
+        "CONV_ACTION_LOSS_MASKS",
+        "CONV_ACTION_MASKING_COEF",
+    ):
+        config.pop(field, None)
+    config.update(
+        {
+            "VERIFIER_TYPE": "h-group",
+            "HSM_SEMANTIC_PROFILE": "level-1",
+            "HSM_ENABLE_MCVP": False,
+            "TRAIN_POLICY": False,
+            "TRAIN_BELIEF_MODEL": True,
+            "BM_NUM_STEPS": 3,
+            "BM_TOTAL_TIMESTEPS": 3,
+            "DEBUG": True,
+        }
+    )
+    runtime = HGroupRuntime(
+        implementation=_FastHGroup(),
+        semantic_profile=h_group.semantic_profile_from_config(config),
+    )
+
+    def reject_belief_evaluation(*args, **kwargs):
+        raise AssertionError("HSM training scheduled belief-model evaluation")
+
+    monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
+    monkeypatch.setattr(train, "evaluate_belief_models", reject_belief_evaluation)
+    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+
+    result = train.make_train(
+        config,
+        run_name="h-group-belief-smoke",
+        wandb_run_name="h-group-belief-smoke",
+    )(jax.random.PRNGKey(0))
+
+    assert "update_states" in result
+
+
 def test_constrained_high_entropy_ippo_config_composes_and_validates() -> None:
     config = _compose_constrained_ippo_config()
 

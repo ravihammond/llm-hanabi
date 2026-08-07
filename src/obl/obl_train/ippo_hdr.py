@@ -1,3 +1,5 @@
+"""Train legacy convention-aware IPPO policies and log evaluation scores."""
+
 import sys
 import argparse
 import yaml
@@ -75,6 +77,17 @@ class Transition(NamedTuple):
 
 
 def make_train(config, run_name, wandb_run_name):
+    """Build the configured legacy IPPO training operation.
+
+    Args:
+        config: Mutable training configuration.
+        run_name: Checkpoint filename prefix.
+        wandb_run_name: External run label retained for checkpoint integration.
+
+    Returns:
+        Callable that executes training from one JAX PRNG key.
+    """
+
     # Configure R_MIX
     num_convs = len(config["CONVENTIONS"])
     config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)
@@ -590,9 +603,10 @@ def make_train(config, run_name, wandb_run_name):
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
 
-                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
-                    rng, _rng = jax.random.split(rng)
-                    log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
+                if config.get("VERIFIER_TYPE") != "h-group":
+                    for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
+                        rng, _rng = jax.random.split(rng)
+                        log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
                 rng, _rng = jax.random.split(rng)
                 log_eval_policy_metrics(_rng, -1, "All")

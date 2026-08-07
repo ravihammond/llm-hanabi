@@ -30,7 +30,7 @@ from obl.obl_train.hanabi_render import (
     format_profiler_game_state,
 )
 from . import api
-from .archive import ArchiveReplaySpine
+from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
 from .config import semantic_profile_from_config
 from .contract import (
     EvidenceFlag,
@@ -41,7 +41,6 @@ from .contract import (
     HSMProfileCounter,
     HSMProfileTelemetry,
 )
-from .evaluation import evaluation_generation_id
 from .manifests import standard_topology_shape
 from .profile_instrumentation import (
     HSMRegionMeasurement,
@@ -240,7 +239,7 @@ def _initialize_profile_environment(
     semantic_profile = semantic_profile_from_config({})
     hsm_lane = initialize_h_group_lane(
         hsm,
-        generation_id=evaluation_generation_id(reset_key),
+        generation_id=generation_id_from_game_seed_key(reset_key),
         boundary_zero_game=boundary_zero_from_jaxmarl_state(authority_state),
         semantic_profile=semantic_profile,
     )

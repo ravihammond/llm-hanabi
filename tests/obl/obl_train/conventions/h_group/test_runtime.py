@@ -15,9 +15,7 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
-    HSMProfiledSelectedActionComputation,
     HSMSelectedActionOutcome,
-    empty_hsm_profile_telemetry,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
@@ -159,29 +157,6 @@ class _TypedFailureCompiledHSM(h_group.ArchiveReplaySpine):
             )
         )
         return selected_action_outcome(result, request, selected_action_id)
-
-
-class _ProfiledSelectedHSM(_SelectedOnlyCompiledHSM):
-    """Publish fixed same-run work from exactly one profiled selected action."""
-
-    def evaluate_hsm_profiled(self, archive, request, *, selected_action_id):
-        outcome = self.evaluate_hsm(
-            archive,
-            request,
-            output_mode=h_group.SelectedActionMode(),
-            selected_action_id=selected_action_id,
-        )
-        telemetry = empty_hsm_profile_telemetry().replace(
-            semantic_result_valid=outcome.success_valid,
-            search=empty_hsm_profile_telemetry().search.replace(
-                exact_solver_invocations=jnp.asarray(1, jnp.int32),
-                backpressure_descents=jnp.asarray(3, jnp.int32),
-            ),
-        )
-        return HSMProfiledSelectedActionComputation(
-            outcome=outcome,
-            telemetry=telemetry,
-        )
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -405,35 +380,6 @@ def test_wrapper_evaluates_only_the_authority_selected_action_at_step() -> None:
             "semantic_evidence_mask",
         }
     )
-
-
-def test_wrapper_opt_in_publishes_same_run_selected_action_performance() -> None:
-    """Performance observation neither repeats HSM work nor replaces action time."""
-
-    implementation = _ProfiledSelectedHSM()
-    env = h_group.HGroupWrapper(
-        jaxmarl.make("hanabi", num_agents=2),
-        implementation=implementation,
-        semantic_profile=h_group.semantic_profile_from_config({}),
-        accumulate_hsm_performance=True,
-    )
-    _, state = env.reset(jax.random.PRNGKey(7))
-    actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
-    actor_agent = int(state.env_state.seat_order[actor_seat])
-    actions = {
-        agent: jnp.asarray(5 if index == actor_agent else 20, jnp.int32)
-        for index, agent in enumerate(env.agents)
-    }
-
-    _, _, _, _, info = env.step(jax.random.PRNGKey(8), state, actions)
-
-    assert implementation.selected_action_ids == [5]
-    assert info["hsm_action_time"].selected_action_id.tolist() == [5, 5]
-    sidecar = jax.tree.map(lambda value: value[0], info["hsm_performance_sidecar"])
-    assert bool(sidecar.valid)
-    assert int(sidecar.search.exact_solver_invocations) == 1
-    assert int(sidecar.search.backpressure_descents) == 3
-    assert "hsm_profile_telemetry" not in info
 
 
 def test_wrapper_can_advance_without_hsm_before_one_target_evaluation() -> None:

@@ -31,7 +31,7 @@ def test_parse_args_sets_game_seed_defaults() -> None:
     assert args.all is False
     assert not hasattr(args, "seed")
     assert args.render is False
-    assert args.hsm_performance is False
+    assert not hasattr(args, "hsm_performance")
     assert args.remote is None
     assert args.gpu is None
     assert args.remote_root is None
@@ -75,7 +75,6 @@ def test_main_passes_all_num_games_and_batch_size_to_local_eval(monkeypatch) -> 
                 "num_games": 17,
                 "joint_policy_batch_size": 4,
                 "render": False,
-                "hsm_performance": False,
             },
         )
     ]
@@ -417,11 +416,6 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
         "CONV_PI_INJECTION": ["None", "None"],
     }
     calls = []
-    hsm_performance = {
-        "decision_count": 12,
-        "rates": {"pruning": {"numerator": 3, "denominator": 12, "value": 0.25}},
-    }
-
     monkeypatch.setattr(
         eval_folder,
         "load_eval_config",
@@ -458,12 +452,7 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
                 joint_policy_batch_size,
             )
         )
-        return (
-            np.array([20.0]),
-            np.array([]),
-            None,
-            {"hsm_performance": hsm_performance},
-        )
+        return np.array([20.0]), np.array([])
 
     monkeypatch.setattr(
         eval_folder,
@@ -496,7 +485,6 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
             label="Seed 0",
             sp_scores=[20.0],
             xp_scores=[],
-            hsm_performance=hsm_performance,
         )
     ]
 

@@ -1,3 +1,9 @@
+"""Evaluate checkpoint folders locally or on configured remote GPU hosts.
+
+The module discovers checkpoints, executes raw self-play and cross-play scoring,
+and formats aggregate score summaries without changing policy behavior.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -29,7 +35,7 @@ OBL_TRAIN_DIR = Path(__file__).resolve().parent
 if str(OBL_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(OBL_TRAIN_DIR))
 
-from conventions.utils import get_convention_runtime, get_verifier  # noqa: E402
+from conventions.utils import get_verifier  # noqa: E402
 from eval_inference import _apply_eval_derived_flags, load_saved_config  # noqa: E402
 from utils import (  # noqa: E402
     format_render_action,
@@ -79,14 +85,21 @@ class _EvalTheme:
 
 @dataclass(frozen=True)
 class EvalSummary:
-    """Scores for one folder-level SP/XP eval pass."""
+    """Scores for one folder-level self-play and cross-play evaluation pass.
+
+    Attributes:
+        label: Human-readable checkpoint selection label.
+        sp_scores: Mean self-play score for each evaluated policy.
+        xp_scores: Mean score for each ordered cross-play policy tuple.
+        sp_score_sems: Optional per-policy self-play standard errors.
+        xp_score_sems: Optional per-tuple cross-play standard errors.
+    """
 
     label: str
     sp_scores: list[float]
     xp_scores: list[float]
     sp_score_sems: list[float] | None = None
     xp_score_sems: list[float] | None = None
-    hsm_performance: dict[str, Any] | None = None
 
     @property
     def average_sp(self) -> float:
@@ -196,14 +209,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "Render exactly one selected checkpoint playing one resolved game "
             "seed before printing the normal SP summary."
-        ),
-    )
-    parser.add_argument(
-        "--hsm-performance",
-        action="store_true",
-        help=(
-            "Accumulate same-run selected-action HSM performance without "
-            "changing policy actions or running full diagnostics."
         ),
     )
     parser.add_argument(
@@ -334,7 +339,6 @@ def run_folder_eval(
     num_games: int = 5000,
     joint_policy_batch_size: int = 1,
     render: bool = False,
-    hsm_performance: bool = False,
 ) -> list[EvalSummary]:
     """Run folder-level self-play and cross-play evaluation.
 
@@ -351,7 +355,6 @@ def run_folder_eval(
         num_games: Number of games to run per joint policy.
         joint_policy_batch_size: Number of joint policies to evaluate per JIT batch.
         render: Whether to render one selected checkpoint on one resolved seed.
-        hsm_performance: Whether to retain same-run selected-action HSM work.
 
     Returns:
         A one-item list containing the aggregate SP/XP summary.
@@ -367,7 +370,6 @@ def run_folder_eval(
     config["EVAL_NUM_GAMES"] = int(num_games)
     config["EVAL_JOINT_POLICY_BATCH_SIZE"] = int(joint_policy_batch_size)
     config["EVAL_RETURN_SCORE_RAWS"] = True
-    config["HSM_EVAL_PERFORMANCE"] = bool(hsm_performance)
 
     checkpoint_paths = select_checkpoint_paths(
         discover_checkpoint_paths(folder),
@@ -381,8 +383,7 @@ def run_folder_eval(
         )
     actor_critic_params = load_actor_critic_params(checkpoint_paths)
     if config.get("VERIFIER_TYPE") == "h-group":
-        convention_runtime = get_convention_runtime(config)
-        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
+        config["CONVENTIONS_STR"] = ["HSM"]
     else:
         _, convention_labels = get_verifier(config)
         config["CONVENTIONS_STR"] = convention_labels
@@ -398,7 +399,6 @@ def run_folder_eval(
 
     theme = _eval_theme()
     before = time.time()
-    hsm_performance_result = None
     if render:
         print(f"\n{_format_eval_status('Render', theme=theme)}", flush=True)
         score = render_self_play_game(
@@ -422,7 +422,6 @@ def run_folder_eval(
         )
         sp_scores, xp_scores = eval_result[:2]
         sp_scores_raw, xp_scores_raw = _extract_score_raws(eval_result)
-        hsm_performance_result = _extract_hsm_performance(eval_result)
     label = _summary_label(
         "all" if all_models else model_seed,
         checkpoint_paths,
@@ -436,7 +435,6 @@ def run_folder_eval(
         xp_scores=xp_score_list,
         sp_score_sems=_score_sems_from_raws(sp_scores_raw, len(sp_score_list)),
         xp_score_sems=_score_sems_from_raws(xp_scores_raw, len(xp_score_list)),
-        hsm_performance=hsm_performance_result,
     )
     done_line = _format_eval_status(
         f"Done in {time.time() - before:.2f}s",
@@ -801,9 +799,6 @@ def build_remote_eval_command(
         eval_args.extend(["--config", remote_config_path])
     if args.render:
         eval_args.append("--render")
-    if args.hsm_performance:
-        eval_args.append("--hsm-performance")
-
     remote_command = [
         "uv",
         "run",
@@ -849,7 +844,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         num_games=args.num_games,
         joint_policy_batch_size=args.joint_policy_batch_size,
         render=args.render,
-        hsm_performance=args.hsm_performance,
     )
 
 
@@ -884,28 +878,17 @@ def _to_float_list(values: Any) -> list[float]:
 
 
 def _extract_score_raws(result: Sequence[Any]) -> tuple[Any | None, Any | None]:
-    score_result = (
-        result[:-1]
-        if result and isinstance(result[-1], dict) and "hsm_performance" in result[-1]
-        else result
-    )
-    if len(score_result) >= 10:
-        return score_result[-2], score_result[-1]
-    if len(score_result) >= 9:
-        return score_result[-1], None
+    """Extract optional raw self-play and cross-play scores from eval output.
+
+    Legacy evaluation tuples contain eight aggregate fields followed by raw
+    self-play scores and, when cross-play is present, raw cross-play scores.
+    """
+
+    if len(result) >= 10:
+        return result[-2], result[-1]
+    if len(result) >= 9:
+        return result[-1], None
     return None, None
-
-
-def _extract_hsm_performance(result: Sequence[Any]) -> dict[str, Any] | None:
-    """Return the tagged structured HSM artifact when evaluation opted in."""
-
-    if (
-        result
-        and isinstance(result[-1], dict)
-        and isinstance(result[-1].get("hsm_performance"), dict)
-    ):
-        return result[-1]["hsm_performance"]
-    return None
 
 
 def _score_sems_from_raws(
