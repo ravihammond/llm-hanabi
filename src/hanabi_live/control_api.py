@@ -31,7 +31,19 @@ UNIFIED_MANUAL_CAPABILITY = "unified_manual_v1"
 
 @dataclass(frozen=True)
 class CreatedSingleGame:
-    """A created layout-injected Single Game session."""
+    """A created layout-injected Single Game session.
+
+    Attributes:
+        game_id: Stable identifier of the created game.
+        mode: Configured live-session lifecycle mode.
+        game_seed: Game Seed used for the Seeded Initial Layout.
+        layout_source: Authority that resolved the layout.
+        seat_order: Roster Player indices in physical seat order.
+        join_links: Roster-Player Join Links keyed by roster identity.
+        table_id: Optional server table identifier.
+        unified_join_link: Optional unified manual-controller bearer link.
+        capabilities: Control-protocol capabilities advertised by the server.
+    """
 
     game_id: str
     mode: str

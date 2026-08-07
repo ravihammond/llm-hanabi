@@ -91,8 +91,8 @@ and continuation frames are DFS frames plus two-sided knowledge queries plus
 Play Connections. The retained Work Arena width is 32 and never affects exact
 semantics; zero-capacity caches fall back to exact uncached computation.
 
-Estimated fixed device bytes, measured from allocated array schemas by the
-offline generator, are:
+Estimated fixed device bytes, retained from the reviewed offline proof evidence,
+are:
 
 | Players | Selected training | Profiler catalogue |
 | ---: | ---: | ---: |

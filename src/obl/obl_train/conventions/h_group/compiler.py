@@ -3780,7 +3780,7 @@ def compile_chronological_knowledge(
     Args:
         boundary: Canonical literal/grounded plan for the evaluation coordinate.
         request: Target/evidence boundaries and selected observer perspective.
-        shape: Generated capacities selected for this topology and output mode.
+        shape: Proof-derived capacities for this topology and output mode.
         knowledge_queries_enabled: Whether the static program shape can contain
             exact Knowledge Query rows.
 

@@ -83,7 +83,7 @@ class StaticHistoryShape:
 
 @dataclass(frozen=True)
 class CompilerShape:
-    """Generated compiler row capacities in :class:`ProgramTable` order.
+    """Proof-derived compiler row capacities in :class:`ProgramTable` order.
 
     Attributes:
         table_rows: Per-table row capacities covering every emission domain.
@@ -112,7 +112,7 @@ class RuntimeShape:
     Attributes:
         topology: Static standard-Hanabi geometry.
         history: Topology-wide Replay Boundary bounds.
-        compiler: Generated Guarded Temporal Constraint Program row capacities.
+        compiler: Proof-derived Guarded Temporal Constraint Program capacities.
         caches: Optional exact-work cache widths.
     """
 
@@ -129,8 +129,8 @@ _TOPOLOGIES = {
     5: (4, 49, 72),
 }
 
-# The offline generator emits row constants in ProgramTable order. Retained
-# constants contain no proof prose, byte accounting, or diagnostic payload.
+# The offline emission-domain proof uses ProgramTable order. Retained constants
+# contain no proof prose, byte accounting, or diagnostic payload.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (
         1474,
@@ -444,14 +444,14 @@ def retained_runtime_shape(
     num_players: int,
     projection: RetainedProjection,
 ) -> RuntimeShape:
-    """Return the private generated shape for one retained specialization.
+    """Return the private proof-derived shape for one retained specialization.
 
     Args:
         num_players: Supported standard-Hanabi player count from two to five.
         projection: Compile-time selected-action or profiler projection family.
 
     Returns:
-        Compact runtime geometry and generated compiler row capacities.
+        Compact runtime geometry and proof-derived compiler row capacities.
 
     Raises:
         ValueError: If the topology or projection family is unsupported.

@@ -9,6 +9,10 @@ from obl.obl_train.conventions.h_group._runtime_shapes import (
     RetainedProjection,
     retained_runtime_shape,
 )
+from tests.obl.obl_train.conventions.h_group.capacity_proof_oracle import (
+    REVIEWED_EMISSION_SITE_COUNT,
+    compiler_row_minima,
+)
 
 _TOPOLOGY_PROOFS = (
     # players, hand, actions including NOOP, transitions, boundaries
@@ -50,19 +54,31 @@ def test_retained_shapes_cover_maximum_profiler_coordinates(
 
 
 @pytest.mark.parametrize("players", range(2, 6))
-def test_private_bounds_cover_both_retained_projection_families(players: int) -> None:
-    """Retained numeric bounds cover selected and complete-catalogue work."""
+@pytest.mark.parametrize("projection", tuple(RetainedProjection))
+def test_offline_proof_covers_each_retained_projection_family(
+    players: int,
+    projection: RetainedProjection,
+) -> None:
+    """Retained rows cover independently derived compiler emission domains."""
 
-    selected = retained_runtime_shape(players, RetainedProjection.SELECTED)
-    profiler = retained_runtime_shape(players, RetainedProjection.PROFILER)
+    retained = retained_runtime_shape(players, projection)
+    proven = compiler_row_minima(
+        players,
+        selected=projection is RetainedProjection.SELECTED,
+    )
 
-    assert len(selected.compiler.table_rows) == len(ProgramTable)
-    assert all(rows > 0 for rows in selected.compiler.table_rows)
+    assert len(proven) == len(ProgramTable)
     assert all(
-        profiler_rows >= selected_rows
-        for profiler_rows, selected_rows in zip(
-            profiler.compiler.table_rows,
-            selected.compiler.table_rows,
+        runtime_rows >= proven_rows
+        for runtime_rows, proven_rows in zip(
+            retained.compiler.table_rows,
+            proven,
             strict=True,
         )
     )
+
+
+def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:
+    """The proof inventory remains complete after manifest deletion."""
+
+    assert REVIEWED_EMISSION_SITE_COUNT == 34

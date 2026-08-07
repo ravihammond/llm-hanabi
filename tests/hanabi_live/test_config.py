@@ -797,3 +797,26 @@ def test_config_rejects_game_seed_coordinates_outside_uint32() -> None:
                 "players": _players(),
             }
         )
+
+
+@pytest.mark.parametrize(
+    "removed_key",
+    (
+        "hsm",
+        "hsm_debug_spectator",
+        "hsm_debug_spectator_physical_truth",
+        "hsm_diagnostics",
+    ),
+)
+def test_config_rejects_removed_live_debug_keys(removed_key: str) -> None:
+    """Removed live-debug settings cannot silently become normal sessions."""
+
+    config = {
+        "mode": "single_game",
+        "game": {"seed": 1},
+        "players": ["human", "random"],
+        removed_key: {},
+    }
+
+    with pytest.raises(ConfigError, match="unsupported play config keys"):
+        resolve_play_config(config)

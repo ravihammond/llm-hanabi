@@ -30,6 +30,14 @@ WILLFLAME_CONVENTIONS = {"h-group", "ref-sieve", "playful-sieve"}
 WILLFLAME_H_GROUP_LEVELS = {*range(1, 12), 13}
 MIN_PLAYERS = 2
 MAX_PLAYERS = 6
+PLAY_CONFIG_KEYS = {
+    "anonymous",
+    "game",
+    "mode",
+    "players",
+    "seeded_initial_layout",
+    "unified",
+}
 PLAYERS_CONFIG_HELP = """Allowed player config forms:
 players:
   - human
@@ -122,6 +130,9 @@ def resolve_play_config(
         raise _players_config_error(
             "Legacy play config key `roster` is not supported; use `players`."
         )
+    unsupported_keys = set(mutable_config) - PLAY_CONFIG_KEYS
+    if unsupported_keys:
+        raise ConfigError(f"unsupported play config keys: {sorted(unsupported_keys)}.")
     mode = mutable_config.get("mode")
     if mode not in SUPPORTED_MODES:
         raise ConfigError(

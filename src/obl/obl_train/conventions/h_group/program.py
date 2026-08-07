@@ -1056,7 +1056,7 @@ def empty_constraint_program(
     """Allocate canonical padding for a private compiler shape.
 
     Args:
-        shape: Generated compiler capacities for the selected topology.
+        shape: Proof-derived compiler capacities for the selected topology.
 
     Returns:
         An empty numeric program with invalid, canonically padded rows.
@@ -1164,13 +1164,13 @@ def maximum_constraint_program(
     """Construct a structurally valid program that reaches every final row.
 
     Args:
-        shape: Generated compiler capacities for the selected topology.
+        shape: Proof-derived compiler capacities for the selected topology.
 
     Returns:
         A valid program whose explicit prefixes fill every table.
 
     Raises:
-        ValueError: If a generated child capacity cannot cover its parents.
+        ValueError: If a proof-derived child capacity cannot cover its parents.
     """
 
     program = empty_constraint_program(shape)
@@ -2038,7 +2038,7 @@ def validate_constraint_program(
 
     Args:
         program: Guarded Temporal Constraint Program to validate.
-        shape: Generated capacities and topology bounds for the program.
+        shape: Proof-derived capacities and topology bounds for the program.
 
     Raises:
         ValueError: If any structural invariant is violated.

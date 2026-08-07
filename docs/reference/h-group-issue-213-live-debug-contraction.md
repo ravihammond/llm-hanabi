@@ -10,10 +10,11 @@ and the installed `hsm-profiler` command.
 The source tree was inspected after deletion for the removed module, transport,
 inspector, and manifest names. No runtime reference remains. The deletion
 removes 12 parent-repository files containing 265,012 bytes and 48 nested
-Hanabi.live files containing 6,582,202 bytes, for 6,847,214 checked-in bytes in
-total. These Git blob byte counts include the deleted tests and the standalone
-inspector prototype assets; they are source-artifact sizes, not runtime-memory
-measurements.
+Hanabi.live files containing 6,582,202 bytes, for 6,847,214 deleted Git blob
+bytes in total. It also removes 356 lines of inspector-only styling from the
+shared Hanabi.live stylesheet. The blob counts include the deleted tests and
+standalone inspector prototype assets; they are source-artifact sizes, not
+runtime-memory measurements.
 
 The selected-action result remains a `FollowViolation` pytree containing only
 two scalar boolean array leaves. Its logical array payload is therefore two
@@ -43,7 +44,9 @@ latencies. The required non-regression ratio remains 1.0.
 - Selected-action execution still projects only Follow and Violation.
 - The profiler keeps its compact facts, counters, explanations, and bounded
   requested search detail; optional policy proposal and validity fields are
-  absent.
+  absent. Its structured output and text report retain measured host phase
+  timings without publishing always-unavailable internal region placeholders;
+  that structured-output contraction increments the schema version to 2.
 - No tensor or schema restores the removed combined
   world/guard/diagnosis/consensus/rich-failure axes from issue #212. The
   structural review found no equivalent greater-than-200-MiB successor.

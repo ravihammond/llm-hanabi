@@ -41,7 +41,6 @@ from .contract import (
     HSMProfileTelemetry,
 )
 from ._runtime_shapes import standard_topology_shape
-from .pipeline import HSMNamedRegion, PROFILE_CATALOGUE_HSM_SCOPE
 from .profile_supervisor import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_MEMORY_LIMIT_BYTES,
@@ -61,34 +60,6 @@ from .workflow_adapters import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
 )
-
-
-@dataclass(frozen=True)
-class HSMRegionMeasurement:
-    """One profiler calculation region with an optional device duration."""
-
-    name: str
-    parent: str | None
-    elapsed_seconds: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.elapsed_seconds is not None and self.elapsed_seconds < 0:
-            raise ValueError("region duration must be non-negative")
-
-
-def unavailable_region_measurements() -> tuple[HSMRegionMeasurement, ...]:
-    """Return retained calculation regions with unavailable device durations."""
-
-    return (
-        HSMRegionMeasurement(name=PROFILE_CATALOGUE_HSM_SCOPE, parent=None),
-        *(
-            HSMRegionMeasurement(
-                name=region.value,
-                parent=PROFILE_CATALOGUE_HSM_SCOPE,
-            )
-            for region in HSMNamedRegion
-        ),
-    )
 
 
 @dataclass(frozen=True)
@@ -453,18 +424,9 @@ def _render_seconds(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f} s"
 
 
-_REGION_LABELS = {
-    "selected_action_hsm": "Complete convention analysis",
-    "profile_catalogue_hsm": "Complete convention analysis",
-    "observer_replay_projection": "Build the observer's view",
-    "chronological_knowledge_compilation": "Reconstruct knowledge over time",
-    "multi_root_semantic_compilation": "Prepare possible convention meanings",
-    "exact_solving_result_projection": "Solve possibilities and calculate results",
-}
-
-
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
+_STRUCTURED_RESULT_SCHEMA_VERSION = 2
 _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: ("complete convention calculations"),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
@@ -1029,7 +991,6 @@ def _format_production_success_report(
     *,
     identity_context: _IdentityContext,
     timings: dict[str, float | None],
-    regions: tuple[HSMRegionMeasurement, ...],
     telemetry: HSMProfileTelemetry | None = None,
     game_rows: tuple[str, ...] = (),
     authority_hands: tuple[_AuthorityHandSnapshot, ...] = (),
@@ -1046,13 +1007,6 @@ def _format_production_success_report(
     observer_label = identity_context.label(identity_context.observer_seat)
     actor_label = identity_context.label(identity_context.acting_seat)
     turn_order = " → ".join(_PLAYER_NAMES[: config.num_players])
-    region_rows = tuple(
-        (
-            f"{_REGION_LABELS.get(measurement.name, measurement.name)}: "
-            f"{_render_seconds(measurement.elapsed_seconds)}"
-        )
-        for measurement in regions
-    )
     return "\n".join(
         (
             "HANABI CONVENTION PROFILER",
@@ -1130,14 +1084,6 @@ def _format_production_success_report(
             f"Starting boundary inspection: {_render_seconds(timings['target_dispatch'])}",
             f"Waiting for boundary inspection: {_render_seconds(timings['target_synchronization'])}",
             f"Building this report: {_render_seconds(timings['materialization'])}",
-            "",
-            "JAX/XLA TIMING",
-            "──────────────",
-            *region_rows,
-            (
-                "Compiled operations can overlap or be rearranged, so these "
-                "times cannot be added together."
-            ),
             *(
                 ()
                 if telemetry is None
@@ -1388,7 +1334,6 @@ def _profile_structured_result(
     telemetry: HSMProfileTelemetry,
     *,
     timings: dict[str, float | None],
-    regions: tuple[HSMRegionMeasurement, ...],
     replay_device_dispatches: int,
     catalogue_device_dispatches: int,
     canonical_transitions: int,
@@ -1402,7 +1347,6 @@ def _profile_structured_result(
         config: Public profiler coordinates and operational limits.
         telemetry: Synchronized results from the read-only catalogue solve.
         timings: Host phase durations in seconds.
-        regions: JAX/XLA region measurements from the same run.
         replay_device_dispatches: Device executions used by preset replay.
         catalogue_device_dispatches: Device executions used by inspection.
         canonical_transitions: Accepted transitions appended during replay.
@@ -1422,7 +1366,7 @@ def _profile_structured_result(
         if bool(telemetry.legal_action_mask[action_id])
     ]
     return {
-        "schema_version": 1,
+        "schema_version": _STRUCTURED_RESULT_SCHEMA_VERSION,
         "coordinates": {
             "run_seed": config.run_seed,
             "game_index": config.game_index,
@@ -1448,16 +1392,7 @@ def _profile_structured_result(
             "rates": _profile_rate_records(telemetry),
             "capacity": _json_dataclass_fields(telemetry.capacity_diagnostics),
         },
-        "timings": {
-            "host": dict(timings),
-            "jax_xla_regions": [
-                {
-                    "name": measurement.name,
-                    "elapsed_seconds": measurement.elapsed_seconds,
-                }
-                for measurement in regions
-            ],
-        },
+        "timings": {"host": dict(timings)},
         "replay": {
             "device_dispatches": replay_device_dispatches,
             "canonical_transitions": canonical_transitions,
@@ -1767,12 +1702,10 @@ def run_profile(
         config,
         identity_context,
     )
-    regions = unavailable_region_measurements()
     _format_production_success_report(
         config,
         identity_context=identity_context,
         timings=timings,
-        regions=regions,
         telemetry=telemetry,
         game_rows=game_rows,
         authority_hands=authority_hands,
@@ -1789,7 +1722,6 @@ def run_profile(
             config,
             identity_context=identity_context,
             timings=timings,
-            regions=regions,
             telemetry=telemetry,
             game_rows=game_rows,
             authority_hands=authority_hands,
@@ -1806,7 +1738,6 @@ def run_profile(
             config,
             telemetry,
             timings=timings,
-            regions=regions,
             replay_device_dispatches=replay_device_dispatches,
             catalogue_device_dispatches=catalogue_device_dispatches,
             canonical_transitions=archive_transition_count,
