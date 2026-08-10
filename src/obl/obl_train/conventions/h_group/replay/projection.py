@@ -1,4 +1,10 @@
-"""Observer Replay Projection and Observer-Legal Evidence preparation."""
+"""Build Observer Replay Projections and Observer-Legal Evidence domains.
+
+This module owns the privacy boundary between omniscient HSM Archive State and
+semantic execution. Its fixed-shape projection preserves public chronology but
+exposes Physical Card Identities only through evidence-bounded Candidate
+Identity Masks; it never carries draw order or scalar hidden identity truth.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +22,15 @@ class HSMEvaluationRequest:
     The target selects chronology while the equal-or-later evidence boundary
     limits grounded evidence. The perspective player is the sole outer
     observer whose accessible physical facts may enter semantics.
+
+    Attributes:
+        target_boundary: Replay Boundary whose meaning is interpreted.
+        evidence_boundary: Equal-or-later boundary supplying grounded evidence.
+        perspective_player: Player whose Observer Replay Projection is used.
+        action_count: Number of Canonical Action IDs in the selected topology.
+        noop_action_id: Topology's Canonical NOOP Action ID.
+        legal_action_mask: Sole physical-legality mask over the fixed action axis.
+        mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
     """
 
     target_boundary: jnp.ndarray
@@ -35,6 +50,45 @@ class ObserverReplayProjection:
     evidence-pruned Candidate Identity Mask per Stable Card ID. This schema
     deliberately contains no draw order or omniscient scalar Physical Card
     Identity field.
+
+    Attributes:
+        generation_id: Archive Generation ID owning the projection.
+        target_boundary: Replay Boundary whose semantics are evaluated.
+        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
+        perspective_player: Selected outer observer seat.
+        num_players: Number of live seats.
+        hand_size: Number of live HSM Hand Slots per seat.
+        current_player: Next actor at each maintained boundary checkpoint.
+        hand_card_ids: Stable Card IDs by boundary checkpoint, seat, and slot.
+        card_zone: Physical card zones at each boundary checkpoint.
+        card_owner_seat: Card owners at each boundary checkpoint.
+        card_slot: HSM Hand Slots at each boundary checkpoint.
+        card_birth_boundary: Immutable birth boundary for each Stable Card ID;
+            consumers must filter births by the requested evidence boundary.
+        card_identity_mask: Evidence-pruned Physical Card Identity domains.
+        information_tokens: Public clue-token count by boundary checkpoint.
+        life_tokens: Public remaining-life count by boundary checkpoint.
+        fireworks: Public firework progress by boundary checkpoint.
+        discard_counts: Public discard multiplicities by boundary checkpoint.
+        terminal: Public terminal state by boundary checkpoint.
+        final_turns_remaining: Public final-round countdown by checkpoint.
+        transition_action_id: Public Canonical Action IDs.
+        transition_action_kind: Maintained public action kinds.
+        transition_card_id: Public acted-on Stable Card IDs.
+        transition_target_player: Public clue-recipient seats.
+        transition_clue_value: Public literal clue values.
+        transition_clue_is_color: Whether each public clue names a color.
+        transition_actor: Public acting seats.
+        play_successful: Public play consequences.
+        touched_card_mask: Public clue-touch geometry.
+        focus_card_id: Literal clue-focus Stable Card IDs.
+        grounded_repair_valid: Cumulative Grounded Repair validity checkpoints;
+            consumers must index no later than the evidence boundary.
+        grounded_allowed_identity_mask: Grounded allowed identity domains.
+        grounded_excluded_identity_mask: Grounded excluded identity domains.
+        remembered_identity_mask_before: Remembered-identity checkpoints.
+        literal_gotten_before: Canonical clue-touch chronology checkpoints.
+        literal_identity_mask_before: Positive/negative clue-domain checkpoints.
     """
 
     generation_id: jnp.ndarray
@@ -80,7 +134,21 @@ def observer_identity_domains(
     evidence_boundary: jnp.ndarray,
     perspective_player: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Prepare Observer-Legal Evidence domains at one Replay Boundary."""
+    """Prepare Observer-Legal Evidence domains at one Replay Boundary.
+
+    The same operation serves the outer observer and every historical actor.
+    It combines literal clue knowledge, remembered visible identities, and
+    Grounded Repairs available at the requested evidence boundary without
+    consulting convention-derived state or Physical Truth Overlay data.
+
+    Args:
+        replay: Archive or privacy-safe projection containing prepared facts.
+        evidence_boundary: Latest Replay Boundary whose evidence is available.
+        perspective_player: Observer whose physical knowledge is represented.
+
+    Returns:
+        Packed Candidate Identity Masks indexed by Stable Card ID.
+    """
 
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
     literal_domains = replay.literal_identity_mask_before[
@@ -111,13 +179,27 @@ def project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
 ) -> ObserverReplayProjection:
-    """Build the sole privacy boundary between archive truth and semantics."""
+    """Build the sole privacy boundary between archive truth and semantics.
+
+    Args:
+        archive: Authority-neutral physical history for one Archive Generation.
+        request: Complete observer-relative evaluation coordinate.
+
+    Returns:
+        The replay projection consumed by evidence-bounded semantic stages.
+    """
 
     observer_domains = observer_identity_domains(
         archive,
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
     )
+
+    # Physical and literal chronology is already persisted incrementally at each
+    # Replay Boundary. Semantic consumers index or loop only through the request
+    # coordinate, so forwarding those checkpoints avoids rebuilding a masked
+    # prefix while the single evidence-bounded identity domain remains the
+    # privacy barrier.
     return ObserverReplayProjection(
         generation_id=archive.generation_id,
         target_boundary=request.target_boundary,

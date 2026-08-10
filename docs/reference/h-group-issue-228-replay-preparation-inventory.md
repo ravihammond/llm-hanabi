@@ -62,8 +62,8 @@ Counts include comments and docstrings.
 | `replay/archive.py` | 904 |
 | `replay/normalization.py` | 789 |
 | `replay/preparation.py` | 348 |
-| `replay/projection.py` | 157 |
-| `replay/state.py` | 193 |
+| `replay/projection.py` | 239 |
+| `replay/state.py` | 300 |
 
 No function or method exceeds 300 physical lines. Two methods exceed 200 lines:
 
