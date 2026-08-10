@@ -10,7 +10,6 @@ from flax import struct
 
 from .contract import (
     MAX_BOUNDARIES,
-    MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -18,10 +17,8 @@ from .contract import (
     STANDARD_IDENTITY_COPY_COUNTS,
     BoundaryZeroGame,
     CanonicalTransition,
-    FollowViolation,
     GroundedRepair,
     HSMEvaluationRequest,
-    HSMProfiledCatalogueComputation,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
     ActionKind,
@@ -160,6 +157,7 @@ class HSMArchiveState:
         terminal_life_exhausted: Life-exhaustion terminal bit by boundary.
         terminal_fireworks_complete: Firework-completion terminal bit by boundary.
         terminal_deck_exhausted: Final-round terminal bit by boundary.
+        transition_action_id: Canonical Action ID for each transition.
         transition_action_kind: Accepted action kind for each transition.
         transition_card_id: Guarded Stable Card ID action fact.
         transition_target_player: Guarded clue-recipient seat action fact.
@@ -210,6 +208,7 @@ class HSMArchiveState:
     terminal_life_exhausted: jnp.ndarray
     terminal_fireworks_complete: jnp.ndarray
     terminal_deck_exhausted: jnp.ndarray
+    transition_action_id: jnp.ndarray
     transition_action_kind: jnp.ndarray
     transition_card_id: jnp.ndarray
     transition_target_player: jnp.ndarray
@@ -261,6 +260,7 @@ class ObserverReplayProjection:
         discard_counts: Public discard multiplicities by boundary checkpoint.
         terminal: Public terminal state by boundary checkpoint.
         final_turns_remaining: Public final-round countdown by checkpoint.
+        transition_action_id: Public Canonical Action IDs.
         transition_action_kind: Maintained public action kinds.
         transition_card_id: Public acted-on Stable Card IDs.
         transition_target_player: Public clue-recipient seats.
@@ -298,6 +298,7 @@ class ObserverReplayProjection:
     discard_counts: jnp.ndarray
     terminal: jnp.ndarray
     final_turns_remaining: jnp.ndarray
+    transition_action_id: jnp.ndarray
     transition_action_kind: jnp.ndarray
     transition_card_id: jnp.ndarray
     transition_target_player: jnp.ndarray
@@ -315,6 +316,53 @@ class ObserverReplayProjection:
     literal_identity_mask_before: jnp.ndarray
 
 
+def observer_identity_domains(
+    replay: HSMArchiveState | ObserverReplayProjection,
+    *,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+) -> jnp.ndarray:
+    """Prepare Observer-Legal Evidence domains at one Replay Boundary.
+
+    The same operation serves the outer observer and every historical actor.
+    It combines literal clue knowledge, remembered visible identities, and
+    Grounded Repairs available at the requested evidence boundary without
+    consulting convention-derived state or Physical Truth Overlay data.
+
+    Args:
+        replay: Archive or privacy-safe projection containing prepared facts.
+        evidence_boundary: Latest Replay Boundary whose evidence is available.
+        perspective_player: Observer whose physical knowledge is represented.
+
+    Returns:
+        Packed Candidate Identity Masks indexed by Stable Card ID.
+    """
+
+    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+    literal_domains = replay.literal_identity_mask_before[
+        evidence_boundary, perspective_player
+    ]
+    remembered_identity = replay.remembered_identity_mask_before[
+        evidence_boundary, perspective_player
+    ]
+    grounded_valid = replay.grounded_repair_valid[evidence_boundary]
+    grounded_allowed = jnp.where(
+        grounded_valid,
+        replay.grounded_allowed_identity_mask[evidence_boundary],
+        full_identity_mask,
+    )
+    grounded_excluded = jnp.where(
+        grounded_valid,
+        replay.grounded_excluded_identity_mask[evidence_boundary],
+        jnp.uint32(0),
+    )
+    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
+    return (
+        jnp.where(remembered_identity != 0, remembered_identity, literal_domains)
+        & grounded_domains
+    )
+
+
 def project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -329,30 +377,10 @@ def project_observer_replay(
         The replay projection consumed by evidence-bounded semantic stages.
     """
 
-    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
-    literal_domains = archive.literal_identity_mask_before[
-        request.evidence_boundary, request.perspective_player
-    ]
-
-    remembered_identity = archive.remembered_identity_mask_before[
-        request.evidence_boundary, request.perspective_player
-    ]
-    remembered_visible = remembered_identity != 0
-    grounded_valid = archive.grounded_repair_valid[request.evidence_boundary]
-    grounded_allowed = jnp.where(
-        grounded_valid,
-        archive.grounded_allowed_identity_mask[request.evidence_boundary],
-        full_identity_mask,
-    )
-    grounded_excluded = jnp.where(
-        grounded_valid,
-        archive.grounded_excluded_identity_mask[request.evidence_boundary],
-        jnp.uint32(0),
-    )
-    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
-    observer_domains = (
-        jnp.where(remembered_visible, remembered_identity, literal_domains)
-        & grounded_domains
+    observer_domains = observer_identity_domains(
+        archive,
+        evidence_boundary=request.evidence_boundary,
+        perspective_player=request.perspective_player,
     )
 
     # Physical and literal chronology is already persisted incrementally at each
@@ -380,6 +408,7 @@ def project_observer_replay(
         discard_counts=archive.discard_counts,
         terminal=archive.terminal,
         final_turns_remaining=archive.final_turns_remaining,
+        transition_action_id=archive.transition_action_id,
         transition_action_kind=archive.transition_action_kind,
         transition_card_id=archive.transition_card_id,
         transition_target_player=archive.transition_target_player,
@@ -398,90 +427,13 @@ def project_observer_replay(
     )
 
 
-class ArchiveReplaySpine:
-    """Shared replay-and-solve owner for training and profiler projections."""
+class ArchiveReplay:
+    """The stateless canonical replay reducer for HSM Archive Generations.
 
-    def __init__(
-        self,
-        *,
-        selected_action_num_players: int | None = None,
-        mcvp_enabled: bool = False,
-    ) -> None:
-        """Initialize the replay spine for its two static projections.
-
-        Args:
-            selected_action_num_players: Optional static topology for directly
-                traced selected-action evaluation. Concrete eager evaluations
-                infer the archive topology when this is omitted.
-            mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
-        """
-
-        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
-
-        self._mcvp_enabled = mcvp_enabled
-        self._selected_action_shape = (
-            retained_runtime_shape(
-                selected_action_num_players,
-                RetainedProjection.SELECTED,
-            )
-            if selected_action_num_players is not None
-            else None
-        )
-
-    def evaluate_selected(
-        self,
-        archive: HSMArchiveState,
-        selected_action_id: jnp.ndarray,
-    ) -> FollowViolation:
-        """Classify one trusted selected action through the width-one projection.
-
-        Args:
-            archive: HSM Archive State at the pre-action Replay Boundary.
-            selected_action_id: Already-authority-legal Canonical Action ID.
-
-        Returns:
-            The hierarchy-resolved Follow and Violation pair.
-
-        Raises:
-            TypeError: If traced evaluation has no configured static topology.
-        """
-
-        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
-        from .pipeline import evaluate_selected_action_jax
-
-        runtime_shape = self._selected_action_shape
-        if runtime_shape is None:
-            if isinstance(archive.num_players, jax.core.Tracer):
-                raise TypeError(
-                    "traced selected-action evaluation requires a static topology"
-                )
-            runtime_shape = retained_runtime_shape(
-                int(archive.num_players),
-                RetainedProjection.SELECTED,
-            )
-        boundary = archive.transition_count.astype(jnp.int16)
-        hand_size = archive.hand_size.astype(jnp.int8)
-        num_players = archive.num_players.astype(jnp.int8)
-        action_count = (2 * hand_size + 10 * (num_players - 1) + 1).astype(jnp.int8)
-        request = HSMEvaluationRequest(
-            target_boundary=boundary,
-            evidence_boundary=boundary,
-            perspective_player=archive.current_player[boundary].astype(jnp.int8),
-            action_count=action_count,
-            noop_action_id=(action_count - 1).astype(jnp.int8),
-            legal_action_mask=(
-                jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-                .at[selected_action_id.astype(jnp.int32)]
-                .set(True)
-            ),
-            mcvp_enabled=self._mcvp_enabled,
-        )
-        return evaluate_selected_action_jax(
-            archive,
-            request,
-            selected_action_id,
-            runtime_shape=runtime_shape,
-        )
+    Each operation returns a new fixed-shape ``HSMArchiveState`` while the
+    instance retains no generation-specific state. Semantic compilation and
+    solving remain outside this physical chronology owner.
+    """
 
     def initialize_archive(
         self,
@@ -667,6 +619,7 @@ class ArchiveReplaySpine:
             terminal_life_exhausted=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
             terminal_fireworks_complete=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
             terminal_deck_exhausted=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
+            transition_action_id=jnp.full((MAX_BOUNDARIES - 1,), -1, dtype=jnp.int8),
             transition_action_kind=jnp.zeros((MAX_BOUNDARIES - 1,), dtype=jnp.uint8),
             transition_card_id=jnp.full(
                 (MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8
@@ -970,6 +923,9 @@ class ArchiveReplaySpine:
             terminal_deck_exhausted=archive.terminal_deck_exhausted.at[post].set(
                 deck_exhausted
             ),
+            transition_action_id=archive.transition_action_id.at[index].set(
+                transition.action_id
+            ),
             transition_action_kind=archive.transition_action_kind.at[index].set(
                 transition.action_kind
             ),
@@ -1122,6 +1078,9 @@ class ArchiveReplaySpine:
             ),
             terminal_deck_exhausted=archive.terminal_deck_exhausted.at[post].set(
                 deck_exhausted
+            ),
+            transition_action_id=archive.transition_action_id.at[index].set(
+                transition.action_id
             ),
             transition_action_kind=archive.transition_action_kind.at[index].set(
                 transition.action_kind
@@ -1341,47 +1300,3 @@ class ArchiveReplaySpine:
         allowed = archive.grounded_allowed_identity_mask[reference.boundary, card_id]
         excluded = archive.grounded_excluded_identity_mask[reference.boundary, card_id]
         return jnp.where(valid, allowed & ~excluded & full_domain, full_domain)
-
-    def evaluate_hsm_profiled_catalogue(
-        self,
-        archive: HSMArchiveState,
-        request: HSMEvaluationRequest,
-        *,
-        include_decisions: bool,
-    ) -> HSMProfiledCatalogueComputation:
-        """Evaluate every legal action without requiring a selected action.
-
-        Args:
-            archive: Canonical archive at the inspected Replay Boundary.
-            request: Observer-relative catalogue coordinate and legal-action mask.
-            include_decisions: Whether to retain the bounded search-choice ledger.
-
-        Returns:
-            The complete catalogue computation. Its telemetry omits the decision
-            ledger when ``include_decisions`` is false.
-        """
-
-        from ._runtime_shapes import RetainedProjection, retained_runtime_shape
-        from .pipeline import evaluate_profiled_catalogue_jax
-
-        selected_shape = self._selected_action_shape
-        if selected_shape is not None:
-            catalogue_num_players = selected_shape.topology.num_players
-        elif isinstance(archive.num_players, jax.core.Tracer):
-            raise TypeError(
-                "traced catalogue evaluation requires "
-                "selected_action_num_players to configure a static topology"
-            )
-        else:
-            catalogue_num_players = int(archive.num_players)
-        runtime_shape = retained_runtime_shape(
-            catalogue_num_players,
-            RetainedProjection.PROFILER,
-        )
-
-        return evaluate_profiled_catalogue_jax(
-            archive,
-            request,
-            runtime_shape=runtime_shape,
-            include_decisions=include_decisions,
-        )

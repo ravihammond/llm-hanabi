@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 class HGroupRuntime:
     """The resolved selected-action training integration.
 
-    The concrete replay-and-solve owner remains private so the package-root
+    Replay and semantic composition remain private so the package-root
     training contract cannot expose the command-only profiler projection.
 
     Attributes:

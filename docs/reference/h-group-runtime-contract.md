@@ -75,7 +75,7 @@ archive's 89 transition rows are therefore the elementwise maximum. Its 50-card
 registry is the physical deck bound; Play Connections and obligations each
 have at most one owner row per Stable Card ID, so each is bounded by 50.
 
-`BoundaryPlan` reuses the archive's fixed five-slot and 25-identity axes.
+`PreparedReplayBoundary` reuses the archive's fixed five-slot and 25-identity axes.
 Action-local `SolverPlan` retains one query, two complementary Convention
 Applications, one exact-one Meaning Constraint, and two justification leaves.
 Feasible physical worlds are folded exactly into classification and belief

@@ -3,24 +3,39 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 
-if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-    from .archive import HSMArchiveState, ObserverReplayProjection
-    from ._shared_core.boundary import BoundaryPlan
-    from .compiler import (
-        ChronologicalKnowledgeCompilation,
-        CompiledMultiRootSemantics,
-    )
-    from .contract import (
-        FollowViolation,
-        HSMEvaluationRequest,
-        HSMProfiledCatalogueComputation,
-    )
+from ._runtime_shapes import RuntimeShape, selected_action_license_count
+from .archive import ObserverReplayProjection
+from ._shared_core.analyzer import (
+    HierarchyWork,
+    project_profiler_catalogue,
+    project_selected_follow_violation,
+)
+from .observer_preparation import PreparedReplayBoundary, prepare_replay_boundary
+from .compiler import (
+    ChronologicalKnowledgeCompilation,
+    CompiledMultiRootSemantics,
+    compile_chronological_knowledge,
+    compile_multi_root_semantics,
+    project_compiled_knowledge,
+    project_modeled_self_beliefs,
+    project_profiled_catalogue_knowledge,
+)
+from .contract import (
+    HSM_PROFILE_COUNTER_COUNT,
+    MAX_HSM_PROFILE_DECISIONS,
+    FollowViolation,
+    HSMEvaluationRequest,
+    HSMProfileCounter,
+    HSMProfiledCatalogueComputation,
+    empty_hsm_profile_telemetry,
+)
+from .outcomes import profiled_catalogue_status
+from .program import KnowledgeFrameKind
 
 
 class HSMNamedRegion(str, Enum):
@@ -36,44 +51,27 @@ SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
 PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
 
 
-def _project_observer_replay(
-    archive: HSMArchiveState,
-    request: HSMEvaluationRequest,
-    *,
-    runtime_shape: RuntimeShape,
-) -> ObserverReplayProjection:
-    from .archive import project_observer_replay
-
-    del runtime_shape
-    with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
-        return project_observer_replay(archive, request)
-
-
-def _prepare_boundary(
+def _prepare_replay_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
-) -> BoundaryPlan:
+) -> PreparedReplayBoundary:
     """Prepare literal and grounded semantics once for either workflow."""
-
-    from ._shared_core.boundary import prepare_boundary
 
     del runtime_shape
     with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
-        return prepare_boundary(projection, request)
+        return prepare_replay_boundary(projection, request)
 
 
 def _compile_chronological_knowledge(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
     knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
     """Compile trusted chronological knowledge."""
-
-    from .compiler import compile_chronological_knowledge
 
     with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         return compile_chronological_knowledge(
@@ -85,7 +83,7 @@ def _compile_chronological_knowledge(
 
 
 def _compile_multi_root_semantics(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray | None = None,
@@ -98,9 +96,6 @@ def _compile_multi_root_semantics(
     semantic construction retains fixed-shape, independently indexed
     counterfactual projections for every authority-legal action.
     """
-
-    from .compiler import compile_multi_root_semantics
-    from ._runtime_shapes import selected_action_license_count
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         return compile_multi_root_semantics(
@@ -120,7 +115,7 @@ def _compile_multi_root_semantics(
 
 
 def _solve_and_project_selected_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -129,9 +124,6 @@ def _solve_and_project_selected_action(
     runtime_shape: RuntimeShape,
 ) -> FollowViolation:
     """Solve once and return the minimal selected-action outcome."""
-
-    from .compiler import project_compiled_knowledge
-    from ._shared_core.analyzer import project_selected_follow_violation
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         selected_context = project_compiled_knowledge(
@@ -152,7 +144,7 @@ def _solve_and_project_selected_action(
 
 
 def _solve_and_project_profiled_catalogue(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -173,14 +165,6 @@ def _solve_and_project_profiled_catalogue(
     Returns:
         The complete catalogue computation with optional decision detail.
     """
-
-    from .compiler import (
-        project_modeled_self_beliefs,
-        project_profiled_catalogue_knowledge,
-    )
-    from ._shared_core.analyzer import project_profiler_catalogue
-    from .contract import HSMProfiledCatalogueComputation
-    from .outcomes import profiled_catalogue_status
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = project_profiled_catalogue_knowledge(
@@ -253,15 +237,6 @@ def _profile_telemetry_from_result(
     Returns:
         Profiler telemetry whose decision ledger is absent unless requested.
     """
-
-    from .contract import (
-        HSM_PROFILE_COUNTER_COUNT,
-        MAX_HSM_PROFILE_DECISIONS,
-        HSMProfileCounter,
-        empty_hsm_profile_telemetry,
-    )
-    from ._shared_core.analyzer import HierarchyWork
-    from .program import KnowledgeFrameKind
 
     telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
     if hierarchy_work is None:
@@ -514,7 +489,7 @@ def _profile_telemetry_from_result(
 
 
 def evaluate_profiled_catalogue_jax(
-    archive: HSMArchiveState,
+    projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
@@ -523,7 +498,7 @@ def evaluate_profiled_catalogue_jax(
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
 
     Args:
-        archive: Canonical archive at the inspected Replay Boundary.
+        projection: Observer-relative physical replay at the inspected boundary.
         request: Observer-relative catalogue coordinate and legal-action mask.
         runtime_shape: Private topology-derived profiler layout.
         include_decisions: Whether to retain the bounded search-choice ledger.
@@ -533,12 +508,7 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
-        projection = _project_observer_replay(
-            archive,
-            request,
-            runtime_shape=runtime_shape,
-        )
-        boundary = _prepare_boundary(
+        boundary = _prepare_replay_boundary(
             projection,
             request,
             runtime_shape=runtime_shape,
@@ -568,7 +538,7 @@ def evaluate_profiled_catalogue_jax(
 
 
 def _evaluate_selected_action_computation_jax(
-    archive: HSMArchiveState,
+    projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -582,7 +552,7 @@ def _evaluate_selected_action_computation_jax(
     regions.
 
     Args:
-        archive: Fixed-shape HSM Archive State.
+        projection: Observer-relative physical replay for the selected action.
         request: Runtime evaluation coordinate, including Replay Boundary.
         selected_action_id: Runtime Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -592,15 +562,8 @@ def _evaluate_selected_action_computation_jax(
 
     """
 
-    from .contract import FollowViolation
-
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        projection = _project_observer_replay(
-            archive,
-            request,
-            runtime_shape=runtime_shape,
-        )
-        boundary = _prepare_boundary(
+        boundary = _prepare_replay_boundary(
             projection,
             request,
             runtime_shape=runtime_shape,
@@ -630,7 +593,7 @@ def _evaluate_selected_action_computation_jax(
 
 
 def evaluate_selected_action_jax(
-    archive: HSMArchiveState,
+    projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -639,7 +602,7 @@ def evaluate_selected_action_jax(
     """Return the width-one selected-action training projection.
 
     Args:
-        archive: HSM Archive State at the pre-action Replay Boundary.
+        projection: Observer-relative physical replay at the pre-action boundary.
         request: Observer-relative coordinate for the selected action.
         selected_action_id: Authority-legal Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -649,7 +612,7 @@ def evaluate_selected_action_jax(
     """
 
     return _evaluate_selected_action_computation_jax(
-        archive,
+        projection,
         request,
         selected_action_id,
         runtime_shape=runtime_shape,

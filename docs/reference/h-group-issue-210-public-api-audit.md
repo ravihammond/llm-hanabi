@@ -9,12 +9,14 @@ default-off option without a semantic profile name or identifier.
 
 ## Call-graph result
 
-Production exposes two constructible semantic projections:
+As amended by issue #228, production exposes two semantic compositions:
 
-1. `ArchiveReplaySpine.evaluate_selected` returns the width-one training
+1. `runtime.evaluate_h_group_selected_action` returns the width-one training
    `FollowViolation` result.
-2. `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue` returns the private
+2. `runtime.evaluate_h_group_profiled_catalogue` returns the private
    profiler catalogue computation consumed by `hsm-profiler`.
+
+`ArchiveReplay` owns physical chronology only and has no semantic method.
 
 The generic API module, generic evaluator, mode-selected overloads, adapter
 evaluation facades, scenario execution route, and profiler implementation

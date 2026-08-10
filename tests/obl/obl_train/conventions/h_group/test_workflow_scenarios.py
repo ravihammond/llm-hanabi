@@ -16,7 +16,7 @@ import pytest
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.contract import (
     FollowViolation,
     GroundedRepair,
@@ -210,14 +210,11 @@ def _evaluate_selected_action(
     assert target_boundary == evidence_boundary == boundary
     assert perspective_player == int(history.archive.current_player[boundary])
     assert bool(legal_action_mask[selected_action_id])
-    implementation = ArchiveReplaySpine(
-        selected_action_num_players=int(history.archive.num_players),
-        mcvp_enabled=mcvp_enabled,
-    )
     return h_group_runtime.evaluate_h_group_selected_action(
-        implementation,
         h_group_runtime.HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
+        num_players=int(history.archive.num_players),
+        mcvp_enabled=mcvp_enabled,
     )
 
 
@@ -266,7 +263,7 @@ def _assert_selected_profiler_parity(
 def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
     """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
 
-    implementation = ArchiveReplaySpine(selected_action_num_players=2)
+    implementation = ArchiveReplay()
     adapter = JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=195,
@@ -275,12 +272,39 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
         source_id="shared-core-tracer",
     )
     outcome = h_group_runtime.evaluate_h_group_selected_action(
-        implementation,
         h_group_runtime.HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        num_players=2,
     )
 
     assert len(jax.tree.leaves(outcome)) == 2
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_recorded_action_chronology_reaches_selected_action_training() -> None:
+    """Preserve recorded Canonical Action chronology through selected training."""
+
+    adapter = JAXMARLHSMAdapter(ArchiveReplay())
+    history = adapter.initialize_history(
+        generation_id=229,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="canonical-action-chronology",
+    )
+    history = adapter.record_action(history, action_id=5)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=legal,
+        selected_action_id=5,
+    )
+
     assert not bool(outcome.follows)
     assert bool(outcome.violates)
 
@@ -293,7 +317,7 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=195,
@@ -355,7 +379,7 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
     rank_five_index = deck.index((0, 4))
     deck[1], deck[rank_five_index] = deck[rank_five_index], deck[1]
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=198,
@@ -433,7 +457,7 @@ def test_false_application_and_physical_witness_reach_training() -> None:
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
     deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=199,
@@ -480,7 +504,7 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    implementation = ArchiveReplaySpine(selected_action_num_players=2)
+    implementation = ArchiveReplay()
     adapter = JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=197,
@@ -532,7 +556,7 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
         right_deck[hidden_start],
     )
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
 
     def classify(deck: list[tuple[int, int]]) -> tuple[bool, bool]:
@@ -587,7 +611,7 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
 
     deck, first_player = _seed_zero_deck()
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -620,7 +644,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
     """Classify a known Red 4 as Trash after every Red 1 is discarded."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -654,7 +678,7 @@ def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> No
     """Classify an exact duplicate only after two copies are literally gotten."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -693,7 +717,7 @@ def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() 
     """Keep a ready Play response invariant across observer-equivalent decks."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
 
     def classify(hidden_focus: int) -> tuple[bool, bool]:
@@ -733,7 +757,7 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
     """Resolve an opening chop discard as Violation-only while a clue remains."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -764,7 +788,7 @@ def test_direct_clue_rules_share_selected_action_projection() -> None:
     """Classify direct Play, side Bad Touch, and focused Save through training."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
 
     def classify(
@@ -815,7 +839,7 @@ def test_prompt_requires_one_owner_in_selected_action_training() -> None:
 
     deck, first_player = _seed_deck(7, 3)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
 
     def classify(prefix: tuple[int, int]) -> tuple[bool, bool]:
@@ -860,7 +884,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
 
     deck, first_player = _seed_deck(7, 3)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=204,
@@ -893,7 +917,7 @@ def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
     """Keep Prompt classification equal across observer-equivalent histories."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
 
     def classify(hidden_rank_one: int) -> tuple[bool, bool]:
@@ -933,7 +957,7 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
     """Keep deferred effective-gotten evidence out of Prompt ownership."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=204,
@@ -970,7 +994,7 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
     """Exclude an observer-legal Finesse candidate from ordinary chop."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=205,
@@ -1007,7 +1031,7 @@ def test_successful_nonmatching_prompt_play_advances_selected_response() -> None
     """Advance to the next ordered Prompt candidate after an off-color play."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=205,
@@ -1042,7 +1066,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
 
     deck, first_player = _seed_deck(10, 3)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=205,
@@ -1075,7 +1099,7 @@ def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
     """Keep a Finesse response stable across observer-equivalent owner hands."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
 
     def classify(unrelated_hidden_identity: int) -> tuple[bool, bool]:
@@ -1130,7 +1154,7 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
     """Do not create a waiting Play when one ordered prerequisite is absent."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=204,
@@ -1162,7 +1186,7 @@ def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
     """Keep Tempo legal by default and let only static MCVP reject it."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=203,
@@ -1200,7 +1224,7 @@ def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
     """Keep Early Game after exact support identifies an untouched Trash card."""
 
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -1287,7 +1311,7 @@ def test_post_opening_chop_discard_matches_installed_profiler(
 
     deck, first_player = _seed_zero_deck()
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=202,
@@ -1346,7 +1370,7 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
 
     deck, first_player = _seed_zero_deck()
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=203,
@@ -1411,7 +1435,7 @@ def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> N
 
     deck, first_player = _seed_deck(7, 3)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     for name, turn, prefix, action_id, expected in (
         ("unique", "2", "20,13", 26, (True, False)),
@@ -1507,7 +1531,7 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
 
     deck, first_player = _seed_deck(10, 3)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=3)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=205,
@@ -1591,7 +1615,7 @@ def test_two_player_clue_has_no_finesse_response_in_both_seams(
 
     deck, first_player = _seed_deck(10, 2)
     adapter = JAXMARLHSMAdapter(
-        ArchiveReplaySpine(selected_action_num_players=2)
+        ArchiveReplay()
     )
     history = adapter.initialize_history(
         generation_id=205,

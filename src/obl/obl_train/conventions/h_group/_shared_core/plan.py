@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..contract import ActionKind, HSMEvaluationRequest, MAX_HAND_SIZE
-from .boundary import BoundaryPlan
+from ..observer_preparation import PreparedReplayBoundary
 from .physical import PhysicalDomains
 
 
@@ -97,7 +97,7 @@ class SolverPlan:
 
 
 def compile_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> SolverPlan:

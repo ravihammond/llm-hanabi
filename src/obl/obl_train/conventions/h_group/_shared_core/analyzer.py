@@ -27,7 +27,7 @@ from ..contract import (
     HSMResult,
     ObligationKind,
 )
-from .boundary import BoundaryPlan
+from ..observer_preparation import PreparedReplayBoundary
 from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,
@@ -118,7 +118,7 @@ class CatalogueProjection:
 
 
 def _ready_play_slot(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     semantics: SelectedActionSemantics,
     slot: jnp.ndarray,
 ) -> jnp.ndarray:
@@ -171,7 +171,7 @@ def _ready_play_slot(
 
 
 def _classify_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     semantics: SelectedActionSemantics,
     plan: SolverPlan,
     worlds: WorldFold | TrainingWorldFold,
@@ -306,7 +306,7 @@ def _classify_action(
 
 
 def analyze_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     result: HSMResult,
@@ -337,7 +337,7 @@ def analyze_action(
 
 
 def analyze_selected_semantics(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
@@ -367,7 +367,7 @@ def analyze_selected_semantics(
 
 
 def _analyze_profiler_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     result: HSMResult,
@@ -507,7 +507,7 @@ def _project_current_action_facts(
 
 
 def project_selected_action(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     result: HSMResult,
@@ -543,7 +543,7 @@ def project_selected_action(
 
 
 def project_selected_follow_violation(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
@@ -597,7 +597,7 @@ def project_selected_follow_violation(
 
 
 def project_profiler_catalogue(
-    boundary: BoundaryPlan,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
 ) -> CatalogueProjection:

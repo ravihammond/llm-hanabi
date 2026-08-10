@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
-from .archive import ArchiveReplaySpine, HSMArchiveState
+from .archive import ArchiveReplay, HSMArchiveState
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -158,8 +158,8 @@ class _AuthorityAdapter:
 
     authority: str
 
-    def __init__(self, implementation: ArchiveReplaySpine | None = None) -> None:
-        self._implementation = implementation or ArchiveReplaySpine()
+    def __init__(self, replay: ArchiveReplay | None = None) -> None:
+        self._replay = replay or ArchiveReplay()
 
     def initialize_history(
         self,
@@ -191,7 +191,7 @@ class _AuthorityAdapter:
             num_players=num_players,
             first_player=first_player,
         )
-        archive = self._implementation.initialize_archive(
+        archive = self._replay.initialize_archive(
             jnp.asarray(generation_id, dtype=jnp.uint32), game
         )
         return NormalizedHSMHistory(
@@ -220,7 +220,7 @@ class _AuthorityAdapter:
             ValueError: If the repair is malformed or physically inconsistent.
         """
 
-        archive = self._implementation.admit_grounded_repair(history.archive, repair)
+        archive = self._replay.admit_grounded_repair(history.archive, repair)
         return replace(history, archive=archive)
 
     def _record_transition(
@@ -228,7 +228,7 @@ class _AuthorityAdapter:
         history: NormalizedHSMHistory,
         transition: CanonicalTransition,
     ) -> NormalizedHSMHistory:
-        archive = self._implementation.record_transition(history.archive, transition)
+        archive = self._replay.record_transition(history.archive, transition)
         return replace(history, archive=archive)
 
 
@@ -319,7 +319,7 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         """
 
         game = boundary_zero_from_jaxmarl_state(state)
-        return self._implementation.initialize_archive(generation_id, game)
+        return self._replay.initialize_archive(generation_id, game)
 
     def record_action(
         self,
@@ -364,11 +364,11 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
 
         transition = canonical_transition_from_action_id(archive, action_id)
         if not isinstance(action_id, jax.core.Tracer):
-            return self._implementation.record_transition(archive, transition)
+            return self._replay.record_transition(archive, transition)
         accepted = transition.action_kind != jnp.asarray(255, dtype=jnp.uint8)
         return jax.lax.cond(
             accepted,
-            lambda: self._implementation.record_transition(archive, transition),
+            lambda: self._replay.record_transition(archive, transition),
             lambda: archive,
         )
 
@@ -623,7 +623,7 @@ def canonical_transition_from_action_id(
         if card_id == NULL_CARD_ID:
             raise ValueError("Canonical Action ID names a padded hand slot")
         kind = ActionKind.DISCARD if action_id < hand_size else ActionKind.PLAY
-        return _transition(kind=kind, card_id=card_id)
+        return _transition(action_id=action_id, kind=kind, card_id=card_id)
 
     clue_index = action_id - 2 * hand_size
     color_axis_size = (num_players - 1) * 5
@@ -634,6 +634,7 @@ def canonical_transition_from_action_id(
     target = (actor + relative_target + 1) % num_players
     kind = ActionKind.REVEAL_COLOR if clue_is_color else ActionKind.REVEAL_RANK
     return _transition(
+        action_id=action_id,
         kind=kind,
         target_player=target,
         clue_value=clue_value,
@@ -689,6 +690,7 @@ def _canonical_transition_from_action_id_jax(
     # authority validation, but keep an invalid kind as a final guard so an
     # accidental sentinel or padded entry can never become a transition.
     return CanonicalTransition(
+        action_id=jnp.where(is_accepted_action, action, -1).astype(jnp.int8),
         action_kind=jnp.where(is_accepted_action, action_kind, 255).astype(jnp.uint8),
         card_id=jnp.where(is_card, card_id, NULL_CARD_ID).astype(jnp.int8),
         target_player=jnp.where(is_card, NULL_PLAYER_ID, target).astype(jnp.int8),
@@ -745,6 +747,7 @@ def _canonical_action_id_from_live_action(
 
 def _transition(
     *,
+    action_id: int,
     kind: ActionKind,
     card_id: int = NULL_CARD_ID,
     target_player: int = NULL_PLAYER_ID,
@@ -752,6 +755,7 @@ def _transition(
     clue_is_color: bool = False,
 ) -> CanonicalTransition:
     return CanonicalTransition(
+        action_id=jnp.asarray(action_id, dtype=jnp.int8),
         action_kind=jnp.asarray(kind, dtype=jnp.uint8),
         card_id=jnp.asarray(card_id, dtype=jnp.int8),
         target_player=jnp.asarray(target_player, dtype=jnp.int8),
