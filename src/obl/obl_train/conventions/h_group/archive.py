@@ -316,6 +316,53 @@ class ObserverReplayProjection:
     literal_identity_mask_before: jnp.ndarray
 
 
+def observer_identity_domains(
+    replay: HSMArchiveState | ObserverReplayProjection,
+    *,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+) -> jnp.ndarray:
+    """Prepare Observer-Legal Evidence domains at one Replay Boundary.
+
+    The same operation serves the outer observer and every historical actor.
+    It combines literal clue knowledge, remembered visible identities, and
+    Grounded Repairs available at the requested evidence boundary without
+    consulting convention-derived state or Physical Truth Overlay data.
+
+    Args:
+        replay: Archive or privacy-safe projection containing prepared facts.
+        evidence_boundary: Latest Replay Boundary whose evidence is available.
+        perspective_player: Observer whose physical knowledge is represented.
+
+    Returns:
+        Packed Candidate Identity Masks indexed by Stable Card ID.
+    """
+
+    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+    literal_domains = replay.literal_identity_mask_before[
+        evidence_boundary, perspective_player
+    ]
+    remembered_identity = replay.remembered_identity_mask_before[
+        evidence_boundary, perspective_player
+    ]
+    grounded_valid = replay.grounded_repair_valid[evidence_boundary]
+    grounded_allowed = jnp.where(
+        grounded_valid,
+        replay.grounded_allowed_identity_mask[evidence_boundary],
+        full_identity_mask,
+    )
+    grounded_excluded = jnp.where(
+        grounded_valid,
+        replay.grounded_excluded_identity_mask[evidence_boundary],
+        jnp.uint32(0),
+    )
+    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
+    return (
+        jnp.where(remembered_identity != 0, remembered_identity, literal_domains)
+        & grounded_domains
+    )
+
+
 def project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -330,30 +377,10 @@ def project_observer_replay(
         The replay projection consumed by evidence-bounded semantic stages.
     """
 
-    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
-    literal_domains = archive.literal_identity_mask_before[
-        request.evidence_boundary, request.perspective_player
-    ]
-
-    remembered_identity = archive.remembered_identity_mask_before[
-        request.evidence_boundary, request.perspective_player
-    ]
-    remembered_visible = remembered_identity != 0
-    grounded_valid = archive.grounded_repair_valid[request.evidence_boundary]
-    grounded_allowed = jnp.where(
-        grounded_valid,
-        archive.grounded_allowed_identity_mask[request.evidence_boundary],
-        full_identity_mask,
-    )
-    grounded_excluded = jnp.where(
-        grounded_valid,
-        archive.grounded_excluded_identity_mask[request.evidence_boundary],
-        jnp.uint32(0),
-    )
-    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
-    observer_domains = (
-        jnp.where(remembered_visible, remembered_identity, literal_domains)
-        & grounded_domains
+    observer_domains = observer_identity_domains(
+        archive,
+        evidence_boundary=request.evidence_boundary,
+        perspective_player=request.perspective_player,
     )
 
     # Physical and literal chronology is already persisted incrementally at each
@@ -401,7 +428,12 @@ def project_observer_replay(
 
 
 class ArchiveReplay:
-    """Own canonical physical replay for one or more Archive Generations."""
+    """The stateless canonical replay reducer for HSM Archive Generations.
+
+    Each operation returns a new fixed-shape ``HSMArchiveState`` while the
+    instance retains no generation-specific state. Semantic compilation and
+    solving remain outside this physical chronology owner.
+    """
 
     def initialize_archive(
         self,

@@ -283,6 +283,33 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
 
 
 @pytest.mark.jax
+def test_recorded_action_chronology_reaches_selected_action_training() -> None:
+    """Preserve recorded Canonical Action chronology through selected training."""
+
+    adapter = JAXMARLHSMAdapter(ArchiveReplay())
+    history = adapter.initialize_history(
+        generation_id=229,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="canonical-action-chronology",
+    )
+    history = adapter.record_action(history, action_id=5)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=legal,
+        selected_action_id=5,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
 def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> None:
     """Reduce a FALSE playable application without losing feasibility."""
 

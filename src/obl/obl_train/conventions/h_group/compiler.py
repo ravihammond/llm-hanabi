@@ -3278,7 +3278,6 @@ def _compile_guarded_program(
     """
 
     program = empty_constraint_program(shape)
-    transition_work_count = shape.topology.max_transitions
     root_count = shape.history.target_bound + 1
     frames = _compile_knowledge_frames(program, archive, request, shape)
     frame_work_count = frames.valid.shape[0]
@@ -3319,48 +3318,14 @@ def _compile_guarded_program(
     restriction_axis = jnp.arange(restriction_work_capacity, dtype=jnp.int32)
     restriction_valid = restriction_axis < restriction_count
 
-    literal_domains = jnp.full(
-        (restriction_work_capacity,), _FULL_IDENTITY_MASK, dtype=jnp.uint32
-    )
-
-    def apply_literal_clue(index: jnp.ndarray, current: jnp.ndarray) -> jnp.ndarray:
-        kind = archive.transition_action_kind[index]
-        is_clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
-            kind == int(ActionKind.REVEAL_RANK)
-        )
-        was_in_hand = (
-            archive.card_zone[index, selected_cards] == int(CardZone.HAND)
-        ) & (archive.card_owner_seat[index, selected_cards] == selected_observers)
-        applies = (
-            (index < selected_boundaries)
-            & is_clue
-            & (archive.transition_target_player[index] == selected_observers)
-            & was_in_hand
-            & restriction_valid
-        )
-        positive = _clue_identity_mask(
-            archive.transition_clue_value[index],
-            archive.transition_clue_is_color[index],
-        )
-        negative = jnp.bitwise_xor(
-            positive, jnp.asarray(_FULL_IDENTITY_MASK, dtype=jnp.uint32)
-        )
-        touched = archive.touched_card_mask[index, selected_cards]
-        return jnp.where(
-            applies,
-            current & jnp.where(touched, positive, negative),
-            current,
-        )
-
-    literal_domains = lax.fori_loop(
-        0,
-        jnp.minimum(
-            request.evidence_boundary.astype(jnp.int32),
-            jnp.asarray(transition_work_count, dtype=jnp.int32),
-        ),
-        apply_literal_clue,
-        literal_domains,
-    )
+    # Replay preparation maintains positive and negative literal clue domains at
+    # every boundary. Semantic compilation selects those prepared facts instead
+    # of reconstructing a second clue-history path for Knowledge Frames.
+    literal_domains = archive.literal_identity_mask_before[
+        selected_boundaries,
+        selected_observers,
+        selected_cards,
+    ]
     zones = archive.card_zone[selected_boundaries, selected_cards]
     owners = archive.card_owner_seat[selected_boundaries, selected_cards]
     hidden_from_observer = (zones == int(CardZone.HAND)) & (
@@ -5352,7 +5317,7 @@ def _compile_action_license_opportunities(
     """
 
     transition = request.target_boundary.astype(jnp.int32)
-    action_id = _accepted_transition_action_id(archive, transition)
+    action_id = archive.transition_action_id[transition]
     kind = archive.transition_action_kind[transition]
     clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
         kind == int(ActionKind.REVEAL_RANK)
@@ -8685,10 +8650,9 @@ def _aggregate_projected_action_semantics(
         ),
         axis=1,
     )
-    guarded_action_id = _accepted_transition_action_id(
-        archive,
-        request.target_boundary.astype(jnp.int32),
-    ).astype(jnp.int32)
+    guarded_action_id = archive.transition_action_id[
+        request.target_boundary.astype(jnp.int32)
+    ].astype(jnp.int32)
     guarded_output_is_meaning = guarded_output_slot[None, :] == 0
     guarded_output_kind = jnp.where(
         guarded_output_is_meaning,

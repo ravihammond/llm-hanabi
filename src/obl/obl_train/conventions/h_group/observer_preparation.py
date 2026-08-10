@@ -1,4 +1,10 @@
-"""Prepare the canonical observer-relative input for shared H-Group semantics."""
+"""Prepare observer-relative replay inputs for shared H-Group semantics.
+
+``PreparedReplayBoundary`` is the sole action-independent semantic input, and
+``prepare_replay_boundary`` constructs it from an ``ObserverReplayProjection``.
+Preparation uses only Observer-Legal Evidence; archive truth and Physical Truth
+Overlay data must remain outside this module's inputs.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +12,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .archive import ObserverReplayProjection
+from .archive import ObserverReplayProjection, observer_identity_domains
 from .canonical_semantics import (
     canonical_trash_identity_mask,
     known_duplicate_trash_identity_mask,
@@ -79,6 +85,49 @@ def _known_trash(
     )
 
 
+def _remaining_identity_counts(
+    domains: jnp.ndarray,
+    hand_card_ids: jnp.ndarray,
+    hand_valid: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return copy multiplicities after observer-visible cards are removed.
+
+    Cards in the modeled hand remain part of the available multiplicity even
+    when their domains are singletons. Every other singleton domain represents
+    an identity the observer can exclude from that hand's remaining copies.
+
+    Args:
+        domains: Packed Candidate Identity Masks indexed by Stable Card ID.
+        hand_card_ids: Stable Card IDs in the modeled hand.
+        hand_valid: Structural validity mask aligned with ``hand_card_ids``.
+
+    Returns:
+        Remaining standard-deck multiplicity for every Physical Card Identity.
+    """
+
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    safe_hand_card_ids = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
+    singleton = (domains != 0) & ((domains & (domains - 1)) == 0)
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
+    hand_membership = jnp.any(
+        hand_valid[None, :]
+        & (
+            card_axis[:, None]
+            == safe_hand_card_ids.astype(jnp.int16)[None, :]
+        ),
+        axis=1,
+    )
+    visible_counts = jnp.sum(
+        singleton[:, None]
+        & ~hand_membership[:, None]
+        & (domains[:, None] == identity_bits[None, :]),
+        axis=0,
+        dtype=jnp.int8,
+    )
+    return jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.int8) - visible_counts
+
+
 def _is_early_game(
     projection: ObserverReplayProjection,
     target: jnp.ndarray,
@@ -126,57 +175,18 @@ def _is_early_game(
             hands = projection.hand_card_ids[index, actor]
             valid = hands >= 0
             safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-            literal_domains = projection.literal_identity_mask_before[index, actor]
-            remembered_domains = projection.remembered_identity_mask_before[
-                index, actor
-            ]
-            grounded_valid = projection.grounded_repair_valid[index]
-            full_identity_mask = jnp.asarray(
-                (1 << NUM_IDENTITIES) - 1,
-                dtype=jnp.uint32,
-            )
-            grounded_domains = jnp.where(
-                grounded_valid,
-                projection.grounded_allowed_identity_mask[index],
-                full_identity_mask,
-            ) & ~jnp.where(
-                grounded_valid,
-                projection.grounded_excluded_identity_mask[index],
-                jnp.uint32(0),
-            )
-            actor_domains = (
-                jnp.where(
-                    remembered_domains != 0,
-                    remembered_domains,
-                    literal_domains,
-                )
-                & grounded_domains
+            actor_domains = observer_identity_domains(
+                projection,
+                evidence_boundary=index,
+                perspective_player=actor,
             )
             candidate_masks = actor_domains[safe_hands]
-            singleton = (actor_domains != 0) & (
-                (actor_domains & (actor_domains - 1)) == 0
-            )
             identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
             identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-            card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
-            hand_membership = jnp.any(
-                valid[None, :]
-                & (card_axis[:, None] == safe_hands.astype(jnp.int16)[None, :]),
-                axis=1,
-            )
-            visible_counts = jnp.sum(
-                singleton[:, None]
-                & ~hand_membership[:, None]
-                & (actor_domains[:, None] == identity_bits[None, :]),
-                axis=0,
-                dtype=jnp.int8,
-            )
-            remaining_counts = (
-                jnp.asarray(
-                    STANDARD_IDENTITY_COPY_COUNTS,
-                    dtype=jnp.int8,
-                )
-                - visible_counts
+            remaining_counts = _remaining_identity_counts(
+                actor_domains,
+                hands,
+                valid,
             )
             # Historical known-Trash uses the same exact copy-capacity CSP as
             # current selected and profiler action folds.
@@ -272,24 +282,11 @@ def prepare_replay_boundary(
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.asarray(1, dtype=jnp.uint32), identity_axis)
     domains = projection.card_identity_mask
-    singleton = (domains != 0) & ((domains & (domains - 1)) == 0)
-    visible_identity = domains[:, None] == identity_bits[None, :]
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
-    hand_membership = jnp.any(
-        hand_valid[None, :]
-        & (card_axis[:, None] == safe_card_ids.astype(jnp.int16)[None, :]),
-        axis=1,
+    remaining_counts = _remaining_identity_counts(
+        domains,
+        hand_card_ids,
+        hand_valid,
     )
-    visible_counts = jnp.sum(
-        singleton[:, None] & ~hand_membership[:, None] & visible_identity,
-        axis=0,
-        dtype=jnp.int8,
-    )
-    standard_counts = jnp.asarray(
-        STANDARD_IDENTITY_COPY_COUNTS,
-        dtype=jnp.int8,
-    )
-    remaining_counts = standard_counts - visible_counts
     cell_valid = hand_valid & (
         jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size
     )
