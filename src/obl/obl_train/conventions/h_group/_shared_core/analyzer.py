@@ -18,16 +18,16 @@ from flax import struct
 from ..contract import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
-    ActionKind,
     ActionClassification,
     Classifier,
     EvidenceFlag,
     FollowViolation,
-    HSMEvaluationRequest,
     HSMResult,
     ObligationKind,
 )
-from ..observer_preparation import PreparedReplayBoundary
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
+from ..replay.state import ActionKind
 from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,

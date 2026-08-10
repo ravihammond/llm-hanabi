@@ -29,7 +29,8 @@ from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
 )
-from .archive import ArchiveReplay, generation_id_from_game_seed_key
+from .replay.archive import ArchiveReplay
+from .replay.state import generation_id_from_game_seed_key
 from .contract import (
     EvidenceFlag,
     FocusedMeaning,
@@ -55,7 +56,7 @@ from .runtime import (
     evaluate_h_group_profiled_catalogue,
     initialize_h_group_lane,
 )
-from .workflow_adapters import (
+from .replay.normalization import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
 )

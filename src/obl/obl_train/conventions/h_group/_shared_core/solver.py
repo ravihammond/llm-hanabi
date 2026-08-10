@@ -11,7 +11,8 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import ActionKind, MAX_HAND_SIZE, NUM_IDENTITIES
+from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from ..replay.state import ActionKind
 from .physical import matching_feasible, matching_solution
 from .plan import SolverPlan
 

@@ -7,17 +7,16 @@ import jax.numpy as jnp
 from flax import struct
 
 from ._runtime_shapes import RetainedProjection, retained_runtime_shape
-from .archive import ArchiveReplay, HSMArchiveState, project_observer_replay
+from .replay.archive import ArchiveReplay
+from .replay.projection import HSMEvaluationRequest, project_observer_replay
+from .replay.state import BoundaryZeroGame, GroundedRepair, HSMArchiveState
 from .contract import (
     MAX_ACTIONS,
-    BoundaryZeroGame,
     FollowViolation,
-    GroundedRepair,
-    HSMEvaluationRequest,
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
 )
-from .workflow_adapters import canonical_transition_from_action_id
+from .replay.normalization import canonical_transition_from_action_id
 from .pipeline import evaluate_profiled_catalogue_jax, evaluate_selected_action_jax
 
 

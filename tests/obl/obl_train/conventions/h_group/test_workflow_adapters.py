@@ -6,11 +6,9 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import workflow_adapters as h_group_adapters
-from obl.obl_train.conventions.h_group.contract import (
-    MAX_ACTIONS,
-    GroundedRepair,
-)
+import obl.obl_train.conventions.h_group.replay.normalization as h_group_adapters
+from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
+from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 
 
 def _standard_deck() -> list[tuple[int, int]]:

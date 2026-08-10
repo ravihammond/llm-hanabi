@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from .observer_preparation import PreparedReplayBoundary
+from .replay.preparation import PreparedReplayBoundary
 from ._shared_core.connections import (
     compile_prompt_connections,
     current_obligation_candidate_card_ids,
@@ -24,7 +24,8 @@ from ._shared_core.history import (
     HistoricalSourceDependencies,
     resolve_mistaken_actions,
 )
-from .archive import CardZone, ObserverReplayProjection
+from .replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from .replay.state import ActionKind, CardZone
 from .canonical_semantics import (
     CanonicalSignedDNF,
     canonical_clue_identity_bits,
@@ -63,7 +64,6 @@ from .contract import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
     ActionClassification,
-    ActionKind,
     CardNotes,
     Classifier,
     EvidenceFlag,
@@ -71,7 +71,6 @@ from .contract import (
     HSMApplicationMeaning,
     HSMApplicationRule,
     HSMApplicationSubjectKind,
-    HSMEvaluationRequest,
     ModeledSelfBeliefs,
     HSMResult,
     ObligationKind,

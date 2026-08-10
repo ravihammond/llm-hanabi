@@ -9,13 +9,13 @@ import jax
 import jax.numpy as jnp
 
 from ._runtime_shapes import RuntimeShape, selected_action_license_count
-from .archive import ObserverReplayProjection
+from .replay.projection import HSMEvaluationRequest, ObserverReplayProjection
 from ._shared_core.analyzer import (
     HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
-from .observer_preparation import PreparedReplayBoundary, prepare_replay_boundary
+from .replay.preparation import PreparedReplayBoundary, prepare_replay_boundary
 from .compiler import (
     ChronologicalKnowledgeCompilation,
     CompiledMultiRootSemantics,
@@ -29,7 +29,6 @@ from .contract import (
     HSM_PROFILE_COUNTER_COUNT,
     MAX_HSM_PROFILE_DECISIONS,
     FollowViolation,
-    HSMEvaluationRequest,
     HSMProfileCounter,
     HSMProfiledCatalogueComputation,
     empty_hsm_profile_telemetry,

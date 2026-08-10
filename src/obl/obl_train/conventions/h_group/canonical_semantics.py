@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from .archive import ObserverReplayProjection
+from .replay.projection import ObserverReplayProjection
 from .contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
