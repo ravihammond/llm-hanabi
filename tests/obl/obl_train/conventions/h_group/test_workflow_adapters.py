@@ -105,6 +105,7 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     )
 
     assert int(archive.transition_count) == 1
+    assert int(archive.transition_action_id[0]) == 13
     assert int(archive.transition_action_kind[0]) == 2
     assert int(archive.transition_target_player[0]) == 1
     assert int(archive.transition_clue_value[0]) == 3

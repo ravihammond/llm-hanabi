@@ -29,7 +29,7 @@ from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
 )
-from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
+from .archive import ArchiveReplay, generation_id_from_game_seed_key
 from .contract import (
     EvidenceFlag,
     FocusedMeaning,
@@ -239,11 +239,11 @@ def _seconds(start_ns: int, end_ns: int) -> float:
 
 def _initialize_profile_environment(
     config: ProfileConfig,
-) -> tuple[Any, ArchiveReplaySpine, _ProfileStepState]:
+) -> tuple[Any, ArchiveReplay, _ProfileStepState]:
     """Initialize one raw Hanabi authority and canonical archive lane."""
 
     authority = jaxmarl.make("hanabi", num_agents=config.num_players)
-    hsm = ArchiveReplaySpine(selected_action_num_players=config.num_players)
+    hsm = ArchiveReplay()
     reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
     _, authority_state = authority.reset(reset_key)
     hsm_lane = initialize_h_group_lane(
@@ -283,7 +283,7 @@ def _acting_legal_actions(
 
 def _make_replay_scan(
     environment: Any,
-    implementation: ArchiveReplaySpine,
+    replay: ArchiveReplay,
 ) -> Callable[[_ProfileStepState, jnp.ndarray], tuple[_ProfileStepState, Any]]:
     """Build the canonical raw-authority preset replay scan.
 
@@ -293,7 +293,7 @@ def _make_replay_scan(
     scan elements inert so no rejected suffix can enter the archive.
     """
 
-    adapter = JAXMARLHSMAdapter(implementation)
+    adapter = JAXMARLHSMAdapter(replay)
 
     def replay_one(
         state: _ProfileStepState,
@@ -383,8 +383,9 @@ def _make_replay_scan(
 
 def _make_boundary_inspection(
     environment: Any,
-    implementation: ArchiveReplaySpine,
+    replay: ArchiveReplay,
     *,
+    num_players: int,
     include_decisions: bool,
 ) -> Callable[
     [_ProfileStepState], tuple[_ProfileStepState, _BoundaryInspectionMetrics]
@@ -398,14 +399,15 @@ def _make_boundary_inspection(
 
     Args:
         environment: Raw Hanabi authority supplying the legal-action mask.
-        implementation: Canonical profiler catalogue implementation.
+        replay: Canonical archive replay owner.
+        num_players: Static authority topology for profiler compilation.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
         A pure read-only boundary-inspection operation.
     """
 
-    adapter = JAXMARLHSMAdapter(implementation)
+    adapter = JAXMARLHSMAdapter(replay)
 
     def evaluate_boundary(
         state: _ProfileStepState,
@@ -423,11 +425,11 @@ def _make_boundary_inspection(
         )
         perspective = archive.current_player[archive.transition_count].astype(jnp.int8)
         _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
-            implementation,
             state.hsm_lane,
             perspective_player=perspective,
             legal_action_mask=fixed_legal,
             include_decisions=include_decisions,
+            num_players=num_players,
         )
         return state, _BoundaryInspectionMetrics(
             hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
@@ -1758,6 +1760,7 @@ def run_profile(
     inspect_boundary = _make_boundary_inspection(
         environment,
         hsm,
+        num_players=config.num_players,
         include_decisions=config.hsm_detail == "decisions",
     )
     assert config.preset_action_ids is not None

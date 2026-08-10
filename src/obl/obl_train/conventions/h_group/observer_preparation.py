@@ -6,12 +6,12 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..archive import ObserverReplayProjection
-from ..canonical_semantics import (
+from .archive import ObserverReplayProjection
+from .canonical_semantics import (
     canonical_trash_identity_mask,
     known_duplicate_trash_identity_mask,
 )
-from ..contract import (
+from .contract import (
     HSMEvaluationRequest,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -19,8 +19,8 @@ from ..contract import (
     ActionKind,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..focused_clues import select_chop_slot
-from .physical import (
+from .focused_clues import select_chop_slot
+from ._shared_core.physical import (
     CardinalityRelations,
     PhysicalDomains,
     copy_supported_identity_membership,
@@ -28,7 +28,7 @@ from .physical import (
 
 
 @struct.dataclass
-class BoundaryPlan:
+class PreparedReplayBoundary:
     """Action-independent literal and grounded input for one observer.
 
     Attributes:
@@ -239,10 +239,10 @@ def _is_early_game(
     )
 
 
-def prepare_boundary(
+def prepare_replay_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
-) -> BoundaryPlan:
+) -> PreparedReplayBoundary:
     """Prepare one fixed-shape plan without exposing hidden authority truth.
 
     The migrated current-action family is active only when the target actor is
@@ -312,7 +312,7 @@ def prepare_boundary(
         projection.card_identity_mask,
         projection.literal_gotten_before[request.target_boundary],
     )
-    return BoundaryPlan(
+    return PreparedReplayBoundary(
         replay=projection,
         active=(actor == request.perspective_player)
         & ~projection.terminal[request.target_boundary],

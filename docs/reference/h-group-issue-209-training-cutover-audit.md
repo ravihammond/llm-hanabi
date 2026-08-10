@@ -7,8 +7,8 @@ prohibits.
 
 ## Structural acceptance
 
-- `ArchiveReplaySpine.evaluate_selected(archive, selected_action_id)` is the
-  training implementation contract. The runtime adapter returns
+- As amended by issue #228, `runtime.evaluate_h_group_selected_action` is the
+  training composition contract and `ArchiveReplay` owns chronology only. The runtime returns
   `FollowViolation`, whose public pytree contains only scalar Boolean `follows`
   and `violates` leaves.
 - The selected compiler boundary narrows its internal solve to
@@ -20,9 +20,8 @@ prohibits.
 - `HGroupLaneState` carries only the HSM Archive State. Training step info adds
   only acting-player ownership, `hsm_follow`, `hsm_violation`, and generation
   reset state; the RCPO route consumes `hsm_violation` for the acting player.
-- Constructing the selected-action implementation creates only the selected
-  static-topology manifest. The detailed catalogue manifest is constructed
-  lazily by the profiler method and is not training-owned state.
+- Selected and profiler shapes are chosen by their respective runtime callers;
+  replay state contains neither projection shape nor semantic configuration.
 - Production has no runtime evaluation switch, batch-wide validity gate,
   special one-lane branch, fabricated convention-action mask, or HSM-specific
   action-masking loss.

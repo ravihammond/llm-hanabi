@@ -244,6 +244,7 @@ class CanonicalTransition:
     """Minimal accepted action payload recorded between Replay Boundaries.
 
     Attributes:
+        action_id: Canonical Action ID normalized by the authority adapter.
         action_kind: Numeric accepted-action kind.
         card_id: Stable Card ID for a guarded play or discard payload.
         target_player: Absolute clue recipient seat for a guarded clue payload.
@@ -251,6 +252,7 @@ class CanonicalTransition:
         clue_is_color: Whether a guarded clue payload names a color.
     """
 
+    action_id: jnp.ndarray
     action_kind: jnp.ndarray
     card_id: jnp.ndarray
     target_player: jnp.ndarray

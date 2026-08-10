@@ -6,11 +6,8 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-# ArchiveReplaySpine loads its compiler lazily to avoid an archive/compiler
-# import cycle. Import it once at runtime-module setup so JAX tracing never
-# creates module-level arrays while compiling selected-action evaluation.
-from . import compiler as _compiler  # noqa: F401
-from .archive import ArchiveReplaySpine, HSMArchiveState
+from ._runtime_shapes import RetainedProjection, retained_runtime_shape
+from .archive import ArchiveReplay, HSMArchiveState, project_observer_replay
 from .contract import (
     MAX_ACTIONS,
     BoundaryZeroGame,
@@ -21,6 +18,7 @@ from .contract import (
     HSMProfileTelemetry,
 )
 from .workflow_adapters import canonical_transition_from_action_id
+from .pipeline import evaluate_profiled_catalogue_jax, evaluate_selected_action_jax
 
 
 @struct.dataclass
@@ -35,7 +33,7 @@ class HGroupLaneState:
 
 
 def initialize_h_group_lane(
-    implementation: ArchiveReplaySpine,
+    replay: ArchiveReplay,
     *,
     generation_id: jnp.ndarray,
     boundary_zero_game: BoundaryZeroGame,
@@ -43,7 +41,7 @@ def initialize_h_group_lane(
     """Initialize one Archive Generation without evaluating HSM semantics.
 
     Args:
-        implementation: Canonical replay-and-solve implementation.
+        replay: Canonical physical replay owner.
         generation_id: Nonzero opaque identity for this lane generation.
         boundary_zero_game: Authority-normalized initial physical layout.
 
@@ -51,47 +49,72 @@ def initialize_h_group_lane(
         Fixed-shape lane state suitable for ``jit``, ``vmap``, and ``scan``.
     """
 
-    archive = implementation.initialize_archive(generation_id, boundary_zero_game)
+    archive = replay.initialize_archive(generation_id, boundary_zero_game)
     return HGroupLaneState(archive=jax.lax.stop_gradient(archive))
 
 
 def evaluate_h_group_selected_action(
-    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
+    num_players: int,
+    mcvp_enabled: bool = False,
 ) -> FollowViolation:
     """Evaluate exactly one trusted acting-player pre-action classification.
 
     Args:
-        implementation: Canonical replay-and-solve implementation.
         lane: Current lane-owned archive.
         selected_action_id: Authority-selected Canonical Action ID.
+        num_players: Static authority topology for selected compilation.
+        mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
 
     Returns:
         Detached width-one Follow and Violation result.
     """
 
-    result = implementation.evaluate_selected(lane.archive, selected_action_id)
+    boundary = lane.archive.transition_count.astype(jnp.int16)
+    request = _evaluation_request(
+        lane.archive,
+        target_boundary=boundary,
+        evidence_boundary=boundary,
+        perspective_player=lane.archive.current_player[boundary].astype(jnp.int8),
+        legal_action_mask=(
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[selected_action_id.astype(jnp.int32)]
+            .set(True)
+        ),
+        mcvp_enabled=mcvp_enabled,
+    )
+    with jax.named_scope("observer_replay_projection"):
+        projection = project_observer_replay(lane.archive, request)
+    result = evaluate_selected_action_jax(
+        projection,
+        request,
+        selected_action_id,
+        runtime_shape=retained_runtime_shape(
+            num_players,
+            RetainedProjection.SELECTED,
+        ),
+    )
     return jax.lax.stop_gradient(result)
 
 
 def evaluate_h_group_profiled_catalogue(
-    implementation: ArchiveReplaySpine,
     lane: HGroupLaneState,
     *,
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
     include_decisions: bool,
+    num_players: int,
 ) -> tuple[HGroupLaneState, jnp.ndarray, HSMProfileTelemetry]:
     """Evaluate the unchanged lane's complete action catalogue.
 
     Args:
-        implementation: Canonical replay-and-solve implementation.
         lane: H-Group lane at the inspected Replay Boundary.
         perspective_player: Observer whose information constrains the solve.
         legal_action_mask: Authority-legal actions at the boundary.
         include_decisions: Whether to retain the bounded search-choice ledger.
+        num_players: Static authority topology for profiler compilation.
 
     Returns:
         The unchanged semantic lane, success flag, and catalogue telemetry.
@@ -106,12 +129,16 @@ def evaluate_h_group_profiled_catalogue(
         legal_action_mask=legal_action_mask,
         mcvp_enabled=False,
     )
-    computation: HSMProfiledCatalogueComputation = (
-        implementation.evaluate_hsm_profiled_catalogue(
-            lane.archive,
-            request,
-            include_decisions=include_decisions,
-        )
+    with jax.named_scope("observer_replay_projection"):
+        projection = project_observer_replay(lane.archive, request)
+    computation: HSMProfiledCatalogueComputation = evaluate_profiled_catalogue_jax(
+        projection,
+        request,
+        runtime_shape=retained_runtime_shape(
+            num_players,
+            RetainedProjection.PROFILER,
+        ),
+        include_decisions=include_decisions,
     )
     telemetry = computation.telemetry.replace(
         semantic_result_valid=computation.success_valid,
@@ -126,7 +153,7 @@ def evaluate_h_group_profiled_catalogue(
 
 
 def advance_h_group_lane(
-    implementation: ArchiveReplaySpine,
+    replay: ArchiveReplay,
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
@@ -134,7 +161,7 @@ def advance_h_group_lane(
     """Record one accepted authority-legal action.
 
     Args:
-        implementation: Canonical replay-and-solve implementation.
+        replay: Canonical physical replay owner.
         lane: Lane whose current archive governed policy choice.
         selected_action_id: Accepted Canonical Action ID selected by the policy.
 
@@ -147,7 +174,7 @@ def advance_h_group_lane(
             lane.archive,
             selected_action_id,
         )
-        return implementation.record_transition(lane.archive, transition)
+        return replay.record_transition(lane.archive, transition)
 
     archive = advance(None)
     return jax.lax.stop_gradient(lane.replace(archive=archive))
@@ -208,14 +235,14 @@ def h_group_constraint_info(
 
 
 def admit_h_group_repair(
-    implementation: ArchiveReplaySpine,
+    replay: ArchiveReplay,
     lane: HGroupLaneState,
     repair: GroundedRepair,
 ) -> HGroupLaneState:
     """Admit one applicable Grounded Repair into the lane-owned archive."""
 
     archive = jax.lax.stop_gradient(
-        implementation.admit_grounded_repair(lane.archive, repair)
+        replay.admit_grounded_repair(lane.archive, repair)
     )
     return lane.replace(archive=archive)
 

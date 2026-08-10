@@ -45,10 +45,10 @@ to the implementation issue named there; issue #226 must not absorb its fix.
   versioned structured report are the rich public seam.
 - The H-Group package root exports only `FollowViolation` and `HGroupRuntime`.
   `FollowViolation` has exactly the `follows` and `violates` Boolean leaves.
-- `ArchiveReplaySpine.evaluate_selected` and
-  `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue` enter the same archive,
-  boundary preparation, compiler, physical solver, world fold, rule, and
-  hierarchy owners. `_runtime_shapes.RetainedProjection` has exactly
+- As amended by issue #228, the selected and profiler runtime compositions
+  enter the same archive, observer preparation, compiler, physical solver,
+  world fold, rule, and hierarchy owners. `ArchiveReplay` owns chronology only.
+  `_runtime_shapes.RetainedProjection` has exactly
   `SELECTED` and `PROFILER`; callers select these as static specializations,
   not through a traced semantic-mode value.
 - Profiler replay records Canonical Transitions through the archive reducer and

@@ -10,7 +10,7 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
+from .archive import ArchiveReplay, generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
     advance_h_group_lane,
@@ -55,17 +55,15 @@ class HGroupWrapper(JaxMARLWrapper):
         """
 
         super().__init__(env)
-        self._implementation = ArchiveReplaySpine(
-            selected_action_num_players=env.num_agents,
-            mcvp_enabled=mcvp_enabled,
-        )
+        self._replay = ArchiveReplay()
+        self._mcvp_enabled = mcvp_enabled
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
         """Reset authority and initialize exactly one HSM Archive Generation."""
 
         obs, env_state = self._env.reset(key, **kwargs)
         lane = initialize_h_group_lane(
-            self._implementation,
+            self._replay,
             generation_id=generation_id_from_game_seed_key(key),
             boundary_zero_game=boundary_zero_from_jaxmarl_state(env_state),
         )
@@ -102,9 +100,10 @@ class HGroupWrapper(JaxMARLWrapper):
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
         classification = evaluate_h_group_selected_action(
-            self._implementation,
             state.hsm_lane,
             selected_action_id=selected_action,
+            num_players=self.num_agents,
+            mcvp_enabled=self._mcvp_enabled,
         )
 
         step_key, reset_key = jax.random.split(key)
@@ -112,7 +111,7 @@ class HGroupWrapper(JaxMARLWrapper):
             self._env.step_env(step_key, state.env_state, action)
         )
         advanced_lane = advance_h_group_lane(
-            self._implementation,
+            self._replay,
             state.hsm_lane,
             selected_action_id=selected_action,
         )
@@ -123,7 +122,7 @@ class HGroupWrapper(JaxMARLWrapper):
 
             reset_obs, reset_env_state = self._env.reset(reset_key)
             reset_lane = initialize_h_group_lane(
-                self._implementation,
+                self._replay,
                 generation_id=next_generation_id,
                 boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_env_state),
             )

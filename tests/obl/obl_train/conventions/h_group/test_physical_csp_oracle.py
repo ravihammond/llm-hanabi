@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.contract import GroundedRepair
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.workflow_adapters import JAXMARLHSMAdapter
@@ -291,7 +291,7 @@ def test_selected_action_training_matches_bounded_physical_oracle(
 
     _assert_oracle_case(case.physical)
 
-    implementation = ArchiveReplaySpine(selected_action_num_players=2)
+    implementation = ArchiveReplay()
     adapter = JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=189,
@@ -322,9 +322,9 @@ def test_selected_action_training_matches_bounded_physical_oracle(
             ),
         )
     outcome = h_group_runtime.evaluate_h_group_selected_action(
-        implementation,
         h_group_runtime.HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(9, dtype=jnp.int8),
+        num_players=2,
     )
 
     assert bool(outcome.follows) is case.expected_follow
