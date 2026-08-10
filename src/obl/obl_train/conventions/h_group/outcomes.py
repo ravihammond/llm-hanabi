@@ -8,12 +8,12 @@ from .contract import (
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
-    HSMEvaluationRequest,
     HSMResult,
     HSMSemanticCoordinateKind,
     HSMUnsatisfiableCore,
     MAX_UNSATISFIABLE_CORE_ROWS,
 )
+from .replay.projection import HSMEvaluationRequest
 
 
 def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:

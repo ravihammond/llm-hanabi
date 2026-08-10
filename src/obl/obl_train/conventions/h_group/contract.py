@@ -8,9 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 from flax import struct
+
+if TYPE_CHECKING:
+    from .replay.projection import HSMEvaluationRequest
 
 
 MAX_PLAYERS = 5
@@ -56,15 +60,6 @@ class FollowViolation:
 
     follows: jnp.ndarray
     violates: jnp.ndarray
-
-
-class ActionKind(IntEnum):
-    """Accepted, turn-advancing Canonical Transition action kinds."""
-
-    DISCARD = 0
-    PLAY = 1
-    REVEAL_COLOR = 2
-    REVEAL_RANK = 3
 
 
 class Classifier(IntEnum):
@@ -211,95 +206,6 @@ class HSMSemanticCoordinateKind(IntEnum):
 
 
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
-
-
-@struct.dataclass
-class BoundaryZeroGame:
-    """Authority-neutral physical input for an Archive Generation.
-
-    HSM Hand Slot zero is the oldest/rightmost card. Invalid hand and draw
-    entries are canonical padding and their identity entries must be zero.
-
-    Attributes:
-        num_players: Number of seats in the standard Hanabi topology.
-        hand_size: Live HSM Hand Slots per player for this topology.
-        first_player: Seat that acts at Boundary 0.
-        initial_hand_valid: Validity mask over player and hand-slot axes.
-        initial_hand_identity: Physical Card Identity for each initial slot.
-        draw_pile_valid: Validity mask over the canonically padded draw pile.
-        draw_pile_identity: Physical Card Identity for each draw-pile entry.
-    """
-
-    num_players: jnp.ndarray
-    hand_size: jnp.ndarray
-    first_player: jnp.ndarray
-    initial_hand_valid: jnp.ndarray
-    initial_hand_identity: jnp.ndarray
-    draw_pile_valid: jnp.ndarray
-    draw_pile_identity: jnp.ndarray
-
-
-@struct.dataclass
-class CanonicalTransition:
-    """Minimal accepted action payload recorded between Replay Boundaries.
-
-    Attributes:
-        action_id: Canonical Action ID normalized by the authority adapter.
-        action_kind: Numeric accepted-action kind.
-        card_id: Stable Card ID for a guarded play or discard payload.
-        target_player: Absolute clue recipient seat for a guarded clue payload.
-        clue_value: Zero-based color or rank value for a guarded clue payload.
-        clue_is_color: Whether a guarded clue payload names a color.
-    """
-
-    action_id: jnp.ndarray
-    action_kind: jnp.ndarray
-    card_id: jnp.ndarray
-    target_player: jnp.ndarray
-    clue_value: jnp.ndarray
-    clue_is_color: jnp.ndarray
-
-
-@struct.dataclass
-class GroundedRepair:
-    """Card-local Physical Identity restriction available from one boundary.
-
-    Attributes:
-        generation_id: Archive Generation ID to which the repair applies.
-        available_from_boundary: First evidence boundary that admits the repair.
-        card_id: Stable Card ID constrained by the repair.
-        allowed_identity_mask: Allowed Physical Card Identities.
-        excluded_identity_mask: Excluded Physical Card Identities.
-    """
-
-    generation_id: jnp.ndarray
-    available_from_boundary: jnp.ndarray
-    card_id: jnp.ndarray
-    allowed_identity_mask: jnp.ndarray
-    excluded_identity_mask: jnp.ndarray
-
-
-@struct.dataclass
-class HSMEvaluationRequest:
-    """Complete input selecting one observer-relative semantic evaluation.
-
-    Attributes:
-        target_boundary: Replay Boundary whose meaning is interpreted.
-        evidence_boundary: Equal-or-later boundary supplying grounded evidence.
-        perspective_player: Player whose Observer Replay Projection is used.
-        action_count: Number of Canonical Action IDs in the selected topology.
-        noop_action_id: Topology's Canonical NOOP Action ID.
-        legal_action_mask: Sole physical-legality mask over the fixed action axis.
-        mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
-    """
-
-    target_boundary: jnp.ndarray
-    evidence_boundary: jnp.ndarray
-    perspective_player: jnp.ndarray
-    action_count: jnp.ndarray
-    noop_action_id: jnp.ndarray
-    legal_action_mask: jnp.ndarray
-    mcvp_enabled: bool = struct.field(pytree_node=False, default=False)
 
 
 @struct.dataclass

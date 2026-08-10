@@ -17,9 +17,9 @@ from jax import lax
 from ..contract import (
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
-    HSMEvaluationRequest,
     MistakenActions,
 )
+from ..replay.projection import HSMEvaluationRequest
 from ..program import GuardedTemporalConstraintProgram, LicenseKind
 from ..solver import (
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,

@@ -16,17 +16,17 @@ import pytest
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.archive import ArchiveReplay
+from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.contract import (
     FollowViolation,
-    GroundedRepair,
     MAX_ACTIONS,
 )
-from obl.obl_train.conventions.h_group.workflow_adapters import (
+from obl.obl_train.conventions.h_group.replay.normalization import (
     JAXMARLHSMAdapter,
     NormalizedHSMHistory,
     boundary_zero_from_jaxmarl_state,
 )
+from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     PhysicalCSPCase,

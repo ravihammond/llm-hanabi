@@ -12,21 +12,24 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .archive import ObserverReplayProjection, observer_identity_domains
-from .canonical_semantics import (
+from .projection import (
+    HSMEvaluationRequest,
+    ObserverReplayProjection,
+    observer_identity_domains,
+)
+from ..canonical_semantics import (
     canonical_trash_identity_mask,
     known_duplicate_trash_identity_mask,
 )
-from .contract import (
-    HSMEvaluationRequest,
+from ..contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     NUM_IDENTITIES,
-    ActionKind,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .focused_clues import select_chop_slot
-from ._shared_core.physical import (
+from .state import ActionKind
+from ..focused_clues import select_chop_slot
+from .._shared_core.physical import (
     CardinalityRelations,
     PhysicalDomains,
     copy_supported_identity_membership,

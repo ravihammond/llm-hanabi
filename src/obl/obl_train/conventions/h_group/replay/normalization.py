@@ -11,8 +11,8 @@ import jax.numpy as jnp
 
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
-from .archive import ArchiveReplay, HSMArchiveState
-from .contract import (
+from .archive import ArchiveReplay
+from ..contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -20,10 +20,13 @@ from .contract import (
     NULL_CARD_ID,
     NULL_CLUE_VALUE,
     NULL_PLAYER_ID,
+)
+from .state import (
     ActionKind,
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
+    HSMArchiveState,
 )
 
 

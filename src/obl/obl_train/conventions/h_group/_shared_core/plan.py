@@ -9,8 +9,10 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import ActionKind, HSMEvaluationRequest, MAX_HAND_SIZE
-from ..observer_preparation import PreparedReplayBoundary
+from ..contract import MAX_HAND_SIZE
+from ..replay.projection import HSMEvaluationRequest
+from ..replay.state import ActionKind
+from ..replay.preparation import PreparedReplayBoundary
 from .physical import PhysicalDomains
 
 

@@ -9,10 +9,10 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.archive import ArchiveReplay
-from obl.obl_train.conventions.h_group.contract import GroundedRepair
+from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
+from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.workflow_adapters import JAXMARLHSMAdapter
+from obl.obl_train.conventions.h_group.replay.normalization import JAXMARLHSMAdapter
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,

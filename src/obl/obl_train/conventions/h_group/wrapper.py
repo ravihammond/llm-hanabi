@@ -10,7 +10,8 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .archive import ArchiveReplay, generation_id_from_game_seed_key
+from .replay.archive import ArchiveReplay
+from .replay.state import generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
     advance_h_group_lane,
@@ -18,7 +19,7 @@ from .runtime import (
     initialize_h_group_lane,
     h_group_constraint_info,
 )
-from .workflow_adapters import (
+from .replay.normalization import (
     boundary_zero_from_jaxmarl_state,
 )
 
