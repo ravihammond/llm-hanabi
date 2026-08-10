@@ -130,6 +130,10 @@ export async function createSandbox(options) {
     rmSync(worktreePath, {recursive: true, force: true});
   }
 
+  let reviewRunIndex = 0;
+  let repairRunIndex = 0;
+  let worktreeDirty = false;
+
   return {
     branch: options.branch,
     worktreePath: '/tmp/fake-main-cli-sandbox',
@@ -151,19 +155,62 @@ export async function createSandbox(options) {
         const commits = process.env.MAIN_MOCK_IMPLEMENT_COMMITS === '1'
           ? [{sha: 'impl-' + issue}]
           : [];
-        return {stdout: '', commits, iterations: []};
+        worktreeDirty = process.env.MAIN_MOCK_IMPLEMENT_DIRTY === '1';
+        return {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: process.env.MAIN_MOCK_IMPLEMENT_COMPLETE === '0'
+            ? undefined
+            : 'COMPLETE',
+          commits,
+          iterations: [],
+        };
       }
       if (runOptions.name === 'review') {
+        const configured = JSON.parse(
+          process.env.MAIN_MOCK_REVIEW_RESULTS ?? '[]',
+        )[reviewRunIndex++] ?? {};
+        worktreeDirty = configured.dirty === true;
+        return {
+          stdout: configured.stdout ?? '<promise>COMPLETE</promise>',
+          completionSignal: Object.hasOwn(configured, 'completionSignal')
+            ? configured.completionSignal ?? undefined
+            : 'COMPLETE',
+          commits: configured.commits ?? [],
+          iterations: [],
+        };
+      }
+      if (runOptions.name === 'repair') {
         const issue = runOptions.promptArgs.ISSUE_NUMBER;
-        const commits = process.env.MAIN_MOCK_REVIEW_COMMITS === '1'
-          ? [{sha: 'review-' + issue}]
-          : [];
-        return {stdout: '', commits, iterations: []};
+        const configured = JSON.parse(
+          process.env.MAIN_MOCK_REPAIR_RESULTS ?? '[]',
+        )[repairRunIndex++] ?? {};
+        worktreeDirty = configured.dirty === true;
+        return {
+          stdout: configured.stdout ?? '<promise>COMPLETE</promise>',
+          completionSignal: Object.hasOwn(configured, 'completionSignal')
+            ? configured.completionSignal ?? undefined
+            : 'COMPLETE',
+          commits: configured.commits ?? [{sha: 'repair-' + issue}],
+          iterations: [],
+        };
       }
       return {stdout: '', commits: [], iterations: []};
     },
+    exec: async (command) => {
+      record({type: 'sandboxExec', command, branch: options.branch});
+      return {
+        stdout: worktreeDirty ? ' M src/example.ts\\n' : '',
+        stderr: '',
+        exitCode: 0,
+      };
+    },
     preserve: async () => record({type: 'sandboxPreserve', branch: options.branch}),
-    close: async () => record({type: 'sandboxClose', branch: options.branch}),
+    close: async () => {
+      record({type: 'sandboxClose', branch: options.branch});
+      return process.env.MAIN_MOCK_CLOSE_PRESERVED === '1'
+        ? {preservedWorktreePath: '/tmp/preserved-issue-worktree'}
+        : {};
+    },
   };
 }
 
@@ -1160,7 +1207,9 @@ test('production CLI gives the planner filtered issues and structured output', (
 });
 
 test('production CLI implements the sole eligible issue without a planner', (t) => {
-  const { events, result } = runMainCli(t, ['--prd', '7']);
+  const {events, result} = runMainCli(t, ['--prd', '7'], {
+    env: {MAIN_MOCK_IMPLEMENT_COMMITS: '1'},
+  });
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
@@ -1201,6 +1250,7 @@ test('production CLI runs one planner cycle by default', (t) => {
 test('production CLI defaults planned work to one issue', (t) => {
   const {events, result} = runMainCli(t, ['--iterations', '1'], {
     env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
       MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
         {number: 7},
         {number: 8},
@@ -1285,14 +1335,16 @@ test('production CLI rebuilds the Sandcastle image before planner work when the 
 });
 
 test('production CLI forces a requested issue and bypasses the planner', (t) => {
-  const { events, hostCalls, result } = runMainCli(t, ['--issue', '37']);
+  const {events, hostCalls, result} = runMainCli(t, ['--issue', '37'], {
+    env: {MAIN_MOCK_IMPLEMENT_COMMITS: '1'},
+  });
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(
     events
       .filter((event) => event.type === 'sandboxRun')
       .map((event) => event.options.name),
-    ['implement'],
+    ['implement', 'review'],
   );
   assert.equal(
     events.some(
@@ -1323,6 +1375,7 @@ test('production CLI forces a requested issue and bypasses the planner', (t) => 
 test('production CLI reconstructs planned issue metadata from GitHub', (t) => {
   const { events, result } = runMainCli(t, ['--iterations', '1'], {
     env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
       MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
         { number: 51, title: 'Invented title', branch: 'invented/branch' },
       ]),
@@ -1360,7 +1413,7 @@ test('production CLI rejects planner numbers outside the candidate map', (t) => 
   );
 });
 
-test('production CLI skips review and merge when implementation makes no commits', (t) => {
+test('production CLI preserves an implementation with no committed work', (t) => {
   const { events, result } = runMainCli(t, ['--iterations', '1'], {
     env: {
       MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
@@ -1369,7 +1422,7 @@ test('production CLI skips review and merge when implementation makes no commits
     },
   });
 
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1);
   assert.deepEqual(
     events
       .filter((event) => event.type === 'sandboxRun')
@@ -1380,7 +1433,314 @@ test('production CLI skips review and merge when implementation makes no commits
     events.some((event) => event.type === 'run' && event.options.name === 'merge'),
     false,
   );
-  assert.equal(result.stdout, '');
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.equal(
+    events.some((event) => event.type === 'sandboxClose'),
+    false,
+  );
+  assert.match(result.stderr, /Implement made no commit/);
+});
+
+test('production CLI preserves an implementation that omits its completion signal', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMPLETE: '0',
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement'],
+  );
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Implement did not emit COMPLETE/);
+});
+
+test('production CLI preserves a dirty completed implementation before review', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_IMPLEMENT_DIRTY: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement'],
+  );
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === 'sandboxExec' && event.command === 'git status --porcelain',
+    ),
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Implement left a dirty worktree/);
+});
+
+test('production CLI preserves a review with neither completion nor findings', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {stdout: '', completionSignal: null},
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review'],
+  );
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Review returned an invalid protocol outcome/);
+});
+
+test('production CLI preserves an ambiguous review with multiple findings outcomes', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: [
+            '<findings>1. First finding.</findings>',
+            '<findings>1. Second finding.</findings>',
+          ].join('\n'),
+          completionSignal: null,
+        },
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review'],
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Review returned an invalid protocol outcome/);
+});
+
+test('production CLI preserves a review that creates a commit', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: 'COMPLETE',
+          commits: [{sha: 'review-7'}],
+        },
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Review modified history/);
+});
+
+test('production CLI preserves a dirty review instead of merging it', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: 'COMPLETE',
+          dirty: true,
+        },
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Review left a dirty worktree/);
+});
+
+test('production CLI rejects a passing review when sandbox close preserves dirty work', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_CLOSE_PRESERVED: '1',
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.ok(events.some((event) => event.type === 'sandboxClose'));
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.match(result.stderr, /Issue sandbox remained dirty at/);
+});
+
+test('production CLI repairs review findings and requires a fresh passing review', (t) => {
+  const findings = '1. Add the missing authorization check.';
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: `<findings>\n${findings}\n</findings>`,
+          completionSignal: null,
+        },
+        {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: 'COMPLETE',
+        },
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review', 'repair', 'review'],
+  );
+  const repair = events.find(
+    (event) => event.type === 'sandboxRun' && event.options.name === 'repair',
+  );
+  assert.equal(repair.options.promptFile, sandcastleFile('repair-prompt.md'));
+  assert.deepEqual(repair.options.promptArgs, {
+    ISSUE_NUMBER: '7',
+    ISSUE_TITLE: 'Fix auth',
+    BRANCH: 'sandcastle/issue-7',
+    BASE_BRANCH: 'hgroup-ravi',
+    FINDINGS: findings,
+  });
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    true,
+  );
+});
+
+test('production CLI preserves a dirty completed repair before re-review', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: '<findings>1. Repair the authorization check.</findings>',
+          completionSignal: null,
+        },
+      ]),
+      MAIN_MOCK_REPAIR_RESULTS: JSON.stringify([{dirty: true}]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review', 'repair'],
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.match(result.stderr, /Repair left a dirty worktree/);
+});
+
+test('production CLI preserves non-convergent work after three repair cycles', (t) => {
+  const reviewFinding = {
+    stdout: '<findings>1. The acceptance requirement is still unmet.</findings>',
+    completionSignal: null,
+  };
+  const {events, hostCalls, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        reviewFinding,
+        reviewFinding,
+        reviewFinding,
+        reviewFinding,
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review', 'repair', 'review', 'repair', 'review', 'repair', 'review'],
+  );
+  assert.ok(events.some((event) => event.type === 'sandboxPreserve'));
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.equal(
+    hostCalls.some(
+      (call) =>
+        call.command === 'gh' &&
+        call.args[0] === 'issue' &&
+        call.args[1] === 'close',
+    ),
+    false,
+  );
+  assert.match(result.stderr, /Review did not converge after 3 repair cycles/);
 });
 
 test('production CLI resumes review and merge when the issue branch already has commits', (t) => {
@@ -1431,7 +1791,6 @@ test('production CLI works the first planned issue and merges its completed bran
   const { events, result } = runMainCli(t, ['--iterations', '1'], {
     env: {
       MAIN_MOCK_IMPLEMENT_COMMITS: '1',
-      MAIN_MOCK_REVIEW_COMMITS: '1',
       MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
         { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
         { number: 8, title: 'Add cache', branch: 'sandcastle/issue-8' },
@@ -1821,7 +2180,6 @@ test('production CLI limits planned issues to parallel worker count and merges i
     {
       env: {
         MAIN_MOCK_IMPLEMENT_COMMITS: '1',
-        MAIN_MOCK_REVIEW_COMMITS: '1',
         MAIN_MOCK_IMPLEMENT_DELAY_MS: '50',
         MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
           { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
@@ -1862,6 +2220,7 @@ test('production CLI uses a worker Docker project for a forced issue', (t) => {
     pathEntries: [fakeDocker.pathEntry],
     env: {
       FAKE_MAIN_DOCKER_LOG: fakeDocker.logPath,
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
       MAIN_MOCK_TOUCH_SANDBOX_PROVIDER: '1',
     },
   });
@@ -1891,6 +2250,7 @@ test('production CLI gives parallel issue workers stable Docker identity', (t) =
       pathEntries: [fakeDocker.pathEntry],
       env: {
         FAKE_MAIN_DOCKER_LOG: fakeDocker.logPath,
+        MAIN_MOCK_IMPLEMENT_COMMITS: '1',
         MAIN_MOCK_TOUCH_SANDBOX_PROVIDER: '1',
         MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
           { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
@@ -1996,4 +2356,30 @@ test('planner prompt requests issue numbers without generated metadata', () => {
   assert.match(prompt, /{"issues": \[\s*{"number": 42},\s*{"number": 43}/);
   assert.doesNotMatch(prompt, /"title":/);
   assert.doesNotMatch(prompt, /"branch":/);
+});
+
+test('issue-stage prompts separate read-only review from TDD repair and permit narrow JAX evidence', () => {
+  const implementPrompt = readFileSync(
+    sandcastleFile('implement-prompt.md'),
+    'utf8',
+  );
+  const reviewPrompt = readFileSync(sandcastleFile('review-prompt.md'), 'utf8');
+  const repairPrompt = readFileSync(sandcastleFile('repair-prompt.md'), 'utf8');
+
+  assert.match(
+    reviewPrompt,
+    /Do not edit files, stage files, create\s+commits, or perform repairs/,
+  );
+  assert.match(reviewPrompt, /<promise>COMPLETE<\/promise>/);
+  assert.match(reviewPrompt, /<findings>/);
+  assert.doesNotMatch(reviewPrompt, /# Fix Process/);
+  assert.match(repairPrompt, /{{FINDINGS}}/);
+  assert.match(repairPrompt, /\$tdd/);
+  assert.match(repairPrompt, /Repair cannot authorize Merge/);
+
+  for (const prompt of [implementPrompt, reviewPrompt, repairPrompt]) {
+    assert.match(prompt, /explicitly required individual\s+JAX test nodes/);
+    assert.match(prompt, /import jax; print\('JAX:', jax.__version__\)/);
+    assert.doesNotMatch(prompt, /Do not run JAX-marked tests/);
+  }
 });

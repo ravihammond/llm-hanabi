@@ -46,6 +46,7 @@ const SANDCASTLE_DOCKER_SOCKET_SHIM = '.sandcastle/docker-socket-shim.mjs';
 const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
 const HOST_DOCKER_SOCKET_GROUP = 991;
 const COMPLETE = 'COMPLETE';
+const MAX_REPAIR_CYCLES = 3;
 const IMAGE_READY_CHECK = [
   'test -x /usr/local/bin/sandcastle-agent-start',
   'test -f /usr/local/lib/sandcastle-docker-socket-shim.mjs',
@@ -385,6 +386,23 @@ async function implementAndReviewIssue(
       idleTimeoutSeconds: options.idleTimeout,
     });
 
+    if (implement.completionSignal !== COMPLETE) {
+      throw new Error(
+        `Implement did not emit ${COMPLETE} for issue #${issue.number}.`,
+      );
+    }
+    const implementStatus = await issueSandbox.exec('git status --porcelain');
+    if (implementStatus.exitCode !== 0) {
+      throw new Error(
+        `Could not verify the Implement worktree for issue #${issue.number}: ${implementStatus.stderr}`,
+      );
+    }
+    if (implementStatus.stdout.trim() !== '') {
+      throw new Error(
+        `Implement left a dirty worktree for issue #${issue.number}.`,
+      );
+    }
+
     const commits = [...(implement.commits ?? [])];
     const branchCommitCount = Number.parseInt(
       gitOutput(process.cwd(), [
@@ -395,31 +413,118 @@ async function implementAndReviewIssue(
       10,
     );
     if (commits.length === 0 && branchCommitCount === 0) {
-      await issueSandbox.close();
-      return undefined;
+      throw new Error(`Implement made no commit for issue #${issue.number}.`);
     }
 
-    const review = await issueSandbox.run({
-      name: 'review',
-      agent: codexAgent(),
-      promptArgs: {
-        ISSUE_NUMBER: String(issue.number),
-        BRANCH: issue.branch,
-        BASE_BRANCH: baseBranch,
-      },
-      promptFile: promptPath('review-prompt.md'),
-      maxIterations: 1,
-      logging: loggingOptions(options),
-      completionSignal: COMPLETE,
-      idleTimeoutSeconds: options.idleTimeout,
-    });
+    let repairCycles = 0;
+    while (true) {
+      const review = await issueSandbox.run({
+        name: 'review',
+        agent: codexAgent(),
+        promptArgs: {
+          ISSUE_NUMBER: String(issue.number),
+          BRANCH: issue.branch,
+          BASE_BRANCH: baseBranch,
+        },
+        promptFile: promptPath('review-prompt.md'),
+        maxIterations: 1,
+        logging: loggingOptions(options),
+        completionSignal: COMPLETE,
+        idleTimeoutSeconds: options.idleTimeout,
+      });
 
-    const completed = {
-      issue,
-      commits: [...commits, ...(review.commits ?? [])],
-    };
-    await issueSandbox.close();
-    return completed;
+      if (review.commits.length > 0) {
+        throw new Error(
+          `Review modified history for issue #${issue.number}.`,
+        );
+      }
+      const reviewStatus = await issueSandbox.exec('git status --porcelain');
+      if (reviewStatus.exitCode !== 0) {
+        throw new Error(
+          `Could not verify the Review worktree for issue #${issue.number}: ${reviewStatus.stderr}`,
+        );
+      }
+      if (reviewStatus.stdout.trim() !== '') {
+        throw new Error(
+          `Review left a dirty worktree for issue #${issue.number}.`,
+        );
+      }
+
+      const reviewOutput = review.stdout.trim();
+      const reviewPassed =
+        review.completionSignal === COMPLETE &&
+        reviewOutput === '<promise>COMPLETE</promise>';
+      if (reviewPassed) {
+        const completed = {issue, commits};
+        const closeResult = await issueSandbox.close();
+        if (closeResult.preservedWorktreePath !== undefined) {
+          throw new Error(
+            `Issue sandbox remained dirty at ${closeResult.preservedWorktreePath}.`,
+          );
+        }
+        return completed;
+      }
+
+      const hasSingleFindingsPair =
+        reviewOutput.indexOf('<findings>') ===
+          reviewOutput.lastIndexOf('<findings>') &&
+        reviewOutput.indexOf('</findings>') ===
+          reviewOutput.lastIndexOf('</findings>');
+      const findingsMatch =
+        hasSingleFindingsPair && !reviewOutput.includes('<promise>')
+          ? reviewOutput.match(
+              /^<findings>\s*(\S[\s\S]*?)\s*<\/findings>$/,
+            )
+          : null;
+      if (findingsMatch === null) {
+        throw new Error(
+          `Review returned an invalid protocol outcome for issue #${issue.number}.`,
+        );
+      }
+      if (repairCycles === MAX_REPAIR_CYCLES) {
+        throw new Error(
+          `Review did not converge after ${MAX_REPAIR_CYCLES} repair cycles for issue #${issue.number}.`,
+        );
+      }
+
+      const repair = await issueSandbox.run({
+        name: 'repair',
+        agent: codexAgent(),
+        promptArgs: {
+          ISSUE_NUMBER: String(issue.number),
+          ISSUE_TITLE: issue.title,
+          BRANCH: issue.branch,
+          BASE_BRANCH: baseBranch,
+          FINDINGS: findingsMatch[1].trim(),
+        },
+        promptFile: promptPath('repair-prompt.md'),
+        maxIterations: 1,
+        logging: loggingOptions(options),
+        completionSignal: COMPLETE,
+        idleTimeoutSeconds: options.idleTimeout,
+      });
+      if (repair.completionSignal !== COMPLETE) {
+        throw new Error(
+          `Repair did not emit ${COMPLETE} for issue #${issue.number}.`,
+        );
+      }
+      if (repair.commits.length === 0) {
+        throw new Error(`Repair made no commit for issue #${issue.number}.`);
+      }
+      const repairStatus = await issueSandbox.exec('git status --porcelain');
+      if (repairStatus.exitCode !== 0) {
+        throw new Error(
+          `Could not verify the Repair worktree for issue #${issue.number}: ${repairStatus.stderr}`,
+        );
+      }
+      if (repairStatus.stdout.trim() !== '') {
+        throw new Error(
+          `Repair left a dirty worktree for issue #${issue.number}.`,
+        );
+      }
+      commits.push(...repair.commits);
+      repairCycles += 1;
+    }
   } catch (error) {
     if (issueSandbox !== undefined) {
       await issueSandbox.preserve();

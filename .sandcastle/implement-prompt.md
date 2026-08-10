@@ -80,8 +80,13 @@ names that path:
   every test file, or a broader suite that collects that path.
 - Do not broaden HSM coverage solely because many HSM modules changed.
 
-Run only fast, targeted validation in Sandcastle. Do not run JAX-marked tests,
-aggregate H-Group/HSM targets, known multi-minute test nodes, performance
-benchmarks, training jobs, or W&B-backed commands. If the nearest test is known
-to take multiple minutes, skip that node, run a faster public-seam test, and
-record the exact validation gap for the host.
+Run only targeted validation permitted by `AGENTS.md`. Never run aggregate
+H-Group/HSM targets. When acceptance requires explicitly required individual
+JAX test nodes, first run:
+
+`uv run python -c "import jax; print('JAX:', jax.__version__)"`
+
+Then run only those explicitly relevant nodes, with no more than one H-Group
+pytest process at a time. Do not broaden H-Group coverage merely because many
+H-Group modules changed. Do not run performance benchmarks, training jobs, or
+W&B-backed commands.
