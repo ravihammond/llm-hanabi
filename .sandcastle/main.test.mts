@@ -2358,7 +2358,7 @@ test('planner prompt requests issue numbers without generated metadata', () => {
   assert.doesNotMatch(prompt, /"branch":/);
 });
 
-test('issue-stage prompts separate read-only review from TDD repair and permit narrow JAX evidence', () => {
+test('issue-stage prompts separate read-only review from TDD repair and permit only short JAX validation', () => {
   const implementPrompt = readFileSync(
     sandcastleFile('implement-prompt.md'),
     'utf8',
@@ -2380,6 +2380,7 @@ test('issue-stage prompts separate read-only review from TDD repair and permit n
   for (const prompt of [implementPrompt, reviewPrompt, repairPrompt]) {
     assert.match(prompt, /explicitly required individual\s+JAX test nodes/);
     assert.match(prompt, /import jax; print\('JAX:', jax.__version__\)/);
+    assert.match(prompt, /never run long-running or expensive JAX tests[\s\S]*known to be short/i);
     assert.doesNotMatch(prompt, /Do not run JAX-marked tests/);
   }
 });

@@ -58,6 +58,10 @@ pytest process at a time. Do not broaden H-Group coverage merely because many
 H-Group modules changed. Do not run performance benchmarks, training jobs, or
 W&B-backed commands.
 
+Never run long-running or expensive JAX tests in Sandcastle. Run only
+explicitly relevant individual JAX nodes known to be short; report required
+long-running JAX validation as an exact gap instead of running it.
+
 If required validation fails, continue the TDD loop until it passes. If a
 finding cannot be resolved, stop without emitting the completion promise.
 
