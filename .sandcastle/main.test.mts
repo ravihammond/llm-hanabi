@@ -2399,15 +2399,24 @@ test('issue-stage prompts separate read-only review from TDD repair and permit o
   const repairPrompt = readFileSync(sandcastleFile('repair-prompt.md'), 'utf8');
 
   assert.match(
-    reviewPrompt,
-    /read-only except that you may mark a fully verified checkbox[\s\S]*Acceptance criteria/,
+    implementPrompt,
+    /every unchecked checkbox[\s\S]*required implementation, evidence, or validation work[\s\S]*Do not edit the checkboxes/,
   );
+  assert.match(
+    reviewPrompt,
+    /must change its checkbox[\s\S]*even when other findings remain/,
+  );
+  assert.match(reviewPrompt, /Re-fetch the issue[\s\S]*every proven criterion is checked/);
   assert.match(reviewPrompt, /<promise>COMPLETE<\/promise>/);
   assert.match(reviewPrompt, /<findings>/);
   assert.doesNotMatch(reviewPrompt, /# Fix Process/);
   assert.match(repairPrompt, /{{FINDINGS}}/);
   assert.match(repairPrompt, /\$tdd/);
   assert.match(repairPrompt, /Repair cannot authorize Merge/);
+  assert.match(
+    repairPrompt,
+    /inspect every unchecked checkbox[\s\S]*outstanding acceptance work[\s\S]*Do not edit the issue checkboxes/,
+  );
   assert.doesNotMatch(repairPrompt, /\breview\b/i);
 
   for (const prompt of [implementPrompt, reviewPrompt, repairPrompt]) {

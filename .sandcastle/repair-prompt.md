@@ -25,6 +25,12 @@ history, and the current diff from `{{BASE_BRANCH}}`. Preserve the original
 implementation and all earlier Repair commits except where a finding requires a
 change.
 
+Also inspect every unchecked checkbox under this issue's
+`## Acceptance criteria`. Treat each as outstanding acceptance work: make the
+smallest implementation, evidence, or validation change needed to make it
+independently verifiable, but do not redo behavior that is already satisfied.
+Do not edit the issue checkboxes.
+
 # Repair Workflow
 
 Use the `$tdd` skill for every behavioral finding. Treat the issue, linked PRD,
