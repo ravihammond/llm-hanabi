@@ -7,9 +7,9 @@ Act as the sole acceptance gate for issue #{{ISSUE_NUMBER}}. Review the current
 branch independently against repository standards, the issue, its linked PRD,
 and all required acceptance evidence.
 
-This stage is completely read-only. Do not edit files, stage files, create
-commits, or perform repairs. Do not push, create or edit a PR, post comments,
-close or edit issues, or edit labels.
+This stage is read-only except that you may mark a fully verified checkbox under
+issue #{{ISSUE_NUMBER}}'s `## Acceptance criteria` from `[ ]` to `[x]`. Preserve
+all other issue content and make no other GitHub changes.
 
 # Inputs
 
@@ -68,8 +68,9 @@ validation gap merely as residual risk alongside a passing result.
 Return exactly one protocol outcome with no surrounding prose.
 
 When Standards and Spec have no findings, all required acceptance validation
-has passed, there are no unresolved validation gaps, and the worktree remains
-clean, output exactly:
+has passed, there are no unresolved validation gaps, the worktree remains
+clean, and every acceptance-criteria checkbox has been independently verified
+and checked, output exactly:
 
 <promise>COMPLETE</promise>
 
@@ -77,8 +78,10 @@ Otherwise output every actionable finding, ordered by severity, in exactly one
 non-empty block:
 
 <findings>
-1. [Standards or Spec] Describe the problem, cite its evidence, and state the
-   required repair.
+1. [Standards or Spec] Make the finding self-contained for a fresh Repair:
+   state the unmet requirement and required outcome, citing stable inspectable
+   references such as an issue/PRD section, `file:line`, or test node with a
+   concise observed failure.
 2. ...
 </findings>
 

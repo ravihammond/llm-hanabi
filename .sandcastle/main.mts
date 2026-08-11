@@ -503,14 +503,6 @@ async function implementAndReviewIssue(
         completionSignal: COMPLETE,
         idleTimeoutSeconds: options.idleTimeout,
       });
-      if (repair.completionSignal !== COMPLETE) {
-        throw new Error(
-          `Repair did not emit ${COMPLETE} for issue #${issue.number}.`,
-        );
-      }
-      if (repair.commits.length === 0) {
-        throw new Error(`Repair made no commit for issue #${issue.number}.`);
-      }
       const repairStatus = await issueSandbox.exec('git status --porcelain');
       if (repairStatus.exitCode !== 0) {
         throw new Error(

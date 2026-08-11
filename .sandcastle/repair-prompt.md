@@ -3,16 +3,15 @@
 Repair issue **#{{ISSUE_NUMBER}}** ("{{ISSUE_TITLE}}") on branch `{{BRANCH}}`,
 which was cut from `{{BASE_BRANCH}}`.
 
-Review has returned the following complete findings:
+The following findings must be repaired:
 
-<review-findings>
+<findings>
 {{FINDINGS}}
-</review-findings>
+</findings>
 
-Address every finding. Repair is the sole owner of review-driven mutations.
-Repair cannot authorize Merge or declare that the issue has passed Review. A
-successful Repair means only that its committed changes are ready for a fresh
-read-only Review.
+Address every finding. Repair is the sole owner of mutations required by these
+findings. Repair cannot authorize Merge or acceptance. A completed Repair means
+only that its mutation pass is ready for the next stage.
 
 # Inputs
 
@@ -62,8 +61,9 @@ Never run long-running or expensive JAX tests in Sandcastle. Run only
 explicitly relevant individual JAX nodes known to be short; report required
 long-running JAX validation as an exact gap instead of running it.
 
-If required validation fails, continue the TDD loop until it passes. If a
-finding cannot be resolved, stop without emitting the completion promise.
+If required validation fails, continue the TDD loop while useful. Make and
+commit every safe in-scope repair you can; unresolved findings do not prevent
+handoff.
 
 # Commit and Completion
 
@@ -71,7 +71,8 @@ Commit every repair change locally, including tests and nested repository
 changes. Leave the worktree clean. Do not push, create or edit a PR, post
 comments, close or edit issues, edit labels, or start Merge.
 
-Only after every finding is addressed, required targeted validation passes, all
-repair changes are committed, and the worktree is clean, output exactly:
+The completion promise signals only that the mutation pass has ended; it does
+not assert acceptance. After making every safe in-scope repair, committing all
+changes, and leaving the worktree clean, output exactly:
 
 <promise>COMPLETE</promise>

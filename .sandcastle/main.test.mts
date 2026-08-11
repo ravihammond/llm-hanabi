@@ -1671,6 +1671,38 @@ test('production CLI repairs review findings and requires a fresh passing review
   );
 });
 
+test('production CLI rechecks a clean repair without a completion signal or commit', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: '<findings>1. Repair the authorization check.</findings>',
+          completionSignal: null,
+        },
+        {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: 'COMPLETE',
+        },
+      ]),
+      MAIN_MOCK_REPAIR_RESULTS: JSON.stringify([
+        {stdout: 'Repair pass finished.', completionSignal: null, commits: []},
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review', 'repair', 'review'],
+  );
+});
+
 test('production CLI preserves a dirty completed repair before re-review', (t) => {
   const {events, result} = runMainCli(t, ['--iterations', '1'], {
     env: {
@@ -2368,7 +2400,7 @@ test('issue-stage prompts separate read-only review from TDD repair and permit o
 
   assert.match(
     reviewPrompt,
-    /Do not edit files, stage files, create\s+commits, or perform repairs/,
+    /read-only except that you may mark a fully verified checkbox[\s\S]*Acceptance criteria/,
   );
   assert.match(reviewPrompt, /<promise>COMPLETE<\/promise>/);
   assert.match(reviewPrompt, /<findings>/);
@@ -2376,6 +2408,7 @@ test('issue-stage prompts separate read-only review from TDD repair and permit o
   assert.match(repairPrompt, /{{FINDINGS}}/);
   assert.match(repairPrompt, /\$tdd/);
   assert.match(repairPrompt, /Repair cannot authorize Merge/);
+  assert.doesNotMatch(repairPrompt, /\breview\b/i);
 
   for (const prompt of [implementPrompt, reviewPrompt, repairPrompt]) {
     assert.match(prompt, /explicitly required individual\s+JAX test nodes/);
