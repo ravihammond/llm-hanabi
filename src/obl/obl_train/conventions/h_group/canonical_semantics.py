@@ -6,13 +6,15 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from .contract import (
+from .replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
     MAX_PLAYERS,
     NUM_IDENTITIES,
+)
+from .solver.limits import (
+    MAX_PHYSICAL_PREDICATE_ATOMS,
+    MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
 from .replay.hand_geometry import select_chop_slot
 
@@ -59,7 +61,7 @@ def canonical_gtp_identity_domain(
     return (
         candidate_identity_mask & useful_mask,
         candidate_identity_mask & trash_identity_mask,
-)
+    )
 
 
 class CanonicalFocusedSaveMeanings(NamedTuple):
@@ -202,22 +204,17 @@ def canonical_gtp_unary_duplicate_identity_masks(
         safe_candidates,
         axis=-1,
     )
-    candidate_possible = (
-        candidate_domains[..., :, None] & identity_bits
-    ) != 0
+    candidate_possible = (candidate_domains[..., :, None] & identity_bits) != 0
     other_possible = (
         card_in_hand[..., :, None]
         & already_gotten_after_clue[..., :, None]
         & ((source_identity_domains[..., :, None] & identity_bits) != 0)
     )
     outer_domain_is_exact = (outer_identity_domains != 0) & (
-        outer_identity_domains
-        & (outer_identity_domains - jnp.uint32(1))
-        == 0
+        outer_identity_domains & (outer_identity_domains - jnp.uint32(1)) == 0
     )
-    outer_proves_identity = (
-        outer_domain_is_exact[..., :, None]
-        & (outer_identity_domains[..., :, None] == identity_bits)
+    outer_proves_identity = outer_domain_is_exact[..., :, None] & (
+        outer_identity_domains[..., :, None] == identity_bits
     )
     hidden_from_giver = card_owner == giver[..., None]
     unary_other_identity = hidden_from_giver[..., :, None] | (
@@ -225,9 +222,7 @@ def canonical_gtp_unary_duplicate_identity_masks(
     )
     card_axis = jnp.arange(MAX_CARDS, dtype=candidate_card_ids.dtype)
     distinct_card = candidate_card_ids[..., :, None] != card_axis
-    candidate_valid = (candidate_card_ids >= 0) & (
-        candidate_card_ids < MAX_CARDS
-    )
+    candidate_valid = (candidate_card_ids >= 0) & (candidate_card_ids < MAX_CARDS)
     unary_relation = (
         candidate_valid[..., :, None, None]
         & distinct_card[..., :, :, None]
@@ -343,12 +338,8 @@ def canonical_gtp_duplicate_projection(
     outer_domain_is_unresolved = (outer_domains != 0) & (
         outer_domains & (outer_domains - jnp.uint32(1)) != 0
     )
-    candidate_valid = (candidate_card_ids >= 0) & (
-        candidate_card_ids < MAX_CARDS
-    )
-    outer_valid = (outer_hand_card_ids >= 0) & (
-        outer_hand_card_ids < MAX_CARDS
-    )
+    candidate_valid = (candidate_card_ids >= 0) & (candidate_card_ids < MAX_CARDS)
+    outer_valid = (outer_hand_card_ids >= 0) & (outer_hand_card_ids < MAX_CARDS)
     distinct_card = (
         candidate_card_ids[..., :, None] != outer_hand_card_ids[..., None, :]
     )
@@ -423,9 +414,7 @@ def canonical_gtp_payload(
     )
     bad_identity_domains = trash_domains | duplicate_domains
     useful_domains = reachable_domains & ~duplicate_domains
-    entirely_useful = (candidate_identity_mask != 0) & (
-        bad_identity_domains == 0
-    )
+    entirely_useful = (candidate_identity_mask != 0) & (bad_identity_domains == 0)
     bad_touch_by_card = newly_touched & ~entirely_useful
     return (
         jnp.any(bad_touch_by_card, axis=-1),
@@ -608,9 +597,8 @@ def canonical_hidden_source_finesse_uniqueness(
         & (recipient < num_players)
         & (giver != recipient)
     )
-    strictly_between = (
-        (turn_distance > 0)
-        & (turn_distance < recipient_distance[..., None])
+    strictly_between = (turn_distance > 0) & (
+        turn_distance < recipient_distance[..., None]
     )
     eligible_owner_mask = (
         topology_valid[..., None]
@@ -627,14 +615,9 @@ def canonical_hidden_source_finesse_uniqueness(
     atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
     atom_owner = jnp.clip(atom_axis, 0, MAX_PLAYERS - 1)
     atom_has_owner = atom_axis < MAX_PLAYERS
-    eligible_atom_owner = (
-        eligible_owner_mask[..., atom_owner] & atom_has_owner
-    )
+    eligible_atom_owner = eligible_owner_mask[..., atom_owner] & atom_has_owner
     card_by_atom = finesse_card_by_owner[..., atom_owner]
-    atom_valid = (
-        clause_valid[..., :, None]
-        & eligible_atom_owner[..., None, :]
-    )
+    atom_valid = clause_valid[..., :, None] & eligible_atom_owner[..., None, :]
     atom_is_match = jnp.broadcast_to(
         player_axis[:, None] == atom_owner[None, :],
         atom_valid.shape,
@@ -719,8 +702,7 @@ def canonical_two_save_visible_copy_eligibility(
         + visible_copy_is_chop.shape[-2:]
     )
     every_visible_copy_is_chop = jnp.all(
-        ~matching_visible_copies
-        | visible_copy_is_chop.reshape(expanded_chop_shape),
+        ~matching_visible_copies | visible_copy_is_chop.reshape(expanded_chop_shape),
         axis=(-2, -1),
     )
     visible_copy_count = jnp.sum(
@@ -775,34 +757,19 @@ def canonical_two_save_visible_copy_dnf(
     if outer_identity_domains.shape[-1:] != (MAX_CARDS,):
         raise ValueError("outer identity domains must use the Stable Card axis")
 
-    visible_valid = (
-        (giver_visible_card_ids >= 0)
-        & (giver_visible_card_ids < MAX_CARDS)
-    )
-    focus_atom = visible_valid & (
-        giver_visible_card_ids == focus_card_id[..., None]
-    )
-    focus_visible_once = (
-        jnp.sum(focus_atom, axis=-1, dtype=jnp.int8) == 1
-    )
+    visible_valid = (giver_visible_card_ids >= 0) & (giver_visible_card_ids < MAX_CARDS)
+    focus_atom = visible_valid & (giver_visible_card_ids == focus_card_id[..., None])
+    focus_visible_once = jnp.sum(focus_atom, axis=-1, dtype=jnp.int8) == 1
     focus_is_chop = jnp.any(focus_atom & giver_visible_is_chop, axis=-1)
-    other_visible_chop = (
-        visible_valid & giver_visible_is_chop & ~focus_atom
-    )
+    other_visible_chop = visible_valid & giver_visible_is_chop & ~focus_atom
     other_chop_count = jnp.sum(other_visible_chop, axis=-1, dtype=jnp.int8)
-    other_chop_position = (
-        jnp.cumsum(other_visible_chop.astype(jnp.int8), axis=-1) - 1
-    )
+    other_chop_position = jnp.cumsum(other_visible_chop.astype(jnp.int8), axis=-1) - 1
     double_clause_axis = jnp.arange(
         MAX_PHYSICAL_PREDICATE_CLAUSES - 1,
         dtype=jnp.int8,
     )
-    selected_other_chop = (
-        other_visible_chop[..., None, :]
-        & (
-            other_chop_position[..., None, :]
-            == double_clause_axis[:, None]
-        )
+    selected_other_chop = other_visible_chop[..., None, :] & (
+        other_chop_position[..., None, :] == double_clause_axis[:, None]
     )
     double_clause_valid = (
         focus_visible_once[..., None]
@@ -888,11 +855,7 @@ def canonical_focused_save_meanings(
     save_eligible = focus_on_chop & ~focus_trash
     rank_clue = ~clue_is_color
     five_save = (
-        save_eligible
-        & rank_clue
-        & (clue_value == 4)
-        & (focus_rank == 4)
-        & ~focus_ready
+        save_eligible & rank_clue & (clue_value == 4) & (focus_rank == 4) & ~focus_ready
     )
     two_save = (
         save_eligible
@@ -947,9 +910,8 @@ def canonical_visible_copy_matches(
 
     exact_match = visible_identity_domains == identity_bits[..., None, None]
     guarded_focus_match = (
-        (visible_card_ids == focus_card_id[..., None, None])
-        & focus_can_be_identity[..., None, None]
-    )
+        visible_card_ids == focus_card_id[..., None, None]
+    ) & focus_can_be_identity[..., None, None]
     return visible_to_giver & (exact_match | guarded_focus_match)
 
 

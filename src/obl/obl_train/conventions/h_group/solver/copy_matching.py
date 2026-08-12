@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+
 import jax
 import jax.numpy as jnp
 
-from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from ..replay.limits import (
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+)
 
 _CELL_SUBSET_COUNT = 1 << MAX_HAND_SIZE
 _CELL_SUBSETS = tuple(range(_CELL_SUBSET_COUNT))

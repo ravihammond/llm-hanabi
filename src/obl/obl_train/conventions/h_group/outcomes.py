@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .contract import (
+from .projections.profile_result import (
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
-    HSMResult,
     HSMSemanticCoordinateKind,
     HSMUnsatisfiableCore,
     MAX_UNSATISFIABLE_CORE_ROWS,
 )
+from .projections.semantic import HSMResult
 from .replay.projection import HSMEvaluationRequest
 
 

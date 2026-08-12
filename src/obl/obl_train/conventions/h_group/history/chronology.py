@@ -10,25 +10,29 @@ cannot be disabled by this stage.
 
 from __future__ import annotations
 
+
 import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..contract import (
-    MAX_TRANSITIONS,
-    NUM_CLASSIFIERS,
-    MistakenActions,
-)
+from ..replay.limits import MAX_TRANSITIONS
+from ..rules.meaning import NUM_CLASSIFIERS
+from .mistaken import MistakenActions
 from ..replay.projection import HSMEvaluationRequest
-from ..program import GuardedTemporalConstraintProgram, LicenseKind
-from ..solver import (
+from ..program import (
+    GuardedTemporalConstraintProgram,
+    LicenseKind,
+)
+from ..solver.work import (
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    KnowledgeWorkCounts,
-    MultiRootExactSummary,
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
-    solve_exact_multi_root,
 )
+from ..solver.results import (
+    KnowledgeWorkCounts,
+    MultiRootExactSummary,
+)
+from ..solver.catalogue import solve_exact_multi_root
 
 
 @struct.dataclass
@@ -81,9 +85,7 @@ def _prove_mistaken_actions(
         & summary.universal_final_violation[:root_count]
     )
     proven = (
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
-        .at[:root_count]
-        .set(proven_roots)
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(proven_roots)
     )
     valid = initial.valid | proven
     return initial.replace(
@@ -183,11 +185,7 @@ def resolve_mistaken_actions(
         """Continue while another monotone pass can add a mistaken Source."""
 
         iteration, _, changed, _, within_capacity = state
-        return (
-            (iteration < active_iteration_bound)
-            & changed
-            & within_capacity
-        )
+        return (iteration < active_iteration_bound) & changed & within_capacity
 
     def solve_pass(
         state: tuple[
@@ -214,9 +212,7 @@ def resolve_mistaken_actions(
             root_boundary=dependencies.root_boundary,
             root_actor=dependencies.root_actor,
             root_legal_action_mask=dependencies.root_legal_action_mask,
-            root_source_transition_mask=(
-                dependencies.root_source_transition_mask
-            ),
+            root_source_transition_mask=(dependencies.root_source_transition_mask),
             disabled_source_transitions=mistaken.valid,
             knowledge_cache_capacity=knowledge_cache_capacity,
             knowledge_queries_enabled=knowledge_queries_enabled,

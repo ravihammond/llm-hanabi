@@ -7,16 +7,17 @@ identity evidence. All helpers preserve fixed Hanabi axes for JAX compilation.
 
 from __future__ import annotations
 
+
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import (
+from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
-    ObligationKind,
 )
+from .state import ObligationKind
 
 
 @struct.dataclass
@@ -153,14 +154,13 @@ def effective_gotten(
         obligation_candidate_card_ids=obligation_candidate_card_ids,
         obligation_current_candidate_index=obligation_current_candidate_index,
     )
-    supported_kind = (
-        obligation_kind == int(ObligationKind.PROMPT)
-    ) | (obligation_kind == int(ObligationKind.FINESSE))
+    supported_kind = (obligation_kind == int(ObligationKind.PROMPT)) | (
+        obligation_kind == int(ObligationKind.FINESSE)
+    )
     active_candidate = supported_kind & (current_candidate >= 0)
     card_axis = jnp.arange(MAX_CARDS, dtype=current_candidate.dtype)
     obligated = jnp.any(
-        active_candidate[..., :, None]
-        & (current_candidate[..., :, None] == card_axis),
+        active_candidate[..., :, None] & (current_candidate[..., :, None] == card_axis),
         axis=-2,
     )
     return literal_gotten_by_card | obligated
@@ -196,14 +196,10 @@ def successful_play_identity_outcome(
     )
     nonempty = candidate_identity_domain != 0
     proved_match = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & ~expected_bit) == 0)
+        successful_play & nonempty & ((candidate_identity_domain & ~expected_bit) == 0)
     )
     proved_nonmatch = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & expected_bit) == 0)
+        successful_play & nonempty & ((candidate_identity_domain & expected_bit) == 0)
     )
     return proved_match, proved_nonmatch
 
@@ -322,9 +318,7 @@ def compile_prompt_connections(
         focus_rank.astype(jnp.int16) - playable_rank,
         0,
     )
-    prerequisite_needed = (
-        prerequisite_axis[None, :] < prerequisite_count[:, None]
-    )
+    prerequisite_needed = prerequisite_axis[None, :] < prerequisite_count[:, None]
     prerequisite_identities = (
         focus_color[:, None].astype(jnp.int16) * 5
         + playable_rank[:, None]
@@ -343,11 +337,7 @@ def compile_prompt_connections(
         & literal_gotten_by_card[None, None, :]
         & card_in_hand[None, None, :]
         & (card_owner[None, None, :] >= 0)
-        & (
-            prompt_identity_domains[None, None, :]
-            & prerequisite_bits[:, :, None]
-            != 0
-        )
+        & (prompt_identity_domains[None, None, :] & prerequisite_bits[:, :, None] != 0)
         & (card_axis[None, None, :] != focus_card_id[:, None, None])
     )
     candidate_match = _prefer_exact_identity_candidates(
@@ -357,10 +347,7 @@ def compile_prompt_connections(
     )
     prompt_owner_has_candidate = jnp.any(
         candidate_match[:, :, None, :]
-        & (
-            card_owner[None, None, None, :]
-            == owner_axis[None, None, :, None]
-        ),
+        & (card_owner[None, None, None, :] == owner_axis[None, None, :, None]),
         axis=3,
     )
     prompt_owner_count = jnp.sum(

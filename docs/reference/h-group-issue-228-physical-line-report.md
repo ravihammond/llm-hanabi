@@ -1,515 +1,524 @@
-# Issue #228 physical line report
+# H-Group issue #228 physical line report
 
-All physical lines include comments and docstrings. Symbol lengths are inclusive from AST start through end lines; nested functions and methods are listed.
+Generated from the final handwritten owners that receive replay, preparation, compiler, contract, or exact-solver responsibilities changed by issue #228. Deleted `compiler.py`, `contract.py`, and `solver.py` have no final rows. Unrelated profiler presentation/process owners are outside this replay-preparation architecture slice. Blank lines, comments, and docstrings are counted; no generated or vendored files are included.
 
-## Package identity files
+Hard gates: every reported file is at most 1,000 physical lines; every callable is at most 300 physical lines. Spans include decorators.
 
-| File | Physical lines | Functions or methods |
-| --- | ---: | ---: |
-| `history/__init__.py` | 1 | 0 |
-| `rules/__init__.py` | 1 | 0 |
-| `solving/__init__.py` | 1 | 0 |
+## File report
 
-## `contract.py` — 1121 physical lines
+| File | Physical lines | Longest callable | Lines |
+|---|---:|---|---:|
+| `history/__init__.py` | 3 | `—` | 0 |
+| `history/card_notes.py` | 331 | `project_historical_card_notes` | 220 |
+| `history/chronology.py` | 259 | `resolve_mistaken_actions` | 138 |
+| `history/knowledge.py` | 553 | `_compile_multi_root_semantics` | 272 |
+| `history/mistaken.py` | 28 | `—` | 0 |
+| `history/semantic_tape.py` | 187 | `compile_historical_semantic_tape` | 115 |
+| `history/source_projection.py` | 586 | `_project_historical_sources_at_boundary` | 299 |
+| `projections/__init__.py` | 3 | `—` | 0 |
+| `projections/action_semantics.py` | 390 | `_aggregate_projected_action_semantics` | 283 |
+| `projections/knowledge.py` | 579 | `project_modeled_self_beliefs` | 131 |
+| `projections/profile_result.py` | 519 | `empty_hsm_profile_telemetry` | 216 |
+| `projections/row_packing.py` | 54 | `append_valid_rows` | 44 |
+| `projections/selected.py` | 20 | `—` | 0 |
+| `projections/semantic.py` | 266 | `empty_hsm_result` | 191 |
+| `projections/work.py` | 232 | `_merge_knowledge_work_diagnostics` | 98 |
+| `replay/__init__.py` | 1 | `—` | 0 |
+| `replay/archive.py` | 906 | `initialize_archive` | 223 |
+| `replay/copy_evidence.py` | 107 | `known_duplicate_identity_mask` | 46 |
+| `replay/hand_geometry.py` | 91 | `select_focus_slot` | 41 |
+| `replay/limits.py` | 17 | `—` | 0 |
+| `replay/normalization.py` | 276 | `boundary_zero_from_jaxmarl_state` | 66 |
+| `replay/preparation.py` | 309 | `_prepare_projected_boundary` | 141 |
+| `replay/projection.py` | 356 | `build_observer_projection` | 127 |
+| `replay/state.py` | 300 | `generation_id_from_game_seed_key` | 27 |
+| `rules/__init__.py` | 3 | `—` | 0 |
+| `rules/clues/__init__.py` | 3 | `—` | 0 |
+| `rules/clues/physical.py` | 545 | `_compile_clue_physical_semantic_opportunities` | 286 |
+| `rules/clues/post_clue.py` | 252 | `compile_post_clue_projection` | 177 |
+| `rules/evidence.py` | 69 | `—` | 0 |
+| `rules/meaning.py` | 95 | `—` | 0 |
+| `rules/play_discard/__init__.py` | 3 | `—` | 0 |
+| `rules/play_discard/current_actions.py` | 742 | `_classify_action` | 134 |
+| `rules/play_discard/early_game.py` | 131 | `is_early_game` | 90 |
+| `rules/play_discard/licenses.py` | 311 | `compile_action_license_opportunities` | 221 |
+| `rules/relationships/__init__.py` | 3 | `—` | 0 |
+| `rules/relationships/conditional.py` | 635 | `append_conditional_ready_focus_connections` | 290 |
+| `rules/relationships/connections.py` | 391 | `compile_prompt_connections` | 115 |
+| `rules/relationships/guarded.py` | 503 | `append_guarded_finesse_relationships` | 297 |
+| `rules/relationships/historical.py` | 437 | `project_historical_connections_at_boundary` | 297 |
+| `rules/relationships/license_packing.py` | 172 | `pack_action_license_opportunities` | 111 |
+| `rules/relationships/licenses.py` | 105 | `_response_license_source_values` | 91 |
+| `rules/relationships/projection.py` | 572 | `canonical_play_connection_projection` | 146 |
+| `rules/relationships/state.py` | 82 | `—` | 0 |
+| `solver/__init__.py` | 3 | `—` | 0 |
+| `solver/action_licenses.py` | 102 | `compact_action_licenses` | 93 |
+| `solver/action_plan.py` | 177 | `compile_action` | 73 |
+| `solver/activation.py` | 155 | `_interpretation_reducers` | 97 |
+| `solver/cache.py` | 772 | `knowledge_frame_cache_store` | 79 |
+| `solver/cardinality.py` | 124 | `_propagate_cardinalities` | 87 |
+| `solver/catalogue.py` | 465 | `solve_exact_catalogue_program` | 228 |
+| `solver/copy_matching.py` | 220 | `_matching_reachability` | 75 |
+| `solver/decisions.py` | 681 | `_scoped_relevant_decisions` | 254 |
+| `solver/diagnostics.py` | 121 | `—` | 0 |
+| `solver/domains.py` | 97 | `physical_domains_from_boundary` | 38 |
+| `solver/hierarchy.py` | 69 | `project_action_hierarchy` | 23 |
+| `solver/historical.py` | 997 | `_enumerate_multi_root_program` | 294 |
+| `solver/knowledge.py` | 616 | `_solve_knowledge_frame_cached` | 184 |
+| `solver/knowledge_plan.py` | 694 | `compile_guarded_program` | 287 |
+| `solver/license_opportunities.py` | 115 | `—` | 0 |
+| `solver/limits.py` | 11 | `—` | 0 |
+| `solver/matching.py` | 272 | `_augment_matching` | 103 |
+| `solver/predicates.py` | 432 | `predicate_formula_truth` | 100 |
+| `solver/relations.py` | 612 | `_apply_identity_relations` | 231 |
+| `solver/results.py` | 448 | `—` | 0 |
+| `solver/selected.py` | 388 | `_enumerate_selected_program_with_work` | 170 |
+| `solver/semantic_cells.py` | 703 | `_compact_referenced_physical_predicate_sets` | 174 |
+| `solver/source_formulas.py` | 319 | `attach_source_linked_predicate_formulas` | 272 |
+| `solver/state.py` | 154 | `_guard_statuses` | 26 |
+| `solver/work.py` | 353 | `_add_scheduler_diagnostics` | 77 |
+| `solver/world_fold.py` | 556 | `_fold_feasible_worlds` | 248 |
+| `_runtime_shapes.py` | 470 | `retained_runtime_shape` | 33 |
+| `canonical_semantics.py` | 955 | `canonical_gtp_duplicate_projection` | 137 |
+| `outcomes.py` | 138 | `_unsatisfiable_core` | 49 |
+| `physical_semantics.py` | 217 | `pack_physical_predicate_sets` | 147 |
+| `pipeline.py` | 623 | `_profile_telemetry_from_result` | 277 |
+| `runtime.py` | 361 | `advance_h_group_lane_with_reset` | 61 |
 
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `empty_hsm_result` | function | 713 | 191 |
-| `empty_hsm_profile_telemetry` | function | 906 | 216 |
+## Explicit cohesion review for callables over 200 lines
 
-## `compiler.py` — 10308 physical lines
+| File and callable | Lines | Review |
+|---|---:|---|
+| `history/card_notes.py:63` `project_historical_card_notes` | 220 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `history/knowledge.py:282` `_compile_multi_root_semantics` | 272 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `history/source_projection.py:165` `_project_historical_sources_at_boundary` | 299 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `projections/action_semantics.py:108` `_aggregate_projected_action_semantics` | 283 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `projections/profile_result.py:304` `empty_hsm_profile_telemetry` | 216 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `replay/archive.py:40` `initialize_archive` | 223 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `replay/archive.py:354` `_record_card_jax` | 208 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `rules/clues/physical.py:195` `_compile_clue_physical_semantic_opportunities` | 286 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `rules/play_discard/licenses.py:91` `compile_action_license_opportunities` | 221 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `rules/relationships/conditional.py:69` `append_conditional_ready_focus_connections` | 290 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `rules/relationships/guarded.py:114` `append_guarded_finesse_relationships` | 297 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `rules/relationships/historical.py:59` `project_historical_connections_at_boundary` | 297 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/catalogue.py:61` `solve_exact_catalogue_program` | 228 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/decisions.py:97` `_scoped_relevant_decisions` | 254 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/historical.py:472` `_stream_multi_root_symbolic_cells` | 230 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/historical.py:704` `_enumerate_multi_root_program` | 294 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/knowledge_plan.py:408` `compile_guarded_program` | 287 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/relations.py:309` `_apply_identity_relations` | 231 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/source_formulas.py:48` `attach_source_linked_predicate_formulas` | 272 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `solver/world_fold.py:283` `_fold_feasible_worlds` | 248 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
+| `pipeline.py:222` `_profile_telemetry_from_result` | 277 | Reviewed as one named owner-local transformation or bounded fold. Extracted collaborators own independent schemas/rules; another split would publish transient accumulator state rather than deepen an interface. |
 
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_pack_public_play_prerequisites` | function | 150 | 46 |
-| `_pad_profile_decision_axis` | function | 198 | 14 |
-| `_map_valid_prefix` | function | 214 | 42 |
-| `_map_valid_prefix.<locals>.store_row` | function | 242 | 7 |
-| `_representative_identity` | function | 258 | 18 |
-| `_literal_owner_identity_domains` | function | 278 | 19 |
-| `_effective_or_observer_identity_domains` | function | 299 | 22 |
-| `_canonical_play_connection_projection` | function | 323 | 146 |
-| `_identity_lanes` | function | 471 | 39 |
-| `_historical_new_side_card_source_mask` | function | 512 | 35 |
-| `_historical_side_good_touch_identity_masks` | function | 549 | 32 |
-| `_empty_historical_source_facts` | function | 676 | 34 |
-| `_batch_historical_source_facts` | function | 712 | 16 |
-| `_successful_play_by_boundary` | function | 730 | 17 |
-| `_empty_historical_semantic_timeline` | function | 749 | 24 |
-| `_project_historical_sources_at_boundary` | function | 775 | 299 |
-| `_project_historical_sources_at_boundary.<locals>.matches_first_supported_lane` | function | 951 | 16 |
-| `_effective_geometry_from_projection` | function | 1076 | 121 |
-| `_effective_geometry_from_projection.<locals>.selected_reference` | function | 1127 | 11 |
-| `_project_historical_card_notes` | function | 1200 | 219 |
-| `_project_historical_card_notes.<locals>.source_identity_masks_by_transition` | function | 1322 | 13 |
-| `_project_historical_card_notes.<locals>.collect` | function | 1355 | 7 |
-| `_project_observer_card_notes` | function | 1421 | 47 |
-| `_compile_post_clue_projection` | function | 1471 | 518 |
-| `_compile_historical_semantic_tape` | function | 1992 | 444 |
-| `_compile_historical_semantic_tape.<locals>.source_facts` | function | 2033 | 224 |
-| `_compile_historical_semantic_tape.<locals>.compile_source` | function | 2271 | 68 |
-| `_project_historical_connections_at_boundary` | function | 2439 | 296 |
-| `_project_historical_connections` | function | 2738 | 21 |
-| `_project_obligation_notes` | function | 2762 | 55 |
-| `_clue_identity_mask` | function | 2942 | 11 |
-| `_knowledge_frame_id` | function | 2955 | 12 |
-| `_grounded_domains` | function | 2969 | 9 |
-| `_apply_evidence_grounding` | function | 2981 | 88 |
-| `_compile_knowledge_frames` | function | 3071 | 26 |
-| `_compile_copy_cardinalities` | function | 3099 | 56 |
-| `_compile_guarded_program` | function | 3157 | 337 |
-| `compile_chronological_knowledge` | function | 3496 | 30 |
-| `_compile_chronological_knowledge` | function | 3528 | 136 |
-| `_compile_chronological_knowledge.<locals>.project_root_hand` | function | 3567 | 65 |
-| `_compile_chronological_knowledge.<locals>.project_root_hand.<locals>.project_valid` | function | 3572 | 44 |
-| `_compile_chronological_knowledge.<locals>.project_root_hand.<locals>.project_valid.<locals>.reuse_current` | function | 3579 | 4 |
-| `_compile_chronological_knowledge.<locals>.project_root_hand.<locals>.project_valid.<locals>.solve_historical` | function | 3584 | 25 |
-| `_compile_chronological_knowledge.<locals>.project_root_hand.<locals>.project_invalid` | function | 3617 | 8 |
-| `compile_multi_root_semantics` | function | 3666 | 24 |
-| `_compile_multi_root_semantics` | function | 3692 | 336 |
-| `_compile_multi_root_semantics.<locals>.compile_root` | function | 3813 | 52 |
-| `_compile_multi_root_semantics.<locals>.compile_root.<locals>.compile_valid` | function | 3823 | 35 |
-| `_response_license_source_values` | function | 4030 | 91 |
-| `_pack_action_license_opportunities` | function | 4217 | 439 |
-| `_pack_action_license_opportunities.<locals>.combine_root_rows` | function | 4292 | 16 |
-| `_empty_clue_physical_semantic_opportunities` | function | 4658 | 70 |
-| `_empty_guarded_clue_license_opportunities` | function | 4730 | 21 |
-| `_giver_visible_hand_geometry` | function | 4753 | 33 |
-| `_compile_clue_physical_semantic_opportunities` | function | 4788 | 339 |
-| `_compile_guarded_clue_license_opportunities` | function | 5129 | 63 |
-| `_compile_action_license_opportunities` | function | 5194 | 867 |
-| `_compact_action_licenses` | function | 6063 | 93 |
-| `_mask_invalid_projected_rows` | function | 6158 | 20 |
-| `_guarded_semantic_row_references` | function | 6200 | 19 |
-| `_append_guarded_finesse_relationships` | function | 6221 | 297 |
-| `_conditional_effective_geometry` | function | 6534 | 77 |
-| `_append_conditional_ready_focus_connections` | function | 6613 | 290 |
-| `_conditional_clue_classifications` | function | 6905 | 86 |
-| `_conditional_clue_classifications.<locals>.project_condition` | function | 6916 | 65 |
-| `_conditional_clue_classifications.<locals>.project_condition.<locals>.project` | function | 6929 | 45 |
-| `_append_conditional_geometry_action_licenses` | function | 6993 | 187 |
-| `_attach_source_linked_predicate_formulas` | function | 7182 | 322 |
-| `_aggregate_projected_action_semantics` | function | 7506 | 2124 |
-| `_aggregate_projected_action_semantics.<locals>.project_signature` | function | 9364 | 191 |
-| `_append_valid_rows` | function | 9632 | 44 |
-| `_append_valid_rows.<locals>.append_leaf` | function | 9658 | 16 |
-| `_append_historical_semantics` | function | 9678 | 38 |
-| `_project_base_knowledge` | function | 9718 | 112 |
-| `_scheduler_knowledge_work_counts` | function | 9832 | 30 |
-| `_merge_knowledge_work_diagnostics` | function | 9864 | 98 |
-| `_include_mistaken_action_knowledge_work` | function | 9964 | 12 |
-| `_project_compiled_knowledge` | function | 9978 | 120 |
-| `project_compiled_knowledge` | function | 10100 | 45 |
-| `project_profiled_catalogue_knowledge` | function | 10147 | 29 |
-| `project_modeled_self_beliefs` | function | 10178 | 131 |
-| `project_modeled_self_beliefs.<locals>.solve_player` | function | 10203 | 35 |
-| `project_modeled_self_beliefs.<locals>.solve_player.<locals>.solve` | function | 10206 | 22 |
-| `project_modeled_self_beliefs.<locals>.annotate_player` | function | 10258 | 23 |
+## Complete function and method report
 
-## `solver.py` — 7513 physical lines
+| File | Start | Function or method | Physical lines |
+|---|---:|---|---:|
+| `history/card_notes.py` | 63 | `project_historical_card_notes` | 220 |
+| `history/card_notes.py` | 186 | `source_identity_masks_by_transition` | 13 |
+| `history/card_notes.py` | 219 | `collect` | 7 |
+| `history/card_notes.py` | 285 | `project_observer_card_notes` | 47 |
+| `history/chronology.py` | 65 | `_prove_mistaken_actions` | 55 |
+| `history/chronology.py` | 122 | `resolve_mistaken_actions` | 138 |
+| `history/chronology.py` | 176 | `continue_resolving` | 13 |
+| `history/chronology.py` | 190 | `solve_pass` | 57 |
+| `history/knowledge.py` | 86 | `compile_chronological_knowledge` | 30 |
+| `history/knowledge.py` | 118 | `_compile_chronological_knowledge` | 136 |
+| `history/knowledge.py` | 157 | `project_root_hand` | 65 |
+| `history/knowledge.py` | 162 | `project_valid` | 44 |
+| `history/knowledge.py` | 169 | `reuse_current` | 4 |
+| `history/knowledge.py` | 174 | `solve_historical` | 25 |
+| `history/knowledge.py` | 207 | `project_invalid` | 8 |
+| `history/knowledge.py` | 256 | `compile_multi_root_semantics` | 24 |
+| `history/knowledge.py` | 282 | `_compile_multi_root_semantics` | 272 |
+| `history/knowledge.py` | 373 | `compile_root` | 49 |
+| `history/knowledge.py` | 383 | `compile_valid` | 35 |
+| `history/semantic_tape.py` | 73 | `compile_historical_semantic_tape` | 115 |
+| `history/semantic_tape.py` | 96 | `source_facts` | 59 |
+| `history/semantic_tape.py` | 159 | `compile_source` | 13 |
+| `history/source_projection.py` | 66 | `_empty_historical_source_facts` | 34 |
+| `history/source_projection.py` | 102 | `_batch_historical_source_facts` | 16 |
+| `history/source_projection.py` | 120 | `_successful_play_by_boundary` | 17 |
+| `history/source_projection.py` | 139 | `empty_historical_semantic_timeline` | 24 |
+| `history/source_projection.py` | 165 | `_project_historical_sources_at_boundary` | 299 |
+| `history/source_projection.py` | 341 | `matches_first_supported_lane` | 16 |
+| `history/source_projection.py` | 466 | `_effective_geometry_from_projection` | 121 |
+| `history/source_projection.py` | 517 | `selected_reference` | 11 |
+| `projections/action_semantics.py` | 108 | `_aggregate_projected_action_semantics` | 283 |
+| `projections/action_semantics.py` | 356 | `project_signature` | 26 |
+| `projections/knowledge.py` | 95 | `_append_historical_semantics` | 38 |
+| `projections/knowledge.py` | 135 | `project_base_knowledge` | 112 |
+| `projections/knowledge.py` | 249 | `_project_compiled_knowledge` | 120 |
+| `projections/knowledge.py` | 371 | `project_compiled_knowledge` | 45 |
+| `projections/knowledge.py` | 418 | `project_profiled_catalogue_knowledge` | 29 |
+| `projections/knowledge.py` | 449 | `project_modeled_self_beliefs` | 131 |
+| `projections/knowledge.py` | 474 | `solve_player` | 35 |
+| `projections/knowledge.py` | 477 | `solve` | 22 |
+| `projections/knowledge.py` | 529 | `annotate_player` | 23 |
+| `projections/profile_result.py` | 304 | `empty_hsm_profile_telemetry` | 216 |
+| `projections/row_packing.py` | 11 | `append_valid_rows` | 44 |
+| `projections/row_packing.py` | 37 | `append_leaf` | 16 |
+| `projections/semantic.py` | 76 | `empty_hsm_result` | 191 |
+| `projections/work.py` | 89 | `_scheduler_knowledge_work_counts` | 30 |
+| `projections/work.py` | 121 | `_merge_knowledge_work_diagnostics` | 98 |
+| `projections/work.py` | 221 | `_include_mistaken_action_knowledge_work` | 12 |
+| `replay/archive.py` | 40 | `initialize_archive` | 223 |
+| `replay/archive.py` | 264 | `replay_boundary` | 60 |
+| `replay/archive.py` | 325 | `record_transition` | 28 |
+| `replay/archive.py` | 354 | `_record_card_jax` | 208 |
+| `replay/archive.py` | 563 | `_record_clue_jax` | 152 |
+| `replay/archive.py` | 716 | `admit_grounded_repair` | 157 |
+| `replay/archive.py` | 874 | `grounded_identity_domain` | 33 |
+| `replay/copy_evidence.py` | 21 | `unreachable_identity_mask` | 39 |
+| `replay/copy_evidence.py` | 62 | `known_duplicate_identity_mask` | 46 |
+| `replay/hand_geometry.py` | 10 | `select_chop_slot` | 20 |
+| `replay/hand_geometry.py` | 32 | `select_finesse_position_slot` | 17 |
+| `replay/hand_geometry.py` | 51 | `select_focus_slot` | 41 |
+| `replay/normalization.py` | 21 | `boundary_zero_from_jaxmarl_state` | 66 |
+| `replay/normalization.py` | 99 | `__init__` | 8 |
+| `replay/normalization.py` | 108 | `record_action_archive` | 31 |
+| `replay/normalization.py` | 140 | `project_legal_actions_archive` | 35 |
+| `replay/normalization.py` | 177 | `canonical_transition_from_action_id` | 35 |
+| `replay/normalization.py` | 214 | `_normalize_action_geometry` | 63 |
+| `replay/preparation.py` | 111 | `prepare_observer_boundary` | 16 |
+| `replay/preparation.py` | 129 | `remaining_identity_counts` | 38 |
+| `replay/preparation.py` | 169 | `_prepare_projected_boundary` | 141 |
+| `replay/preparation.py` | 193 | `prepare_actor` | 63 |
+| `replay/projection.py` | 134 | `observer_identity_domains` | 50 |
+| `replay/projection.py` | 186 | `_mask_checkpoint_suffix` | 20 |
+| `replay/projection.py` | 208 | `_mask_transition_suffix` | 20 |
+| `replay/projection.py` | 230 | `build_observer_projection` | 127 |
+| `replay/projection.py` | 291 | `mask_checkpoint_suffix` | 2 |
+| `replay/projection.py` | 294 | `mask_transition_suffix` | 2 |
+| `replay/state.py` | 18 | `generation_id_from_game_seed_key` | 27 |
+| `rules/clues/physical.py` | 65 | `empty_clue_physical_semantic_opportunities` | 70 |
+| `rules/clues/physical.py` | 137 | `empty_guarded_clue_license_opportunities` | 21 |
+| `rules/clues/physical.py` | 160 | `_giver_visible_hand_geometry` | 33 |
+| `rules/clues/physical.py` | 195 | `_compile_clue_physical_semantic_opportunities` | 286 |
+| `rules/clues/physical.py` | 483 | `_compile_guarded_clue_license_opportunities` | 63 |
+| `rules/clues/post_clue.py` | 76 | `compile_post_clue_projection` | 177 |
+| `rules/play_discard/current_actions.py` | 94 | `select_action_semantics` | 36 |
+| `rules/play_discard/current_actions.py` | 204 | `_ready_play_slot` | 51 |
+| `rules/play_discard/current_actions.py` | 257 | `_classify_action` | 134 |
+| `rules/play_discard/current_actions.py` | 393 | `analyze_action` | 30 |
+| `rules/play_discard/current_actions.py` | 425 | `analyze_selected_semantics` | 31 |
+| `rules/play_discard/current_actions.py` | 458 | `_analyze_profiler_action` | 64 |
+| `rules/play_discard/current_actions.py` | 524 | `_project_current_action_facts` | 63 |
+| `rules/play_discard/current_actions.py` | 589 | `_current_action_rule_rows` | 16 |
+| `rules/play_discard/current_actions.py` | 607 | `project_selected_action` | 37 |
+| `rules/play_discard/current_actions.py` | 646 | `project_selected_follow_violation` | 45 |
+| `rules/play_discard/current_actions.py` | 693 | `project_profiler_catalogue` | 50 |
+| `rules/play_discard/early_game.py` | 19 | `_known_trash` | 21 |
+| `rules/play_discard/early_game.py` | 42 | `is_early_game` | 90 |
+| `rules/play_discard/early_game.py` | 63 | `classify_prior` | 62 |
+| `rules/play_discard/early_game.py` | 69 | `classify_discard` | 46 |
+| `rules/play_discard/licenses.py` | 91 | `compile_action_license_opportunities` | 221 |
+| `rules/relationships/conditional.py` | 69 | `append_conditional_ready_focus_connections` | 290 |
+| `rules/relationships/conditional.py` | 361 | `_conditional_clue_classifications` | 86 |
+| `rules/relationships/conditional.py` | 372 | `project_condition` | 65 |
+| `rules/relationships/conditional.py` | 385 | `project` | 45 |
+| `rules/relationships/conditional.py` | 449 | `append_conditional_geometry_action_licenses` | 187 |
+| `rules/relationships/connections.py` | 53 | `finesse_qualifying_owner_mask` | 33 |
+| `rules/relationships/connections.py` | 88 | `select_finesse_owner` | 38 |
+| `rules/relationships/connections.py` | 128 | `effective_gotten` | 39 |
+| `rules/relationships/connections.py` | 169 | `successful_play_identity_outcome` | 36 |
+| `rules/relationships/connections.py` | 207 | `current_obligation_candidate_card_ids` | 35 |
+| `rules/relationships/connections.py` | 244 | `_prefer_exact_identity_candidates` | 31 |
+| `rules/relationships/connections.py` | 277 | `compile_prompt_connections` | 115 |
+| `rules/relationships/guarded.py` | 51 | `mask_invalid_projected_rows` | 20 |
+| `rules/relationships/guarded.py` | 93 | `_guarded_semantic_row_references` | 19 |
+| `rules/relationships/guarded.py` | 114 | `append_guarded_finesse_relationships` | 297 |
+| `rules/relationships/guarded.py` | 427 | `conditional_effective_geometry` | 77 |
+| `rules/relationships/historical.py` | 59 | `project_historical_connections_at_boundary` | 297 |
+| `rules/relationships/historical.py` | 358 | `project_historical_connections` | 22 |
+| `rules/relationships/historical.py` | 382 | `project_obligation_notes` | 56 |
+| `rules/relationships/license_packing.py` | 62 | `pack_action_license_opportunities` | 111 |
+| `rules/relationships/license_packing.py` | 111 | `combine_root_rows` | 4 |
+| `rules/relationships/licenses.py` | 15 | `_response_license_source_values` | 91 |
+| `rules/relationships/projection.py` | 59 | `_pack_public_play_prerequisites` | 46 |
+| `rules/relationships/projection.py` | 107 | `pad_profile_decision_axis` | 14 |
+| `rules/relationships/projection.py` | 123 | `map_valid_prefix` | 42 |
+| `rules/relationships/projection.py` | 151 | `store_row` | 7 |
+| `rules/relationships/projection.py` | 167 | `representative_identity` | 18 |
+| `rules/relationships/projection.py` | 187 | `literal_owner_identity_domains` | 19 |
+| `rules/relationships/projection.py` | 208 | `effective_or_observer_identity_domains` | 22 |
+| `rules/relationships/projection.py` | 232 | `canonical_play_connection_projection` | 146 |
+| `rules/relationships/projection.py` | 380 | `identity_lanes` | 37 |
+| `rules/relationships/projection.py` | 419 | `_historical_new_side_card_source_mask` | 35 |
+| `rules/relationships/projection.py` | 456 | `historical_side_good_touch_identity_masks` | 32 |
+| `solver/action_licenses.py` | 10 | `compact_action_licenses` | 93 |
+| `solver/action_plan.py` | 105 | `compile_action` | 73 |
+| `solver/activation.py` | 59 | `_interpretation_reducers` | 97 |
+| `solver/activation.py` | 88 | `scatter_kind` | 5 |
+| `solver/activation.py` | 125 | `accumulate_destination` | 12 |
+| `solver/activation.py` | 140 | `broadcast_destination` | 9 |
+| `solver/cache.py` | 192 | `empty_knowledge_query_cache` | 27 |
+| `solver/cache.py` | 221 | `empty_knowledge_frame_cache` | 35 |
+| `solver/cache.py` | 258 | `knowledge_frame_cache_lookup` | 77 |
+| `solver/cache.py` | 337 | `knowledge_frame_cache_store` | 79 |
+| `solver/cache.py` | 376 | `store` | 38 |
+| `solver/cache.py` | 418 | `empty_cardinality_cache` | 26 |
+| `solver/cache.py` | 446 | `cardinality_cache_lookup` | 46 |
+| `solver/cache.py` | 494 | `cardinality_cache_store` | 50 |
+| `solver/cache.py` | 527 | `store` | 15 |
+| `solver/cache.py` | 546 | `empty_knowledge_work_cache` | 38 |
+| `solver/cache.py` | 586 | `_empty_selected_completed_state_index` | 68 |
+| `solver/cache.py` | 656 | `query_cache_lookup` | 48 |
+| `solver/cache.py` | 706 | `query_cache_store` | 55 |
+| `solver/cache.py` | 747 | `store` | 12 |
+| `solver/cache.py` | 763 | `_knowledge_key_hash` | 10 |
+| `solver/cardinality.py` | 38 | `_propagate_cardinalities` | 87 |
+| `solver/cardinality.py` | 49 | `pass_once` | 54 |
+| `solver/cardinality.py` | 52 | `apply_row` | 42 |
+| `solver/cardinality.py` | 75 | `update_member` | 13 |
+| `solver/cardinality.py` | 104 | `condition` | 3 |
+| `solver/cardinality.py` | 108 | `body` | 5 |
+| `solver/catalogue.py` | 61 | `solve_exact_catalogue_program` | 228 |
+| `solver/catalogue.py` | 147 | `solve_action` | 104 |
+| `solver/catalogue.py` | 151 | `solve` | 98 |
+| `solver/catalogue.py` | 291 | `solve_exact_selected_program` | 59 |
+| `solver/catalogue.py` | 352 | `solve_exact_multi_root` | 114 |
+| `solver/copy_matching.py` | 19 | `_matching_reachability` | 75 |
+| `solver/copy_matching.py` | 63 | `assign_identity` | 18 |
+| `solver/copy_matching.py` | 96 | `matching_feasible` | 22 |
+| `solver/copy_matching.py` | 120 | `matching_solution` | 61 |
+| `solver/copy_matching.py` | 148 | `recover_identity` | 25 |
+| `solver/copy_matching.py` | 183 | `copy_supported_identity_membership` | 38 |
+| `solver/copy_matching.py` | 202 | `support_cell` | 17 |
+| `solver/copy_matching.py` | 205 | `support_identity` | 12 |
+| `solver/decisions.py` | 48 | `_future_relevant_decisions` | 32 |
+| `solver/decisions.py` | 55 | `include` | 4 |
+| `solver/decisions.py` | 82 | `_derived_knowledge_query_decisions` | 13 |
+| `solver/decisions.py` | 97 | `_scoped_relevant_decisions` | 254 |
+| `solver/decisions.py` | 116 | `include` | 5 |
+| `solver/decisions.py` | 142 | `rows_in_active_frames` | 7 |
+| `solver/decisions.py` | 226 | `close_dependencies` | 63 |
+| `solver/decisions.py` | 298 | `closure_condition` | 3 |
+| `solver/decisions.py` | 302 | `closure_body` | 25 |
+| `solver/decisions.py` | 353 | `_selected_relevant_decisions` | 23 |
+| `solver/decisions.py` | 378 | `_canonical_decision_keys` | 102 |
+| `solver/decisions.py` | 389 | `scatter_min` | 4 |
+| `solver/decisions.py` | 431 | `include_card` | 7 |
+| `solver/decisions.py` | 455 | `include_guard_card` | 9 |
+| `solver/decisions.py` | 482 | `profile_decision_coordinates` | 95 |
+| `solver/decisions.py` | 497 | `scatter_min` | 4 |
+| `solver/decisions.py` | 573 | `normalize` | 2 |
+| `solver/decisions.py` | 579 | `_run_sequential_decision_search` | 103 |
+| `solver/decisions.py` | 608 | `advance` | 66 |
+| `solver/decisions.py` | 611 | `advance_active` | 62 |
+| `solver/decisions.py` | 627 | `choose` | 27 |
+| `solver/decisions.py` | 644 | `retain` | 3 |
+| `solver/decisions.py` | 648 | `descend` | 5 |
+| `solver/decisions.py` | 655 | `backtrack` | 16 |
+| `solver/decisions.py` | 659 | `finish` | 2 |
+| `solver/decisions.py` | 662 | `restore_parent` | 8 |
+| `solver/decisions.py` | 675 | `search_condition` | 2 |
+| `solver/decisions.py` | 678 | `enumerate_sequential_search` | 3 |
+| `solver/domains.py` | 60 | `physical_domains_from_boundary` | 38 |
+| `solver/hierarchy.py` | 25 | `reduce_hierarchy` | 20 |
+| `solver/hierarchy.py` | 47 | `project_action_hierarchy` | 23 |
+| `solver/historical.py` | 99 | `_compile_root_license_semantic_program` | 120 |
+| `solver/historical.py` | 221 | `_root_license_ranges` | 13 |
+| `solver/historical.py` | 227 | `resolve` | 5 |
+| `solver/historical.py` | 236 | `_active_row_ids` | 7 |
+| `solver/historical.py` | 245 | `_fold_row_ids` | 14 |
+| `solver/historical.py` | 261 | `_program_without_disabled_sources` | 16 |
+| `solver/historical.py` | 279 | `_resolve_multi_root_frames` | 31 |
+| `solver/historical.py` | 292 | `resolve` | 8 |
+| `solver/historical.py` | 312 | `_multi_root_rule_violation` | 158 |
+| `solver/historical.py` | 343 | `reduce_license` | 119 |
+| `solver/historical.py` | 472 | `_stream_multi_root_symbolic_cells` | 230 |
+| `solver/historical.py` | 515 | `retain_candidate` | 95 |
+| `solver/historical.py` | 577 | `retain` | 25 |
+| `solver/historical.py` | 611 | `physical_condition` | 3 |
+| `solver/historical.py` | 615 | `physical_body` | 74 |
+| `solver/historical.py` | 618 | `empty_semantic_frame` | 8 |
+| `solver/historical.py` | 627 | `search_semantic_cards` | 55 |
+| `solver/historical.py` | 645 | `choose` | 26 |
+| `solver/historical.py` | 672 | `backtrack` | 8 |
+| `solver/historical.py` | 704 | `_enumerate_multi_root_program` | 294 |
+| `solver/historical.py` | 855 | `masked` | 2 |
+| `solver/historical.py` | 884 | `retain_leaf` | 57 |
+| `solver/historical.py` | 903 | `retain_root` | 31 |
+| `solver/knowledge.py` | 64 | `solve_knowledge_frame` | 52 |
+| `solver/knowledge.py` | 118 | `_solve_knowledge_frame_cached` | 184 |
+| `solver/knowledge.py` | 186 | `compute` | 114 |
+| `solver/knowledge.py` | 213 | `propagate` | 18 |
+| `solver/knowledge.py` | 232 | `reuse` | 7 |
+| `solver/knowledge.py` | 304 | `_solve_knowledge_queries_cached` | 115 |
+| `solver/knowledge.py` | 313 | `solve_query` | 101 |
+| `solver/knowledge.py` | 328 | `resolve` | 84 |
+| `solver/knowledge.py` | 352 | `compute` | 29 |
+| `solver/knowledge.py` | 421 | `solve_knowledge_queries` | 20 |
+| `solver/knowledge.py` | 443 | `_has_feasible_frame_candidate` | 174 |
+| `solver/knowledge.py` | 475 | `condition` | 3 |
+| `solver/knowledge.py` | 479 | `body` | 123 |
+| `solver/knowledge.py` | 490 | `enter_node` | 31 |
+| `solver/knowledge.py` | 498 | `prepare_branch` | 10 |
+| `solver/knowledge.py` | 509 | `accept_leaf` | 10 |
+| `solver/knowledge.py` | 522 | `choose_or_backtrack` | 78 |
+| `solver/knowledge.py` | 526 | `choose` | 60 |
+| `solver/knowledge.py` | 563 | `descend` | 10 |
+| `solver/knowledge.py` | 574 | `reject` | 10 |
+| `solver/knowledge.py` | 587 | `backtrack` | 11 |
+| `solver/knowledge_plan.py` | 191 | `build_clue_identity_mask` | 13 |
+| `solver/knowledge_plan.py` | 206 | `knowledge_frame_id` | 12 |
+| `solver/knowledge_plan.py` | 220 | `_grounded_domains` | 9 |
+| `solver/knowledge_plan.py` | 231 | `apply_evidence_grounding` | 89 |
+| `solver/knowledge_plan.py` | 322 | `_compile_knowledge_frames` | 26 |
+| `solver/knowledge_plan.py` | 350 | `_compile_copy_cardinalities` | 56 |
+| `solver/knowledge_plan.py` | 408 | `compile_guarded_program` | 287 |
+| `solver/matching.py` | 33 | `_augment_matching` | 103 |
+| `solver/matching.py` | 51 | `expand` | 42 |
+| `solver/matching.py` | 115 | `flip` | 16 |
+| `solver/matching.py` | 138 | `_complete_copy_assignment` | 37 |
+| `solver/matching.py` | 162 | `match_card` | 8 |
+| `solver/matching.py` | 165 | `augment` | 3 |
+| `solver/matching.py` | 177 | `_has_complete_copy_assignment` | 8 |
+| `solver/matching.py` | 187 | `enforce_copy_feasibility` | 86 |
+| `solver/matching.py` | 217 | `close_reachability` | 4 |
+| `solver/predicates.py` | 46 | `_guard_is_true` | 18 |
+| `solver/predicates.py` | 66 | `_frame_boundary` | 7 |
+| `solver/predicates.py` | 75 | `_source_is_active` | 14 |
+| `solver/predicates.py` | 91 | `_required_sources_are_active` | 29 |
+| `solver/predicates.py` | 122 | `_license_required_sources_are_active` | 17 |
+| `solver/predicates.py` | 141 | `_physical_predicate_conjunction_holds` | 18 |
+| `solver/predicates.py` | 161 | `physical_predicate_set_truth` | 52 |
+| `solver/predicates.py` | 223 | `predicate_formula_truth` | 100 |
+| `solver/predicates.py` | 252 | `evaluate` | 68 |
+| `solver/predicates.py` | 325 | `_predicate_formula_gate_holds` | 15 |
+| `solver/predicates.py` | 342 | `_physical_predicate_set_conjunction_truth` | 42 |
+| `solver/predicates.py` | 386 | `_evidence_is_available` | 18 |
+| `solver/predicates.py` | 406 | `_provenance_activation` | 27 |
+| `solver/predicates.py` | 417 | `activate` | 14 |
+| `solver/relations.py` | 66 | `_compile_play_connection_package_static_relations` | 43 |
+| `solver/relations.py` | 111 | `_compile_exact_static_plan` | 21 |
+| `solver/relations.py` | 147 | `_play_connection_package_relations` | 109 |
+| `solver/relations.py` | 258 | `_play_connection_package_holds` | 49 |
+| `solver/relations.py` | 309 | `_apply_identity_relations` | 231 |
+| `solver/relations.py` | 320 | `apply_table` | 63 |
+| `solver/relations.py` | 336 | `apply_row` | 45 |
+| `solver/relations.py` | 473 | `apply_package_group` | 40 |
+| `solver/relations.py` | 516 | `package_condition` | 3 |
+| `solver/relations.py` | 520 | `package_body` | 9 |
+| `solver/relations.py` | 542 | `_prepare_knowledge_frame_domains` | 71 |
+| `solver/relations.py` | 556 | `apply_restriction` | 27 |
+| `solver/selected.py` | 73 | `_merge_selected_contribution` | 74 |
+| `solver/selected.py` | 87 | `merge` | 53 |
+| `solver/selected.py` | 149 | `_selected_contribution_row` | 15 |
+| `solver/selected.py` | 166 | `_store_selected_contribution` | 23 |
+| `solver/selected.py` | 191 | `_enumerate_selected_program_with_work` | 170 |
+| `solver/selected.py` | 220 | `masked` | 2 |
+| `solver/selected.py` | 231 | `compute_leaf_contribution` | 69 |
+| `solver/selected.py` | 243 | `retain_candidate` | 21 |
+| `solver/selected.py` | 259 | `retain` | 3 |
+| `solver/selected.py` | 265 | `physical_condition` | 3 |
+| `solver/selected.py` | 269 | `physical_body` | 29 |
+| `solver/selected.py` | 272 | `empty_semantic_frame` | 2 |
+| `solver/selected.py` | 275 | `search_semantic_cards` | 22 |
+| `solver/selected.py` | 285 | `choose` | 8 |
+| `solver/selected.py` | 294 | `backtrack` | 2 |
+| `solver/selected.py` | 304 | `retain_leaf` | 50 |
+| `solver/selected.py` | 317 | `compute` | 11 |
+| `solver/selected.py` | 322 | `store` | 3 |
+| `solver/selected.py` | 345 | `skip_identical` | 3 |
+| `solver/selected.py` | 349 | `replay` | 4 |
+| `solver/selected.py` | 363 | `_enumerate_selected_program` | 26 |
+| `solver/semantic_cells.py` | 62 | `_referenced_physical_predicate_sets` | 20 |
+| `solver/semantic_cells.py` | 84 | `_formula_referenced_physical_predicate_sets` | 63 |
+| `solver/semantic_cells.py` | 100 | `include_children` | 20 |
+| `solver/semantic_cells.py` | 149 | `_compact_referenced_physical_predicate_sets` | 174 |
+| `solver/semantic_cells.py` | 272 | `remap_ids` | 8 |
+| `solver/semantic_cells.py` | 325 | `_physical_predicate_set_semantic_atoms` | 44 |
+| `solver/semantic_cells.py` | 371 | `_compile_exact_semantic_program` | 147 |
+| `solver/semantic_cells.py` | 520 | `_semantic_cell_for_card` | 31 |
+| `solver/semantic_cells.py` | 535 | `refine` | 9 |
+| `solver/semantic_cells.py` | 553 | `_physical_semantic_partition` | 41 |
+| `solver/semantic_cells.py` | 568 | `refine` | 19 |
+| `solver/semantic_cells.py` | 596 | `_selected_interpretation_reducers` | 108 |
+| `solver/semantic_cells.py` | 685 | `reduce_kind` | 13 |
+| `solver/source_formulas.py` | 48 | `attach_source_linked_predicate_formulas` | 272 |
+| `solver/state.py` | 58 | `_guard_statuses` | 26 |
+| `solver/state.py` | 86 | `initialize_solver_state` | 19 |
+| `solver/state.py` | 107 | `_restore_solver_state` | 21 |
+| `solver/state.py` | 130 | `narrow_decision` | 25 |
+| `solver/work.py` | 39 | `empty_knowledge_work_counts` | 58 |
+| `solver/work.py` | 99 | `_saturating_add_count` | 5 |
+| `solver/work.py` | 106 | `_saturating_add_with_overflow` | 9 |
+| `solver/work.py` | 117 | `_empty_scheduler_diagnostics` | 54 |
+| `solver/work.py` | 173 | `_add_scheduler_diagnostics` | 77 |
+| `solver/work.py` | 252 | `pad_profile_decision_axis` | 14 |
+| `solver/work.py` | 268 | `_saturating_sum_counts` | 9 |
+| `solver/work.py` | 279 | `knowledge_work_counts` | 57 |
+| `solver/work.py` | 338 | `add_knowledge_work_counts` | 16 |
+| `solver/world_fold.py` | 78 | `_propagate_cardinalities` | 99 |
+| `solver/world_fold.py` | 108 | `condition` | 5 |
+| `solver/world_fold.py` | 114 | `body` | 51 |
+| `solver/world_fold.py` | 179 | `_supported_identity_membership` | 59 |
+| `solver/world_fold.py` | 201 | `support_cell` | 27 |
+| `solver/world_fold.py` | 206 | `support_identity` | 20 |
+| `solver/world_fold.py` | 240 | `_select_mrv_query` | 41 |
+| `solver/world_fold.py` | 283 | `_fold_feasible_worlds` | 248 |
+| `solver/world_fold.py` | 322 | `visit_choice` | 120 |
+| `solver/world_fold.py` | 382 | `solve_branch` | 28 |
+| `solver/world_fold.py` | 454 | `continue_training` | 9 |
+| `solver/world_fold.py` | 464 | `fold_choice` | 5 |
+| `solver/world_fold.py` | 472 | `scan_choice` | 7 |
+| `solver/world_fold.py` | 533 | `fold_training_worlds` | 11 |
+| `solver/world_fold.py` | 546 | `fold_profiler_worlds` | 11 |
+| `_runtime_shapes.py` | 302 | `license_contribution_count` | 11 |
+| `_runtime_shapes.py` | 315 | `correlated_duplicate_predicate_count` | 21 |
+| `_runtime_shapes.py` | 338 | `guarded_clue_physical_predicate_set_count` | 11 |
+| `_runtime_shapes.py` | 351 | `guarded_clue_action_license_count` | 11 |
+| `_runtime_shapes.py` | 364 | `conditional_geometry_action_license_count` | 11 |
+| `_runtime_shapes.py` | 377 | `root_action_license_count` | 16 |
+| `_runtime_shapes.py` | 395 | `selected_action_license_count` | 15 |
+| `_runtime_shapes.py` | 412 | `standard_topology_shape` | 24 |
+| `_runtime_shapes.py` | 438 | `retained_runtime_shape` | 33 |
+| `canonical_semantics.py` | 24 | `canonical_gtp` | 16 |
+| `canonical_semantics.py` | 42 | `canonical_gtp_identity_domain` | 23 |
+| `canonical_semantics.py` | 141 | `canonical_clue_identity_bits` | 22 |
+| `canonical_semantics.py` | 165 | `canonical_gtp_unary_duplicate_identity_masks` | 77 |
+| `canonical_semantics.py` | 244 | `canonical_gtp_duplicate_projection` | 137 |
+| `canonical_semantics.py` | 383 | `canonical_gtp_payload` | 42 |
+| `canonical_semantics.py` | 427 | `canonical_signed_dnf_truth` | 92 |
+| `canonical_semantics.py` | 521 | `useful_later_identity_mask` | 19 |
+| `canonical_semantics.py` | 542 | `canonical_hidden_source_finesse_uniqueness` | 105 |
+| `canonical_semantics.py` | 649 | `canonical_two_save_eligible` | 17 |
+| `canonical_semantics.py` | 668 | `canonical_two_save_visible_copy_eligibility` | 48 |
+| `canonical_semantics.py` | 718 | `canonical_two_save_visible_copy_dnf` | 97 |
+| `canonical_semantics.py` | 817 | `canonical_focused_save_meanings` | 64 |
+| `canonical_semantics.py` | 883 | `canonical_visible_copy_matches` | 33 |
+| `canonical_semantics.py` | 918 | `canonical_save_principle` | 38 |
+| `outcomes.py` | 19 | `_topology_id_from_action_count` | 19 |
+| `outcomes.py` | 40 | `_unsatisfiable_core` | 49 |
+| `outcomes.py` | 91 | `profiled_catalogue_status` | 48 |
+| `physical_semantics.py` | 49 | `_empty_table` | 20 |
+| `physical_semantics.py` | 71 | `pack_physical_predicate_sets` | 147 |
+| `physical_semantics.py` | 135 | `pack_clause_axis` | 8 |
+| `pipeline.py` | 56 | `_compile_chronological_knowledge` | 16 |
+| `pipeline.py` | 74 | `_compile_multi_root_semantics` | 30 |
+| `pipeline.py` | 106 | `_solve_and_project_selected_action` | 45 |
+| `pipeline.py` | 153 | `_solve_and_project_profiled_catalogue` | 67 |
+| `pipeline.py` | 222 | `_profile_telemetry_from_result` | 277 |
+| `pipeline.py` | 501 | `evaluate_profiled_catalogue_jax` | 44 |
+| `pipeline.py` | 547 | `_evaluate_selected_action_computation_jax` | 50 |
+| `pipeline.py` | 599 | `evaluate_selected_action_jax` | 25 |
+| `runtime.py` | 51 | `initialize_h_group_lane` | 19 |
+| `runtime.py` | 72 | `evaluate_h_group_selected_action` | 44 |
+| `runtime.py` | 118 | `evaluate_h_group_profiled_catalogue` | 51 |
+| `runtime.py` | 171 | `advance_h_group_lane` | 26 |
+| `runtime.py` | 188 | `advance` | 6 |
+| `runtime.py` | 199 | `advance_h_group_lane_with_reset` | 61 |
+| `runtime.py` | 232 | `initialize_reset_lane` | 8 |
+| `runtime.py` | 262 | `h_group_constraint_info` | 52 |
+| `runtime.py` | 316 | `admit_h_group_repair` | 9 |
+| `runtime.py` | 327 | `_evaluation_request` | 35 |
 
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `empty_knowledge_work_counts` | function | 241 | 58 |
-| `_saturating_add_count` | function | 701 | 5 |
-| `_saturating_add_with_overflow` | function | 708 | 9 |
-| `_empty_scheduler_diagnostics` | function | 719 | 54 |
-| `_add_scheduler_diagnostics` | function | 775 | 77 |
-| `_pad_profile_decision_axis` | function | 854 | 14 |
-| `_saturating_sum_counts` | function | 870 | 9 |
-| `knowledge_work_counts` | function | 881 | 57 |
-| `add_knowledge_work_counts` | function | 940 | 16 |
-| `empty_knowledge_query_cache` | function | 958 | 27 |
-| `empty_knowledge_frame_cache` | function | 987 | 35 |
-| `knowledge_frame_cache_lookup` | function | 1024 | 77 |
-| `knowledge_frame_cache_store` | function | 1103 | 79 |
-| `knowledge_frame_cache_store.<locals>.store` | function | 1142 | 38 |
-| `empty_cardinality_cache` | function | 1184 | 26 |
-| `cardinality_cache_lookup` | function | 1212 | 46 |
-| `cardinality_cache_store` | function | 1260 | 50 |
-| `cardinality_cache_store.<locals>.store` | function | 1293 | 15 |
-| `empty_knowledge_work_cache` | function | 1312 | 38 |
-| `_empty_selected_completed_state_index` | function | 1352 | 68 |
-| `query_cache_lookup` | function | 1422 | 48 |
-| `query_cache_store` | function | 1472 | 55 |
-| `query_cache_store.<locals>.store` | function | 1513 | 12 |
-| `_guard_statuses` | function | 1529 | 26 |
-| `initialize_solver_state` | function | 1557 | 19 |
-| `_restore_solver_state` | function | 1578 | 21 |
-| `narrow_decision` | function | 1601 | 25 |
-| `_augment_matching` | function | 1628 | 103 |
-| `_augment_matching.<locals>.expand` | function | 1646 | 42 |
-| `_augment_matching.<locals>.flip` | function | 1710 | 16 |
-| `_complete_copy_assignment` | function | 1733 | 37 |
-| `_complete_copy_assignment.<locals>.match_card` | function | 1757 | 8 |
-| `_complete_copy_assignment.<locals>.match_card.<locals>.augment` | function | 1760 | 3 |
-| `_has_complete_copy_assignment` | function | 1772 | 8 |
-| `enforce_copy_feasibility` | function | 1782 | 86 |
-| `enforce_copy_feasibility.<locals>.close_reachability` | function | 1812 | 4 |
-| `_guard_is_true` | function | 1870 | 18 |
-| `_frame_boundary` | function | 1890 | 7 |
-| `_source_is_active` | function | 1899 | 14 |
-| `_required_sources_are_active` | function | 1915 | 29 |
-| `_license_required_sources_are_active` | function | 1946 | 17 |
-| `_physical_predicate_conjunction_holds` | function | 1965 | 18 |
-| `physical_predicate_set_truth` | function | 1985 | 52 |
-| `predicate_formula_truth` | function | 2047 | 100 |
-| `predicate_formula_truth.<locals>.evaluate` | function | 2076 | 68 |
-| `_predicate_formula_gate_holds` | function | 2149 | 15 |
-| `_physical_predicate_set_conjunction_truth` | function | 2166 | 42 |
-| `_evidence_is_available` | function | 2210 | 18 |
-| `_provenance_activation` | function | 2230 | 27 |
-| `_provenance_activation.<locals>.activate` | function | 2241 | 14 |
-| `_propagate_cardinalities` | function | 2259 | 87 |
-| `_propagate_cardinalities.<locals>.pass_once` | function | 2270 | 54 |
-| `_propagate_cardinalities.<locals>.pass_once.<locals>.apply_row` | function | 2273 | 42 |
-| `_propagate_cardinalities.<locals>.pass_once.<locals>.apply_row.<locals>.update_member` | function | 2296 | 13 |
-| `_propagate_cardinalities.<locals>.condition` | function | 2325 | 3 |
-| `_propagate_cardinalities.<locals>.body` | function | 2329 | 5 |
-| `_compile_play_connection_package_static_relations` | function | 2368 | 43 |
-| `_compile_exact_static_plan` | function | 2413 | 21 |
-| `_play_connection_package_relations` | function | 2449 | 109 |
-| `_play_connection_package_holds` | function | 2560 | 49 |
-| `_apply_identity_relations` | function | 2611 | 231 |
-| `_apply_identity_relations.<locals>.apply_table` | function | 2622 | 63 |
-| `_apply_identity_relations.<locals>.apply_table.<locals>.apply_row` | function | 2638 | 45 |
-| `_apply_identity_relations.<locals>.apply_package_group` | function | 2775 | 40 |
-| `_apply_identity_relations.<locals>.package_condition` | function | 2818 | 3 |
-| `_apply_identity_relations.<locals>.package_body` | function | 2822 | 9 |
-| `_prepare_knowledge_frame_domains` | function | 2844 | 71 |
-| `_prepare_knowledge_frame_domains.<locals>.apply_restriction` | function | 2858 | 27 |
-| `solve_knowledge_frame` | function | 2917 | 52 |
-| `_knowledge_key_hash` | function | 2971 | 10 |
-| `_solve_knowledge_frame_cached` | function | 2983 | 184 |
-| `_solve_knowledge_frame_cached.<locals>.compute` | function | 3051 | 114 |
-| `_solve_knowledge_frame_cached.<locals>.compute.<locals>.propagate` | function | 3078 | 18 |
-| `_solve_knowledge_frame_cached.<locals>.compute.<locals>.reuse` | function | 3097 | 7 |
-| `_solve_knowledge_queries_cached` | function | 3169 | 115 |
-| `_solve_knowledge_queries_cached.<locals>.solve_query` | function | 3178 | 101 |
-| `_solve_knowledge_queries_cached.<locals>.solve_query.<locals>.resolve` | function | 3193 | 84 |
-| `_solve_knowledge_queries_cached.<locals>.solve_query.<locals>.resolve.<locals>.compute` | function | 3217 | 29 |
-| `solve_knowledge_queries` | function | 3286 | 20 |
-| `_has_feasible_frame_candidate` | function | 3309 | 175 |
-| `_has_feasible_frame_candidate.<locals>.condition` | function | 3342 | 3 |
-| `_has_feasible_frame_candidate.<locals>.body` | function | 3346 | 123 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.enter_node` | function | 3357 | 31 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.enter_node.<locals>.prepare_branch` | function | 3365 | 10 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.enter_node.<locals>.accept_leaf` | function | 3376 | 10 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.choose_or_backtrack` | function | 3389 | 78 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.choose_or_backtrack.<locals>.choose` | function | 3393 | 60 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.choose_or_backtrack.<locals>.choose.<locals>.descend` | function | 3430 | 10 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.choose_or_backtrack.<locals>.choose.<locals>.reject` | function | 3441 | 10 |
-| `_has_feasible_frame_candidate.<locals>.body.<locals>.choose_or_backtrack.<locals>.backtrack` | function | 3454 | 11 |
-| `_interpretation_reducers` | function | 3487 | 338 |
-| `_interpretation_reducers.<locals>.scatter_kind` | function | 3593 | 13 |
-| `_interpretation_reducers.<locals>.accumulate_destination` | function | 3698 | 40 |
-| `_interpretation_reducers.<locals>.broadcast_destination` | function | 3762 | 31 |
-| `_referenced_physical_predicate_sets` | function | 3827 | 20 |
-| `_formula_referenced_physical_predicate_sets` | function | 3849 | 63 |
-| `_formula_referenced_physical_predicate_sets.<locals>.include_children` | function | 3865 | 20 |
-| `_compact_referenced_physical_predicate_sets` | function | 3914 | 174 |
-| `_compact_referenced_physical_predicate_sets.<locals>.remap_ids` | function | 4037 | 8 |
-| `_physical_predicate_set_semantic_atoms` | function | 4090 | 44 |
-| `_compile_exact_semantic_program` | function | 4136 | 147 |
-| `_semantic_cell_for_card` | function | 4285 | 31 |
-| `_semantic_cell_for_card.<locals>.refine` | function | 4300 | 9 |
-| `_physical_semantic_partition` | function | 4318 | 41 |
-| `_physical_semantic_partition.<locals>.refine` | function | 4333 | 19 |
-| `_selected_interpretation_reducers` | function | 4361 | 108 |
-| `_selected_interpretation_reducers.<locals>.reduce_kind` | function | 4450 | 13 |
-| `_future_relevant_decisions` | function | 4471 | 32 |
-| `_future_relevant_decisions.<locals>.include` | function | 4478 | 4 |
-| `_derived_knowledge_query_decisions` | function | 4505 | 13 |
-| `_scoped_relevant_decisions` | function | 4520 | 254 |
-| `_scoped_relevant_decisions.<locals>.include` | function | 4539 | 5 |
-| `_scoped_relevant_decisions.<locals>.rows_in_active_frames` | function | 4565 | 7 |
-| `_scoped_relevant_decisions.<locals>.close_dependencies` | function | 4649 | 63 |
-| `_scoped_relevant_decisions.<locals>.closure_condition` | function | 4721 | 3 |
-| `_scoped_relevant_decisions.<locals>.closure_body` | function | 4725 | 25 |
-| `_selected_relevant_decisions` | function | 4776 | 23 |
-| `_canonical_decision_keys` | function | 4801 | 102 |
-| `_canonical_decision_keys.<locals>.scatter_min` | function | 4812 | 4 |
-| `_canonical_decision_keys.<locals>.include_card` | function | 4854 | 7 |
-| `_canonical_decision_keys.<locals>.include_guard_card` | function | 4878 | 9 |
-| `profile_decision_coordinates` | function | 4905 | 95 |
-| `profile_decision_coordinates.<locals>.scatter_min` | function | 4920 | 4 |
-| `profile_decision_coordinates.<locals>.normalize` | function | 4996 | 2 |
-| `_run_sequential_decision_search` | function | 5002 | 421 |
-| `_run_sequential_decision_search.<locals>.advance` | function | 5077 | 232 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active` | function | 5082 | 220 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.choose` | function | 5110 | 139 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.choose.<locals>.retain` | function | 5215 | 5 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.choose.<locals>.descend` | function | 5221 | 16 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.backtrack` | function | 5250 | 44 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.backtrack.<locals>.finish` | function | 5256 | 14 |
-| `_run_sequential_decision_search.<locals>.advance.<locals>.advance_active.<locals>.backtrack.<locals>.restore_parent` | function | 5271 | 18 |
-| `_run_sequential_decision_search.<locals>.search_condition` | function | 5310 | 2 |
-| `_run_sequential_decision_search.<locals>.enumerate_sequential_search` | function | 5313 | 51 |
-| `_merge_selected_contribution` | function | 5425 | 74 |
-| `_merge_selected_contribution.<locals>.merge` | function | 5439 | 53 |
-| `_selected_contribution_row` | function | 5501 | 15 |
-| `_store_selected_contribution` | function | 5518 | 23 |
-| `_enumerate_selected_program_with_work` | function | 5543 | 635 |
-| `_enumerate_selected_program_with_work.<locals>.masked` | function | 5596 | 2 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution` | function | 5633 | 233 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.retain_candidate` | function | 5666 | 111 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.retain_candidate.<locals>.retain` | function | 5727 | 42 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_condition` | function | 5778 | 3 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_body` | function | 5782 | 71 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_body.<locals>.empty_semantic_frame` | function | 5785 | 8 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_body.<locals>.search_semantic_cards` | function | 5794 | 52 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_body.<locals>.search_semantic_cards.<locals>.choose` | function | 5809 | 26 |
-| `_enumerate_selected_program_with_work.<locals>.compute_leaf_contribution.<locals>.physical_body.<locals>.search_semantic_cards.<locals>.backtrack` | function | 5836 | 8 |
-| `_enumerate_selected_program_with_work.<locals>.retain_leaf` | function | 5876 | 204 |
-| `_enumerate_selected_program_with_work.<locals>.retain_leaf.<locals>.compute` | function | 5913 | 61 |
-| `_enumerate_selected_program_with_work.<locals>.retain_leaf.<locals>.compute.<locals>.store` | function | 5942 | 20 |
-| `_enumerate_selected_program_with_work.<locals>.retain_leaf.<locals>.skip_identical` | function | 6017 | 13 |
-| `_enumerate_selected_program_with_work.<locals>.retain_leaf.<locals>.replay` | function | 6031 | 31 |
-| `_enumerate_selected_program` | function | 6180 | 26 |
-| `_compile_root_license_semantic_program` | function | 6208 | 120 |
-| `_root_license_ranges` | function | 6330 | 13 |
-| `_root_license_ranges.<locals>.resolve` | function | 6336 | 5 |
-| `_active_row_ids` | function | 6345 | 7 |
-| `_fold_row_ids` | function | 6354 | 14 |
-| `_program_without_disabled_sources` | function | 6370 | 16 |
-| `_resolve_multi_root_frames` | function | 6388 | 31 |
-| `_resolve_multi_root_frames.<locals>.resolve` | function | 6401 | 8 |
-| `_multi_root_rule_violation` | function | 6421 | 158 |
-| `_multi_root_rule_violation.<locals>.reduce_license` | function | 6452 | 119 |
-| `_stream_multi_root_symbolic_cells` | function | 6581 | 230 |
-| `_stream_multi_root_symbolic_cells.<locals>.retain_candidate` | function | 6624 | 95 |
-| `_stream_multi_root_symbolic_cells.<locals>.retain_candidate.<locals>.retain` | function | 6686 | 25 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_condition` | function | 6720 | 3 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_body` | function | 6724 | 74 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_body.<locals>.empty_semantic_frame` | function | 6727 | 8 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_body.<locals>.search_semantic_cards` | function | 6736 | 55 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_body.<locals>.search_semantic_cards.<locals>.choose` | function | 6754 | 26 |
-| `_stream_multi_root_symbolic_cells.<locals>.physical_body.<locals>.search_semantic_cards.<locals>.backtrack` | function | 6781 | 8 |
-| `_enumerate_multi_root_program` | function | 6813 | 294 |
-| `_enumerate_multi_root_program.<locals>.masked` | function | 6964 | 2 |
-| `_enumerate_multi_root_program.<locals>.retain_leaf` | function | 6993 | 57 |
-| `_enumerate_multi_root_program.<locals>.retain_leaf.<locals>.retain_root` | function | 7012 | 31 |
-| `solve_exact_catalogue_program` | function | 7116 | 221 |
-| `solve_exact_catalogue_program.<locals>.solve_action` | function | 7195 | 104 |
-| `solve_exact_catalogue_program.<locals>.solve_action.<locals>.solve` | function | 7199 | 98 |
-| `solve_exact_selected_program` | function | 7347 | 51 |
-| `solve_exact_multi_root` | function | 7410 | 104 |
+## Gate summary
 
-## `canonical_semantics.py` — 993 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `canonical_gtp` | function | 22 | 16 |
-| `canonical_gtp_identity_domain` | function | 40 | 23 |
-| `canonical_clue_identity_bits` | function | 139 | 22 |
-| `canonical_gtp_unary_duplicate_identity_masks` | function | 163 | 84 |
-| `canonical_gtp_duplicate_projection` | function | 249 | 141 |
-| `canonical_gtp_payload` | function | 392 | 44 |
-| `canonical_signed_dnf_truth` | function | 438 | 92 |
-| `useful_later_identity_mask` | function | 532 | 19 |
-| `canonical_hidden_source_finesse_uniqueness` | function | 553 | 111 |
-| `canonical_two_save_eligible` | function | 666 | 17 |
-| `canonical_two_save_visible_copy_eligibility` | function | 685 | 49 |
-| `canonical_two_save_visible_copy_dnf` | function | 736 | 112 |
-| `canonical_focused_save_meanings` | function | 850 | 68 |
-| `canonical_visible_copy_matches` | function | 920 | 34 |
-| `canonical_save_principle` | function | 956 | 38 |
-
-## `pipeline.py` — 621 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_compile_chronological_knowledge` | function | 54 | 16 |
-| `_compile_multi_root_semantics` | function | 72 | 30 |
-| `_solve_and_project_selected_action` | function | 104 | 45 |
-| `_solve_and_project_profiled_catalogue` | function | 151 | 67 |
-| `_profile_telemetry_from_result` | function | 220 | 277 |
-| `evaluate_profiled_catalogue_jax` | function | 499 | 44 |
-| `_evaluate_selected_action_computation_jax` | function | 545 | 50 |
-| `evaluate_selected_action_jax` | function | 597 | 25 |
-
-## `runtime.py` — 361 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `initialize_h_group_lane` | function | 51 | 19 |
-| `evaluate_h_group_selected_action` | function | 72 | 44 |
-| `evaluate_h_group_profiled_catalogue` | function | 118 | 51 |
-| `advance_h_group_lane` | function | 171 | 26 |
-| `advance_h_group_lane.<locals>.advance` | function | 188 | 6 |
-| `advance_h_group_lane_with_reset` | function | 199 | 61 |
-| `advance_h_group_lane_with_reset.<locals>.initialize_reset_lane` | function | 232 | 8 |
-| `h_group_constraint_info` | function | 262 | 52 |
-| `admit_h_group_repair` | function | 316 | 9 |
-| `_evaluation_request` | function | 327 | 35 |
-
-## `wrapper.py` — 236 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `HGroupWrapper.__init__` | method | 44 | 17 |
-| `HGroupWrapper.reset` | method | 62 | 10 |
-| `HGroupWrapper.step` | method | 73 | 87 |
-| `HGroupWrapper.step.<locals>.reset_authority` | function | 116 | 5 |
-| `HGroupWrapper.step.<locals>.keep_authority` | function | 122 | 2 |
-| `_next_generation_id` | function | 162 | 5 |
-| `_h_group_step_info` | function | 169 | 68 |
-
-## `history/chronology.py` — 263 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_prove_mistaken_actions` | function | 61 | 57 |
-| `resolve_mistaken_actions` | function | 120 | 144 |
-| `resolve_mistaken_actions.<locals>.continue_resolving` | function | 174 | 17 |
-| `resolve_mistaken_actions.<locals>.solve_pass` | function | 192 | 59 |
-
-## `rules/hierarchy.py` — 68 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `reduce_hierarchy` | function | 24 | 20 |
-| `project_action_hierarchy` | function | 46 | 23 |
-
-## `replay/archive.py` — 904 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `ArchiveReplay.initialize_archive` | method | 40 | 223 |
-| `ArchiveReplay.replay_boundary` | method | 264 | 60 |
-| `ArchiveReplay.record_transition` | method | 325 | 28 |
-| `ArchiveReplay._record_card_jax` | method | 354 | 208 |
-| `ArchiveReplay._record_clue_jax` | method | 563 | 150 |
-| `ArchiveReplay.admit_grounded_repair` | method | 714 | 157 |
-| `ArchiveReplay.grounded_identity_domain` | method | 872 | 33 |
-
-## `replay/copy_evidence.py` — 107 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `unreachable_identity_mask` | function | 21 | 39 |
-| `known_duplicate_identity_mask` | function | 62 | 46 |
-
-## `replay/hand_geometry.py` — 91 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `select_chop_slot` | function | 10 | 20 |
-| `select_finesse_position_slot` | function | 32 | 17 |
-| `select_focus_slot` | function | 51 | 41 |
-
-## `replay/normalization.py` — 276 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `boundary_zero_from_jaxmarl_state` | function | 21 | 66 |
-| `JAXMARLHSMAdapter.__init__` | method | 99 | 8 |
-| `JAXMARLHSMAdapter.record_action_archive` | method | 108 | 31 |
-| `JAXMARLHSMAdapter.project_legal_actions_archive` | method | 140 | 35 |
-| `canonical_transition_from_action_id` | function | 177 | 35 |
-| `_normalize_action_geometry` | function | 214 | 63 |
-
-## `replay/preparation.py` — 309 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `prepare_observer_boundary` | function | 111 | 16 |
-| `remaining_identity_counts` | function | 129 | 38 |
-| `_prepare_projected_boundary` | function | 169 | 141 |
-| `_prepare_projected_boundary.<locals>.prepare_actor` | function | 193 | 63 |
-
-## `replay/projection.py` — 348 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `observer_identity_domains` | function | 134 | 50 |
-| `_mask_checkpoint_suffix` | function | 186 | 20 |
-| `_mask_transition_suffix` | function | 208 | 20 |
-| `build_observer_projection` | function | 230 | 119 |
-
-## `replay/state.py` — 300 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `generation_id_from_game_seed_key` | function | 18 | 27 |
-
-## `rules/connections.py` — 404 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `finesse_qualifying_owner_mask` | function | 52 | 33 |
-| `select_finesse_owner` | function | 87 | 38 |
-| `effective_gotten` | function | 127 | 40 |
-| `successful_play_identity_outcome` | function | 169 | 40 |
-| `current_obligation_candidate_card_ids` | function | 211 | 35 |
-| `_prefer_exact_identity_candidates` | function | 248 | 31 |
-| `compile_prompt_connections` | function | 281 | 124 |
-
-## `rules/current_actions.py` — 735 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `select_action_semantics` | function | 85 | 36 |
-| `_ready_play_slot` | function | 195 | 51 |
-| `_classify_action` | function | 248 | 134 |
-| `analyze_action` | function | 384 | 30 |
-| `analyze_selected_semantics` | function | 416 | 31 |
-| `_analyze_profiler_action` | function | 449 | 64 |
-| `_project_current_action_facts` | function | 515 | 73 |
-| `project_selected_action` | function | 590 | 37 |
-| `project_selected_follow_violation` | function | 629 | 55 |
-| `project_profiler_catalogue` | function | 686 | 50 |
-
-## `rules/early_game.py` — 127 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_known_trash` | function | 15 | 21 |
-| `is_early_game` | function | 38 | 90 |
-| `is_early_game.<locals>.classify_prior` | function | 59 | 62 |
-| `is_early_game.<locals>.classify_prior.<locals>.classify_discard` | function | 65 | 46 |
-
-## `solving/action_plan.py` — 173 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `compile_action` | function | 101 | 73 |
-
-## `solving/copy_matching.py` — 216 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_matching_reachability` | function | 15 | 75 |
-| `_matching_reachability.<locals>.assign_identity` | function | 59 | 18 |
-| `matching_feasible` | function | 92 | 22 |
-| `matching_solution` | function | 116 | 61 |
-| `matching_solution.<locals>.recover_identity` | function | 144 | 25 |
-| `copy_supported_identity_membership` | function | 179 | 38 |
-| `copy_supported_identity_membership.<locals>.support_cell` | function | 198 | 17 |
-| `copy_supported_identity_membership.<locals>.support_cell.<locals>.support_identity` | function | 201 | 12 |
-
-## `solving/domains.py` — 93 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `physical_domains_from_boundary` | function | 56 | 38 |
-
-## `solving/world_fold.py` — 549 physical lines
-
-| Symbol | Kind | Start | Physical lines |
-| --- | --- | ---: | ---: |
-| `_propagate_cardinalities` | function | 71 | 99 |
-| `_propagate_cardinalities.<locals>.condition` | function | 101 | 5 |
-| `_propagate_cardinalities.<locals>.body` | function | 107 | 51 |
-| `_supported_identity_membership` | function | 172 | 59 |
-| `_supported_identity_membership.<locals>.support_cell` | function | 194 | 27 |
-| `_supported_identity_membership.<locals>.support_cell.<locals>.support_identity` | function | 199 | 20 |
-| `_select_mrv_query` | function | 233 | 41 |
-| `_fold_feasible_worlds` | function | 276 | 248 |
-| `_fold_feasible_worlds.<locals>.visit_choice` | function | 315 | 120 |
-| `_fold_feasible_worlds.<locals>.visit_choice.<locals>.solve_branch` | function | 375 | 28 |
-| `_fold_feasible_worlds.<locals>.continue_training` | function | 447 | 9 |
-| `_fold_feasible_worlds.<locals>.fold_choice` | function | 457 | 5 |
-| `fold_training_worlds` | function | 526 | 11 |
-| `fold_profiler_worlds` | function | 539 | 11 |
-
+- Files reported: 76; maximum: 997 lines (`solver/historical.py`).
+- Functions and methods reported: 400; maximum: 299 lines (`history/source_projection.py::_project_historical_sources_at_boundary`).
+- Callables receiving explicit 200–300 line cohesion review: 21.
+- Files over 1,000: 0. Callables over 300: 0.

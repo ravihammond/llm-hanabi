@@ -8,9 +8,11 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from flax import struct
 
-from .contract import (
+from .replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
+)
+from .solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )

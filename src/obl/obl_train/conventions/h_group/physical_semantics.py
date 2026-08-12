@@ -6,7 +6,7 @@ from flax import struct
 import jax.numpy as jnp
 
 from .canonical_semantics import CanonicalSignedDNF
-from .contract import (
+from .solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
@@ -44,7 +44,6 @@ class PackedPhysicalPredicateSets:
     table: PhysicalPredicateSetTable
     opportunity_set_id: jnp.ndarray
     within_capacity: jnp.ndarray
-
 
 
 def _empty_table(template: PhysicalPredicateSetTable) -> PhysicalPredicateSetTable:
@@ -120,9 +119,7 @@ def pack_physical_predicate_sets(
         size=capacity,
         fill_value=0,
     )[0]
-    selected_clause_valid = opportunities.clauses.clause_valid[
-        packed_opportunity
-    ]
+    selected_clause_valid = opportunities.clauses.clause_valid[packed_opportunity]
     clause_axis = jnp.arange(
         MAX_PHYSICAL_PREDICATE_CLAUSES,
         dtype=jnp.int32,
@@ -183,9 +180,7 @@ def pack_physical_predicate_sets(
 
     row_axis = jnp.arange(capacity, dtype=jnp.int32)
     row_active = within_capacity & (row_axis < required_count)
-    clause_active = row_active[:, None] & (
-        clause_axis[None, :] < clause_count[:, None]
-    )
+    clause_active = row_active[:, None] & (clause_axis[None, :] < clause_count[:, None])
     atom_active = clause_active[:, :, None] & (
         atom_axis[None, None, :] < atom_count[:, :, None]
     )

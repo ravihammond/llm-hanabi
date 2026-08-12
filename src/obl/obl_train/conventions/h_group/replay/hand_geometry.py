@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ..contract import MAX_HAND_SIZE
+from .limits import MAX_HAND_SIZE
 
 
 def select_chop_slot(

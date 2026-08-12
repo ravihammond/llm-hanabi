@@ -11,7 +11,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import NUM_IDENTITIES
+from .limits import NUM_IDENTITIES
 from .state import HSMArchiveState
 
 
@@ -293,6 +293,7 @@ def build_observer_projection(
 
     def mask_transition_suffix(values: jnp.ndarray) -> jnp.ndarray:
         return _mask_transition_suffix(values, request.evidence_boundary)
+
     born_by_evidence = (archive.card_birth_boundary >= 0) & (
         archive.card_birth_boundary <= request.evidence_boundary
     )

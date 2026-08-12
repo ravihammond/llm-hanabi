@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+
 import jax
 import jax.numpy as jnp
 
-from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
-from ..replay.hand_geometry import select_chop_slot
-from ..replay.preparation import PreparedReplayBoundary
-from ..replay.state import ActionKind
-from ..solving.copy_matching import copy_supported_identity_membership
+from ...replay.limits import (
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+)
+from ...replay.hand_geometry import select_chop_slot
+from ...replay.preparation import PreparedReplayBoundary
+from ...replay.state import ActionKind
+from ...solver.copy_matching import copy_supported_identity_membership
 
 
 def _known_trash(

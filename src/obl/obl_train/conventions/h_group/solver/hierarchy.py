@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import ActionClassification
+from ..rules.evidence import ActionClassification
 
 
 @struct.dataclass

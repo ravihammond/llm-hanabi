@@ -10,30 +10,32 @@ import jax.numpy as jnp
 
 from ._runtime_shapes import RuntimeShape, selected_action_license_count
 from .replay.projection import HSMEvaluationRequest
-from .rules.current_actions import (
+from .rules.play_discard.current_actions import (
     HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
-from .rules.early_game import is_early_game
+from .rules.play_discard.early_game import is_early_game
 from .replay.preparation import PreparedReplayBoundary
-from .compiler import (
+from .history.knowledge import (
     ChronologicalKnowledgeCompilation,
-    CompiledMultiRootSemantics,
     compile_chronological_knowledge,
     compile_multi_root_semantics,
+)
+from .solver.knowledge_plan import CompiledMultiRootSemantics
+from .projections.knowledge import (
     project_compiled_knowledge,
     project_modeled_self_beliefs,
     project_profiled_catalogue_knowledge,
 )
-from .contract import (
+from .projections.profile_result import (
     HSM_PROFILE_COUNTER_COUNT,
     MAX_HSM_PROFILE_DECISIONS,
-    FollowViolation,
     HSMProfileCounter,
     HSMProfiledCatalogueComputation,
     empty_hsm_profile_telemetry,
 )
+from .projections.selected import FollowViolation
 from .outcomes import profiled_catalogue_status
 from .program import KnowledgeFrameKind
 
@@ -314,7 +316,7 @@ def _profile_telemetry_from_result(
     )
     ledger = telemetry.decisions
     if include_decisions:
-        from .solver import profile_decision_coordinates
+        from .solver.decisions import profile_decision_coordinates
 
         assert ledger is not None
         decision_capacity = min(

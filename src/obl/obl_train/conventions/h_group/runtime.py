@@ -11,9 +11,9 @@ from .replay.archive import ArchiveReplay
 from .replay.preparation import prepare_observer_boundary
 from .replay.projection import HSMEvaluationRequest
 from .replay.state import BoundaryZeroGame, GroundedRepair, HSMArchiveState
-from .contract import (
-    MAX_ACTIONS,
-    FollowViolation,
+from .replay.limits import MAX_ACTIONS
+from .projections.selected import FollowViolation
+from .projections.profile_result import (
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
 )

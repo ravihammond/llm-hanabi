@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ..contract import (
+from .limits import (
     MAX_CARDS,
     MAX_PLAYERS,
     NUM_IDENTITIES,
@@ -36,9 +36,9 @@ def unreachable_identity_mask(
     discarded_by_color_rank = discard_counts.astype(jnp.int16).reshape(
         discard_counts.shape[:-1] + (5, 5)
     )
-    predecessor_exhausted = (
-        discarded_by_color_rank >= _COPY_COUNTS_BY_COLOR_RANK
-    ) & (rank_axis >= fireworks[..., :, None])
+    predecessor_exhausted = (discarded_by_color_rank >= _COPY_COUNTS_BY_COLOR_RANK) & (
+        rank_axis >= fireworks[..., :, None]
+    )
     exhausted_at_or_below = jnp.cumsum(
         predecessor_exhausted.astype(jnp.int8),
         axis=-1,

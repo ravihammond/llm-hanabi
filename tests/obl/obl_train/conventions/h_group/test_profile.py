@@ -1560,7 +1560,7 @@ def test_command_accepts_every_standard_player_topology(
 def test_command_result_does_not_expose_internal_action_scheduling() -> None:
     """The profiler schema reports work without publishing its scheduler."""
 
-    from obl.obl_train.conventions.h_group.contract import (
+    from obl.obl_train.conventions.h_group.projections.profile_result import (
         empty_hsm_profile_telemetry,
     )
 

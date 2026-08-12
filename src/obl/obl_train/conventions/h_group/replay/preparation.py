@@ -19,7 +19,7 @@ from .projection import (
     observer_identity_domains,
 )
 from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
-from ..contract import (
+from .limits import (
     MAX_CARDS,
     MAX_BOUNDARIES,
     MAX_HAND_SIZE,

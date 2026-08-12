@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.replay.normalization import (
     JAXMARLHSMAdapter,
@@ -130,14 +129,15 @@ def test_replay_admits_only_physically_consistent_grounded_repairs() -> None:
     )
 
     repaired = replay.admit_grounded_repair(history.archive, repair)
-    outcome = h_group_runtime.evaluate_h_group_selected_action(
-        h_group_runtime.HGroupLaneState(archive=repaired),
-        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
-        num_players=2,
+    domain = replay.grounded_identity_domain(
+        repaired,
+        ReplayBoundaryRef(
+            generation_id=jnp.asarray(6, dtype=jnp.uint32),
+            boundary=jnp.asarray(0, dtype=jnp.int16),
+        ),
+        card_id=0,
     )
-
-    assert bool(outcome.follows)
-    assert not bool(outcome.violates)
+    assert int(domain) == 1 << identity
     with pytest.raises(ValueError, match="inconsistent empty domain"):
         replay.admit_grounded_repair(
             history.archive,

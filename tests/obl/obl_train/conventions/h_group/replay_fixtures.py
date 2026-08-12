@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import jax.numpy as jnp
 
-from obl.obl_train.conventions.h_group.contract import (
+from obl.obl_train.conventions.h_group.replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,

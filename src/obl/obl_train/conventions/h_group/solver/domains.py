@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from ..replay.limits import (
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+)
 from ..replay.preparation import PreparedReplayBoundary
 
 

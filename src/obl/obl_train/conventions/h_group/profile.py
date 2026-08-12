@@ -31,10 +31,12 @@ from obl.obl_train.hanabi_render import (
 )
 from .replay.archive import ArchiveReplay
 from .replay.state import generation_id_from_game_seed_key
-from .contract import (
+from .rules.meaning import (
     EvidenceFlag,
     FocusedMeaning,
     Classifier,
+)
+from .projections.profile_result import (
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
     HSMProfileCounter,

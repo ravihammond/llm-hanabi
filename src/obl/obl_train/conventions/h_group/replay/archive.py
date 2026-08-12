@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ..contract import (
+from .limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -589,9 +589,11 @@ class ArchiveReplay:
             target_cards,
             jnp.asarray(MAX_CARDS, dtype=jnp.int8),
         ).astype(jnp.int16)
-        touched = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[
-            scatter_card_ids
-        ].set(touched_slots, mode="drop")
+        touched = (
+            jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+            .at[scatter_card_ids]
+            .set(touched_slots, mode="drop")
+        )
         previously_touched_by_card = archive.literal_gotten_before[index]
         previously_touched_slots = previously_touched_by_card[safe_cards] & (
             target_cards != NULL_CARD_ID

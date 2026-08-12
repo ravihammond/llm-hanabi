@@ -7,13 +7,20 @@ without creating factorially duplicated semantic worlds.
 
 from __future__ import annotations
 
+
 import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
+from ..replay.limits import (
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+)
 from ..replay.state import ActionKind
-from .copy_matching import matching_feasible, matching_solution
+from .copy_matching import (
+    matching_feasible,
+    matching_solution,
+)
 from .action_plan import SolverPlan
 
 
@@ -199,8 +206,8 @@ def _supported_identity_membership(
         def support_identity(identity: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
             """Return one edge's witness support and propagation work."""
 
-            edge_present = plan.physical.cell_valid[cell] & (
-                identity_membership[cell, identity]
+            edge_present = (
+                plan.physical.cell_valid[cell] & (identity_membership[cell, identity])
             )
             forced = identity_membership.at[cell].set(
                 jnp.arange(NUM_IDENTITIES, dtype=jnp.int32) == identity

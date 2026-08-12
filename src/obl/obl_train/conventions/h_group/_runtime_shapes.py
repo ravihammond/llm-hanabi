@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 from functools import lru_cache
 
-from .contract import NUM_CLASSIFIERS
+from .rules.meaning import NUM_CLASSIFIERS
+
 
 class RetainedProjection(str, Enum):
     """The two compile-time-specialized retained result families."""

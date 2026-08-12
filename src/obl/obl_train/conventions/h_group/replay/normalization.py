@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from ..contract import (
+from .limits import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
