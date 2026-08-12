@@ -1,88 +1,172 @@
 # H-Group issue #228 replay and preparation inventory
 
-This inventory records the canonical owners and deleted residue for PRD #227,
-vertical slice 1. The two supported acceptance seams remain selected-action
-training and the installed `hsm-profiler` command.
+This is the final architecture and zero-residue evidence for PRD #227,
+vertical slice 1. Selected-action training and the installed `hsm-profiler`
+command remain the only supported runtime pathways.
 
-## Final folder tree and responsibilities
+## Final folder tree and module map
 
 ```text
 h_group/replay/
-├── __init__.py       package identity only; no forwarding exports
-├── archive.py        accepted-transition reduction, terminal state, repairs
-├── normalization.py  retained JAXMARL and Hanabi.live authority adapters
-├── preparation.py    one observer-relative prepared-boundary operation
-├── projection.py     Observer Replay Projection and legal evidence domains
-└── state.py          archive identity, registry, transition, and state schemas
+├── __init__.py        package identity only; no forwarding exports
+├── archive.py         accepted-transition reduction, registry, terminal state, repairs
+├── copy_evidence.py   public copy reachability and observer-known multiplicity evidence
+├── domains.py         Candidate Identity Masks, copy capacities, and exact support
+├── hand_geometry.py   HSM Hand Slot, chop, finesse-position, and literal focus geometry
+├── normalization.py   retained JAXMARL reset, action, and legal-mask normalization
+├── preparation.py     sole archive-to-Prepared Replay Boundary operation
+├── projection.py      private Observer Replay Projection and privacy pruning
+└── state.py           generation, transition, registry, boundary, and archive schemas
 ```
 
-`state` is the leaf schema owner. `archive` depends on `state`;
-`normalization` depends on `archive` and `state`; `projection` depends on
-`state`; and `preparation` depends on `projection`. Semantic composition may
-import `projection` and `preparation`. No archive or normalization module
-imports runtime, compilation, solving, hierarchy, profiling, supervision, or
-presentation. The resulting module graph is directional and has no lazy import.
+The small semantic-consumer interface is
+`preparation.prepare_observer_boundary(archive, request)`. It privately creates
+the Observer Replay Projection and the prepared boundary; the projected-only
+builder and projection builder are private and have no parallel caller. Both
+training and profiling call this operation in `runtime.py` before semantic
+execution. Boundary zero reaches it with the same request and an empty accepted
+transition prefix.
 
-The durable external H-Group package exports remain exactly `HGroupRuntime` and
-`FollowViolation`. The replay package deliberately has no forwarding exports;
-internal composition and focused tests import the owning module directly.
+`ArchiveReplay` is the only accepted-transition, Stable Card Registry,
+terminal-state, Replay Boundary, and Grounded Repair reducer. The retained
+`JAXMARLHSMAdapter` only normalizes supported profiler authority inputs and
+delegates reduction to that owner. Selected training calls the same
+`canonical_transition_from_action_id` normalizer and `ArchiveReplay` reducer.
+
+Permitted dependency direction is:
+
+```text
+state + fixed HSM contract
+    -> hand_geometry
+    -> archive
+    -> normalization
+
+state -> projection -> copy_evidence -> preparation
+                         domains ------^
+archive -------------------------------> preparation composition
+preparation -> chronological/action compilation -> exact solving -> projection
+```
+
+Preparation owns the moved exact copy-support kernel required to prepare
+Candidate Identity Masks; archive and normalization do
+not import or invoke compilation, physical or semantic solving, hierarchy,
+profiling, supervision, or presentation. Replay has no import back from
+`canonical_semantics`, no lazy imports, and no dependency cycle. Semantic code
+can receive `ObserverReplayProjection` only inside `PreparedReplayBoundary`;
+it cannot construct a projection from `HSMArchiveState`.
 
 ## Canonical owners and deleted residue
 
-| Surface | Resolution |
+| Surface | Final disposition |
 | --- | --- |
-| JAXMARL accepted actions | Retained in `replay.normalization.JAXMARLHSMAdapter` as a real Game Authority adapter. It normalizes an authority-legal action once to a Canonical Action ID and Canonical Transition. |
-| Hanabi.live accepted actions | Retained in `replay.normalization.HanabiLiveHSMAdapter` as a real Game Authority adapter. Transport-specific seats, card IDs, suits, and ranks normalize onto the same canonical action geometry before replay. |
-| Synthetic or test-only production authority adapters | Deleted by the earlier workflow contraction; none is retained by this slice. |
-| Canonical Action ID chronology | Retained as `replay.state.CanonicalTransition.action_id` and `HSMArchiveState.transition_action_id`. Historical semantics consume this normalized fact directly. |
-| Archive Generation and Stable Card Registry | Retained in `replay.state`; the registry remains embedded in the fixed-shape `HSMArchiveState` rather than duplicated in a parallel carrier. |
-| Replay Boundary, accepted-transition reduction, Grounded Repair admission, and terminal state | Retained solely by `replay.archive.ArchiveReplay`. It has no compiler, solver, hierarchy, profiler, or presentation method or import. |
-| Observer Replay Projection | Retained in `replay.projection` as the only archive-derived semantic input. It omits draw order and scalar Physical Card Identity. `observer_identity_domains` is the single Observer-Legal Evidence operation used for outer observers and historical actors. |
-| Observer-relative Replay Boundary preparation | Retained by `replay.preparation.prepare_replay_boundary`, producing `PreparedReplayBoundary` for both runtime compositions. Historical preparation uses the same replay-maintained literal domains and visible-copy calculation. |
-| Boundary zero | Retained as `target_boundary == 0` through ordinary projection and preparation. There is no separate Boundary-zero compiler, result, capacity, or adapter. |
-| Replay-to-semantic ownership cycle | Deleted. Runtime and pipeline compose replay with semantics; replay archive ownership never invokes semantic execution. Imports are direct rather than lazy workarounds. |
-| Current and historical compilation | Retained downstream of `PreparedReplayBoundary` and `ObserverReplayProjection`; neither receives `HSMArchiveState` or Physical Truth Overlay. |
-| Physical Truth Overlay | Retained only in profiler host report construction after observer-relative calculation; it is absent from replay projection and prepared-boundary schemas. |
-| Reproduction-only verifier and independent physical oracle | Retained outside canonical runtime ownership and never imported as a production fallback. |
+| JAXMARL reset state | Sole retained real authority adapter in `replay.normalization.boundary_zero_from_jaxmarl_state`. |
+| Accepted JAXMARL/Canonical Action ID | Sole normalizer `canonical_transition_from_action_id`; eager and traced bodies implement the same geometry for their execution contexts. |
+| Profiler legal actions | Retained `JAXMARLHSMAdapter.project_legal_actions_archive`, which pads the real authority mask without inferring legality. |
+| Hanabi.live HSM adapter | Deleted. Hanabi.live is not one of ADR 0023's HSM pathways, so its event buffer, suit/rank translator, provenance carrier, lifecycle state, legal-action translator, and dependency on `hanabi_live` were obsolete production residue. |
+| Synthetic/test history adapter | Deleted from production. Explicit Deck Order construction and the convenience history carrier now live in `tests/.../replay_fixtures.py`. |
+| Archive Generation and Stable Card Registry | Sole schemas in `replay.state`; sole reducer in `replay.archive.ArchiveReplay`. |
+| Literal clue facts and hand geometry | Sole owners `archive.py` and `hand_geometry.py`; the displaced root `focused_clues.py` is deleted. |
+| Public copy reachability and duplicate evidence | Moved without formula changes from `canonical_semantics.py` to `copy_evidence.py`; the duplicate semantic owner is deleted. |
+| Candidate domains and exact copy support | Moved without algorithm changes from transitional `_shared_core/physical.py` to `domains.py`; the displaced shared-core owner is deleted. |
+| Observer Replay Projection | Private construction in `projection.py`; draw order and scalar Physical Card Identity are absent. Per-seat remembered identities are pruned unless the outer observer independently has singleton evidence at the same checkpoint. |
+| Prepared Replay Boundary | Sole callable path `prepare_observer_boundary`; current observers, historical actors, and boundary zero share its private projected-boundary implementation. |
+| Physical Truth Overlay | Profiler host presentation only; absent from archive-to-semantic schemas and preparation inputs. |
+| Reproduction verifier and physical oracle | Test-owned independent evidence only; never imported by canonical runtime. |
 
-The displaced root files `archive.py`, `observer_preparation.py`, and
-`workflow_adapters.py` are deleted. Replay-owned `BoundaryZeroGame`,
-`CanonicalTransition`, `GroundedRepair`, `HSMArchiveState`, Replay Boundary,
-and Observer Replay Projection schemas no longer live in the root contract or
-a detached shared bucket. No compatibility alias, re-export facade, translator,
-fallback, comparison route, synthetic adapter, or dormant backup is retained.
+Previously deleted root owners remain deleted: `archive.py`,
+`observer_preparation.py`, and `workflow_adapters.py`. This pass additionally
+deletes `focused_clues.py`, the Hanabi.live normalization route, production
+`ArchiveProvenance`, `NormalizedHSMHistory`, `JAXMARLStepNormalization`, the
+explicit-Deck-Order production builder, live-event buffering, live legal-mask
+translation, test-only eager action/history methods, and the public
+projected-only preparation route. No fallback, translator, comparison route,
+compatibility alias, dormant adapter, or alternate boundary-zero carrier
+remains.
 
-## Physical size report
+## Public exports and structural checks
 
-Counts include comments and docstrings.
+The durable external H-Group package exports remain exactly `HGroupRuntime`
+and `FollowViolation`. `replay/__init__.py` exports nothing and cannot serve as
+a forwarding facade. Callers import the cohesive owner they compose; no module
+imports another module's underscored implementation. There is no `core`,
+`common`, `helpers`, `utils`, `models`, `engine`, or replay aggregate, and the
+folder contains no arbitrary line-range shards or re-export chain.
 
-| File | Physical lines |
+## Physical line report
+
+Counts include comments and docstrings. Every affected handwritten production
+file is below 1,000 physical lines.
+
+| File | Lines |
 | --- | ---: |
 | `replay/__init__.py` | 1 |
-| `replay/archive.py` | 904 |
-| `replay/normalization.py` | 789 |
-| `replay/preparation.py` | 348 |
-| `replay/projection.py` | 239 |
+| `replay/hand_geometry.py` | 91 |
+| `replay/copy_evidence.py` | 107 |
+| `replay/domains.py` | 263 |
+| `replay/normalization.py` | 268 |
+| `replay/projection.py` | 279 |
 | `replay/state.py` | 300 |
+| `replay/preparation.py` | 364 |
+| `replay/archive.py` | 904 |
 
-No function or method exceeds 300 physical lines. Two methods exceed 200 lines:
+Every function and method is listed below by physical span (decorators are not
+present on these functions). Nested JAX bodies are reported independently.
 
-- `ArchiveReplay.initialize_archive` is 223 lines. It is one atomic Boundary-zero
-  validation and fixed-shape allocation transaction; splitting allocation from
-  validation would create an independently callable partial archive state.
-- `ArchiveReplay._record_card_jax` is 208 lines. It is one JAX-traceable physical
-  play/discard reduction whose updates must remain one synchronized archive
-  transaction; its clue counterpart is already independently decomposed.
+| Module | Function or method | Lines |
+| --- | --- | ---: |
+| `archive` | `ArchiveReplay.initialize_archive` | 223 |
+| `archive` | `ArchiveReplay._record_card_jax` | 208 |
+| `archive` | `ArchiveReplay.admit_grounded_repair` | 157 |
+| `archive` | `ArchiveReplay._record_clue_jax` | 150 |
+| `archive` | `ArchiveReplay.replay_boundary` | 60 |
+| `archive` | `ArchiveReplay.grounded_identity_domain` | 33 |
+| `archive` | `ArchiveReplay.record_transition` | 28 |
+| `copy_evidence` | `known_duplicate_identity_mask` | 46 |
+| `copy_evidence` | `unreachable_identity_mask` | 39 |
+| `domains` | `_matching_reachability` | 75 |
+| `domains` | `matching_solution` | 61 |
+| `domains` | `copy_supported_identity_membership` | 38 |
+| `domains` | `matching_feasible` | 22 |
+| `domains` | nested `support_cell` | 17 |
+| `domains` | nested `support_identity` | 12 |
+| `domains` | nested `assign_identity` | 18 |
+| `domains` | nested `recover_identity` | 25 |
+| `hand_geometry` | `select_focus_slot` | 41 |
+| `hand_geometry` | `select_chop_slot` | 20 |
+| `hand_geometry` | `select_finesse_position_slot` | 17 |
+| `normalization` | `boundary_zero_from_jaxmarl_state` | 66 |
+| `normalization` | `canonical_transition_from_action_id` | 56 |
+| `normalization` | `_canonical_transition_from_action_id_jax` | 50 |
+| `normalization` | `JAXMARLHSMAdapter.project_legal_actions_archive` | 22 |
+| `normalization` | `JAXMARLHSMAdapter.record_action_archive` | 20 |
+| `normalization` | `_transition` | 19 |
+| `normalization` | `JAXMARLHSMAdapter.__init__` | 2 |
+| `preparation` | `_is_early_game` | 119 |
+| `preparation` | nested `classify_prior` | 94 |
+| `preparation` | `_prepare_projected_boundary` | 94 |
+| `preparation` | nested `classify_discard` | 81 |
+| `preparation` | `_remaining_identity_counts` | 41 |
+| `preparation` | `prepare_observer_boundary` | 16 |
+| `preparation` | `_known_trash` | 15 |
+| `projection` | `build_observer_projection` | 74 |
+| `projection` | `observer_identity_domains` | 45 |
+| `projection` | `_observer_identity_domains_by_boundary` | 26 |
+| `state` | `generation_id_from_game_seed_key` | 27 |
+
+The two methods over 200 lines received cohesion review. `initialize_archive`
+is one atomic Boundary-zero validation/allocation transaction: exposing a
+partial allocator would create an invalid archive state. `_record_card_jax` is
+one JAX-traceable play/discard reduction whose hand, registry, token, draw,
+terminal, memory, and chronology updates must commit together. Both are below
+the unwaivable 300-line maximum; every other function is below 200 lines.
 
 ## Behavioral evidence
 
-`test_workflow_adapters.py` exercises cross-authority normalization parity,
-compiled Canonical Action ID chronology, Stable Card movement, clue facts,
-terminal behavior, and Grounded Repair admission through the retained adapter
-seam. Observer privacy evidence remains at supported selected-action seams in
-`test_compaction_chronology_does_not_expose_current_actors_hidden_truth`,
-`test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training`,
-`test_prompt_ownership_ignores_clue_giver_hidden_truth`, and
-`test_finesse_response_ignores_unrelated_owner_hidden_truth`. Physical Truth
-Overlay construction remains host-side after semantic calculation and has no
-field in either replay semantic input.
+`test_workflow_adapters.py` validates traced Canonical Action normalization,
+chronology, Stable Card movement, Grounded Repair admission, terminal identity,
+and the outer-observer hidden-identity privacy invariant. The latter uses two
+physical Deck Orders that differ only in still-hidden truth and requires the
+entire prepared boundary pytrees to remain equal. Existing selected-action and
+installed-profiler scenarios remain the supported semantic acceptance seams;
+the test-owned replay builder only arranges explicit histories through the
+canonical normalizer and reducer.

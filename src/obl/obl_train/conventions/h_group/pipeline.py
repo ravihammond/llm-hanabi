@@ -9,13 +9,13 @@ import jax
 import jax.numpy as jnp
 
 from ._runtime_shapes import RuntimeShape, selected_action_license_count
-from .replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from .replay.projection import HSMEvaluationRequest
 from ._shared_core.analyzer import (
     HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
-from .replay.preparation import PreparedReplayBoundary, prepare_replay_boundary
+from .replay.preparation import PreparedReplayBoundary
 from .compiler import (
     ChronologicalKnowledgeCompilation,
     CompiledMultiRootSemantics,
@@ -48,19 +48,6 @@ class HSMNamedRegion(str, Enum):
 
 SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
 PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
-
-
-def _prepare_replay_boundary(
-    projection: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    *,
-    runtime_shape: RuntimeShape,
-) -> PreparedReplayBoundary:
-    """Prepare literal and grounded semantics once for either workflow."""
-
-    del runtime_shape
-    with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
-        return prepare_replay_boundary(projection, request)
 
 
 def _compile_chronological_knowledge(
@@ -488,7 +475,7 @@ def _profile_telemetry_from_result(
 
 
 def evaluate_profiled_catalogue_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
@@ -497,7 +484,7 @@ def evaluate_profiled_catalogue_jax(
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
 
     Args:
-        projection: Observer-relative physical replay at the inspected boundary.
+        boundary: Once-prepared observer-relative replay input.
         request: Observer-relative catalogue coordinate and legal-action mask.
         runtime_shape: Private topology-derived profiler layout.
         include_decisions: Whether to retain the bounded search-choice ledger.
@@ -507,11 +494,6 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
-        boundary = _prepare_replay_boundary(
-            projection,
-            request,
-            runtime_shape=runtime_shape,
-        )
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -537,7 +519,7 @@ def evaluate_profiled_catalogue_jax(
 
 
 def _evaluate_selected_action_computation_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -551,7 +533,7 @@ def _evaluate_selected_action_computation_jax(
     regions.
 
     Args:
-        projection: Observer-relative physical replay for the selected action.
+        boundary: Once-prepared observer-relative replay input.
         request: Runtime evaluation coordinate, including Replay Boundary.
         selected_action_id: Runtime Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -562,11 +544,6 @@ def _evaluate_selected_action_computation_jax(
     """
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        boundary = _prepare_replay_boundary(
-            projection,
-            request,
-            runtime_shape=runtime_shape,
-        )
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -592,7 +569,7 @@ def _evaluate_selected_action_computation_jax(
 
 
 def evaluate_selected_action_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -601,7 +578,7 @@ def evaluate_selected_action_jax(
     """Return the width-one selected-action training projection.
 
     Args:
-        projection: Observer-relative physical replay at the pre-action boundary.
+        boundary: Once-prepared observer-relative replay input.
         request: Observer-relative coordinate for the selected action.
         selected_action_id: Authority-legal Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -611,7 +588,7 @@ def evaluate_selected_action_jax(
     """
 
     return _evaluate_selected_action_computation_jax(
-        projection,
+        boundary,
         request,
         selected_action_id,
         runtime_shape=runtime_shape,

@@ -1,10 +1,10 @@
-"""Shared Level-1 focused-clue geometry."""
+"""Own observer-relative HSM Hand Slot and literal clue-focus geometry."""
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .contract import MAX_HAND_SIZE
+from ..contract import MAX_HAND_SIZE
 
 
 def select_chop_slot(

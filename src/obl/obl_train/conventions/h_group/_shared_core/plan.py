@@ -13,7 +13,7 @@ from ..contract import MAX_HAND_SIZE
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
 from ..replay.preparation import PreparedReplayBoundary
-from .physical import PhysicalDomains
+from ..replay.domains import PhysicalDomains
 
 
 @struct.dataclass

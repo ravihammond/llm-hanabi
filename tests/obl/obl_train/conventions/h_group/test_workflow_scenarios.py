@@ -22,8 +22,6 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
 )
 from obl.obl_train.conventions.h_group.replay.normalization import (
-    JAXMARLHSMAdapter,
-    NormalizedHSMHistory,
     boundary_zero_from_jaxmarl_state,
 )
 from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
@@ -35,6 +33,10 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     evaluate_query,
     KnowledgeQuery,
     supported_identities,
+)
+from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
+    ReplayHistory as NormalizedHSMHistory,
+    ReplayScenarioBuilder as JAXMARLHSMAdapter,
 )
 
 _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(

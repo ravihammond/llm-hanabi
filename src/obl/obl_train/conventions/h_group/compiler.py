@@ -37,13 +37,15 @@ from .canonical_semantics import (
     canonical_gtp_identity_domain,
     canonical_gtp_payload,
     canonical_save_principle,
-    canonical_trash_identity_mask,
     canonical_two_save_visible_copy_eligibility,
     canonical_two_save_visible_copy_dnf,
     canonical_visible_copy_matches,
-    known_duplicate_trash_identity_mask,
 )
-from .focused_clues import (
+from .replay.copy_evidence import (
+    known_duplicate_identity_mask,
+    unreachable_identity_mask,
+)
+from .replay.hand_geometry import (
     select_chop_slot,
     select_finesse_position_slot,
     select_focus_slot,
@@ -1269,7 +1271,7 @@ def _project_historical_card_notes(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     boundary_fireworks = archive.fireworks[transition_axis]
     identity_ready = boundary_fireworks[:, colors] == ranks[None, :]
-    source_trash_identity_mask = canonical_trash_identity_mask(
+    source_trash_identity_mask = unreachable_identity_mask(
         boundary_fireworks,
         archive.discard_counts[transition_axis],
     )
@@ -1404,11 +1406,11 @@ def _project_historical_card_notes(
         source_side_good_touch,
         axis=0,
     )
-    trash_bits = canonical_trash_identity_mask(
+    trash_bits = unreachable_identity_mask(
         archive.fireworks[request.target_boundary],
         archive.discard_counts[request.target_boundary],
     )
-    trash_bits |= known_duplicate_trash_identity_mask(
+    trash_bits |= known_duplicate_identity_mask(
         archive,
         request.target_boundary,
         semantic_actor,
@@ -1633,7 +1635,7 @@ def _compile_post_clue_projection(
     finesse_owner = connection_projection.finesse_owner
     waiting_play = connection_projection.waiting_play
 
-    trash_identity_mask = canonical_trash_identity_mask(
+    trash_identity_mask = unreachable_identity_mask(
         fireworks,
         archive.discard_counts[request.target_boundary],
     )
@@ -2165,7 +2167,7 @@ def _compile_historical_semantic_tape(
         # alone must not turn a clue rejected at action time into later Play
         # evidence, especially when the clue also newly touched an unsupported
         # side card.
-        trash_identity_mask = canonical_trash_identity_mask(
+        trash_identity_mask = unreachable_identity_mask(
             fireworks,
             archive.discard_counts[source],
         )
@@ -5355,7 +5357,7 @@ def _compile_action_license_opportunities(
     focus_on_chop = (focus_card >= 0) & (focus_slot == chop_slot)
     clue_value = archive.transition_clue_value[transition].astype(jnp.int32)
     is_color = archive.transition_clue_is_color[transition]
-    trash_identity_mask = canonical_trash_identity_mask(
+    trash_identity_mask = unreachable_identity_mask(
         fireworks,
         archive.discard_counts[transition],
     )

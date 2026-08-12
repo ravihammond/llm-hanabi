@@ -12,7 +12,6 @@ import pytest
 from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.replay.normalization import JAXMARLHSMAdapter
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -21,6 +20,9 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     enumerate_feasible_assignments,
     evaluate_query,
     supported_identities,
+)
+from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
+    ReplayScenarioBuilder as JAXMARLHSMAdapter,
 )
 
 

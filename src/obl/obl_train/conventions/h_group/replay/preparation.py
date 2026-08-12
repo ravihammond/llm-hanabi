@@ -1,7 +1,7 @@
 """Prepare observer-relative replay inputs for shared H-Group semantics.
 
 ``PreparedReplayBoundary`` is the sole action-independent semantic input, and
-``prepare_replay_boundary`` constructs it from an ``ObserverReplayProjection``.
+``prepare_observer_boundary`` constructs it through the private projection.
 Preparation uses only Observer-Legal Evidence; archive truth and Physical Truth
 Overlay data must remain outside this module's inputs.
 """
@@ -15,21 +15,19 @@ from flax import struct
 from .projection import (
     HSMEvaluationRequest,
     ObserverReplayProjection,
+    build_observer_projection,
     observer_identity_domains,
 )
-from ..canonical_semantics import (
-    canonical_trash_identity_mask,
-    known_duplicate_trash_identity_mask,
-)
+from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
 from ..contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .state import ActionKind
-from ..focused_clues import select_chop_slot
-from .._shared_core.physical import (
+from .state import ActionKind, HSMArchiveState
+from .hand_geometry import select_chop_slot
+from .domains import (
     CardinalityRelations,
     PhysicalDomains,
     copy_supported_identity_membership,
@@ -69,6 +67,24 @@ class PreparedReplayBoundary:
     trash_identity_membership: jnp.ndarray
     early_game: jnp.ndarray
     physical: PhysicalDomains
+
+
+def prepare_observer_boundary(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+) -> PreparedReplayBoundary:
+    """Project and prepare the sole observer-relative semantic boundary.
+
+    Args:
+        archive: Authority-neutral physical chronology for one generation.
+        request: Observer, target, evidence, and authority-legality coordinate.
+
+    Returns:
+        Prepared semantic input containing no hidden scalar identity truth.
+    """
+
+    projection = build_observer_projection(archive, request)
+    return _prepare_projected_boundary(projection, request)
 
 
 def _known_trash(
@@ -198,7 +214,7 @@ def _is_early_game(
                 valid,
                 remaining_counts,
             )
-            trash_mask = canonical_trash_identity_mask(
+            trash_mask = unreachable_identity_mask(
                 projection.fireworks[index],
                 projection.discard_counts[index],
             )
@@ -213,7 +229,7 @@ def _is_early_game(
                 ),
                 axis=1,
             )
-            trash_mask |= known_duplicate_trash_identity_mask(
+            trash_mask |= known_duplicate_identity_mask(
                 projection,
                 index,
                 actor,
@@ -252,7 +268,7 @@ def _is_early_game(
     )
 
 
-def prepare_replay_boundary(
+def _prepare_projected_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
 ) -> PreparedReplayBoundary:
@@ -301,10 +317,10 @@ def prepare_replay_boundary(
         projection.literal_gotten_before[request.target_boundary][safe_card_ids]
         & hand_valid
     )
-    trash_identity_mask = canonical_trash_identity_mask(
+    trash_identity_mask = unreachable_identity_mask(
         projection.fireworks[request.target_boundary],
         projection.discard_counts[request.target_boundary],
-    ) | known_duplicate_trash_identity_mask(
+    ) | known_duplicate_identity_mask(
         projection,
         request.target_boundary,
         actor,

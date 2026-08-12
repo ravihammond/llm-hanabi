@@ -16,7 +16,7 @@ from ..contract import (
     NULL_CARD_ID,
     NULL_PLAYER_ID,
 )
-from ..focused_clues import select_focus_slot
+from .hand_geometry import select_focus_slot
 from .state import (
     ActionKind,
     BoundaryZeroGame,

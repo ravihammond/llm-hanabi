@@ -175,7 +175,35 @@ def observer_identity_domains(
     )
 
 
-def project_observer_replay(
+def _observer_identity_domains_by_boundary(
+    archive: HSMArchiveState,
+    perspective_player: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return one outer observer's evidence domain at every checkpoint."""
+
+    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+    literal_domains = archive.literal_identity_mask_before[:, perspective_player]
+    remembered_identity = archive.remembered_identity_mask_before[
+        :, perspective_player
+    ]
+    grounded_allowed = jnp.where(
+        archive.grounded_repair_valid,
+        archive.grounded_allowed_identity_mask,
+        full_identity_mask,
+    )
+    grounded_excluded = jnp.where(
+        archive.grounded_repair_valid,
+        archive.grounded_excluded_identity_mask,
+        jnp.uint32(0),
+    )
+    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
+    return (
+        jnp.where(remembered_identity != 0, remembered_identity, literal_domains)
+        & grounded_domains
+    )
+
+
+def build_observer_projection(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
 ) -> ObserverReplayProjection:
@@ -193,6 +221,18 @@ def project_observer_replay(
         archive,
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
+    )
+    outer_domains_by_boundary = _observer_identity_domains_by_boundary(
+        archive,
+        request.perspective_player,
+    )
+    outer_singleton_evidence = (outer_domains_by_boundary != 0) & (
+        (outer_domains_by_boundary & (outer_domains_by_boundary - 1)) == 0
+    )
+    observer_safe_memory = jnp.where(
+        outer_singleton_evidence[:, None, :],
+        archive.remembered_identity_mask_before,
+        jnp.uint32(0),
     )
 
     # Physical and literal chronology is already persisted incrementally at each
@@ -233,7 +273,7 @@ def project_observer_replay(
         grounded_repair_valid=archive.grounded_repair_valid,
         grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask,
         grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask,
-        remembered_identity_mask_before=archive.remembered_identity_mask_before,
+        remembered_identity_mask_before=observer_safe_memory,
         literal_gotten_before=archive.literal_gotten_before,
         literal_identity_mask_before=archive.literal_identity_mask_before,
     )

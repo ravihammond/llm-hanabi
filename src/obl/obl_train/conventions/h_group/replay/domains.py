@@ -1,4 +1,4 @@
-"""Canonical observer-relative physical identity domains and multiplicities."""
+"""Own prepared Candidate Identity Masks and exact copy support."""
 
 from __future__ import annotations
 

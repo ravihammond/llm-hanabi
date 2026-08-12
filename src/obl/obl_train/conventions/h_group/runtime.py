@@ -8,7 +8,8 @@ from flax import struct
 
 from ._runtime_shapes import RetainedProjection, retained_runtime_shape
 from .replay.archive import ArchiveReplay
-from .replay.projection import HSMEvaluationRequest, project_observer_replay
+from .replay.preparation import prepare_observer_boundary
+from .replay.projection import HSMEvaluationRequest
 from .replay.state import BoundaryZeroGame, GroundedRepair, HSMArchiveState
 from .contract import (
     MAX_ACTIONS,
@@ -85,9 +86,9 @@ def evaluate_h_group_selected_action(
         mcvp_enabled=mcvp_enabled,
     )
     with jax.named_scope("observer_replay_projection"):
-        projection = project_observer_replay(lane.archive, request)
+        boundary = prepare_observer_boundary(lane.archive, request)
     result = evaluate_selected_action_jax(
-        projection,
+        boundary,
         request,
         selected_action_id,
         runtime_shape=retained_runtime_shape(
@@ -129,9 +130,9 @@ def evaluate_h_group_profiled_catalogue(
         mcvp_enabled=False,
     )
     with jax.named_scope("observer_replay_projection"):
-        projection = project_observer_replay(lane.archive, request)
+        boundary = prepare_observer_boundary(lane.archive, request)
     computation: HSMProfiledCatalogueComputation = evaluate_profiled_catalogue_jax(
-        projection,
+        boundary,
         request,
         runtime_shape=retained_runtime_shape(
             num_players,
