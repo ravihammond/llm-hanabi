@@ -5,7 +5,7 @@ Branch: {{BRANCH}} (cut from {{BASE_BRANCH}})
 
 Act as the sole acceptance gate for issue #{{ISSUE_NUMBER}}. Review the current branch independently against repository standards, the issue, its linked PRD, and all required acceptance evidence.
 
-This stage is read-only except that, for each acceptance criterion independently proven complete, you must change its checkbox under issue #{{ISSUE_NUMBER}}'s `## Acceptance criteria` from `[ ]` to `[x]`, even when other findings remain. Re-fetch the issue before returning and verify every proven criterion is checked. Preserve all other issue content and make no other GitHub changes.
+You are the sole checkbox authority: assess every acceptance criterion independently without trusting its current marker. You may use subagents to divide inspection work, but the lead reviewer remains responsible for every verdict, checkbox edit, final re-fetch, and output decision.
 
 # Inputs
 
@@ -34,6 +34,26 @@ Report violations of documented repository standards, local conventions, or clea
 
 Verify every requirement in the issue and linked PRD, including required acceptance evidence. Report missing or partial behavior, wrong behavior, scope creep, regressions, brittle tests, or unverified requirements.
 
+The ticket defines implementation scope; the PRD supplies the applicable intent and constraints.
+
+## Checkbox Reconciliation
+
+Give every criterion exactly one final verdict through its marker:
+
+- `[x]` means Review accepts the criterion as complete.
+- `[ ]` means Review cannot accept it as complete, including because it is
+  incomplete or incorrect.
+
+You may perform both `[ ]` → `[x]` and `[x]` → `[ ]` transitions to the github issue body. Every clause of a compound criterion must pass before the criterion can be checked.
+
+Change only checkbox markers in the issue. Criterion text, ordering, and all other issue content must remain unchanged. Every criterion left `[ ]` must have exactly one self-contained finding in the output containing its ordinal and exact text, failure reason, required repair, and useful context or references. Every blocking non-checklist finding belongs in the same findings block.
+
+A blocking non-checklist finding is a concrete, high-confidence defect within the reviewed ticket or change scope that is considered high severity, data loss or corruption, primary-function breakage, incompatible public behavior, or widespread regression.
+
+Very aggregious style preferences and defects can be high severity defects.
+
+Low aggregious style preferences, speculative concerns, optional hardening, minor maintainability issues, and low-impact defects **do not** block completion, but ARE emitted through this binary protocol.
+
 Required deterministic checks and permitted validation are part of this review. Follow `AGENTS.md`. Never run aggregate H-Group/HSM targets. When acceptance requires explicitly required individual JAX test nodes, first run:
 
 `uv run python -c "import jax; print('JAX:', jax.__version__)"`
@@ -48,18 +68,25 @@ A missing, skipped, or failed required validation is a finding. Do not present a
 
 Return exactly one protocol outcome with no surrounding prose.
 
-When Standards and Spec have no findings, all required acceptance validation has passed, there are no unresolved validation gaps, the worktree remains clean, and every acceptance-criteria checkbox has been independently verified and checked, output exactly:
+Return the completion outcome only when:
+
+- every criterion was independently accepted;
+- re-fetching confirms every criterion is `[x]`; and
+- no blocking high-severity non-checklist finding exists.
+
+Re-fetch the ticket after editing it and confirm its markers match the verdicts.
+Then output exactly:
 
 <promise>COMPLETE</promise>
 
-Otherwise output every actionable finding, ordered by severity, in exactly one non-empty block:
+Otherwise output exactly one non-empty block:
 
 <findings>
-1. [Standards or Spec] Make the finding self-contained for a fresh Repair:
-   state the unmet requirement and required outcome, citing stable inspectable
-   references such as an issue/PRD section, `file:line`, or test node with a
-   concise observed failure.
-2. ...
+1. [Acceptance #N: "exact criterion text"] Failure reason. Required repair. Useful context.
+2. [High-severity] Concrete defect, likely consequence, required repair, and useful context.
 </findings>
 
-Do not output both outcomes. There is no `BLOCKED` outcome. Anything preventing acceptance must be included as a finding for Repair.
+Every final `[ ]` appears exactly once. Review includes every blocking
+non-checklist defect, never outputs both outcomes, and adds no surrounding prose. A missing
+checklist or failure to update or re-fetch it prevents `COMPLETE`. There is no
+`BLOCKED` outcome.

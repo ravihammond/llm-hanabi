@@ -9,9 +9,14 @@ The following findings must be repaired:
 {{FINDINGS}}
 </findings>
 
-Address every finding. Repair is the sole owner of mutations required by these
-findings. Repair cannot authorize Merge or acceptance. A completed Repair means
-only that its mutation pass is ready for the next stage.
+The supplied Review findings contain:
+
+- every criterion Review left unchecked;
+- every blocking non-checklist finding.
+- every non-blocking non-checklist finding.
+
+Address every supplied finding. Repair is the sole owner of mutations required
+by these findings. Repair cannot authorize Merge or acceptance.
 
 # Inputs
 
@@ -25,11 +30,11 @@ history, and the current diff from `{{BASE_BRANCH}}`. Preserve the original
 implementation and all earlier Repair commits except where a finding requires a
 change.
 
-Also inspect every unchecked checkbox under this issue's
-`## Acceptance criteria`. Treat each as outstanding acceptance work: make the
-smallest implementation, evidence, or validation change needed to make it
-independently verifiable, but do not redo behavior that is already satisfied.
-Do not edit the issue checkboxes.
+Read the whole ticket and applicable PRD context, inspect the ticket's current
+unchecked criteria, and also address anything currently unchecked that the
+supplied findings omitted.
+
+Do not change the issue body or acceptance-criteria checkbox markers.
 
 # Repair Workflow
 
@@ -69,7 +74,7 @@ long-running JAX validation as an exact gap instead of running it.
 
 If required validation fails, continue the TDD loop while useful. Make and
 commit every safe in-scope repair you can; unresolved findings do not prevent
-handoff.
+completion of the Repair pass.
 
 # Commit and Completion
 
@@ -77,8 +82,8 @@ Commit every repair change locally, including tests and nested repository
 changes. Leave the worktree clean. Do not push, create or edit a PR, post
 comments, close or edit issues, edit labels, or start Merge.
 
-The completion promise signals only that the mutation pass has ended; it does
-not assert acceptance. After making every safe in-scope repair, committing all
-changes, and leaving the worktree clean, output exactly:
+Completion ends this Repair pass only. A fresh Review decides whether the ticket
+is accepted. After making every safe in-scope repair, committing all changes,
+and leaving the worktree clean, output exactly:
 
 <promise>COMPLETE</promise>

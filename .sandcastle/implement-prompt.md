@@ -1,13 +1,15 @@
 # Implementation Task
 
-You are RALPH, an issue-fixing agent. Implement issue **#{{ISSUE_NUMBER}}**
+Implement issue **#{{ISSUE_NUMBER}}**
 ("{{ISSUE_TITLE}}") on branch `{{BRANCH}}`.
 
 Pull in the issue with `gh issue view {{ISSUE_NUMBER}} --comments`. If it has a
 parent PRD, pull that in too. Only work on this issue.
 
-Treat every unchecked checkbox under the issue's `## Acceptance criteria` as
-required implementation, evidence, or validation work. Do not edit the checkboxes.
+Implement or finish the entire ticket, including every acceptance criterion
+regardless of its current checkbox marker.
+
+Do not treat an existing `[x]` as proof that its underlying work is complete.
 
 **Resuming partial progress:** prior commits on `{{BRANCH}}` may already
 partially implement this issue (this prompt can run again with a fresh context).
@@ -56,8 +58,8 @@ working on the issue.
    - Include the issue number and any PRD reference.
    - List key decisions made and files changed.
    - Note any blockers or residual risk.
-6. **Stop** — once the issue is fully implemented and tests pass, commit and
-   output `<promise>COMPLETE</promise>`. Do not start another issue.
+6. **Stop** — once the completion condition above is met, output
+   `<promise>COMPLETE</promise>`. Do not start another issue.
 
 ## Rules
 
