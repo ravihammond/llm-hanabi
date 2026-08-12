@@ -109,6 +109,7 @@ from .physical_semantics import (
     PhysicalPredicateSetOpportunities,
     pack_physical_predicate_sets,
 )
+from .rules.current_actions import SelectedActionSemantics, select_action_semantics
 from .solver import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
@@ -293,6 +294,30 @@ def _literal_owner_identity_domains(
     safe_owner = jnp.clip(card_owner, 0, MAX_PLAYERS - 1)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     return literal_identity_masks_by_player[safe_owner, card_axis]
+
+
+def _effective_or_observer_identity_domains(
+    effective_identity_domains: jnp.ndarray,
+    observer_identity_domains: jnp.ndarray,
+) -> jnp.ndarray:
+    """Apply convention-derived domains without weakening observer privacy.
+
+    Args:
+        effective_identity_domains: Convention-derived Candidate Identity Masks
+            keyed by Stable Card ID. Zero means no semantic restriction exists.
+        observer_identity_domains: Observer-legal replay domains at the same
+            Replay Boundary and for the relevant observer.
+
+    Returns:
+        Effective domains where present and observer-legal replay domains
+        otherwise. The fallback is never archive Physical Card Identity truth.
+    """
+
+    return jnp.where(
+        effective_identity_domains != 0,
+        effective_identity_domains,
+        observer_identity_domains,
+    )
 
 
 def _canonical_play_connection_projection(
@@ -1551,8 +1576,7 @@ def _compile_post_clue_projection(
         literal_by_player,
         card_owner,
     )
-    source_domains = jnp.where(
-        effective_identity_by_card != 0,
+    source_domains = _effective_or_observer_identity_domains(
         effective_identity_by_card,
         archive.observer_identity_mask_by_boundary[
             request.target_boundary, acting_player
@@ -2057,8 +2081,7 @@ def _compile_historical_semantic_tape(
             literal_identity_masks[source],
             owner,
         )
-        source_visible_domain = jnp.where(
-            effective_identity_mask_by_card != 0,
+        source_visible_domain = _effective_or_observer_identity_domains(
             effective_identity_mask_by_card,
             archive.observer_identity_mask_by_boundary[source, actor],
         )
@@ -2127,8 +2150,7 @@ def _compile_historical_semantic_tape(
         newly_touched = archive.touched_card_mask[source] & ~touched_before
         post_clue_gotten = touched_before | newly_touched
         outer_observer = archive.perspective_player
-        outer_domain = jnp.where(
-            effective_identity_mask_by_card != 0,
+        outer_domain = _effective_or_observer_identity_domains(
             effective_identity_mask_by_card,
             archive.observer_identity_mask_by_boundary[source, outer_observer],
         )
@@ -2830,86 +2852,6 @@ class SelectedKnowledgeProjection:
 
 
 @struct.dataclass
-class SelectedActionSemantics:
-    """Minimal retained semantic state for one selected training action.
-
-    This state contains no action catalogue, profiler telemetry, diagnostic
-    capacity, rich failure, or decision-ledger fields. Historical connections
-    and obligations remain because current play/discard classification consumes
-    them directly.
-
-    Attributes:
-        rule_follow: Per-classifier Follow values for the selected action.
-        rule_violation: Per-classifier Violation values for the selected action.
-        five_save_identity_mask: Five Save identities by current HSM Hand Slot.
-        two_save_identity_mask: Two Save identities by current HSM Hand Slot.
-        critical_save_identity_mask: Critical Save identities by HSM Hand Slot.
-        connection_valid: Valid retained Play Connections.
-        connection_focus_card_id: Focus Stable Card for each Play Connection.
-        connection_prerequisite_count: Active prerequisite count by connection.
-        connection_prerequisite_identity_masks: Required identities by connection.
-        obligation_valid: Valid retained Prompt/Finesse obligations.
-        obligation_kind: Prompt or Finesse kind by obligation.
-        obligation_owner_player: Owning player by obligation.
-        obligation_candidate_card_ids: Ordered candidate Stable Cards.
-        obligation_current_candidate_index: Active candidate index by obligation.
-    """
-
-    rule_follow: jnp.ndarray
-    rule_violation: jnp.ndarray
-    five_save_identity_mask: jnp.ndarray
-    two_save_identity_mask: jnp.ndarray
-    critical_save_identity_mask: jnp.ndarray
-    connection_valid: jnp.ndarray
-    connection_focus_card_id: jnp.ndarray
-    connection_prerequisite_count: jnp.ndarray
-    connection_prerequisite_identity_masks: jnp.ndarray
-    obligation_valid: jnp.ndarray
-    obligation_kind: jnp.ndarray
-    obligation_owner_player: jnp.ndarray
-    obligation_candidate_card_ids: jnp.ndarray
-    obligation_current_candidate_index: jnp.ndarray
-
-
-def select_action_semantics(
-    result: HSMResult,
-    selected_action_id: jnp.ndarray,
-) -> SelectedActionSemantics:
-    """Narrow a solved result to the state consumed by width-one training.
-
-    Args:
-        result: Shared semantic solve whose selected facts are retained.
-        selected_action_id: Already-authority-legal Canonical Action ID.
-
-    Returns:
-        Semantic state without an action catalogue or diagnostic fields.
-    """
-
-    safe_action = jnp.clip(selected_action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    classification = result.action_classification
-    connections = result.play_connections
-    obligations = result.obligations
-    return SelectedActionSemantics(
-        rule_follow=classification.rule_follow_mask[:, safe_action],
-        rule_violation=classification.rule_violation_mask[:, safe_action],
-        five_save_identity_mask=result.card_notes.five_save_identity_mask,
-        two_save_identity_mask=result.card_notes.two_save_identity_mask,
-        critical_save_identity_mask=result.card_notes.critical_save_identity_mask,
-        connection_valid=connections.valid,
-        connection_focus_card_id=connections.focus_card_id,
-        connection_prerequisite_count=connections.prerequisite_count,
-        connection_prerequisite_identity_masks=(
-            connections.prerequisite_identity_masks
-        ),
-        obligation_valid=obligations.valid,
-        obligation_kind=obligations.kind,
-        obligation_owner_player=obligations.owner_player,
-        obligation_candidate_card_ids=obligations.candidate_card_ids,
-        obligation_current_candidate_index=obligations.current_candidate_index,
-    )
-
-
-@struct.dataclass
 class CompiledSemanticRootIndex:
     """Coordinate-only index into one chronological guarded program.
 
@@ -3332,11 +3274,9 @@ def _compile_guarded_program(
         (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
     )
     transition_is_clue = (
-        archive.transition_action_kind[: root_count - 1]
-        == int(ActionKind.REVEAL_COLOR)
+        archive.transition_action_kind[: root_count - 1] == int(ActionKind.REVEAL_COLOR)
     ) | (
-        archive.transition_action_kind[: root_count - 1]
-        == int(ActionKind.REVEAL_RANK)
+        archive.transition_action_kind[: root_count - 1] == int(ActionKind.REVEAL_RANK)
     )
     transition_is_clue = jnp.concatenate(
         (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
@@ -5382,8 +5322,7 @@ def _compile_action_license_opportunities(
         literal_by_player,
         archive.card_owner_seat[transition],
     )
-    source_domains = jnp.where(
-        effective_identity_masks != 0,
+    source_domains = _effective_or_observer_identity_domains(
         effective_identity_masks,
         archive.observer_identity_mask_by_boundary[transition, acting_player],
     )
@@ -5433,8 +5372,7 @@ def _compile_action_license_opportunities(
         jnp.uint32(_FULL_IDENTITY_MASK),
     )
     outer_observer = request.perspective_player.astype(jnp.int32)
-    outer_domains = jnp.where(
-        effective_identity_masks != 0,
+    outer_domains = _effective_or_observer_identity_domains(
         effective_identity_masks,
         archive.observer_identity_mask_by_boundary[transition, outer_observer],
     )
@@ -10101,9 +10039,7 @@ def _project_compiled_knowledge(
         knowledge_queries_enabled=knowledge_queries_enabled,
         license_row_capacity=historical_license_row_capacity,
         physical_predicate_width=historical_physical_predicate_width,
-        physical_predicate_set_capacity=(
-            historical_physical_predicate_set_capacity
-        ),
+        physical_predicate_set_capacity=(historical_physical_predicate_set_capacity),
     )
     semantic_actor = projection.current_player[request.target_boundary]
     base = _project_base_knowledge(

@@ -11,7 +11,18 @@ from ..replay.preparation import PreparedReplayBoundary
 
 @struct.dataclass
 class CardinalityRelations:
-    """Inclusive copy bounds used by exact physical solving."""
+    """Inclusive copy bounds used by exact physical solving.
+
+    Attributes:
+        cell_membership: Boolean ``[relation, hand_slot]`` membership for the
+            symbolic cells counted by each relation.
+        identity_membership: Boolean ``[relation, physical_identity]``
+            membership for the identities counted by each relation.
+        minimum_counts: Inclusive lower bound for each relation.
+        maximum_counts: Inclusive upper bound for each relation.
+        cell_incidence: Boolean ``[hand_slot, physical_identity]`` candidate
+            edges before exact matching and relation propagation.
+    """
 
     cell_membership: jnp.ndarray
     identity_membership: jnp.ndarray
@@ -22,7 +33,18 @@ class CardinalityRelations:
 
 @struct.dataclass
 class PhysicalDomains:
-    """Observer-relative physical feasibility inputs for exact solving."""
+    """Observer-relative physical feasibility inputs for exact solving.
+
+    Attributes:
+        identity_membership: Boolean ``[hand_slot, physical_identity]``
+            Candidate Identity Mask expansion for the acting hand.
+        cell_valid: Boolean ``[hand_slot]`` structural validity mask.
+        remaining_identity_counts: Available physical copies by identity after
+            subtracting observer-visible singleton cards outside the hand.
+        cardinalities: Inclusive exact-copy relations over the acting hand.
+        fixed_evidence_feasible: Whether every born card retains at least one
+            identity under Literal Facts and Grounded Facts.
+    """
 
     identity_membership: jnp.ndarray
     cell_valid: jnp.ndarray
@@ -34,7 +56,19 @@ class PhysicalDomains:
 def physical_domains_from_boundary(
     boundary: PreparedReplayBoundary,
 ) -> PhysicalDomains:
-    """Lower prepared replay evidence into solver-owned domain relations."""
+    """Lower prepared replay evidence into solver-owned domain relations.
+
+    Args:
+        boundary: One observer-relative prepared Replay Boundary. Its
+            ``candidate_identity_masks`` and ``cell_valid`` fields use the
+            canonical HSM Hand Slot axis, oldest/rightmost first.
+
+    Returns:
+        Exact-solver inputs whose cell axis is ``MAX_HAND_SIZE`` and identity
+        axis is ``NUM_IDENTITIES``. Invalid hand slots have no identity edges;
+        the result contains no Physical Truth Overlay or convention-derived
+        identity assumptions.
+    """
 
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)

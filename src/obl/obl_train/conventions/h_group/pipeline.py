@@ -111,7 +111,23 @@ def _solve_and_project_selected_action(
     *,
     runtime_shape: RuntimeShape,
 ) -> FollowViolation:
-    """Solve once and return the minimal selected-action outcome."""
+    """Solve once and return the minimal selected-action outcome.
+
+    Args:
+        boundary: Once-prepared observer-relative Replay Boundary.
+        request: Selected observer, chronology coordinate, and authority mask.
+        compilation: Historical knowledge shared with profiler candidates.
+        multi_root: Shared compiled semantic roots containing the selected row.
+        selected_action_id: Authority-legal Canonical Action ID to classify.
+        early_game: Scalar physical-history classification prepared downstream
+            of replay. It is supplied to selected projection as rule evidence;
+            it is not a mode flag and cannot alter replay preparation.
+        runtime_shape: Static supported-topology capacities for exact solving.
+
+    Returns:
+        Width-one hierarchy-resolved Follow and Violation Booleans. Both cannot
+        be true, and no profiler detail or Physical Truth Overlay is retained.
+    """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         selected_context = project_compiled_knowledge(

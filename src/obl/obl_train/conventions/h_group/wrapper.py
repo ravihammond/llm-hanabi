@@ -175,7 +175,28 @@ def _h_group_step_info(
     completed_lane: HGroupLaneState,
     agents: list[str],
 ) -> dict[str, Any]:
-    """Publish detached canonical HSM observations and authority reward."""
+    """Publish detached canonical HSM observations and authority reward.
+
+    Args:
+        authority_info: Per-step Game Authority information copied before HSM
+            fields are attached.
+        authority_reward: Authority reward keyed by agent name.
+        constraint_info: Current selected-action Follow/Violation observations
+            with one row per agent.
+        generation_was_reset: Scalar sentinel indicating that the just-finished
+            Archive Generation was terminal and the active lane was replaced.
+        completed_lane: Pre-reset lane retained for completed-generation
+            reporting. It is ignored when ``generation_was_reset`` is false.
+        agents: Stable agent order used for every published leading axis.
+
+    Returns:
+        Authority information extended with environment reward, selected HSM
+        observations, and completed-generation sentinels. On reset,
+        ``hsm_completed_generation_id``, ``hsm_completed_transition_count``,
+        and ``hsm_completed_terminal`` describe the retained terminal archive;
+        otherwise their sentinel values are zero, zero, and false. Every added
+        field has shape ``[num_agents]`` and is detached from lane mutation.
+    """
 
     num_agents = len(agents)
     env_reward = jnp.asarray([authority_reward[agent] for agent in agents])

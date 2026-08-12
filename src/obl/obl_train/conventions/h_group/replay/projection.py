@@ -261,9 +261,7 @@ def build_observer_projection(
     outer_memory = archive.remembered_identity_mask_before[
         :, request.perspective_player
     ]
-    outer_literal = archive.literal_identity_mask_before[
-        :, request.perspective_player
-    ]
+    outer_literal = archive.literal_identity_mask_before[:, request.perspective_player]
     outer_domains_by_boundary = (
         jnp.where(outer_memory != 0, outer_memory, outer_literal) & grounded_domains
     )
@@ -273,10 +271,9 @@ def build_observer_projection(
     visible_to_historical_actor = (
         archive.card_owner_seat[:, None, :] != observer_axis[None, :, None]
     )
-    # This is the moved source-observer rule from the mature compiler: a
-    # historical actor receives their own literal domains and only the outer
-    # observer's domain for cards that actor could see. It does not consult the
-    # archive's omniscient per-player remembered identities.
+    # Privacy invariant: a historical actor receives their own literal domains
+    # and the outer observer's domain only for cards that actor could see. The
+    # archive's omniscient per-player remembered identities are never consulted.
     observer_safe_memory = jnp.where(
         visible_to_historical_actor,
         outer_domains_by_boundary[:, None, :],
@@ -297,9 +294,8 @@ def build_observer_projection(
     transition = lambda values: _mask_transition_suffix(  # noqa: E731
         values, request.evidence_boundary
     )
-    born_by_evidence = (
-        (archive.card_birth_boundary >= 0)
-        & (archive.card_birth_boundary <= request.evidence_boundary)
+    born_by_evidence = (archive.card_birth_boundary >= 0) & (
+        archive.card_birth_boundary <= request.evidence_boundary
     )
 
     # Physical and literal chronology is persisted incrementally at each Replay
@@ -348,7 +344,5 @@ def build_observer_projection(
         ),
         remembered_identity_mask_before=checkpoint(observer_safe_memory),
         literal_gotten_before=checkpoint(archive.literal_gotten_before),
-        literal_identity_mask_before=checkpoint(
-            archive.literal_identity_mask_before
-        ),
+        literal_identity_mask_before=checkpoint(archive.literal_identity_mask_before),
     )

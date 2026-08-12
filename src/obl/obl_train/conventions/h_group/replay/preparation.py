@@ -144,10 +144,7 @@ def remaining_identity_counts(
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
     hand_membership = jnp.any(
         hand_valid[None, :]
-        & (
-            card_axis[:, None]
-            == safe_hand_card_ids.astype(jnp.int16)[None, :]
-        ),
+        & (card_axis[:, None] == safe_hand_card_ids.astype(jnp.int16)[None, :]),
         axis=1,
     )
     visible_counts = jnp.sum(
@@ -185,7 +182,27 @@ def _prepare_projected_boundary(
     boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
 
     def prepare_actor(boundary: jnp.ndarray) -> tuple[jnp.ndarray, ...]:
-        """Prepare the acting player's observer-legal row at one boundary."""
+        """Prepare one historical actor row from observer-legal evidence.
+
+        Args:
+            boundary: Scalar Replay Boundary indexing the actor and pre-action
+                hand. Rows after ``request.target_boundary`` are structural
+                padding and therefore invalid.
+
+        Returns:
+            A tuple containing row validity, actor seat, Stable Card IDs,
+            HSM-Hand-Slot validity, Candidate Identity Masks, literal-gotten
+            flags, remaining copy counts, and Trash identity membership. Hand
+            arrays use ``MAX_HAND_SIZE`` oldest/rightmost-first order; identity
+            arrays use the canonical ``NUM_IDENTITIES`` color-major axis.
+
+        Notes:
+            The actor's own cards use only that actor's literal knowledge.
+            Cards visible to the actor are restricted by the selected outer
+            observer's evidence. Later evidence, archive-only Physical Card
+            Identities, convention-derived assumptions, and Physical Truth
+            Overlay never enter the row.
+        """
 
         valid = boundary <= request.target_boundary
         actor = projection.current_player[boundary]

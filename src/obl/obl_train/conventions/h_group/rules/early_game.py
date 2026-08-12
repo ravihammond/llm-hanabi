@@ -63,7 +63,25 @@ def is_early_game(
         """Inspect one prior transition while Early Game can still end."""
 
         def classify_discard(current: jnp.ndarray) -> jnp.ndarray:
-            """Clear Early Game for one non-Trash ordinary chop discard."""
+            """Classify one historical discard from its actor-relative row.
+
+            Args:
+                current: Scalar Boolean indicating that every earlier discard
+                    remained compatible with Early Game.
+
+            Returns:
+                ``current`` cleared exactly when this transition discarded the
+                actor's ordinary chop and exact copy support does not prove the
+                card Trash.
+
+            Notes:
+                Prepared arrays use HSM Hand Slot order. Candidate masks are
+                expanded to ``[hand_slot, physical_identity]`` before exact
+                copy support. The calculation consumes only the historical
+                actor row prepared for ``index``; it cannot inspect the actor's
+                hidden Physical Card Identities or evidence from later Replay
+                Boundaries.
+            """
 
             prepared = boundary.actors
             hands = prepared.hand_card_ids[index]

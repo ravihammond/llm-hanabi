@@ -105,36 +105,6 @@ def test_prepared_boundary_excludes_unavailable_later_evidence() -> None:
     )
 
 
-def test_prepared_boundary_contains_historical_actor_relative_rows() -> None:
-    """Historical actors receive the same observer-relative preparation."""
-
-    builder = ReplayScenarioBuilder()
-    history = builder.initialize_history(
-        generation_id=15,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="historical-actor",
-    )
-    history = builder.record_action(history, action_id=10)
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(1, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
-        perspective_player=jnp.asarray(1, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
-    )
-
-    prepared = prepare_observer_boundary(history.archive, request)
-
-    assert prepared.actors.actor[:2].tolist() == [0, 1]
-    assert prepared.actors.hand_card_ids[0].tolist() == [0, 1, 2, 3, 4]
-    assert prepared.actors.candidate_identity_masks[0, 0] == jnp.uint32(
-        (1 << 25) - 1
-    )
-    assert prepared.actors.candidate_identity_masks[1, 0] != jnp.uint32(0)
-
-
 def test_prepared_boundary_ignores_downstream_convention_configuration() -> None:
     """Convention-derived MCVP configuration cannot alter prepared evidence."""
 

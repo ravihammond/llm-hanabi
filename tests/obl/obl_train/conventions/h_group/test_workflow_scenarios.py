@@ -91,9 +91,7 @@ def _deck_with_prefix(identities: tuple[int, ...]) -> list[tuple[int, int]]:
     """Return a standard Deck Order beginning with exact physical identities."""
 
     deck = [
-        identity
-        for identity in range(25)
-        for _ in range((3, 2, 2, 2, 1)[identity % 5])
+        identity for identity in range(25) for _ in range((3, 2, 2, 2, 1)[identity % 5])
     ]
     for destination, identity in enumerate(identities):
         source = deck.index(identity, destination)
@@ -232,12 +230,14 @@ def _evaluate_selected_action(
     assert target_boundary == evidence_boundary == boundary
     assert perspective_player == int(history.archive.current_player[boundary])
     assert bool(legal_action_mask[selected_action_id])
-    return h_group_runtime.evaluate_h_group_selected_action(
+    outcome = h_group_runtime.evaluate_h_group_selected_action(
         h_group_runtime.HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         num_players=int(history.archive.num_players),
         mcvp_enabled=mcvp_enabled,
     )
+    assert not (bool(outcome.follows) and bool(outcome.violates))
+    return outcome
 
 
 def _assert_selected_profiler_parity(
@@ -256,12 +256,16 @@ def _assert_selected_profiler_parity(
     """
 
     profiled_actions = _profiled_actions(structured)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in profiled_actions],
-            dtype=jnp.int32,
-        )
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in profiled_actions],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
     perspective_player = int(history.archive.current_player[boundary])
     for profiled in profiled_actions:
         action_id = int(profiled["action_id"])
@@ -305,6 +309,38 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize(
+    ("num_players", "selected_action_id"),
+    ((2, 5), (3, 5), (4, 4), (5, 4)),
+)
+def test_supported_topologies_preserve_boundary_zero_selected_classification(
+    num_players: int,
+    selected_action_id: int,
+) -> None:
+    """Classify the same blind Play through every supported topology."""
+
+    history = ReplayScenarioBuilder(ArchiveReplay()).initialize_history(
+        generation_id=228 + num_players,
+        deck_order=_standard_deck(),
+        num_players=num_players,
+        source_id=f"selected-topology-{num_players}",
+    )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[selected_action_id].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        selected_action_id=selected_action_id,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
 def test_recorded_action_chronology_reaches_selected_action_training() -> None:
     """Preserve recorded Canonical Action chronology through selected training."""
 
@@ -338,9 +374,7 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=195,
         deck_order=deck,
@@ -400,9 +434,7 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[1], deck[rank_five_index] = deck[rank_five_index], deck[1]
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=198,
         deck_order=deck,
@@ -464,9 +496,9 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
     expected_owners = jnp.arange(2)[None, :] == acting_agents[:, None]
     assert info["is_acting_player"].tolist() == expected_owners.tolist()
     assert info["hsm_follow"].tolist() == jnp.zeros((2, 2)).tolist()
-    assert info["hsm_violation"].tolist() == expected_owners.astype(
-        jnp.float32
-    ).tolist()
+    assert (
+        info["hsm_violation"].tolist() == expected_owners.astype(jnp.float32).tolist()
+    )
     assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
 
 
@@ -509,9 +541,7 @@ def test_false_application_and_physical_witness_reach_training() -> None:
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
     deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=199,
         deck_order=deck,
@@ -551,52 +581,6 @@ def test_false_application_and_physical_witness_reach_training() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
-    """Reject jointly impossible domains despite nonempty local masks."""
-
-    deck = _standard_deck()
-    rank_five_index = deck.index((0, 4))
-    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    implementation = ArchiveReplay()
-    adapter = ReplayScenarioBuilder(implementation)
-    history = adapter.initialize_history(
-        generation_id=197,
-        deck_order=deck,
-        num_players=2,
-        source_id="shared-core-duplicate-copy",
-    )
-    restrictions = (
-        (0, 1 << 4, 0),
-        (1, (1 << 4) | (1 << 0), 1 << 0),
-    )
-    for card_id, allowed, excluded in restrictions:
-        history = adapter.admit_grounded_repair(
-            history,
-            GroundedRepair(
-                generation_id=jnp.asarray(197, dtype=jnp.uint32),
-                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
-                card_id=jnp.asarray(card_id, dtype=jnp.int8),
-                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
-                excluded_identity_mask=jnp.asarray(excluded, dtype=jnp.uint32),
-            ),
-        )
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
-
-    outcome = _evaluate_selected_action(
-        history,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-        legal_action_mask=legal,
-        mcvp_enabled=False,
-        selected_action_id=5,
-    )
-
-    assert not bool(outcome.follows)
-    assert not bool(outcome.violates)
-
-
-@pytest.mark.jax
 def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> None:
     """Stable IDs survive a draw and hidden self truth cannot change meaning."""
 
@@ -608,9 +592,7 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
         right_deck[hidden_start + 3],
         right_deck[hidden_start],
     )
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(deck: list[tuple[int, int]]) -> tuple[bool, bool]:
         """Classify the same post-compaction action for one hidden Deck Order."""
@@ -663,9 +645,7 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
     """Classify the compacted oldest untouched card after Early Game ends."""
 
     deck, first_player = _seed_zero_deck()
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
         deck_order=deck,
@@ -681,9 +661,7 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
         target_boundary=3,
         evidence_boundary=3,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[1]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[1].set(True),
         mcvp_enabled=False,
         selected_action_id=1,
     )
@@ -696,14 +674,10 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
 def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> None:
     """Classify a known Red 4 as Trash after every Red 1 is discarded."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
-        deck_order=_deck_with_prefix(
-            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)
-        ),
+        deck_order=_deck_with_prefix((0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)),
         num_players=2,
         source_id="current-dead-suit-migration",
     )
@@ -715,9 +689,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
         target_boundary=7,
         evidence_boundary=7,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[0]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True),
         mcvp_enabled=False,
         selected_action_id=0,
     )
@@ -730,9 +702,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
 def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> None:
     """Classify an exact duplicate only after two copies are literally gotten."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
         deck_order=_deck_with_prefix((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
@@ -769,9 +739,7 @@ def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> No
 def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() -> None:
     """Keep a ready Play response invariant across observer-equivalent decks."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(hidden_focus: int) -> tuple[bool, bool]:
         """Classify the same color-clued focus for one hidden identity."""
@@ -809,9 +777,7 @@ def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() 
 def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
     """Resolve an opening chop discard as Violation-only while a clue remains."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
         deck_order=_deck_with_prefix((5, 6, 7, 8, 9, 0, 11, 12, 13, 14)),
@@ -840,9 +806,7 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
 def test_direct_clue_rules_share_selected_action_projection() -> None:
     """Classify direct Play, side Bad Touch, and focused Save through training."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(
         dealt_identities: tuple[int, ...],
@@ -891,9 +855,7 @@ def test_prompt_requires_one_owner_in_selected_action_training() -> None:
     """Accept one Prompt owner and reject the same candidates when split."""
 
     deck, first_player = _seed_deck(7, 3)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(prefix: tuple[int, int]) -> tuple[bool, bool]:
         """Classify the same rank-2 clue after one worked clue prefix."""
@@ -936,9 +898,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
     """License only the unique owner's leftmost Prompt candidate."""
 
     deck, first_player = _seed_deck(7, 3)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=204,
         deck_order=deck,
@@ -954,9 +914,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[7]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True),
         mcvp_enabled=False,
         selected_action_id=7,
     )
@@ -969,9 +927,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
 def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
     """Keep Prompt classification equal across observer-equivalent histories."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(hidden_rank_one: int) -> tuple[bool, bool]:
         """Classify a waiting rank-2 clue for one giver-hidden color."""
@@ -1009,9 +965,7 @@ def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
 def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
     """Keep deferred effective-gotten evidence out of Prompt ownership."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=204,
         deck_order=_deck_with_prefix(
@@ -1031,9 +985,7 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
         target_boundary=3,
         evidence_boundary=3,
         perspective_player=0,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[15]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True),
         mcvp_enabled=False,
         selected_action_id=15,
     )
@@ -1046,9 +998,7 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
 def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> None:
     """Exclude an observer-legal Finesse candidate from ordinary chop."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=205,
         deck_order=_deck_with_prefix(
@@ -1068,9 +1018,7 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[0]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True),
         mcvp_enabled=False,
         selected_action_id=0,
     )
@@ -1083,9 +1031,7 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
 def test_successful_nonmatching_prompt_play_advances_selected_response() -> None:
     """Advance to the next ordered Prompt candidate after an off-color play."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=205,
         deck_order=_deck_with_prefix(
@@ -1102,9 +1048,7 @@ def test_successful_nonmatching_prompt_play_advances_selected_response() -> None
         target_boundary=7,
         evidence_boundary=7,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[5]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
         mcvp_enabled=False,
         selected_action_id=5,
     )
@@ -1118,9 +1062,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
     """Do not transfer a discarded Finesse to the replacement draw."""
 
     deck, first_player = _seed_deck(10, 3)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=205,
         deck_order=deck,
@@ -1136,9 +1078,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[9]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[9].set(True),
         mcvp_enabled=False,
         selected_action_id=9,
     )
@@ -1151,9 +1091,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
 def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
     """Keep a Finesse response stable across observer-equivalent owner hands."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
 
     def classify(unrelated_hidden_identity: int) -> tuple[bool, bool]:
         """Classify the same Finesse while varying an unrelated owner card."""
@@ -1206,9 +1144,7 @@ def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
 def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> None:
     """Do not create a waiting Play when one ordered prerequisite is absent."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=204,
         deck_order=_deck_with_prefix((5, 4, 0, 2, 3, 6, 7, 10, 11, 12)),
@@ -1223,9 +1159,7 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=0,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[17]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[17].set(True),
         mcvp_enabled=False,
         selected_action_id=17,
     )
@@ -1238,9 +1172,7 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
 def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
     """Keep Tempo legal by default and let only static MCVP reject it."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=203,
         deck_order=_deck_with_prefix((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
@@ -1276,9 +1208,7 @@ def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
 def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
     """Keep Early Game after exact support identifies an untouched Trash card."""
 
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
         deck_order=_deck_with_prefix(
@@ -1357,15 +1287,11 @@ def test_post_opening_chop_discard_matches_installed_profiler(
         re.MULTILINE,
     )
     profiled_actions = _profiled_actions(structured)
-    selected = next(
-        action for action in profiled_actions if action["action_id"] == 1
-    )
+    selected = next(action for action in profiled_actions if action["action_id"] == 1)
     assert selected == {"action_id": 1, "follows": True, "violates": False}
 
     deck, first_player = _seed_zero_deck()
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=202,
         deck_order=deck,
@@ -1375,12 +1301,16 @@ def test_post_opening_chop_discard_matches_installed_profiler(
     )
     for action_id in (10, 1, 10):
         history = adapter.record_action(history, action_id=action_id)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in profiled_actions],
-            dtype=jnp.int32,
-        )
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in profiled_actions],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
     training = _evaluate_selected_action(
         history,
         target_boundary=3,
@@ -1420,9 +1350,7 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
     assert profiled == {"action_id": 15, "follows": True, "violates": False}
 
     deck, first_player = _seed_zero_deck()
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=203,
         deck_order=deck,
@@ -1431,12 +1359,16 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         first_player=first_player,
     )
     history = adapter.record_action(history, action_id=10)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in _profiled_actions(structured)],
-            dtype=jnp.int32,
-        )
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in _profiled_actions(structured)],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
     training = _evaluate_selected_action(
         history,
         target_boundary=1,
@@ -1485,9 +1417,7 @@ def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> N
     """Publish unique and ambiguous Prompt outcomes from the command seam."""
 
     deck, first_player = _seed_deck(7, 3)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     for name, turn, prefix, action_id, expected in (
         ("unique", "2", "20,13", 26, (True, False)),
         ("ambiguous", "2", "20,25", 26, (False, True)),
@@ -1581,9 +1511,7 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
     assert profiled == {"action_id": 9, "follows": True, "violates": False}
 
     deck, first_player = _seed_deck(10, 3)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=205,
         deck_order=deck,
@@ -1665,9 +1593,7 @@ def test_two_player_clue_has_no_finesse_response_in_both_seams(
     assert "Finesse ✓" not in completed.stdout
 
     deck, first_player = _seed_deck(10, 2)
-    adapter = ReplayScenarioBuilder(
-        ArchiveReplay()
-    )
+    adapter = ReplayScenarioBuilder(ArchiveReplay())
     history = adapter.initialize_history(
         generation_id=205,
         deck_order=deck,

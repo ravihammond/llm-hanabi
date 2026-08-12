@@ -48,6 +48,7 @@ solver are deleted; callers import the cohesive owner directly.
 | Solver domain relations | `solving.domains.physical_domains_from_boundary(boundary)` |
 | Exact copy support | `solving.copy_matching`; never imported by `replay/` |
 | Early Game physical classification | `rules.early_game.is_early_game(boundary, target)` consumes prepared historical rows |
+| Width-one Play/Discard semantic projection | `rules.current_actions.select_action_semantics(result, action_id)`; the root compiler no longer owns or exports this rule schema |
 | Selected terminal/reset transition | `runtime.advance_h_group_lane_with_reset(...)` retains the completed lane before activating replacement Boundary zero |
 | Current action fold | `rules.current_actions`, using `solving.action_plan` and `solving.world_fold` |
 | Final hierarchy | `projections.hierarchy` |
@@ -128,15 +129,15 @@ solving.world_fold -> contract, replay.state,
 rules.early_game -> replay preparation/geometry/state,
                     solving.copy_matching, contract
 rules.connections -> contract
-rules.current_actions -> compiler, contract, projections.hierarchy,
+rules.current_actions -> contract, projections.hierarchy,
                          replay preparation/projection/state,
                          rules.connections, solving action-plan/world-fold
 projections.hierarchy -> contract
 history.chronology -> contract, program, replay.projection, solver
 ```
 
-The graph was generated from the actual Python AST and reported 32 production
-modules, 103 top-level internal edges, and zero runtime cycles. Type-checking
+The graph was generated from the actual Python AST and reported 33 production
+modules, 104 top-level internal edges, and zero top-level runtime cycles. Type-checking
 imports are excluded; there is no replay-owned local/lazy import into semantic
 execution.
 
@@ -159,6 +160,7 @@ execution.
 | Root historical `_source_observer_identity_domains` | Deleted in this repair; its mature observer rule moved to `replay/projection.py`. |
 | `rules/early_game.py` historical hand/domain/copy reconstruction | Deleted; it consumes `PreparedActorBoundaries`. |
 | Compiler historical root hand geometry reconstruction | Deleted; chronological compilation consumes `PreparedActorBoundaries`. Exact Knowledge Frame solving remains solver-owned downstream. |
+| Root selected-action semantic narrowing | Deleted; `rules.current_actions` owns the width-one schema and projection used by current Play/Discard classification. |
 | Boundary-zero preparation route | Deleted earlier; boundary zero is row zero of `PreparedActorBoundaries`. |
 | Eager-only production history/scenario builders | Deleted; explicit Deck Order arrangement is test-owned `ReplayScenarioBuilder`. |
 | Deleted production type aliases in workflow tests | Deleted; tests use `ReplayHistory` and `ReplayScenarioBuilder` by their real names. |
@@ -198,21 +200,21 @@ cohesive owners are:
 | `replay/copy_evidence.py` | 107 | `known_duplicate_identity_mask`, 46 |
 | `replay/hand_geometry.py` | 91 | `select_focus_slot`, 41 |
 | `replay/normalization.py` | 276 | `boundary_zero_from_jaxmarl_state`, 66 |
-| `replay/preparation.py` | 284 | `_prepare_projected_boundary`, 122 |
-| `replay/projection.py` | 354 | `build_observer_projection`, 125 |
+| `replay/preparation.py` | 300 | `_prepare_projected_boundary`, 141 |
+| `replay/projection.py` | 348 | `build_observer_projection`, 119 |
 | `replay/state.py` | 300 | `generation_id_from_game_seed_key`, 27 |
 | `history/chronology.py` | 263 | `resolve_mistaken_actions`, 144 |
 | `projections/hierarchy.py` | 68 | `project_action_hierarchy`, 27 |
 | `rules/connections.py` | 404 | `compile_prompt_connections`, 124 |
-| `rules/current_actions.py` | 656 | `_classify_action`, 135 |
-| `rules/early_game.py` | 109 | `is_early_game`, 72 |
+| `rules/current_actions.py` | 735 | `_classify_action`, 134 |
+| `rules/early_game.py` | 127 | `is_early_game`, 90 |
 | `solving/action_plan.py` | 173 | `compile_action`, 73 |
 | `solving/copy_matching.py` | 216 | `_matching_reachability`, 75 |
-| `solving/domains.py` | 59 | `physical_domains_from_boundary`, 26 |
+| `solving/domains.py` | 93 | `physical_domains_from_boundary`, 38 |
 | `solving/world_fold.py` | 549 | `_fold_feasible_worlds`, 248 |
-| `pipeline.py` | 605 | `_profile_telemetry_from_result`, 277 |
+| `pipeline.py` | 621 | `_profile_telemetry_from_result`, 277 |
 | `runtime.py` | 350 | `h_group_constraint_info`, 52 |
-| `wrapper.py` | 215 | `HGroupWrapper.step`, 87 |
+| `wrapper.py` | 236 | `HGroupWrapper.step`, 87 |
 | `canonical_semantics.py` | 993 | `canonical_gtp`, 152 |
 
 `replay/archive.py` has the only affected replay methods above 200 lines:
@@ -229,7 +231,7 @@ root semantic owners that remain outside the hard gate:
 
 | File | Physical lines | Functions above 300 lines |
 | --- | ---: | --- |
-| `compiler.py` | 10,372 | 9 functions; maximum `_aggregate_projected_action_semantics`, 2,124 |
+| `compiler.py` | 10,308 | 9 functions; maximum `_aggregate_projected_action_semantics`, 2,124 |
 | `solver.py` | 7,513 | 3 functions; maximum `_enumerate_selected_program_with_work`, 635 |
 | `contract.py` | 1,121 | no function above 300; maximum `empty_hsm_profile_telemetry`, 216 |
 
@@ -242,19 +244,49 @@ an arbitrary line split in this repair would violate the same acceptance
 contract. This is the residual architectural blocker, not a claim of
 compliance.
 
-## Validation evidence
+## Supported-seam preservation corpus
 
-- `test_workflow_adapters.py`: 16 passed, covering normalization equivalence,
-  replay chronology/identity, Grounded Repairs, terminal state, and all privacy
-  clauses.
-- Historical/current preparation node:
-  `test_prepared_boundary_contains_historical_actor_relative_rows` passed.
-- Short selected-action node:
-  `test_post_opening_chop_discard_follows_in_selected_action_training` passed.
-- Supported selected/profiler parity node:
-  `test_post_opening_chop_discard_matches_installed_profiler` passed. It compares
-  one selected authority-legal action with its matching installed-profiler
-  candidate rather than compiling every candidate through selected training.
-- Terminal/reset runtime node:
-  `test_selected_runtime_retains_terminal_generation_before_reset` passed.
-- `uv run python -m compileall -q src tests` passed.
+Behavioral preservation is attached to the two PRD-approved seams rather than
+the private `PreparedActorBoundaries` table. The former
+`test_prepared_boundary_contains_historical_actor_relative_rows` field/index
+test is deleted. Historical actors are observed through selected classification
+and the installed profiler's structured classifications in the Prompt, Finesse,
+retraction, and compaction scenarios.
+
+| Preserved clause | Supported-seam evidence |
+| --- | --- |
+| 2–5 players and Boundary zero | `test_supported_topologies_preserve_boundary_zero_selected_classification` |
+| Follow-only | matching-supported Play, post-opening chop Discard, dead-suit and duplicate-copy Trash, direct Play/Save clues, Prompt/Finesse responses |
+| Violation-only | blind Play, Early Game clue veto, failed Prompt prerequisite, retracted Finesse, Bad Touch, static MCVP veto |
+| Neither | non-acting selected-runtime rows in `test_selected_action_training_keeps_multiple_games_independent` remain detached from the authority-legal acting row |
+| Impossible both | `_evaluate_selected_action` rejects both for every selected scenario; installed-profiler catalogue checks also reject both |
+| Chronology and historical actors | compaction privacy, Prompt/Finesse prerequisites and responses, effective-gotten, fixed-point retraction, and selected/profiler parity scenarios |
+| Observer privacy | hidden current-actor truth, clue-giver truth, unrelated Finesse-owner truth, later-evidence suffix masking, downstream convention configuration, and display-only overlay rejection |
+| Replay identity and Stable Card Registry | four-player movement, canonical transition identity, lane independence, terminal pre-reset retention, and generation-scoped repairs |
+| Grounded Facts and Grounded Repairs | physically consistent admission/rejection and selected matching-supported Play |
+| Rule/history corpus | Play, waiting Play, Discard, Trash, chop, dead suit, duplicate copies, Early Game, direct clues, focused Saves, Good Touch, Save Principle, Tempo/MCVP, Prompt/Finesse, Connections/Obligations, readiness/response, effective-gotten, chronological Sources, and Mistaken Action retraction |
+
+The independent physical oracle retains explicit infeasible-copy, cardinality,
+matching, supported-witness, and query cases. The deleted selected-workflow
+fixture attempted to create an infeasible state by admitting a Grounded Repair
+that excluded authority-validated Physical Card Identity; replay correctly
+rejects that arrangement, so it was not valid supported-seam evidence.
+
+## Executed validation
+
+- `test_workflow_adapters.py`: 15 passed, covering canonical normalization,
+  replay chronology/identity, Grounded Repair admission, terminal state, and
+  replay-preparation privacy without asserting private table layout.
+- `test_supported_topologies_preserve_boundary_zero_selected_classification`:
+  4 passed for the 2-, 3-, 4-, and 5-player topologies.
+- `test_compaction_chronology_does_not_expose_current_actors_hidden_truth`:
+  passed after the privacy-precedence helper extraction.
+- Installed `hsm-profiler` Boundary-zero and three-transition commands completed
+  successfully and published legal classifications with no both-true row.
+- A seven-node JAX corpus batch was stopped by Sandcastle with exit 137 after
+  resource exhaustion. It is not counted as passing evidence and was not
+  repeated under the H-Group resource guardrail; the exact unexecuted nodes
+  remain represented by the individual test cases above.
+- The isolated multi-game runtime node exceeded three minutes and was terminated
+  with exit 143 under the prohibition on long-running JAX validation. Its
+  non-acting neither-row assertion remains an exact long-JAX validation gap.
