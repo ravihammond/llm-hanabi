@@ -88,12 +88,12 @@ def evaluate_h_group_selected_action(
         Detached width-one Follow and Violation result.
     """
 
-    boundary = lane.archive.transition_count.astype(jnp.int16)
+    boundary_index = lane.archive.transition_count.astype(jnp.int16)
     request = _evaluation_request(
         lane.archive,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
-        perspective_player=lane.archive.current_player[boundary].astype(jnp.int8),
+        target_boundary=boundary_index,
+        evidence_boundary=boundary_index,
+        perspective_player=lane.archive.current_player[boundary_index].astype(jnp.int8),
         legal_action_mask=(
             jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[selected_action_id.astype(jnp.int32)]
@@ -102,9 +102,9 @@ def evaluate_h_group_selected_action(
         mcvp_enabled=mcvp_enabled,
     )
     with jax.named_scope("observer_replay_projection"):
-        boundary = prepare_observer_boundary(lane.archive, request)
+        prepared_boundary = prepare_observer_boundary(lane.archive, request)
     result = evaluate_selected_action_jax(
-        boundary,
+        prepared_boundary,
         request,
         selected_action_id,
         runtime_shape=retained_runtime_shape(
@@ -136,19 +136,19 @@ def evaluate_h_group_profiled_catalogue(
         The unchanged semantic lane, success flag, and catalogue telemetry.
     """
 
-    boundary = lane.archive.transition_count.astype(jnp.int16)
+    boundary_index = lane.archive.transition_count.astype(jnp.int16)
     request = _evaluation_request(
         lane.archive,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
+        target_boundary=boundary_index,
+        evidence_boundary=boundary_index,
         perspective_player=perspective_player,
         legal_action_mask=legal_action_mask,
         mcvp_enabled=False,
     )
     with jax.named_scope("observer_replay_projection"):
-        boundary = prepare_observer_boundary(lane.archive, request)
+        prepared_boundary = prepare_observer_boundary(lane.archive, request)
     computation: HSMProfiledCatalogueComputation = evaluate_profiled_catalogue_jax(
-        boundary,
+        prepared_boundary,
         request,
         runtime_shape=retained_runtime_shape(
             num_players,
@@ -228,17 +228,30 @@ def advance_h_group_lane_with_reset(
         lane,
         selected_action_id=selected_action_id,
     )
-    reset_lane = initialize_h_group_lane(
-        replay,
-        generation_id=reset_generation_id,
-        boundary_zero_game=reset_boundary_zero_game,
-    )
-    active_lane = jax.lax.cond(
-        reset_requested,
-        lambda _: reset_lane,
-        lambda _: completed_lane,
-        operand=None,
-    )
+
+    def initialize_reset_lane(_: None) -> HGroupLaneState:
+        """Initialize replacement replay only on the authority reset branch."""
+
+        return initialize_h_group_lane(
+            replay,
+            generation_id=reset_generation_id,
+            boundary_zero_game=reset_boundary_zero_game,
+        )
+
+    # Eager nonterminal steps carry the current, non-Boundary-zero authority
+    # layout in the unused reset argument, so they must not initialize it.
+    # Traced execution retains one fixed-shape conditional for compiled rollout.
+    if isinstance(reset_requested, jax.core.Tracer):
+        active_lane = jax.lax.cond(
+            reset_requested,
+            initialize_reset_lane,
+            lambda _: completed_lane,
+            operand=None,
+        )
+    elif bool(reset_requested):
+        active_lane = initialize_reset_lane(None)
+    else:
+        active_lane = completed_lane
     return HGroupAdvanceResult(
         active_lane=jax.lax.stop_gradient(active_lane),
         completed_lane=jax.lax.stop_gradient(completed_lane),
@@ -307,9 +320,7 @@ def admit_h_group_repair(
 ) -> HGroupLaneState:
     """Admit one applicable Grounded Repair into the lane-owned archive."""
 
-    archive = jax.lax.stop_gradient(
-        replay.admit_grounded_repair(lane.archive, repair)
-    )
+    archive = jax.lax.stop_gradient(replay.admit_grounded_repair(lane.archive, repair))
     return lane.replace(archive=archive)
 
 

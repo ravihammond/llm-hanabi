@@ -1,10 +1,10 @@
 # H-Group issue #228 replay and preparation inventory
 
-This inventory describes the repaired tree for PRD #227 vertical slice 1. The
+This inventory describes the current repair tree for PRD #227 vertical slice 1. The
 selected-action training API and the installed `hsm-profiler` command remain
 the only supported runtime pathways.
 
-## Final affected folder tree
+## Current affected folder tree
 
 ```text
 h_group/
@@ -34,6 +34,9 @@ h_group/
 Every package `__init__.py` is package identity only and exports nothing. The
 transitional `_shared_core/` package and the replay-owned `domains.py` physical
 solver are deleted; callers import the cohesive owner directly.
+
+The tree is not the parent PRD's final architecture while the explicitly listed
+root owners and dependency-direction violations remain.
 
 ## Responsibility and interface map
 
@@ -141,6 +144,20 @@ modules, 104 top-level internal edges, and zero top-level runtime cycles. Type-c
 imports are excluded; there is no replay-owned local/lazy import into semantic
 execution.
 
+This is not yet affirmative dependency-direction evidence for the parent PRD.
+The implemented graph still has three named structural violations:
+
+- `history/chronology.py` imports exact-solving implementation from root
+  `solver.py`;
+- `rules/current_actions.py` imports hierarchy projection, so reduction does not
+  yet remain downstream of rule facts; and
+- the transitional `solving/` folder does not match PRD #227's normative
+  `solver/` owner and cannot be renamed while root `solver.py` remains.
+
+Removing those edges requires the cohesive compiler/solver/contract
+decomposition described below. Acyclicity alone does not waive direction,
+ownership, or private reach-through requirements.
+
 ## Itemized zero-residue disposition
 
 | Pre-refactor or transitional surface | Final disposition |
@@ -200,7 +217,7 @@ cohesive owners are:
 | `replay/copy_evidence.py` | 107 | `known_duplicate_identity_mask`, 46 |
 | `replay/hand_geometry.py` | 91 | `select_focus_slot`, 41 |
 | `replay/normalization.py` | 276 | `boundary_zero_from_jaxmarl_state`, 66 |
-| `replay/preparation.py` | 300 | `_prepare_projected_boundary`, 141 |
+| `replay/preparation.py` | 309 | `_prepare_projected_boundary`, 141 |
 | `replay/projection.py` | 348 | `build_observer_projection`, 119 |
 | `replay/state.py` | 300 | `generation_id_from_game_seed_key`, 27 |
 | `history/chronology.py` | 263 | `resolve_mistaken_actions`, 144 |
@@ -213,7 +230,7 @@ cohesive owners are:
 | `solving/domains.py` | 93 | `physical_domains_from_boundary`, 38 |
 | `solving/world_fold.py` | 549 | `_fold_feasible_worlds`, 248 |
 | `pipeline.py` | 621 | `_profile_telemetry_from_result`, 277 |
-| `runtime.py` | 350 | `h_group_constraint_info`, 52 |
+| `runtime.py` | 361 | `advance_h_group_lane_with_reset`, 61 |
 | `wrapper.py` | 236 | `HGroupWrapper.step`, 87 |
 | `canonical_semantics.py` | 993 | `canonical_gtp`, 152 |
 
@@ -225,6 +242,12 @@ fixed-shape fold transaction over one action-local plan, and
 `pipeline.py::_profile_telemetry_from_result` (277) is the profiler's single
 same-solve telemetry projection. All four received cohesion review and remain
 below the 300-line maximum.
+
+The companion
+[`h-group-issue-228-physical-line-report.md`](h-group-issue-228-physical-line-report.md)
+lists every function, nested function, and method in every affected production
+file, including the unresolved root owners. It supersedes the former
+longest-symbol-only evidence.
 
 The complete branch-level affected-file audit also reports two pre-existing
 root semantic owners that remain outside the hard gate:
@@ -258,7 +281,7 @@ retraction, and compaction scenarios.
 | 2–5 players and Boundary zero | `test_supported_topologies_preserve_boundary_zero_selected_classification` |
 | Follow-only | matching-supported Play, post-opening chop Discard, dead-suit and duplicate-copy Trash, direct Play/Save clues, Prompt/Finesse responses |
 | Violation-only | blind Play, Early Game clue veto, failed Prompt prerequisite, retracted Finesse, Bad Touch, static MCVP veto |
-| Neither | non-acting selected-runtime rows in `test_selected_action_training_keeps_multiple_games_independent` remain detached from the authority-legal acting row |
+| Neither | the checked-in two-seam semantic anchor `unclassified-legal-action-is-neither`; no non-acting row is misrepresented as an action classification |
 | Impossible both | `_evaluate_selected_action` rejects both for every selected scenario; installed-profiler catalogue checks also reject both |
 | Chronology and historical actors | compaction privacy, Prompt/Finesse prerequisites and responses, effective-gotten, fixed-point retraction, and selected/profiler parity scenarios |
 | Observer privacy | hidden current-actor truth, clue-giver truth, unrelated Finesse-owner truth, later-evidence suffix masking, downstream convention configuration, and display-only overlay rejection |
@@ -274,19 +297,27 @@ rejects that arrangement, so it was not valid supported-seam evidence.
 
 ## Executed validation
 
-- `test_workflow_adapters.py`: 15 passed, covering canonical normalization,
-  replay chronology/identity, Grounded Repair admission, terminal state, and
-  replay-preparation privacy without asserting private table layout.
-- `test_supported_topologies_preserve_boundary_zero_selected_classification`:
-  4 passed for the 2-, 3-, 4-, and 5-player topologies.
+- `test_workflow_adapters.py`: 12 focused cases pass, covering canonical normalization,
+  replay chronology/identity, Grounded Repair admission, and replay-preparation
+  privacy without asserting private archive columns.
+- `test_selected_action_training_keeps_multiple_games_independent`: passed as a
+  bounded deterministic two-lane selected-action test. Advancing one lane does
+  not alter the other lane's width-one Follow/Violation result; no outer
+  environment `vmap` or long compilation is required.
+- `test_selected_runtime_reports_terminal_generation_before_reset`: passed
+  through the supported wrapper `info` output. Its RED exposed eager
+  initialization of a replacement archive on nonterminal steps; GREEN confines
+  initialization to the reset branch and reports the retained three-transition
+  terminal generation before replacement.
 - `test_compaction_chronology_does_not_expose_current_actors_hidden_truth`:
   passed after the privacy-precedence helper extraction.
 - Installed `hsm-profiler` Boundary-zero and three-transition commands completed
   successfully and published legal classifications with no both-true row.
-- A seven-node JAX corpus batch was stopped by Sandcastle with exit 137 after
-  resource exhaustion. It is not counted as passing evidence and was not
-  repeated under the H-Group resource guardrail; the exact unexecuted nodes
-  remain represented by the individual test cases above.
-- The isolated multi-game runtime node exceeded three minutes and was terminated
-  with exit 143 under the prohibition on long-running JAX validation. Its
-  non-acting neither-row assertion remains an exact long-JAX validation gap.
+- The former outer-`vmap` multi-game node and its non-acting-row assertion were
+  deleted because non-acting rows are not selected-action classifications. The
+  bounded two-lane replacement above supplies lane-independence evidence at the
+  approved selected-action seam.
+- A fresh combined four-topology parameter invocation completed its two-player
+  case but crossed the short-test ceiling while compiling the next topology and
+  was interrupted with exit 130. The earlier four passing topology cases remain
+  recorded, but this repair does not claim a fresh combined pass.

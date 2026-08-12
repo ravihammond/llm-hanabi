@@ -39,14 +39,20 @@ class PreparedActorBoundaries:
     preceding rows are the accepted actions' historical-actor cases.
 
     Attributes:
-        valid: Rows through the requested target Replay Boundary.
-        actor: Acting seat for each valid row.
-        hand_card_ids: Stable Card IDs in each actor's pre-action hand.
-        hand_valid: Structural HSM Hand Slot validity.
-        candidate_identity_masks: Actor-relative Candidate Identity Masks.
-        literal_gotten: Literal clue-touch facts for each actor hand.
-        remaining_identity_counts: Actor-relative visible-copy multiplicities.
-        trash_identity_membership: Observer-legal Trash identities by row.
+        valid: Boolean boundary axis with shape ``[MAX_BOUNDARIES]``; rows
+            through the requested target Replay Boundary are true.
+        actor: Acting-seat scalar for each boundary, shape ``[MAX_BOUNDARIES]``.
+        hand_card_ids: Stable Card IDs with axes ``[boundary, hand_slot]``.
+        hand_valid: Structural validity with axes ``[boundary, hand_slot]``.
+        candidate_identity_masks: Packed actor-relative Candidate Identity
+            Masks with axes ``[boundary, hand_slot]``; identity is the bit axis
+            within each unsigned scalar mask.
+        literal_gotten: Literal clue-touch facts with axes
+            ``[boundary, hand_slot]``.
+        remaining_identity_counts: Visible-copy multiplicities with axes
+            ``[boundary, identity]``.
+        trash_identity_membership: Observer-legal Trash membership with axes
+            ``[boundary, identity]``.
     """
 
     valid: jnp.ndarray
@@ -68,20 +74,23 @@ class PreparedReplayBoundary:
             including the single prepared representation of clue-touch chronology
             and per-recipient positive/negative clue domains.
         actors: Canonical preparation for current and historical actors.
-        active: Whether the first semantic tracer applies to this coordinate.
-        actor: Seat acting at the target Replay Boundary.
-        hand_size: Number of live HSM Hand Slots in the selected topology.
-        hand_card_ids: Stable Card IDs in the actor's current hand.
-        literal_gotten: Whether each current hand card has been literally touched.
+        active: Boolean scalar indicating whether current-action semantics apply.
+        actor: Scalar seat acting at the target Replay Boundary.
+        hand_size: Scalar number of live HSM Hand Slots.
+        hand_card_ids: Stable Card IDs on the ``[hand_slot]`` axis.
+        literal_gotten: Literal touch facts on the ``[hand_slot]`` axis.
         playable_identity_membership: Identities immediately playable at the
-            target Replay Boundary.
+            target Replay Boundary, shape ``[identity]``.
         trash_identity_membership: Identities already played, unreachable
             through a dead suit, or duplicated by two known literally gotten
-            copies.
-        candidate_identity_masks: Canonical Candidate Identity Masks.
-        cell_valid: Structural validity of the actor's hand cells.
-        remaining_identity_counts: Observer-visible copy multiplicities.
-        fixed_evidence_feasible: Whether every born card retains a domain.
+            copies, shape ``[identity]``.
+        candidate_identity_masks: Packed Candidate Identity Masks on the
+            ``[hand_slot]`` axis; identity is the bit axis within each scalar.
+        cell_valid: Structural validity on the ``[hand_slot]`` axis.
+        remaining_identity_counts: Observer-visible multiplicities on the
+            ``[identity]`` axis.
+        fixed_evidence_feasible: Boolean scalar indicating whether every born
+            card retains a nonempty Candidate Identity Mask.
     """
 
     replay: ObserverReplayProjection

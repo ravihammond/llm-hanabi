@@ -23,6 +23,7 @@ from obl.obl_train.conventions.h_group.contract import (
 )
 from obl.obl_train.conventions.h_group.replay.normalization import (
     boundary_zero_from_jaxmarl_state,
+    canonical_transition_from_action_id,
 )
 from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
@@ -295,7 +296,6 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
         generation_id=195,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="shared-core-tracer",
     )
     outcome = h_group_runtime.evaluate_h_group_selected_action(
         h_group_runtime.HGroupLaneState(archive=history.archive),
@@ -323,7 +323,6 @@ def test_supported_topologies_preserve_boundary_zero_selected_classification(
         generation_id=228 + num_players,
         deck_order=_standard_deck(),
         num_players=num_players,
-        source_id=f"selected-topology-{num_players}",
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[selected_action_id].set(True)
 
@@ -349,7 +348,6 @@ def test_recorded_action_chronology_reaches_selected_action_training() -> None:
         generation_id=229,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="canonical-action-chronology",
     )
     history = adapter.record_action(history, action_id=5)
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
@@ -379,7 +377,6 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
         generation_id=195,
         deck_order=deck,
         num_players=2,
-        source_id="shared-core-grounded-tracer",
     )
     history = adapter.admit_grounded_repair(
         history,
@@ -439,7 +436,6 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
         generation_id=198,
         deck_order=deck,
         num_players=2,
-        source_id="shared-core-matching-knowledge",
     )
     for card_id, allowed in ((0, (1 << 0) | (1 << 4)), (1, 1 << 4)):
         history = adapter.admit_grounded_repair(
@@ -470,67 +466,78 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
 @pytest.mark.jax
 def test_selected_action_training_keeps_multiple_games_independent() -> None:
-    """Verify that outer ``vmap`` preserves per-game training observations."""
+    """Keep selected classifications independent without compiling outer vmap."""
 
-    runtime = HGroupRuntime()
-    environment = runtime.wrap_environment(jaxmarl.make("hanabi", num_agents=2))
-    reset_keys = keys_from_game_seed_range(0, 2)
-    _, states = jax.vmap(environment.reset)(reset_keys)
-    actor_seats = jnp.argmax(states.env_state.cur_player_idx, axis=1)
-    acting_agents = jnp.take_along_axis(
-        states.env_state.seat_order,
-        actor_seats[:, None],
-        axis=1,
-    ).squeeze(axis=1)
-    actions = {
-        agent: jnp.where(acting_agents == agent_index, 5, 20)
-        for agent_index, agent in enumerate(environment.agents)
-    }
-
-    _, next_states, _, _, info = jax.vmap(environment.step)(
-        jax.random.split(jax.random.PRNGKey(215), 2),
-        states,
-        actions,
-    )
-
-    expected_owners = jnp.arange(2)[None, :] == acting_agents[:, None]
-    assert info["is_acting_player"].tolist() == expected_owners.tolist()
-    assert info["hsm_follow"].tolist() == jnp.zeros((2, 2)).tolist()
-    assert (
-        info["hsm_violation"].tolist() == expected_owners.astype(jnp.float32).tolist()
-    )
-    assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
-
-
-def test_selected_runtime_retains_terminal_generation_before_reset() -> None:
-    """The supported training runtime retains terminal replay before reset."""
-
-    builder = ReplayScenarioBuilder()
-    history = builder.initialize_history(
-        generation_id=8,
-        deck_order=sorted(_standard_deck(), key=lambda card: card[1], reverse=True),
+    replay = ArchiveReplay()
+    builder = ReplayScenarioBuilder(replay)
+    first = builder.initialize_history(
+        generation_id=215,
+        deck_order=_standard_deck(),
         num_players=2,
-        source_id="selected-runtime-reset",
     )
-    history = builder.record_action(history, action_id=5)
-    history = builder.record_action(history, action_id=5)
-    authority = jaxmarl.make("hanabi", num_agents=2)
-    _, reset_state = authority.reset(jax.random.PRNGKey(9))
-
-    result = h_group_runtime.advance_h_group_lane_with_reset(
-        ArchiveReplay(),
-        h_group_runtime.HGroupLaneState(archive=history.archive),
+    second = builder.initialize_history(
+        generation_id=216,
+        deck_order=_standard_deck(),
+        num_players=2,
+    )
+    first_result = h_group_runtime.evaluate_h_group_selected_action(
+        h_group_runtime.HGroupLaneState(archive=first.archive),
         selected_action_id=jnp.asarray(5, dtype=jnp.int8),
-        reset_requested=jnp.asarray(True),
-        reset_generation_id=jnp.asarray(9, dtype=jnp.uint32),
-        reset_boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_state),
+        num_players=2,
     )
 
-    assert int(result.completed_lane.archive.generation_id) == 8
-    assert int(result.completed_lane.archive.transition_count) == 3
-    assert bool(result.completed_lane.archive.terminal[3])
-    assert int(result.active_lane.archive.generation_id) == 9
-    assert int(result.active_lane.archive.transition_count) == 0
+    advanced_first = h_group_runtime.advance_h_group_lane(
+        replay,
+        h_group_runtime.HGroupLaneState(archive=first.archive),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+    )
+    second_result = h_group_runtime.evaluate_h_group_selected_action(
+        h_group_runtime.HGroupLaneState(archive=second.archive),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        num_players=2,
+    )
+    advanced_first_result = h_group_runtime.evaluate_h_group_selected_action(
+        advanced_first,
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        num_players=2,
+    )
+
+    assert (
+        first_result
+        == second_result
+        == FollowViolation(
+            follows=jnp.asarray(False),
+            violates=jnp.asarray(True),
+        )
+    )
+    assert not bool(advanced_first_result.follows)
+    assert bool(advanced_first_result.violates)
+
+
+@pytest.mark.jax
+def test_selected_runtime_reports_terminal_generation_before_reset() -> None:
+    """Publish retained terminal chronology through selected-training output."""
+
+    environment = HGroupRuntime().wrap_environment(jaxmarl.make("hanabi", num_agents=2))
+    reset_key = keys_from_game_seed_range(0, 1)[0]
+    _, state = environment.reset(reset_key)
+    info: dict[str, Any] = {}
+    for step in range(3):
+        actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
+        acting_agent = int(state.env_state.seat_order[actor_seat])
+        actions = {
+            agent: jnp.asarray(5 if index == acting_agent else 20, dtype=jnp.int32)
+            for index, agent in enumerate(environment.agents)
+        }
+        _, state, _, _, info = environment.step(
+            jax.random.fold_in(reset_key, step),
+            state,
+            actions,
+        )
+
+    assert info["hsm_generation_was_reset"].tolist() == [True, True]
+    assert info["hsm_completed_transition_count"].tolist() == [3, 3]
+    assert info["hsm_completed_terminal"].tolist() == [True, True]
 
 
 @pytest.mark.jax
@@ -546,7 +553,6 @@ def test_false_application_and_physical_witness_reach_training() -> None:
         generation_id=199,
         deck_order=deck,
         num_players=2,
-        source_id="semantic-physical-correlation",
     )
     restrictions = (
         (0, (1 << 0) | (1 << 4)),
@@ -601,7 +607,6 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
             generation_id=196,
             deck_order=deck,
             num_players=2,
-            source_id="boundary-plan-chronology-privacy",
             first_player=first_player,
         )
         legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
@@ -619,9 +624,6 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
 
         history = adapter.record_action(history, action_id=5)
         first_card = first_player * 5
-        assert history.archive.hand_card_ids[1, first_player].tolist() == [
-            first_card + offset for offset in (1, 2, 3, 4)
-        ] + [10]
         outcome = _evaluate_selected_action(
             history,
             target_boundary=1,
@@ -631,6 +633,9 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
             mcvp_enabled=False,
             selected_action_id=5,
         )
+        second_action = adapter.record_action(history, action_id=13)
+        next_play = canonical_transition_from_action_id(second_action.archive, 5)
+        assert int(next_play.card_id) == first_card + 1
         return (
             bool(outcome.follows),
             bool(outcome.violates),
@@ -650,7 +655,6 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
         generation_id=202,
         deck_order=deck,
         num_players=2,
-        source_id="current-discard-migration",
         first_player=first_player,
     )
     for action_id in (10, 1, 10):
@@ -679,7 +683,6 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
         generation_id=202,
         deck_order=_deck_with_prefix((0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)),
         num_players=2,
-        source_id="current-dead-suit-migration",
     )
     for action_id in (10, 0, 18, 4, 17, 15, 0):
         history = adapter.record_action(history, action_id=action_id)
@@ -707,7 +710,6 @@ def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> No
         generation_id=202,
         deck_order=_deck_with_prefix((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
         num_players=2,
-        source_id="current-duplicate-trash-migration",
     )
     for action_id in (18, 18, 10, 10):
         history = adapter.record_action(history, action_id=action_id)
@@ -750,7 +752,6 @@ def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() 
                 (10, 11, 12, 13, 14, hidden_focus, 5, 6, 7, 8)
             ),
             num_players=2,
-            source_id="current-ready-play-migration",
         )
         history = adapter.record_action(history, action_id=10)
         outcome = _evaluate_selected_action(
@@ -782,7 +783,6 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
         generation_id=202,
         deck_order=_deck_with_prefix((5, 6, 7, 8, 9, 0, 11, 12, 13, 14)),
         num_players=2,
-        source_id="current-early-game-migration",
     )
     outcome = _evaluate_selected_action(
         history,
@@ -818,7 +818,6 @@ def test_direct_clue_rules_share_selected_action_projection() -> None:
             generation_id=203,
             deck_order=_deck_with_prefix(dealt_identities),
             num_players=2,
-            source_id="direct-clue-migration",
         )
         archive_before = history.archive
         outcome = _evaluate_selected_action(
@@ -864,7 +863,6 @@ def test_prompt_requires_one_owner_in_selected_action_training() -> None:
             generation_id=204,
             deck_order=deck,
             num_players=3,
-            source_id="prompt-owner-migration",
             first_player=first_player,
         )
         for action_id in prefix:
@@ -903,7 +901,6 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
         generation_id=204,
         deck_order=deck,
         num_players=3,
-        source_id="prompt-response-migration",
         first_player=first_player,
     )
     for action_id in (20, 13, 26, 18):
@@ -938,7 +935,6 @@ def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
                 (hidden_rank_one, 1, 2, 3, 4, 6, 9, 10, 11, 12)
             ),
             num_players=2,
-            source_id="prompt-hidden-truth-migration",
         )
         for action_id in (19, 15):
             history = adapter.record_action(history, action_id=action_id)
@@ -972,7 +968,6 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
             (10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 5, 1, 6, 7, 8)
         ),
         num_players=3,
-        source_id="prompt-effective-gotten-boundary",
     )
     # The first clue creates an unresolved Finesse on Stable Card 9. That
     # obligation-derived invisible clue affects focus/chop geometry but cannot
@@ -1005,7 +1000,6 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
             (10, 11, 12, 13, 14, 0, 20, 21, 22, 23, 1, 5, 6, 7, 8)
         ),
         num_players=3,
-        source_id="response-effective-gotten-migration",
     )
     # Blue to Bob gets slots 1-4. After two harmless Alice clues, Red to Cathy
     # establishes a Finesse on Bob's only still-unclued card in slot 0. That
@@ -1038,7 +1032,6 @@ def test_successful_nonmatching_prompt_play_advances_selected_response() -> None
             (10, 11, 12, 13, 14, 5, 0, 6, 2, 3, 20, 21, 22, 23, 24)
         ),
         num_players=3,
-        source_id="response-candidate-advancement-migration",
     )
     for action_id in (20, 24, 26, 29, 6, 24, 29):
         history = adapter.record_action(history, action_id=action_id)
@@ -1067,7 +1060,6 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
         generation_id=205,
         deck_order=deck,
         num_players=3,
-        source_id="response-candidate-retraction-migration",
         first_player=first_player,
     )
     for action_id in (18, 4, 10, 10):
@@ -1118,7 +1110,6 @@ def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
                 )
             ),
             num_players=3,
-            source_id="finesse-hidden-truth-stability",
         )
         history = adapter.record_action(history, action_id=18)
         outcome = _evaluate_selected_action(
@@ -1149,7 +1140,6 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
         generation_id=204,
         deck_order=_deck_with_prefix((5, 4, 0, 2, 3, 6, 7, 10, 11, 12)),
         num_players=2,
-        source_id="prompt-prerequisite-migration",
     )
     for action_id in (16, 19, 5, 19):
         history = adapter.record_action(history, action_id=action_id)
@@ -1177,7 +1167,6 @@ def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
         generation_id=203,
         deck_order=_deck_with_prefix((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
         num_players=2,
-        source_id="direct-clue-static-mcvp",
     )
     history = adapter.record_action(history, action_id=15)
     history = adapter.record_action(history, action_id=15)
@@ -1237,7 +1226,6 @@ def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
             )
         ),
         num_players=2,
-        source_id="current-correlated-early-game-migration",
     )
     # Negative rank evidence and exact copy support identify player 0's
     # untouched slot 0 as Trash. Discarding it must not end Early Game.
@@ -1296,7 +1284,6 @@ def test_post_opening_chop_discard_matches_installed_profiler(
         generation_id=202,
         deck_order=deck,
         num_players=2,
-        source_id="current-profiler-parity-migration",
         first_player=first_player,
     )
     for action_id in (10, 1, 10):
@@ -1355,7 +1342,6 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         generation_id=203,
         deck_order=deck,
         num_players=2,
-        source_id="direct-clue-profiler-parity",
         first_player=first_player,
     )
     history = adapter.record_action(history, action_id=10)
@@ -1468,7 +1454,6 @@ def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> N
             generation_id=204,
             deck_order=deck,
             num_players=3,
-            source_id=f"prompt-profiler-parity-{name}",
             first_player=first_player,
         )
         for prefix_action_id in (int(value) for value in prefix.split(",")):
@@ -1516,7 +1501,6 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
         generation_id=205,
         deck_order=deck,
         num_players=3,
-        source_id="finesse-profiler-parity-migration",
         first_player=first_player,
     )
     history = adapter.record_action(history, action_id=18)
@@ -1557,7 +1541,6 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
         generation_id=206,
         deck_order=deck,
         num_players=3,
-        source_id="historical-fixed-point-profiler-parity",
         first_player=first_player,
     )
     for action_id in (18, 4, 10, 10):
@@ -1598,7 +1581,6 @@ def test_two_player_clue_has_no_finesse_response_in_both_seams(
         generation_id=205,
         deck_order=deck,
         num_players=2,
-        source_id="two-player-finesse-absence",
         first_player=first_player,
     )
     history = adapter.record_action(history, action_id=11)

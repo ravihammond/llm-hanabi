@@ -37,8 +37,10 @@ class ReplayHistory:
 class ReplayScenarioBuilder:
     """Build explicit histories through canonical production replay behavior.
 
-    The builder owns only test arrangement. It retains a production replay
-    reducer and does not reproduce normalization or archive algorithms.
+    The builder owns test arrangement, including the mechanical conversion of
+    an explicit Deck Order into canonical Boundary-zero hand and draw-pile
+    geometry. Accepted actions still pass through production normalization and
+    replay reduction; the fixture does not reproduce either algorithm.
 
     Attributes:
         _replay: Canonical reducer retained by reference for all scenarios.
@@ -60,7 +62,6 @@ class ReplayScenarioBuilder:
         generation_id: int,
         deck_order: Sequence[Sequence[int]],
         num_players: int,
-        source_id: str,
         first_player: int = 0,
     ) -> ReplayHistory:
         """Create Boundary zero from an explicit worked Deck Order.
@@ -69,7 +70,6 @@ class ReplayScenarioBuilder:
             generation_id: Nonzero Archive Generation identity.
             deck_order: Complete standard deck in deal-and-draw order.
             num_players: Supported two-to-five-player topology.
-            source_id: Descriptive test provenance, excluded from replay state.
             first_player: Seat acting at Replay Boundary zero.
 
         Returns:
@@ -80,7 +80,6 @@ class ReplayScenarioBuilder:
                 outside standard Hanabi geometry.
         """
 
-        del source_id
         hand_size = 5 if num_players <= 3 else 4
         if num_players < 2 or num_players > 5:
             raise ValueError("standard Hanabi requires two to five players")

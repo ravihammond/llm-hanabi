@@ -256,9 +256,10 @@ def test_global_constraint_cases_remove_a_locally_plausible_focus_edge() -> None
         assert supported_identities(case, assignments)[0] != case.cell_domains[0]
 
     cardinality_case = cases["named-set-minimum-and-maximum"]
-    assert enumerate_feasible_assignments(
-        replace(cardinality_case, cardinalities=())
-    ) != cardinality_case.expected_assignments
+    assert (
+        enumerate_feasible_assignments(replace(cardinality_case, cardinalities=()))
+        != cardinality_case.expected_assignments
+    )
 
 
 def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
@@ -274,8 +275,7 @@ def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
     assert all(not case.expected_follow for case in unsatisfiable_cases)
     assert all(case.expected_violation for case in unsatisfiable_cases)
     assert any(
-        len(case.physical.cell_domains) > 1
-        and all(case.physical.cell_domains)
+        len(case.physical.cell_domains) > 1 and all(case.physical.cell_domains)
         for case in unsatisfiable_cases
     )
 
@@ -301,7 +301,6 @@ def test_selected_action_training_matches_bounded_physical_oracle(
             case.visible_identities + case.target_identities
         ),
         num_players=2,
-        source_id=f"physical-csp-oracle:{case.physical.name}",
     )
     # Canonical Action ID 10 is the ordinary red clue. Its public touch geometry
     # supplies positive restrictions to touched cards and negative restrictions
@@ -362,14 +361,8 @@ def test_installed_profiler_beliefs_match_bounded_physical_oracle() -> None:
         12,
         22,
     )
-    standard_copies = tuple(
-        copies
-        for _color in range(5)
-        for copies in (3, 2, 2, 2, 1)
-    )
-    visible_counts = tuple(
-        initial_deal[4:].count(identity) for identity in range(25)
-    )
+    standard_copies = tuple(copies for _color in range(5) for copies in (3, 2, 2, 2, 1))
+    visible_counts = tuple(initial_deal[4:].count(identity) for identity in range(25))
     remaining = tuple(
         copies - visible
         for copies, visible in zip(standard_copies, visible_counts, strict=True)

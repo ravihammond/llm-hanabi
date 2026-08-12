@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
 from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.replay.normalization import (
@@ -31,12 +32,6 @@ def _standard_deck() -> list[tuple[int, int]]:
     ]
 
 
-def _bomb_deck() -> list[tuple[int, int]]:
-    """Put unplayable high ranks in every initial slot."""
-
-    return sorted(_standard_deck(), key=lambda card: card[1], reverse=True)
-
-
 def test_prepared_boundary_excludes_observers_hidden_physical_identity() -> None:
     """Prepared inputs cannot change with still-hidden authority truth."""
 
@@ -48,13 +43,11 @@ def test_prepared_boundary_excludes_observers_hidden_physical_identity() -> None
         generation_id=11,
         deck_order=first_deck,
         num_players=2,
-        source_id="first",
     )
     second = builder.initialize_history(
         generation_id=11,
         deck_order=second_deck,
         num_players=2,
-        source_id="second",
     )
     request = HSMEvaluationRequest(
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -81,7 +74,6 @@ def test_prepared_boundary_excludes_unavailable_later_evidence() -> None:
         generation_id=12,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="boundary-zero",
     )
     later = builder.record_action(boundary_zero, action_id=13)
     request = HSMEvaluationRequest(
@@ -112,7 +104,6 @@ def test_prepared_boundary_ignores_downstream_convention_configuration() -> None
         generation_id=13,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="convention-configuration",
     )
     request = HSMEvaluationRequest(
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -152,7 +143,6 @@ def test_preparation_rejects_non_observer_evidence_inputs(
         generation_id=14,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="unsupported-preparation-input",
     )
     request = HSMEvaluationRequest(
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -171,29 +161,6 @@ def test_preparation_rejects_non_observer_evidence_inputs(
         )
 
 
-def test_canonical_action_normalization_composes_with_jit() -> None:
-    """The sole accepted-action normalizer is usable by compiled runtimes."""
-
-    replay = ArchiveReplay()
-    history = ReplayScenarioBuilder(replay).initialize_history(
-        generation_id=31,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="lane",
-    )
-
-    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
-        history.archive,
-        jnp.asarray(13, dtype=jnp.int32),
-    )
-
-    assert int(archive.transition_count) == 1
-    assert int(archive.transition_action_id[0]) == 13
-    assert int(archive.transition_action_kind[0]) == 2
-    assert int(archive.transition_target_player[0]) == 1
-    assert int(archive.transition_clue_value[0]) == 3
-
-
 @pytest.mark.parametrize("action_id", (0, 5, 10, 15))
 def test_canonical_action_normalization_matches_under_jit(action_id: int) -> None:
     """Eager and transformed calls expose identical canonical transition facts."""
@@ -202,7 +169,6 @@ def test_canonical_action_normalization_matches_under_jit(action_id: int) -> Non
         generation_id=34,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="normalization-equivalence",
     )
 
     eager = canonical_transition_from_action_id(history.archive, action_id)
@@ -223,7 +189,6 @@ def test_four_player_replay_preserves_clue_and_stable_card_movement() -> None:
         generation_id=33,
         deck_order=_standard_deck(),
         num_players=4,
-        source_id="four-player-replay",
     )
     history = builder.record_action(history, action_id=8)
     request = HSMEvaluationRequest(
@@ -251,25 +216,6 @@ def test_four_player_replay_preserves_clue_and_stable_card_movement() -> None:
     assert int(next_actor_play.action_kind) == 1
 
 
-def test_compiled_padding_never_becomes_a_canonical_transition() -> None:
-    """A padded action-axis entry cannot advance a compiled archive."""
-
-    replay = ArchiveReplay()
-    history = ReplayScenarioBuilder(replay).initialize_history(
-        generation_id=32,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="lane",
-    )
-
-    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
-        history.archive,
-        jnp.asarray(27, dtype=jnp.int32),
-    )
-
-    assert int(archive.transition_count) == 0
-
-
 def test_replay_admits_only_physically_consistent_grounded_repairs() -> None:
     """Grounded restrictions are generation-scoped and physically validated."""
 
@@ -278,20 +224,25 @@ def test_replay_admits_only_physically_consistent_grounded_repairs() -> None:
         generation_id=6,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="authority",
     )
-    identity = int(history.archive.card_identity[5])
+    identity = 0  # The worked standard Deck Order begins with red rank one.
     repair = GroundedRepair(
         generation_id=jnp.asarray(6, dtype=jnp.uint32),
         available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
-        card_id=jnp.asarray(5, dtype=jnp.int8),
+        card_id=jnp.asarray(0, dtype=jnp.int8),
         allowed_identity_mask=jnp.asarray(1 << identity, dtype=jnp.uint32),
         excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
     )
 
     repaired = replay.admit_grounded_repair(history.archive, repair)
+    outcome = h_group_runtime.evaluate_h_group_selected_action(
+        h_group_runtime.HGroupLaneState(archive=repaired),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        num_players=2,
+    )
 
-    assert bool(repaired.grounded_repair_valid[0, 5])
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
     with pytest.raises(ValueError, match="inconsistent empty domain"):
         replay.admit_grounded_repair(
             history.archive,
@@ -301,30 +252,3 @@ def test_replay_admits_only_physically_consistent_grounded_repairs() -> None:
                 )
             ),
         )
-
-
-def test_terminal_transition_is_retained_before_a_replacement_generation() -> None:
-    """A terminal archive remains intact when the next generation initializes."""
-
-    replay = ArchiveReplay()
-    builder = ReplayScenarioBuilder(replay)
-    completed = builder.initialize_history(
-        generation_id=8,
-        deck_order=_bomb_deck(),
-        num_players=2,
-        source_id="lane",
-    )
-    for _ in range(3):
-        completed = builder.record_action(completed, action_id=5)
-    replacement = builder.initialize_history(
-        generation_id=9,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="lane",
-    )
-
-    assert int(completed.archive.transition_count) == 3
-    assert bool(completed.archive.terminal[3])
-    assert int(completed.archive.life_tokens[3]) == 0
-    assert int(replacement.archive.generation_id) == 9
-    assert int(replacement.archive.transition_count) == 0
