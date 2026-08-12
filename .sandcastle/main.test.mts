@@ -992,6 +992,7 @@ test('production CLI refuses to start with uncommitted changes', (t) => {
 test('production CLI rejects non-positive numeric options', (t) => {
   const prd = runMainCli(t, ['--prd', '0']).result;
   const iterations = runMainCli(t, ['--iterations', '0']).result;
+  const maxRepairCycles = runMainCli(t, ['--max-repair-cycles', '0']).result;
   const parallelWorkers = runMainCli(t, ['--parallel-workers', '0']).result;
   const gitTimeout = runMainCli(t, ['--git-timeout', '0']).result;
 
@@ -1001,6 +1002,11 @@ test('production CLI rejects non-positive numeric options', (t) => {
   assert.match(
     iterations.stderr,
     /option '--iterations <count>' argument '0' is invalid/,
+  );
+  assert.equal(maxRepairCycles.status, 1);
+  assert.match(
+    maxRepairCycles.stderr,
+    /option '--max-repair-cycles <count>' argument '0' is invalid/,
   );
   assert.equal(parallelWorkers.status, 1);
   assert.match(
@@ -1731,12 +1737,17 @@ test('production CLI preserves a dirty completed repair before re-review', (t) =
   assert.match(result.stderr, /Repair left a dirty worktree/);
 });
 
-test('production CLI preserves non-convergent work after three repair cycles', (t) => {
+test('production CLI accepts a custom maximum repair-cycle count', (t) => {
   const reviewFinding = {
     stdout: '<findings>1. The acceptance requirement is still unmet.</findings>',
     completionSignal: null,
   };
-  const {events, hostCalls, result} = runMainCli(t, ['--iterations', '1'], {
+  const {events, hostCalls, result} = runMainCli(t, [
+    '--iterations',
+    '1',
+    '--max-repair-cycles',
+    '3',
+  ], {
     env: {
       MAIN_MOCK_IMPLEMENT_COMMITS: '1',
       MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
@@ -1773,6 +1784,34 @@ test('production CLI preserves non-convergent work after three repair cycles', (
     false,
   );
   assert.match(result.stderr, /Review did not converge after 3 repair cycles/);
+});
+
+test('production CLI defaults to ten repair cycles', (t) => {
+  const reviewFinding = {
+    stdout: '<findings>1. The acceptance requirement is still unmet.</findings>',
+    completionSignal: null,
+  };
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify(
+        Array.from({length: 11}, () => reviewFinding),
+      ),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(
+    events.filter(
+      (event) =>
+        event.type === 'sandboxRun' && event.options.name === 'repair',
+    ).length,
+    10,
+  );
+  assert.match(result.stderr, /Review did not converge after 10 repair cycles/);
 });
 
 test('production CLI resumes review and merge when the issue branch already has commits', (t) => {

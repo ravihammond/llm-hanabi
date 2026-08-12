@@ -46,7 +46,7 @@ const SANDCASTLE_DOCKER_SOCKET_SHIM = '.sandcastle/docker-socket-shim.mjs';
 const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
 const HOST_DOCKER_SOCKET_GROUP = 991;
 const COMPLETE = 'COMPLETE';
-const MAX_REPAIR_CYCLES = 3;
+const DEFAULT_MAX_REPAIR_CYCLES = 10;
 const IMAGE_READY_CHECK = [
   'test -x /usr/local/bin/sandcastle-agent-start',
   'test -f /usr/local/lib/sandcastle-docker-socket-shim.mjs',
@@ -59,6 +59,7 @@ interface Options {
   readonly stdout: boolean;
   readonly idleTimeout: number;
   readonly iterations?: number;
+  readonly maxRepairCycles: number;
   readonly issue?: number;
   readonly prd?: number;
   readonly parallelWorkers: number;
@@ -93,6 +94,12 @@ function parseOptions(): Options {
       '--iterations <count>',
       'Override the maximum number of plan/implement/review/merge cycles.',
       positiveInteger,
+    )
+    .option(
+      '--max-repair-cycles <count>',
+      'Maximum Repair passes allowed before an issue is retained as non-convergent.',
+      positiveInteger,
+      DEFAULT_MAX_REPAIR_CYCLES,
     )
     .option(
       '--issue <number>',
@@ -481,9 +488,9 @@ async function implementAndReviewIssue(
           `Review returned an invalid protocol outcome for issue #${issue.number}.`,
         );
       }
-      if (repairCycles === MAX_REPAIR_CYCLES) {
+      if (repairCycles === options.maxRepairCycles) {
         throw new Error(
-          `Review did not converge after ${MAX_REPAIR_CYCLES} repair cycles for issue #${issue.number}.`,
+          `Review did not converge after ${options.maxRepairCycles} repair cycles for issue #${issue.number}.`,
         );
       }
 
