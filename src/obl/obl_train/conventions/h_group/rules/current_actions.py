@@ -228,7 +228,7 @@ def _classify_action(
 
     supported = worlds.supported_identity_membership
     known_trash_by_slot = (
-        boundary.physical.cell_valid
+        boundary.cell_valid
         & jnp.any(supported, axis=1)
         & jnp.all(
             ~supported | boundary.trash_identity_membership,
@@ -251,11 +251,11 @@ def _classify_action(
         effective_gotten_by_card[
             jnp.clip(boundary.hand_card_ids, 0, effective_gotten_by_card.size - 1)
         ]
-        & boundary.physical.cell_valid
+        & boundary.cell_valid
     )
     chop_slot = jnp.min(
         jnp.where(
-            boundary.physical.cell_valid
+            boundary.cell_valid
             & ~(effective_gotten_by_slot | known_trash_by_slot),
             jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32),
             MAX_HAND_SIZE,

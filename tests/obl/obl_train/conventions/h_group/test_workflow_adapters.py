@@ -9,6 +9,7 @@ import pytest
 from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
 from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.replay.normalization import (
+    JAXMARLHSMAdapter,
     canonical_transition_from_action_id,
 )
 from obl.obl_train.conventions.h_group.replay.preparation import (
@@ -34,22 +35,6 @@ def _bomb_deck() -> list[tuple[int, int]]:
     """Put unplayable high ranks in every initial slot."""
 
     return sorted(_standard_deck(), key=lambda card: card[1], reverse=True)
-
-
-def _record_compiled(
-    replay: ArchiveReplay,
-    archive,
-    action_id: jnp.ndarray,
-):
-    """Exercise the retained traced normalization and replay route."""
-
-    transition = canonical_transition_from_action_id(archive, action_id)
-    accepted = transition.action_kind != jnp.asarray(255, dtype=jnp.uint8)
-    return jax.lax.cond(
-        accepted,
-        lambda: replay.record_transition(archive, transition),
-        lambda: archive,
-    )
 
 
 def test_prepared_boundary_excludes_observers_hidden_physical_identity() -> None:
@@ -118,6 +103,36 @@ def test_prepared_boundary_excludes_unavailable_later_evidence() -> None:
             prepared_after_later_action,
         )
     )
+
+
+def test_prepared_boundary_contains_historical_actor_relative_rows() -> None:
+    """Historical actors receive the same observer-relative preparation."""
+
+    builder = ReplayScenarioBuilder()
+    history = builder.initialize_history(
+        generation_id=15,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="historical-actor",
+    )
+    history = builder.record_action(history, action_id=10)
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+    )
+
+    prepared = prepare_observer_boundary(history.archive, request)
+
+    assert prepared.actors.actor[:2].tolist() == [0, 1]
+    assert prepared.actors.hand_card_ids[0].tolist() == [0, 1, 2, 3, 4]
+    assert prepared.actors.candidate_identity_masks[0, 0] == jnp.uint32(
+        (1 << 25) - 1
+    )
+    assert prepared.actors.candidate_identity_masks[1, 0] != jnp.uint32(0)
 
 
 def test_prepared_boundary_ignores_downstream_convention_configuration() -> None:
@@ -197,8 +212,7 @@ def test_canonical_action_normalization_composes_with_jit() -> None:
         source_id="lane",
     )
 
-    archive = jax.jit(_record_compiled, static_argnums=0)(
-        replay,
+    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
         history.archive,
         jnp.asarray(13, dtype=jnp.int32),
     )
@@ -242,16 +256,29 @@ def test_four_player_replay_preserves_clue_and_stable_card_movement() -> None:
         source_id="four-player-replay",
     )
     history = builder.record_action(history, action_id=8)
-    assert jnp.flatnonzero(history.archive.touched_card_mask[0]).tolist() == [4, 5, 6, 7]
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(39, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(38, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[4].set(True),
+    )
+    prepared = prepare_observer_boundary(history.archive, request)
+    assert prepared.literal_gotten.tolist() == [True, True, True, True, False]
 
-    archive = jax.jit(_record_compiled, static_argnums=0)(
-        replay,
+    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
         history.archive,
         jnp.asarray(5, dtype=jnp.int32),
     )
-    assert archive.hand_card_ids[2, 1].tolist() == [4, 6, 7, 16, -1]
-    assert archive.card_slot[2, [4, 6, 7, 16]].tolist() == [0, 1, 2, 3]
-    assert int(archive.card_owner_seat[2, 5]) == -1
+    for _ in range(3):
+        archive = replay.record_transition(
+            archive,
+            canonical_transition_from_action_id(archive, 8),
+        )
+    next_actor_play = canonical_transition_from_action_id(archive, 4)
+    assert int(next_actor_play.card_id) == 4
+    assert int(next_actor_play.action_kind) == 1
 
 
 def test_compiled_padding_never_becomes_a_canonical_transition() -> None:
@@ -265,8 +292,7 @@ def test_compiled_padding_never_becomes_a_canonical_transition() -> None:
         source_id="lane",
     )
 
-    archive = jax.jit(_record_compiled, static_argnums=0)(
-        replay,
+    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
         history.archive,
         jnp.asarray(27, dtype=jnp.int32),
     )

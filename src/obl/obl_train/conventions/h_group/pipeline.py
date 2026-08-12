@@ -500,7 +500,7 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
-        early_game = is_early_game(boundary.replay, request.target_boundary)
+        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -552,7 +552,7 @@ def _evaluate_selected_action_computation_jax(
     """
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        early_game = is_early_game(boundary.replay, request.target_boundary)
+        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,

@@ -14,7 +14,7 @@ from .replay.archive import ArchiveReplay
 from .replay.state import generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
-    advance_h_group_lane,
+    advance_h_group_lane_with_reset,
     evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
@@ -111,33 +111,31 @@ class HGroupWrapper(JaxMARLWrapper):
         stepped_obs, stepped_env_state, reward, done, authority_info = (
             self._env.step_env(step_key, state.env_state, action)
         )
-        advanced_lane = advance_h_group_lane(
+        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
+
+        def reset_authority(_: None) -> tuple[Any, Any]:
+            """Construct replacement authority state after terminal."""
+
+            reset_obs, reset_env_state = self._env.reset(reset_key)
+            return reset_obs, reset_env_state
+
+        def keep_authority(_: None) -> tuple[Any, Any]:
+            return stepped_obs, stepped_env_state
+
+        generation_was_reset = done["__all__"]
+        obs, next_env_state = jax.lax.cond(
+            generation_was_reset,
+            reset_authority,
+            keep_authority,
+            operand=None,
+        )
+        advance = advance_h_group_lane_with_reset(
             self._replay,
             state.hsm_lane,
             selected_action_id=selected_action,
-        )
-        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
-
-        def reset_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
-            """Construct replacement authority and archive state after terminal."""
-
-            reset_obs, reset_env_state = self._env.reset(reset_key)
-            reset_lane = initialize_h_group_lane(
-                self._replay,
-                generation_id=next_generation_id,
-                boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_env_state),
-            )
-            return reset_obs, reset_env_state, reset_lane
-
-        def keep_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
-            return stepped_obs, stepped_env_state, advanced_lane
-
-        generation_was_reset = done["__all__"]
-        obs, next_env_state, lane = jax.lax.cond(
-            generation_was_reset,
-            reset_generation,
-            keep_generation,
-            operand=None,
+            reset_requested=generation_was_reset,
+            reset_generation_id=next_generation_id,
+            reset_boundary_zero_game=boundary_zero_from_jaxmarl_state(next_env_state),
         )
         constraint_info = h_group_constraint_info(
             classification,
@@ -149,11 +147,12 @@ class HGroupWrapper(JaxMARLWrapper):
             authority_reward=reward,
             constraint_info=constraint_info,
             generation_was_reset=generation_was_reset,
+            completed_lane=advance.completed_lane,
             agents=self.agents,
         )
         return (
             obs,
-            HGroupWrapperState(env_state=next_env_state, hsm_lane=lane),
+            HGroupWrapperState(env_state=next_env_state, hsm_lane=advance.active_lane),
             reward,
             done,
             info,
@@ -173,6 +172,7 @@ def _h_group_step_info(
     authority_reward: dict[str, jnp.ndarray],
     constraint_info: dict[str, jnp.ndarray],
     generation_was_reset: jnp.ndarray,
+    completed_lane: HGroupLaneState,
     agents: list[str],
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward."""
@@ -187,6 +187,29 @@ def _h_group_step_info(
             "hsm_follow": constraint_info["hsm_follow"],
             "hsm_violation": constraint_info["hsm_violation"],
             "hsm_generation_was_reset": jnp.full((num_agents,), generation_was_reset),
+            "hsm_completed_generation_id": jnp.full(
+                (num_agents,),
+                jnp.where(
+                    generation_was_reset,
+                    completed_lane.archive.generation_id,
+                    jnp.uint32(0),
+                ),
+            ),
+            "hsm_completed_transition_count": jnp.full(
+                (num_agents,),
+                jnp.where(
+                    generation_was_reset,
+                    completed_lane.archive.transition_count,
+                    jnp.int16(0),
+                ),
+            ),
+            "hsm_completed_terminal": jnp.full(
+                (num_agents,),
+                generation_was_reset
+                & completed_lane.archive.terminal[
+                    completed_lane.archive.transition_count
+                ],
+            ),
         }
     )
     return info

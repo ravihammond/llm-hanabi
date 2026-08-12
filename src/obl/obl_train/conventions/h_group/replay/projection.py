@@ -66,6 +66,8 @@ class ObserverReplayProjection:
         card_birth_boundary: Immutable birth boundary for each Stable Card ID;
             consumers must filter births by the requested evidence boundary.
         card_identity_mask: Evidence-pruned Physical Card Identity domains.
+        observer_identity_mask_by_boundary: Prepared evidence domains for every
+            Replay Boundary and historical observer seat.
         information_tokens: Public clue-token count by boundary checkpoint.
         life_tokens: Public remaining-life count by boundary checkpoint.
         fireworks: Public firework progress by boundary checkpoint.
@@ -104,6 +106,7 @@ class ObserverReplayProjection:
     card_slot: jnp.ndarray
     card_birth_boundary: jnp.ndarray
     card_identity_mask: jnp.ndarray
+    observer_identity_mask_by_boundary: jnp.ndarray
     information_tokens: jnp.ndarray
     life_tokens: jnp.ndarray
     fireworks: jnp.ndarray
@@ -150,6 +153,11 @@ def observer_identity_domains(
         Packed Candidate Identity Masks indexed by Stable Card ID.
     """
 
+    if isinstance(replay, ObserverReplayProjection):
+        return replay.observer_identity_mask_by_boundary[
+            evidence_boundary, perspective_player
+        ]
+
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
     literal_domains = replay.literal_identity_mask_before[
         evidence_boundary, perspective_player
@@ -166,34 +174,6 @@ def observer_identity_domains(
     grounded_excluded = jnp.where(
         grounded_valid,
         replay.grounded_excluded_identity_mask[evidence_boundary],
-        jnp.uint32(0),
-    )
-    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
-    return (
-        jnp.where(remembered_identity != 0, remembered_identity, literal_domains)
-        & grounded_domains
-    )
-
-
-def _observer_identity_domains_by_boundary(
-    archive: HSMArchiveState,
-    perspective_player: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return one outer observer's evidence domain at every checkpoint."""
-
-    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
-    literal_domains = archive.literal_identity_mask_before[:, perspective_player]
-    remembered_identity = archive.remembered_identity_mask_before[
-        :, perspective_player
-    ]
-    grounded_allowed = jnp.where(
-        archive.grounded_repair_valid,
-        archive.grounded_allowed_identity_mask,
-        full_identity_mask,
-    )
-    grounded_excluded = jnp.where(
-        archive.grounded_repair_valid,
-        archive.grounded_excluded_identity_mask,
         jnp.uint32(0),
     )
     grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
@@ -266,9 +246,26 @@ def build_observer_projection(
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
     )
-    outer_domains_by_boundary = _observer_identity_domains_by_boundary(
-        archive,
-        request.perspective_player,
+    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+    grounded_allowed = jnp.where(
+        archive.grounded_repair_valid,
+        archive.grounded_allowed_identity_mask,
+        full_identity_mask,
+    )
+    grounded_excluded = jnp.where(
+        archive.grounded_repair_valid,
+        archive.grounded_excluded_identity_mask,
+        jnp.uint32(0),
+    )
+    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
+    outer_memory = archive.remembered_identity_mask_before[
+        :, request.perspective_player
+    ]
+    outer_literal = archive.literal_identity_mask_before[
+        :, request.perspective_player
+    ]
+    outer_domains_by_boundary = (
+        jnp.where(outer_memory != 0, outer_memory, outer_literal) & grounded_domains
     )
     observer_axis = jnp.arange(
         archive.remembered_identity_mask_before.shape[1], dtype=jnp.int8
@@ -284,6 +281,14 @@ def build_observer_projection(
         visible_to_historical_actor,
         outer_domains_by_boundary[:, None, :],
         jnp.uint32(0),
+    )
+    observer_domains_by_boundary = (
+        jnp.where(
+            observer_safe_memory != 0,
+            observer_safe_memory,
+            archive.literal_identity_mask_before,
+        )
+        & grounded_domains[:, None, :]
     )
 
     checkpoint = lambda values: _mask_checkpoint_suffix(  # noqa: E731
@@ -317,6 +322,7 @@ def build_observer_projection(
             born_by_evidence, archive.card_birth_boundary, jnp.int16(-1)
         ),
         card_identity_mask=observer_domains,
+        observer_identity_mask_by_boundary=checkpoint(observer_domains_by_boundary),
         information_tokens=checkpoint(archive.information_tokens),
         life_tokens=checkpoint(archive.life_tokens),
         fireworks=checkpoint(archive.fireworks),

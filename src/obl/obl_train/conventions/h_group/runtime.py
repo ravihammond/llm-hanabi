@@ -32,6 +32,22 @@ class HGroupLaneState:
     archive: HSMArchiveState
 
 
+@struct.dataclass
+class HGroupAdvanceResult:
+    """Accepted transition retained beside the active post-reset lane.
+
+    Attributes:
+        active_lane: Lane used by the next selected-action training step.
+        completed_lane: Lane after recording the accepted action and before any
+            authority-requested replacement generation.
+        generation_was_reset: Whether ``active_lane`` is a new generation.
+    """
+
+    active_lane: HGroupLaneState
+    completed_lane: HGroupLaneState
+    generation_was_reset: jnp.ndarray
+
+
 def initialize_h_group_lane(
     replay: ArchiveReplay,
     *,
@@ -178,6 +194,56 @@ def advance_h_group_lane(
 
     archive = advance(None)
     return jax.lax.stop_gradient(lane.replace(archive=archive))
+
+
+def advance_h_group_lane_with_reset(
+    replay: ArchiveReplay,
+    lane: HGroupLaneState,
+    *,
+    selected_action_id: jnp.ndarray,
+    reset_requested: jnp.ndarray,
+    reset_generation_id: jnp.ndarray,
+    reset_boundary_zero_game: BoundaryZeroGame,
+) -> HGroupAdvanceResult:
+    """Record an accepted action before selecting the active generation.
+
+    This is the selected-action runtime's terminal/reset ownership. The
+    completed pre-reset lane remains observable even when the authority asks
+    the wrapper to activate a freshly initialized generation.
+
+    Args:
+        replay: Canonical physical replay owner.
+        lane: Lane whose pre-action boundary governed policy choice.
+        selected_action_id: Accepted authority-legal Canonical Action ID.
+        reset_requested: Whether authority terminal handling requests reset.
+        reset_generation_id: Nonzero identity for a replacement generation.
+        reset_boundary_zero_game: Authority-normalized replacement layout.
+
+    Returns:
+        Both the completed lane and the lane active after optional reset.
+    """
+
+    completed_lane = advance_h_group_lane(
+        replay,
+        lane,
+        selected_action_id=selected_action_id,
+    )
+    reset_lane = initialize_h_group_lane(
+        replay,
+        generation_id=reset_generation_id,
+        boundary_zero_game=reset_boundary_zero_game,
+    )
+    active_lane = jax.lax.cond(
+        reset_requested,
+        lambda _: reset_lane,
+        lambda _: completed_lane,
+        operand=None,
+    )
+    return HGroupAdvanceResult(
+        active_lane=jax.lax.stop_gradient(active_lane),
+        completed_lane=jax.lax.stop_gradient(completed_lane),
+        generation_was_reset=reset_requested,
+    )
 
 
 def h_group_constraint_info(

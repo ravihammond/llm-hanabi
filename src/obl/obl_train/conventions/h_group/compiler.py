@@ -274,51 +274,6 @@ def _representative_identity(
     return jnp.argmax(possible, axis=-1).astype(jnp.int16)
 
 
-def _source_observer_identity_domains(
-    archive: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    observer: jnp.ndarray,
-    literal_identity_domains: jnp.ndarray,
-    effective_identity_mask_by_card: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return the identities available to a clue source at one boundary.
-
-    A player sees every other hand, while their own hand is constrained only
-    by literal clues and surviving Prompt/Finesse obligations. The archive's
-    physical domains remain outer-observer relative, so a card hidden from the
-    evaluation observer stays symbolic and can be resolved by exact guards.
-
-    Args:
-        archive: Privacy-safe replay projection for the outer observer.
-        boundary: Replay Boundary at which the source acts.
-        observer: Player whose source-time knowledge is reconstructed.
-        literal_identity_domains: Cached clue-literal domains for ``observer``
-            at ``boundary``.
-        effective_identity_mask_by_card: Invisible-clue domains contributed by
-            surviving Prompt/Finesse obligations.
-
-    Returns:
-        One observer-relative identity domain per Stable Card ID.
-    """
-
-    own_domains = jnp.where(
-        effective_identity_mask_by_card != 0,
-        effective_identity_mask_by_card,
-        literal_identity_domains,
-    )
-    visible_domains = jnp.where(
-        effective_identity_mask_by_card != 0,
-        effective_identity_mask_by_card,
-        archive.card_identity_mask,
-    )
-    owned_by_observer = archive.card_owner_seat[boundary] == observer
-    return jnp.where(
-        owned_by_observer,
-        own_domains,
-        visible_domains,
-    )
-
-
 def _literal_owner_identity_domains(
     literal_identity_masks_by_player: jnp.ndarray,
     card_owner: jnp.ndarray,
@@ -1596,12 +1551,12 @@ def _compile_post_clue_projection(
         literal_by_player,
         card_owner,
     )
-    source_domains = _source_observer_identity_domains(
-        archive,
-        request.target_boundary,
-        acting_player,
-        literal_by_player[acting_player],
+    source_domains = jnp.where(
+        effective_identity_by_card != 0,
         effective_identity_by_card,
+        archive.observer_identity_mask_by_boundary[
+            request.target_boundary, acting_player
+        ],
     )
     owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
     owner_has_unresolved_finesse = jnp.any(
@@ -2102,12 +2057,10 @@ def _compile_historical_semantic_tape(
             literal_identity_masks[source],
             owner,
         )
-        source_visible_domain = _source_observer_identity_domains(
-            archive,
-            source,
-            actor,
-            literal_identity_masks[source, actor],
+        source_visible_domain = jnp.where(
+            effective_identity_mask_by_card != 0,
             effective_identity_mask_by_card,
+            archive.observer_identity_mask_by_boundary[source, actor],
         )
         clue_restriction = jnp.where(
             archive.touched_card_mask[source],
@@ -2174,12 +2127,10 @@ def _compile_historical_semantic_tape(
         newly_touched = archive.touched_card_mask[source] & ~touched_before
         post_clue_gotten = touched_before | newly_touched
         outer_observer = archive.perspective_player
-        outer_domain = _source_observer_identity_domains(
-            archive,
-            source,
-            outer_observer,
-            literal_identity_masks[source, outer_observer],
+        outer_domain = jnp.where(
+            effective_identity_mask_by_card != 0,
             effective_identity_mask_by_card,
+            archive.observer_identity_mask_by_boundary[source, outer_observer],
         )
         outer_post_clue_domain = outer_domain & jnp.where(
             recipient_hand_card,
@@ -3644,9 +3595,9 @@ def _compile_chronological_knowledge(
     """Compile chronological knowledge for one observer-relative boundary."""
 
     archive = boundary.replay
-    semantic_actor = archive.current_player[request.target_boundary]
-    hand_card_ids = archive.hand_card_ids[request.target_boundary, semantic_actor]
-    hand_valid = hand_card_ids >= 0
+    semantic_actor = boundary.actor
+    hand_card_ids = boundary.hand_card_ids
+    hand_valid = boundary.actors.hand_valid[request.target_boundary]
     program, roots = _compile_guarded_program(
         archive,
         request,
@@ -3679,8 +3630,8 @@ def _compile_chronological_knowledge(
         root_valid, root_boundary, root_actor = coordinate
 
         def project_valid(_: None) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-            root_hand_card_ids = archive.hand_card_ids[root_boundary, root_actor]
-            root_hand_valid = root_hand_card_ids >= 0
+            root_hand_card_ids = boundary.actors.hand_card_ids[root_boundary]
+            root_hand_valid = boundary.actors.hand_valid[root_boundary]
             same_as_current = (root_boundary == request.target_boundary) & (
                 root_actor == semantic_actor
             )
@@ -5431,12 +5382,10 @@ def _compile_action_license_opportunities(
         literal_by_player,
         archive.card_owner_seat[transition],
     )
-    source_domains = _source_observer_identity_domains(
-        archive,
-        transition,
-        acting_player,
-        literal_by_player[acting_player],
+    source_domains = jnp.where(
+        effective_identity_masks != 0,
         effective_identity_masks,
+        archive.observer_identity_mask_by_boundary[transition, acting_player],
     )
     blocked_finesse_owner = historical_timeline.blocked_finesse_owner_before[transition]
     exact_connections = _canonical_play_connection_projection(
@@ -5484,12 +5433,10 @@ def _compile_action_license_opportunities(
         jnp.uint32(_FULL_IDENTITY_MASK),
     )
     outer_observer = request.perspective_player.astype(jnp.int32)
-    outer_domains = _source_observer_identity_domains(
-        archive,
-        transition,
-        outer_observer,
-        literal_by_player[outer_observer],
+    outer_domains = jnp.where(
+        effective_identity_masks != 0,
         effective_identity_masks,
+        archive.observer_identity_mask_by_boundary[transition, outer_observer],
     )
     outer_post_clue_domains = outer_domains & jnp.where(
         recipient_hand_card,

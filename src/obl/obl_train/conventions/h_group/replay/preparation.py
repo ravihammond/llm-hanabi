@@ -8,6 +8,7 @@ Overlay data must remain outside this module's inputs.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 from flax import struct
 
@@ -15,10 +16,12 @@ from .projection import (
     HSMEvaluationRequest,
     ObserverReplayProjection,
     build_observer_projection,
+    observer_identity_domains,
 )
 from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
 from ..contract import (
     MAX_CARDS,
+    MAX_BOUNDARIES,
     MAX_HAND_SIZE,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
@@ -27,41 +30,33 @@ from .state import HSMArchiveState
 
 
 @struct.dataclass
-class CardinalityRelations:
-    """Inclusive copy bounds prepared for exact physical solving.
+class PreparedActorBoundaries:
+    """Observer-relative preparation for each chronological actor.
+
+    Every valid row describes the player acting at that pre-action Replay
+    Boundary using only evidence available to that player at that boundary.
+    The target row is therefore the ordinary current-observer case, while the
+    preceding rows are the accepted actions' historical-actor cases.
 
     Attributes:
-        cell_membership: Active symbolic cells participating in each row.
-        identity_membership: Physical Card Identities counted by each row.
-        minimum_counts: Inclusive minimum matching-cell counts.
-        maximum_counts: Inclusive maximum matching-cell counts.
-        cell_incidence: Rows whose result can change with each cell domain.
+        valid: Rows through the requested target Replay Boundary.
+        actor: Acting seat for each valid row.
+        hand_card_ids: Stable Card IDs in each actor's pre-action hand.
+        hand_valid: Structural HSM Hand Slot validity.
+        candidate_identity_masks: Actor-relative Candidate Identity Masks.
+        literal_gotten: Literal clue-touch facts for each actor hand.
+        remaining_identity_counts: Actor-relative visible-copy multiplicities.
+        trash_identity_membership: Observer-legal Trash identities by row.
     """
 
-    cell_membership: jnp.ndarray
-    identity_membership: jnp.ndarray
-    minimum_counts: jnp.ndarray
-    maximum_counts: jnp.ndarray
-    cell_incidence: jnp.ndarray
-
-
-@struct.dataclass
-class PhysicalDomains:
-    """Observer-relative physical feasibility inputs prepared for solving.
-
-    Attributes:
-        identity_membership: Candidate Identity Mask membership by hand cell.
-        cell_valid: Structural validity for each symbolic hand cell.
-        remaining_identity_counts: Observer-possible copies by identity.
-        cardinalities: Exact inclusive relations over cells and identities.
-        fixed_evidence_feasible: Whether all born cards retain evidence domains.
-    """
-
-    identity_membership: jnp.ndarray
-    cell_valid: jnp.ndarray
+    valid: jnp.ndarray
+    actor: jnp.ndarray
+    hand_card_ids: jnp.ndarray
+    hand_valid: jnp.ndarray
+    candidate_identity_masks: jnp.ndarray
+    literal_gotten: jnp.ndarray
     remaining_identity_counts: jnp.ndarray
-    cardinalities: CardinalityRelations
-    fixed_evidence_feasible: jnp.ndarray
+    trash_identity_membership: jnp.ndarray
 
 
 @struct.dataclass
@@ -72,6 +67,7 @@ class PreparedReplayBoundary:
         replay: Privacy-safe public chronology for the requested evidence prefix,
             including the single prepared representation of clue-touch chronology
             and per-recipient positive/negative clue domains.
+        actors: Canonical preparation for current and historical actors.
         active: Whether the first semantic tracer applies to this coordinate.
         actor: Seat acting at the target Replay Boundary.
         hand_size: Number of live HSM Hand Slots in the selected topology.
@@ -82,11 +78,14 @@ class PreparedReplayBoundary:
         trash_identity_membership: Identities already played, unreachable
             through a dead suit, or duplicated by two known literally gotten
             copies.
-        physical: Canonical Candidate Identity Masks, structural cell validity,
-            and exact remaining copy multiplicities for the actor's hand.
+        candidate_identity_masks: Canonical Candidate Identity Masks.
+        cell_valid: Structural validity of the actor's hand cells.
+        remaining_identity_counts: Observer-visible copy multiplicities.
+        fixed_evidence_feasible: Whether every born card retains a domain.
     """
 
     replay: ObserverReplayProjection
+    actors: PreparedActorBoundaries
     active: jnp.ndarray
     actor: jnp.ndarray
     hand_size: jnp.ndarray
@@ -94,7 +93,10 @@ class PreparedReplayBoundary:
     literal_gotten: jnp.ndarray
     playable_identity_membership: jnp.ndarray
     trash_identity_membership: jnp.ndarray
-    physical: PhysicalDomains
+    candidate_identity_masks: jnp.ndarray
+    cell_valid: jnp.ndarray
+    remaining_identity_counts: jnp.ndarray
+    fixed_evidence_feasible: jnp.ndarray
 
 
 def prepare_observer_boundary(
@@ -178,24 +180,80 @@ def _prepare_projected_boundary(
         once for either retained workflow.
     """
 
-    actor = projection.current_player[request.target_boundary]
-    hand_card_ids = projection.hand_card_ids[request.target_boundary, actor]
-    hand_valid = hand_card_ids >= 0
-    safe_card_ids = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
-    candidate_masks = jnp.where(
-        hand_valid,
-        projection.card_identity_mask[safe_card_ids],
-        jnp.asarray(0, dtype=jnp.uint32),
-    )
-
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.asarray(1, dtype=jnp.uint32), identity_axis)
-    domains = projection.card_identity_mask
-    remaining_counts = remaining_identity_counts(
-        domains,
-        hand_card_ids,
-        hand_valid,
+    boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+
+    def prepare_actor(boundary: jnp.ndarray) -> tuple[jnp.ndarray, ...]:
+        """Prepare the acting player's observer-legal row at one boundary."""
+
+        valid = boundary <= request.target_boundary
+        actor = projection.current_player[boundary]
+        hands = projection.hand_card_ids[boundary, actor]
+        hand_valid = valid & (hands >= 0)
+        safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
+        domains = observer_identity_domains(
+            projection,
+            evidence_boundary=boundary,
+            perspective_player=actor,
+        )
+        candidate_masks = jnp.where(hand_valid, domains[safe_hands], jnp.uint32(0))
+        literal_gotten = (
+            projection.literal_gotten_before[boundary][safe_hands] & hand_valid
+        )
+        remaining_counts = remaining_identity_counts(domains, hands, hand_valid)
+        trash_mask = unreachable_identity_mask(
+            projection.fireworks[boundary],
+            projection.discard_counts[boundary],
+        ) | known_duplicate_identity_mask(
+            projection,
+            boundary,
+            actor,
+            candidate_masks,
+            domains,
+            projection.literal_gotten_before[boundary],
+        )
+        return (
+            valid,
+            jnp.where(valid, actor, jnp.int8(-1)),
+            jnp.where(hand_valid, hands, jnp.int8(-1)),
+            hand_valid,
+            candidate_masks,
+            literal_gotten,
+            jnp.where(valid, remaining_counts, jnp.int8(0)),
+            jnp.where(
+                valid,
+                (trash_mask & identity_bits) != 0,
+                jnp.zeros((NUM_IDENTITIES,), dtype=jnp.bool_),
+            ),
+        )
+
+    (
+        actor_valid,
+        actors,
+        actor_hands,
+        actor_hand_valid,
+        actor_candidate_masks,
+        actor_literal_gotten,
+        actor_remaining_counts,
+        actor_trash_membership,
+    ) = jax.vmap(prepare_actor)(boundary_axis)
+    prepared_actors = PreparedActorBoundaries(
+        valid=actor_valid,
+        actor=actors,
+        hand_card_ids=actor_hands,
+        hand_valid=actor_hand_valid,
+        candidate_identity_masks=actor_candidate_masks,
+        literal_gotten=actor_literal_gotten,
+        remaining_identity_counts=actor_remaining_counts,
+        trash_identity_membership=actor_trash_membership,
     )
+    actor = actors[request.target_boundary]
+    hand_card_ids = actor_hands[request.target_boundary]
+    hand_valid = actor_hand_valid[request.target_boundary]
+    candidate_masks = actor_candidate_masks[request.target_boundary]
+    domains = projection.card_identity_mask
+    remaining_counts = actor_remaining_counts[request.target_boundary]
     cell_valid = hand_valid & (
         jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size
     )
@@ -203,23 +261,10 @@ def _prepare_projected_boundary(
         projection.fireworks[request.target_boundary, identity_axis // 5]
         == identity_axis % 5
     )
-    literal_gotten = (
-        projection.literal_gotten_before[request.target_boundary][safe_card_ids]
-        & hand_valid
-    )
-    trash_identity_mask = unreachable_identity_mask(
-        projection.fireworks[request.target_boundary],
-        projection.discard_counts[request.target_boundary],
-    ) | known_duplicate_identity_mask(
-        projection,
-        request.target_boundary,
-        actor,
-        candidate_masks,
-        projection.card_identity_mask,
-        projection.literal_gotten_before[request.target_boundary],
-    )
+    literal_gotten = actor_literal_gotten[request.target_boundary]
     return PreparedReplayBoundary(
         replay=projection,
+        actors=prepared_actors,
         active=(actor == request.perspective_player)
         & ~projection.terminal[request.target_boundary],
         actor=actor,
@@ -227,27 +272,12 @@ def _prepare_projected_boundary(
         hand_card_ids=hand_card_ids,
         literal_gotten=literal_gotten,
         playable_identity_membership=playable,
-        trash_identity_membership=(trash_identity_mask & identity_bits) != 0,
-        physical=PhysicalDomains(
-            identity_membership=(candidate_masks[:, None] & identity_bits) != 0,
-            cell_valid=cell_valid,
-            remaining_identity_counts=remaining_counts,
-            cardinalities=CardinalityRelations(
-                cell_membership=jnp.broadcast_to(
-                    cell_valid[None, :],
-                    (NUM_IDENTITIES, MAX_HAND_SIZE),
-                ),
-                identity_membership=jnp.eye(NUM_IDENTITIES, dtype=jnp.bool_),
-                minimum_counts=jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
-                maximum_counts=remaining_counts,
-                cell_incidence=(
-                    cell_valid[:, None]
-                    & ((candidate_masks[:, None] & identity_bits[None, :]) != 0)
-                ),
-            ),
-            fixed_evidence_feasible=jnp.all(
-                (projection.card_birth_boundary < 0)
-                | jnp.any((domains[:, None] & identity_bits) != 0, axis=1)
-            ),
+        trash_identity_membership=actor_trash_membership[request.target_boundary],
+        candidate_identity_masks=candidate_masks,
+        cell_valid=cell_valid,
+        remaining_identity_counts=remaining_counts,
+        fixed_evidence_feasible=jnp.all(
+            (projection.card_birth_boundary < 0)
+            | jnp.any((domains[:, None] & identity_bits) != 0, axis=1)
         ),
     )

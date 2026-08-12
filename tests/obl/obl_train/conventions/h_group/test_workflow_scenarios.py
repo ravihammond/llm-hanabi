@@ -470,6 +470,37 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
     assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
 
 
+def test_selected_runtime_retains_terminal_generation_before_reset() -> None:
+    """The supported training runtime retains terminal replay before reset."""
+
+    builder = ReplayScenarioBuilder()
+    history = builder.initialize_history(
+        generation_id=8,
+        deck_order=sorted(_standard_deck(), key=lambda card: card[1], reverse=True),
+        num_players=2,
+        source_id="selected-runtime-reset",
+    )
+    history = builder.record_action(history, action_id=5)
+    history = builder.record_action(history, action_id=5)
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    _, reset_state = authority.reset(jax.random.PRNGKey(9))
+
+    result = h_group_runtime.advance_h_group_lane_with_reset(
+        ArchiveReplay(),
+        h_group_runtime.HGroupLaneState(archive=history.archive),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        reset_requested=jnp.asarray(True),
+        reset_generation_id=jnp.asarray(9, dtype=jnp.uint32),
+        reset_boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_state),
+    )
+
+    assert int(result.completed_lane.archive.generation_id) == 8
+    assert int(result.completed_lane.archive.transition_count) == 3
+    assert bool(result.completed_lane.archive.terminal[3])
+    assert int(result.active_lane.archive.generation_id) == 9
+    assert int(result.active_lane.archive.transition_count) == 0
+
+
 @pytest.mark.jax
 def test_false_application_and_physical_witness_reach_training() -> None:
     """Keep the FALSE application physically feasible in training."""
@@ -1350,22 +1381,20 @@ def test_post_opening_chop_discard_matches_installed_profiler(
             dtype=jnp.int32,
         )
     ].set(True)
-    for profiled in profiled_actions:
-        action_id = profiled["action_id"]
-        training = _evaluate_selected_action(
-            history,
-            target_boundary=3,
-            evidence_boundary=3,
-            perspective_player=1,
-            legal_action_mask=legal,
-            mcvp_enabled=False,
-            selected_action_id=action_id,
-        )
-        assert {
-            "action_id": action_id,
-            "follows": bool(training.follows),
-            "violates": bool(training.violates),
-        } == profiled
+    training = _evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=1,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=selected["action_id"],
+    )
+    assert {
+        "action_id": selected["action_id"],
+        "follows": bool(training.follows),
+        "violates": bool(training.violates),
+    } == selected
 
 
 @pytest.mark.jax

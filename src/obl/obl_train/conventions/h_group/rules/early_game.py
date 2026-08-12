@@ -5,14 +5,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from ..contract import MAX_CARDS, MAX_HAND_SIZE, NUM_IDENTITIES
-from ..replay.copy_evidence import (
-    known_duplicate_identity_mask,
-    unreachable_identity_mask,
-)
+from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
 from ..replay.hand_geometry import select_chop_slot
-from ..replay.preparation import remaining_identity_counts
-from ..replay.projection import ObserverReplayProjection, observer_identity_domains
+from ..replay.preparation import PreparedReplayBoundary
 from ..replay.state import ActionKind
 from ..solving.copy_matching import copy_supported_identity_membership
 
@@ -41,7 +36,7 @@ def _known_trash(
 
 
 def is_early_game(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     target: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return whether no prior non-Trash ordinary chop discard occurred.
@@ -52,12 +47,14 @@ def is_early_game(
     reconstructing the actor's ordinary chop.
 
     Args:
-        projection: Observer Replay Projection containing evidence-bound history.
+        boundary: Canonically prepared current and historical actor rows.
         target: Replay Boundary after the history being classified.
 
     Returns:
         Whether the history remains in Early Game at ``target``.
     """
+
+    projection = boundary.replay
 
     def classify_prior(
         index: jnp.ndarray,
@@ -68,58 +65,23 @@ def is_early_game(
         def classify_discard(current: jnp.ndarray) -> jnp.ndarray:
             """Clear Early Game for one non-Trash ordinary chop discard."""
 
-            actor = jnp.clip(
-                projection.transition_actor[index],
-                0,
-                projection.hand_card_ids.shape[1] - 1,
-            )
-            hands = projection.hand_card_ids[index, actor]
-            valid = hands >= 0
-            safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-            actor_domains = observer_identity_domains(
-                projection,
-                evidence_boundary=index,
-                perspective_player=actor,
-            )
-            candidate_masks = actor_domains[safe_hands]
+            prepared = boundary.actors
+            hands = prepared.hand_card_ids[index]
+            valid = prepared.hand_valid[index]
+            candidate_masks = prepared.candidate_identity_masks[index]
             identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
             identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-            remaining_counts = remaining_identity_counts(
-                actor_domains,
-                hands,
-                valid,
-            )
             candidate_membership = copy_supported_identity_membership(
                 (candidate_masks[:, None] & identity_bits[None, :]) != 0,
                 valid,
-                remaining_counts,
-            )
-            trash_mask = unreachable_identity_mask(
-                projection.fireworks[index],
-                projection.discard_counts[index],
-            )
-            supported_masks = jnp.bitwise_or.reduce(
-                jnp.where(
-                    candidate_membership,
-                    identity_bits[None, :],
-                    jnp.uint32(0),
-                ),
-                axis=1,
-            )
-            trash_mask |= known_duplicate_identity_mask(
-                projection,
-                index,
-                actor,
-                supported_masks,
-                actor_domains,
-                projection.literal_gotten_before[index],
+                prepared.remaining_identity_counts[index],
             )
             known_trash = _known_trash(
                 candidate_membership,
-                (trash_mask & identity_bits) != 0,
+                prepared.trash_identity_membership[index],
                 valid,
             )
-            gotten = projection.literal_gotten_before[index][safe_hands]
+            gotten = prepared.literal_gotten[index]
             chop_slot = select_chop_slot(valid, gotten | known_trash)
             safe_chop = jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
             is_non_trash_chop = (
