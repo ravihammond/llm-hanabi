@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from jax import lax
 import numpy as np
 
-from .projections.hierarchy import reduce_hierarchy
+from .rules.hierarchy import reduce_hierarchy
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,

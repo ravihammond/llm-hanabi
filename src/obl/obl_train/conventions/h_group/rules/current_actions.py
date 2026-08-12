@@ -30,7 +30,7 @@ from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,
 )
-from ..projections.hierarchy import project_action_hierarchy, reduce_hierarchy
+from .hierarchy import project_action_hierarchy, reduce_hierarchy
 from ..solving.action_plan import SolverPlan, compile_action
 from ..solving.world_fold import (
     TrainingWorldFold,

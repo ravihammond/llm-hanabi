@@ -485,6 +485,7 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
         selected_action_id=jnp.asarray(5, dtype=jnp.int8),
         num_players=2,
     )
+    untouched_second_archive = jax.tree.map(jnp.copy, second.archive)
 
     advanced_first = h_group_runtime.advance_h_group_lane(
         replay,
@@ -512,6 +513,11 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
     )
     assert not bool(advanced_first_result.follows)
     assert bool(advanced_first_result.violates)
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, second.archive, untouched_second_archive)
+    )
+    assert int(second.archive.generation_id) == 216
+    assert int(second.archive.transition_count) == 0
 
 
 @pytest.mark.jax

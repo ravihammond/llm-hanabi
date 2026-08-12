@@ -10,8 +10,6 @@ the only supported runtime pathways.
 h_group/
 ├── history/
 │   └── chronology.py       chronological Source program construction
-├── projections/
-│   └── hierarchy.py        Follow/Violation hierarchy projection
 ├── replay/
 │   ├── archive.py          accepted-transition reduction and registry state
 │   ├── copy_evidence.py    public copy reachability and known multiplicity
@@ -23,7 +21,8 @@ h_group/
 ├── rules/
 │   ├── connections.py      Prompt/Finesse connection and obligation geometry
 │   ├── current_actions.py  shared current Play/Discard rule projection
-│   └── early_game.py       downstream Early Game history classification
+│   ├── early_game.py       downstream Early Game history classification
+│   └── hierarchy.py        rule-owned Follow/Violation hierarchy reduction
 └── solving/
     ├── action_plan.py      action-local SolverPlan lowering
     ├── copy_matching.py    exact copy-capacity matching and support
@@ -54,7 +53,7 @@ root owners and dependency-direction violations remain.
 | Width-one Play/Discard semantic projection | `rules.current_actions.select_action_semantics(result, action_id)`; the root compiler no longer owns or exports this rule schema |
 | Selected terminal/reset transition | `runtime.advance_h_group_lane_with_reset(...)` retains the completed lane before activating replacement Boundary zero |
 | Current action fold | `rules.current_actions`, using `solving.action_plan` and `solving.world_fold` |
-| Final hierarchy | `projections.hierarchy` |
+| Final hierarchy | `rules.hierarchy` |
 
 Both runtime compositions call `prepare_observer_boundary` once. The pipeline
 then evaluates Early Game and physical semantics downstream from that prepared
@@ -132,10 +131,10 @@ solving.world_fold -> contract, replay.state,
 rules.early_game -> replay preparation/geometry/state,
                     solving.copy_matching, contract
 rules.connections -> contract
-rules.current_actions -> contract, projections.hierarchy,
+rules.current_actions -> contract, rules.hierarchy,
                          replay preparation/projection/state,
                          rules.connections, solving action-plan/world-fold
-projections.hierarchy -> contract
+rules.hierarchy -> contract
 history.chronology -> contract, program, replay.projection, solver
 ```
 
@@ -145,12 +144,10 @@ imports are excluded; there is no replay-owned local/lazy import into semantic
 execution.
 
 This is not yet affirmative dependency-direction evidence for the parent PRD.
-The implemented graph still has three named structural violations:
+The implemented graph still has two named structural violations:
 
 - `history/chronology.py` imports exact-solving implementation from root
   `solver.py`;
-- `rules/current_actions.py` imports hierarchy projection, so reduction does not
-  yet remain downstream of rule facts; and
 - the transitional `solving/` folder does not match PRD #227's normative
   `solver/` owner and cannot be renamed while root `solver.py` remains.
 
@@ -169,7 +166,7 @@ ownership, or private reach-through requirements.
 | `_shared_core/analyzer.py` | Deleted; current rules are `rules.current_actions`. |
 | `_shared_core/connections.py` | Deleted; connection geometry is `rules.connections`. |
 | `_shared_core/history.py` | Deleted; chronology is `history.chronology`. |
-| `_shared_core/hierarchy.py` | Deleted; final reduction is `projections.hierarchy`. |
+| `_shared_core/hierarchy.py` | Deleted; final reduction is `rules.hierarchy`; the transitional `projections/` package is also deleted. |
 | Root `focused_clues.py` | Deleted; literal geometry is `replay.hand_geometry`. |
 | Root archive reducer | Deleted by the earlier #228 movement; sole owner is `replay/archive.py`. |
 | Root Observer Replay Projection | Deleted by the earlier #228 movement; sole owner is `replay/projection.py`. |
@@ -190,7 +187,7 @@ ownership, or private reach-through requirements.
 | Deleted preparation diagnostics/caches/proof rows | None existed on this branch; searches find no preparation-owned diagnostic, cache, allocator, or proof-row carrier. |
 | Deleted adapter compatibility imports | `NormalizedHSMHistory`, live/synthetic production adapters, and workflow aliases remain absent. |
 | Workflow test `_record_compiled` choreography | Deleted; JIT normalization/replay uses retained `JAXMARLHSMAdapter.record_action_archive`. |
-| Workflow private archive-table assertions | Deleted from `test_four_player_replay_preserves_clue_and_stable_card_movement`; assertions now use preparation and subsequent canonical transition behavior. |
+| Workflow private preparation-layout assertions | Deleted; Stable Card Registry evidence now resolves generation-scoped Replay Boundaries through `ArchiveReplay.replay_boundary` and observes one ID across Hand, Firework, Discard, and unborn-deck states. |
 | Former manual unrelated-generation terminal test | Replaced by `advance_h_group_lane_with_reset` evidence over the completed and active selected-runtime lanes. |
 
 Searches of the actual tree find no `_shared_core`, deleted `.physical`,
@@ -221,7 +218,7 @@ cohesive owners are:
 | `replay/projection.py` | 348 | `build_observer_projection`, 119 |
 | `replay/state.py` | 300 | `generation_id_from_game_seed_key`, 27 |
 | `history/chronology.py` | 263 | `resolve_mistaken_actions`, 144 |
-| `projections/hierarchy.py` | 68 | `project_action_hierarchy`, 27 |
+| `rules/hierarchy.py` | 68 | `project_action_hierarchy`, 27 |
 | `rules/connections.py` | 404 | `compile_prompt_connections`, 124 |
 | `rules/current_actions.py` | 735 | `_classify_action`, 134 |
 | `rules/early_game.py` | 127 | `is_early_game`, 90 |
@@ -285,7 +282,7 @@ retraction, and compaction scenarios.
 | Impossible both | `_evaluate_selected_action` rejects both for every selected scenario; installed-profiler catalogue checks also reject both |
 | Chronology and historical actors | compaction privacy, Prompt/Finesse prerequisites and responses, effective-gotten, fixed-point retraction, and selected/profiler parity scenarios |
 | Observer privacy | hidden current-actor truth, clue-giver truth, unrelated Finesse-owner truth, later-evidence suffix masking, downstream convention configuration, and display-only overlay rejection |
-| Replay identity and Stable Card Registry | four-player movement, canonical transition identity, lane independence, terminal pre-reset retention, and generation-scoped repairs |
+| Replay identity and Stable Card Registry | generation-scoped Replay Boundary lookup observes Stable Card IDs across Hand, Firework, Discard, slot compaction, and unborn deck state; canonical transition identity, untouched-lane archive equality, terminal pre-reset retention, and generation-scoped repairs |
 | Grounded Facts and Grounded Repairs | physically consistent admission/rejection and selected matching-supported Play |
 | Rule/history corpus | Play, waiting Play, Discard, Trash, chop, dead suit, duplicate copies, Early Game, direct clues, focused Saves, Good Touch, Save Principle, Tempo/MCVP, Prompt/Finesse, Connections/Obligations, readiness/response, effective-gotten, chronological Sources, and Mistaken Action retraction |
 
@@ -297,9 +294,10 @@ rejects that arrangement, so it was not valid supported-seam evidence.
 
 ## Executed validation
 
-- `test_workflow_adapters.py`: 12 focused cases pass, covering canonical normalization,
-  replay chronology/identity, Grounded Repair admission, and replay-preparation
-  privacy without asserting private archive columns.
+- `test_workflow_adapters.py`: six focused cases pass, covering eager/JIT
+  normalization, generation-scoped Replay Boundary identity, Stable Card
+  Registry zones and slot movement, and Grounded Repair admission without
+  importing private preparation/request types or asserting prepared tables.
 - `test_selected_action_training_keeps_multiple_games_independent`: passed as a
   bounded deterministic two-lane selected-action test. Advancing one lane does
   not alter the other lane's width-one Follow/Violation result; no outer
@@ -309,15 +307,20 @@ rejects that arrangement, so it was not valid supported-seam evidence.
   initialization of a replacement archive on nonterminal steps; GREEN confines
   initialization to the reset branch and reports the retained three-transition
   terminal generation before replacement.
-- `test_compaction_chronology_does_not_expose_current_actors_hidden_truth`:
-  passed after the privacy-precedence helper extraction.
-- Installed `hsm-profiler` Boundary-zero and three-transition commands completed
-  successfully and published legal classifications with no both-true row.
+- `test_recorded_action_chronology_reaches_selected_action_training` and
+  `test_boundary_zero_grounded_selected_card_remains_physically_feasible`
+  passed independently on current HEAD.
+- `test_supported_topologies_preserve_boundary_zero_selected_classification`
+  passed on current HEAD as four independent short invocations for 2, 3, 4,
+  and 5 players.
+- A current-HEAD installed `hsm-profiler` Boundary-zero command completed
+  successfully with 12 legal classifications and no both-true row. The prior
+  committed three-transition command evidence remains unchanged.
 - The former outer-`vmap` multi-game node and its non-acting-row assertion were
   deleted because non-acting rows are not selected-action classifications. The
   bounded two-lane replacement above supplies lane-independence evidence at the
   approved selected-action seam.
-- A fresh combined four-topology parameter invocation completed its two-player
-  case but crossed the short-test ceiling while compiling the next topology and
-  was interrupted with exit 130. The earlier four passing topology cases remain
-  recorded, but this repair does not claim a fresh combined pass.
+- `test_compaction_chronology_does_not_expose_current_actors_hidden_truth`
+  exceeded the 90-second short-JAX window and was terminated without a result.
+  This exact current-HEAD privacy node remains the necessarily long JAX gap;
+  no aggregate or expensive replacement was run.

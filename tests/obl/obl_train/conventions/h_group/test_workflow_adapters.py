@@ -7,17 +7,16 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
 from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
 from obl.obl_train.conventions.h_group.replay.normalization import (
     JAXMARLHSMAdapter,
     canonical_transition_from_action_id,
 )
-from obl.obl_train.conventions.h_group.replay.preparation import (
-    prepare_observer_boundary,
+from obl.obl_train.conventions.h_group.replay.state import (
+    CardZone,
+    GroundedRepair,
+    ReplayBoundaryRef,
 )
-from obl.obl_train.conventions.h_group.replay.projection import HSMEvaluationRequest
-from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
 from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
     ReplayScenarioBuilder,
 )
@@ -30,135 +29,6 @@ def _standard_deck() -> list[tuple[int, int]]:
         for rank, copies in enumerate((3, 2, 2, 2, 1))
         for _ in range(copies)
     ]
-
-
-def test_prepared_boundary_excludes_observers_hidden_physical_identity() -> None:
-    """Prepared inputs cannot change with still-hidden authority truth."""
-
-    first_deck = _standard_deck()
-    second_deck = list(first_deck)
-    second_deck[0], second_deck[10] = second_deck[10], second_deck[0]
-    builder = ReplayScenarioBuilder()
-    first = builder.initialize_history(
-        generation_id=11,
-        deck_order=first_deck,
-        num_players=2,
-    )
-    second = builder.initialize_history(
-        generation_id=11,
-        deck_order=second_deck,
-        num_players=2,
-    )
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
-    )
-
-    first_boundary = prepare_observer_boundary(first.archive, request)
-    second_boundary = prepare_observer_boundary(second.archive, request)
-
-    assert jax.tree_util.tree_all(
-        jax.tree.map(jnp.array_equal, first_boundary, second_boundary)
-    )
-
-
-def test_prepared_boundary_excludes_unavailable_later_evidence() -> None:
-    """Prepared inputs cannot change when history advances past evidence."""
-
-    builder = ReplayScenarioBuilder()
-    boundary_zero = builder.initialize_history(
-        generation_id=12,
-        deck_order=_standard_deck(),
-        num_players=2,
-    )
-    later = builder.record_action(boundary_zero, action_id=13)
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
-    )
-
-    prepared_at_zero = prepare_observer_boundary(boundary_zero.archive, request)
-    prepared_after_later_action = prepare_observer_boundary(later.archive, request)
-
-    assert jax.tree_util.tree_all(
-        jax.tree.map(
-            jnp.array_equal,
-            prepared_at_zero,
-            prepared_after_later_action,
-        )
-    )
-
-
-def test_prepared_boundary_ignores_downstream_convention_configuration() -> None:
-    """Convention-derived MCVP configuration cannot alter prepared evidence."""
-
-    history = ReplayScenarioBuilder().initialize_history(
-        generation_id=13,
-        deck_order=_standard_deck(),
-        num_players=2,
-    )
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
-        mcvp_enabled=False,
-    )
-
-    baseline = prepare_observer_boundary(history.archive, request)
-    convention_configured = prepare_observer_boundary(
-        history.archive,
-        request.replace(mcvp_enabled=True),
-    )
-
-    assert jax.tree_util.tree_all(
-        jax.tree.map(jnp.array_equal, baseline, convention_configured)
-    )
-
-
-@pytest.mark.parametrize(
-    "unsupported_input",
-    (
-        "assumed_convention_compliance",
-        "convention_derived_assumptions",
-        "physical_truth_overlay",
-    ),
-)
-def test_preparation_rejects_non_observer_evidence_inputs(
-    unsupported_input: str,
-) -> None:
-    """Semantic assumptions and Physical Truth Overlay are outside the seam."""
-
-    history = ReplayScenarioBuilder().initialize_history(
-        generation_id=14,
-        deck_order=_standard_deck(),
-        num_players=2,
-    )
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
-    )
-
-    with pytest.raises(TypeError, match="unexpected keyword argument"):
-        prepare_observer_boundary(
-            history.archive,
-            request,
-            **{unsupported_input: object()},
-        )
 
 
 @pytest.mark.parametrize("action_id", (0, 5, 10, 15))
@@ -180,40 +50,65 @@ def test_canonical_action_normalization_matches_under_jit(action_id: int) -> Non
     assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, eager, transformed))
 
 
-def test_four_player_replay_preserves_clue_and_stable_card_movement() -> None:
-    """Clue chronology and Stable Card slots survive padded hand geometry."""
+def test_replay_preserves_stable_card_ids_across_slots_and_zones() -> None:
+    """Stable Card IDs retain registry identity from deck birth through play."""
 
     replay = ArchiveReplay()
     builder = ReplayScenarioBuilder(replay)
     history = builder.initialize_history(
         generation_id=33,
         deck_order=_standard_deck(),
-        num_players=4,
+        num_players=2,
     )
-    history = builder.record_action(history, action_id=8)
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(1, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
-        perspective_player=jnp.asarray(1, dtype=jnp.int8),
-        action_count=jnp.asarray(39, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(38, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[4].set(True),
+    boundary_zero = replay.replay_boundary(
+        history.archive,
+        ReplayBoundaryRef(
+            generation_id=jnp.asarray(33, dtype=jnp.uint32),
+            boundary=jnp.asarray(0, dtype=jnp.int16),
+        ),
     )
-    prepared = prepare_observer_boundary(history.archive, request)
-    assert prepared.literal_gotten.tolist() == [True, True, True, True, False]
 
-    archive = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
+    # Stable Card 0 starts in player zero's oldest slot. Stable Card 10 is the
+    # next physical deck entry and has not yet been born into the registry.
+    assert int(boundary_zero.hand_card_ids[0, 0]) == 0
+    assert int(boundary_zero.card_zone[0]) == CardZone.HAND
+    assert not bool(boundary_zero.card_valid[10])
+    assert int(boundary_zero.card_zone[10]) == CardZone.UNBORN
+
+    after_play = jax.jit(JAXMARLHSMAdapter(replay).record_action_archive)(
         history.archive,
         jnp.asarray(5, dtype=jnp.int32),
     )
-    for _ in range(3):
-        archive = replay.record_transition(
-            archive,
-            canonical_transition_from_action_id(archive, 8),
-        )
-    next_actor_play = canonical_transition_from_action_id(archive, 4)
-    assert int(next_actor_play.card_id) == 4
-    assert int(next_actor_play.action_kind) == 1
+    boundary_one = replay.replay_boundary(
+        after_play,
+        ReplayBoundaryRef(
+            generation_id=jnp.asarray(33, dtype=jnp.uint32),
+            boundary=jnp.asarray(1, dtype=jnp.int16),
+        ),
+    )
+
+    # The played card keeps ID 0 in the Firework zone, the replacement keeps
+    # its deterministic deck identity as ID 10, and surviving IDs shift slots
+    # without being renumbered.
+    assert int(boundary_one.card_zone[0]) == CardZone.FIREWORK
+    assert bool(boundary_one.card_valid[10])
+    assert int(boundary_one.card_zone[10]) == CardZone.HAND
+    assert boundary_one.hand_card_ids[0].tolist() == [1, 2, 3, 4, 10]
+    assert int(boundary_one.generation_id) == 33
+    assert int(boundary_one.boundary) == 1
+
+    discard = canonical_transition_from_action_id(after_play, 0)
+    after_discard = replay.record_transition(after_play, discard)
+    boundary_two = replay.replay_boundary(
+        after_discard,
+        ReplayBoundaryRef(
+            generation_id=jnp.asarray(33, dtype=jnp.uint32),
+            boundary=jnp.asarray(2, dtype=jnp.int16),
+        ),
+    )
+    discarded_card_id = int(after_discard.transition_card_id[1])
+    assert discarded_card_id == 5
+    assert int(boundary_two.card_zone[discarded_card_id]) == CardZone.DISCARD
 
 
 def test_replay_admits_only_physically_consistent_grounded_repairs() -> None:

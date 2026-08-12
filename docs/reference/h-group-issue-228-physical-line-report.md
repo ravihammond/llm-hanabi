@@ -7,7 +7,6 @@ All physical lines include comments and docstrings. Symbol lengths are inclusive
 | File | Physical lines | Functions or methods |
 | --- | ---: | ---: |
 | `history/__init__.py` | 1 | 0 |
-| `projections/__init__.py` | 1 | 0 |
 | `rules/__init__.py` | 1 | 0 |
 | `solving/__init__.py` | 1 | 0 |
 
@@ -365,7 +364,7 @@ All physical lines include comments and docstrings. Symbol lengths are inclusive
 | `resolve_mistaken_actions.<locals>.continue_resolving` | function | 174 | 17 |
 | `resolve_mistaken_actions.<locals>.solve_pass` | function | 192 | 59 |
 
-## `projections/hierarchy.py` — 68 physical lines
+## `rules/hierarchy.py` — 68 physical lines
 
 | Symbol | Kind | Start | Physical lines |
 | --- | --- | ---: | ---: |
@@ -513,5 +512,4 @@ All physical lines include comments and docstrings. Symbol lengths are inclusive
 | `_fold_feasible_worlds.<locals>.fold_choice` | function | 457 | 5 |
 | `fold_training_worlds` | function | 526 | 11 |
 | `fold_profiler_worlds` | function | 539 | 11 |
-
 
