@@ -535,17 +535,7 @@ def _project_current_action_facts(
 
     rule_follow = classification.rule_follow_mask
     rule_violation = classification.rule_violation_mask
-    for classifier, follow, violation in (
-        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
-        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
-        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
-        (
-            Classifier.TRASH_BEFORE_CHOP,
-            analyzed.trash_follow,
-            analyzed.trash_violation,
-        ),
-        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
-    ):
+    for classifier, follow, violation in _current_action_rule_rows(analyzed):
         row = int(classifier)
         if action_id is None:
             rule_follow = rule_follow.at[row].set(
@@ -584,6 +574,24 @@ def _project_current_action_facts(
         classification.replace(semantic_evidence_mask=evidence),
         rule_follow,
         rule_violation,
+    )
+
+
+def _current_action_rule_rows(
+    analyzed: CurrentActionFacts,
+) -> tuple[tuple[Classifier, jnp.ndarray, jnp.ndarray | bool], ...]:
+    """Return the one shared current-action classifier row specification."""
+
+    return (
+        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
+        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
+        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
+        (
+            Classifier.TRASH_BEFORE_CHOP,
+            analyzed.trash_follow,
+            analyzed.trash_violation,
+        ),
+        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
     )
 
 
@@ -658,17 +666,7 @@ def project_selected_follow_violation(
     )
     rule_follow = semantics.rule_follow
     rule_violation = semantics.rule_violation
-    for classifier, follow, violation in (
-        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
-        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
-        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
-        (
-            Classifier.TRASH_BEFORE_CHOP,
-            analyzed.trash_follow,
-            analyzed.trash_violation,
-        ),
-        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
-    ):
+    for classifier, follow, violation in _current_action_rule_rows(analyzed):
         row = int(classifier)
         rule_follow = rule_follow.at[row].set(
             jnp.where(analyzed.active, follow, rule_follow[row])

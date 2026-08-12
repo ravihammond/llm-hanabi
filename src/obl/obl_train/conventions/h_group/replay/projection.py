@@ -288,12 +288,11 @@ def build_observer_projection(
         & grounded_domains[:, None, :]
     )
 
-    checkpoint = lambda values: _mask_checkpoint_suffix(  # noqa: E731
-        values, request.evidence_boundary
-    )
-    transition = lambda values: _mask_transition_suffix(  # noqa: E731
-        values, request.evidence_boundary
-    )
+    def mask_checkpoint_suffix(values: jnp.ndarray) -> jnp.ndarray:
+        return _mask_checkpoint_suffix(values, request.evidence_boundary)
+
+    def mask_transition_suffix(values: jnp.ndarray) -> jnp.ndarray:
+        return _mask_transition_suffix(values, request.evidence_boundary)
     born_by_evidence = (archive.card_birth_boundary >= 0) & (
         archive.card_birth_boundary <= request.evidence_boundary
     )
@@ -309,40 +308,48 @@ def build_observer_projection(
         perspective_player=request.perspective_player,
         num_players=archive.num_players,
         hand_size=archive.hand_size,
-        current_player=checkpoint(archive.current_player),
-        hand_card_ids=checkpoint(archive.hand_card_ids),
-        card_zone=checkpoint(archive.card_zone),
-        card_owner_seat=checkpoint(archive.card_owner_seat),
-        card_slot=checkpoint(archive.card_slot),
+        current_player=mask_checkpoint_suffix(archive.current_player),
+        hand_card_ids=mask_checkpoint_suffix(archive.hand_card_ids),
+        card_zone=mask_checkpoint_suffix(archive.card_zone),
+        card_owner_seat=mask_checkpoint_suffix(archive.card_owner_seat),
+        card_slot=mask_checkpoint_suffix(archive.card_slot),
         card_birth_boundary=jnp.where(
             born_by_evidence, archive.card_birth_boundary, jnp.int16(-1)
         ),
         card_identity_mask=observer_domains,
-        observer_identity_mask_by_boundary=checkpoint(observer_domains_by_boundary),
-        information_tokens=checkpoint(archive.information_tokens),
-        life_tokens=checkpoint(archive.life_tokens),
-        fireworks=checkpoint(archive.fireworks),
-        discard_counts=checkpoint(archive.discard_counts),
-        terminal=checkpoint(archive.terminal),
-        final_turns_remaining=checkpoint(archive.final_turns_remaining),
-        transition_action_id=transition(archive.transition_action_id),
-        transition_action_kind=transition(archive.transition_action_kind),
-        transition_card_id=transition(archive.transition_card_id),
-        transition_target_player=transition(archive.transition_target_player),
-        transition_clue_value=transition(archive.transition_clue_value),
-        transition_clue_is_color=transition(archive.transition_clue_is_color),
-        transition_actor=transition(archive.transition_actor),
-        play_successful=transition(archive.play_successful),
-        touched_card_mask=transition(archive.touched_card_mask),
-        focus_card_id=transition(archive.focus_card_id),
-        grounded_repair_valid=checkpoint(archive.grounded_repair_valid),
-        grounded_allowed_identity_mask=checkpoint(
+        observer_identity_mask_by_boundary=mask_checkpoint_suffix(
+            observer_domains_by_boundary
+        ),
+        information_tokens=mask_checkpoint_suffix(archive.information_tokens),
+        life_tokens=mask_checkpoint_suffix(archive.life_tokens),
+        fireworks=mask_checkpoint_suffix(archive.fireworks),
+        discard_counts=mask_checkpoint_suffix(archive.discard_counts),
+        terminal=mask_checkpoint_suffix(archive.terminal),
+        final_turns_remaining=mask_checkpoint_suffix(archive.final_turns_remaining),
+        transition_action_id=mask_transition_suffix(archive.transition_action_id),
+        transition_action_kind=mask_transition_suffix(archive.transition_action_kind),
+        transition_card_id=mask_transition_suffix(archive.transition_card_id),
+        transition_target_player=mask_transition_suffix(
+            archive.transition_target_player
+        ),
+        transition_clue_value=mask_transition_suffix(archive.transition_clue_value),
+        transition_clue_is_color=mask_transition_suffix(
+            archive.transition_clue_is_color
+        ),
+        transition_actor=mask_transition_suffix(archive.transition_actor),
+        play_successful=mask_transition_suffix(archive.play_successful),
+        touched_card_mask=mask_transition_suffix(archive.touched_card_mask),
+        focus_card_id=mask_transition_suffix(archive.focus_card_id),
+        grounded_repair_valid=mask_checkpoint_suffix(archive.grounded_repair_valid),
+        grounded_allowed_identity_mask=mask_checkpoint_suffix(
             archive.grounded_allowed_identity_mask
         ),
-        grounded_excluded_identity_mask=checkpoint(
+        grounded_excluded_identity_mask=mask_checkpoint_suffix(
             archive.grounded_excluded_identity_mask
         ),
-        remembered_identity_mask_before=checkpoint(observer_safe_memory),
-        literal_gotten_before=checkpoint(archive.literal_gotten_before),
-        literal_identity_mask_before=checkpoint(archive.literal_identity_mask_before),
+        remembered_identity_mask_before=mask_checkpoint_suffix(observer_safe_memory),
+        literal_gotten_before=mask_checkpoint_suffix(archive.literal_gotten_before),
+        literal_identity_mask_before=mask_checkpoint_suffix(
+            archive.literal_identity_mask_before
+        ),
     )

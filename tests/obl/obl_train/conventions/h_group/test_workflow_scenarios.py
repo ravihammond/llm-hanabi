@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
+from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
@@ -191,6 +192,25 @@ def _profiled_actions(structured: dict[str, Any]) -> list[dict[str, Any]]:
         }
         for action in structured["outcome"]["classifications"]
     ]
+
+
+class _CurrentActorHiddenTruthAuthority(JaxMARLWrapper):
+    """Vary only current-actor hidden truth at the real authority seam."""
+
+    def __init__(self, env: Any, *, swap_hidden_slots: bool) -> None:
+        super().__init__(env)
+        self._swap_hidden_slots = swap_hidden_slots
+
+    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
+        """Reset JAXMARL and optionally exchange two actor-hidden cards."""
+
+        observations, state = self._env.reset(key, **kwargs)
+        if self._swap_hidden_slots:
+            actor = jnp.argmax(state.cur_player_idx)
+            hand = state.player_hands[actor]
+            swapped = hand.at[0].set(hand[3]).at[3].set(hand[0])
+            state = state.replace(player_hands=state.player_hands.at[actor].set(swapped))
+        return observations, state
 
 
 def _evaluate_selected_action(
@@ -518,6 +538,40 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
     )
     assert int(second.archive.generation_id) == 216
     assert int(second.archive.transition_count) == 0
+
+
+@pytest.mark.jax
+def test_selected_training_ignores_current_actor_hidden_truth_through_wrapped_authority() -> None:
+    """Observer-equivalent actor hands publish the same selected classification."""
+
+    reset_key = keys_from_game_seed_range(0, 1)[0]
+
+    def observe(swap_hidden_slots: bool) -> tuple[jnp.ndarray, bool, bool]:
+        authority = _CurrentActorHiddenTruthAuthority(
+            jaxmarl.make("hanabi", num_agents=2),
+            swap_hidden_slots=swap_hidden_slots,
+        )
+        environment = HGroupRuntime().wrap_environment(authority)
+        observations, state = environment.reset(reset_key)
+        actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
+        acting_agent = int(state.env_state.seat_order[actor_seat])
+        actions = {
+            agent: jnp.asarray(5 if index == acting_agent else 20, dtype=jnp.int32)
+            for index, agent in enumerate(environment.agents)
+        }
+        _, _, _, _, info = environment.step(reset_key, state, actions)
+        return (
+            observations[environment.agents[acting_agent]],
+            bool(info["hsm_follow"][acting_agent]),
+            bool(info["hsm_violation"][acting_agent]),
+        )
+
+    original_observation, original_follow, original_violation = observe(False)
+    swapped_observation, swapped_follow, swapped_violation = observe(True)
+
+    assert jnp.array_equal(original_observation, swapped_observation)
+    assert (original_follow, original_violation) == (False, True)
+    assert (swapped_follow, swapped_violation) == (False, True)
 
 
 @pytest.mark.jax
