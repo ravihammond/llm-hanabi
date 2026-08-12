@@ -23,16 +23,15 @@ from ..replay.limits import (
 
 from ..projections.semantic import HSMResult
 
-from .._runtime_shapes import license_contribution_count
+from .capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ..program import (
+    from .capacities import RuntimeShape
+from .program import (
     GuardedTemporalConstraintProgram,
     KnowledgeFrameKind,
     PredicateFormulaKind,
 )
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

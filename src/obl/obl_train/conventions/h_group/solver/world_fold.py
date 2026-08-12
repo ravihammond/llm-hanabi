@@ -206,8 +206,8 @@ def _supported_identity_membership(
         def support_identity(identity: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
             """Return one edge's witness support and propagation work."""
 
-            edge_present = (
-                plan.physical.cell_valid[cell] & (identity_membership[cell, identity])
+            edge_present = plan.physical.cell_valid[cell] & (
+                identity_membership[cell, identity]
             )
             forced = identity_membership.at[cell].set(
                 jnp.arange(NUM_IDENTITIES, dtype=jnp.int32) == identity

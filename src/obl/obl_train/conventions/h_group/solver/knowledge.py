@@ -14,7 +14,7 @@ from ..replay.limits import (
 )
 
 
-from ..program import (
+from .program import (
     GuardedTemporalConstraintProgram,
     KnowledgeQueryKind,
 )
@@ -42,7 +42,7 @@ from .cache import (
     query_cache_lookup,
     query_cache_store,
 )
-from .cardinality import _propagate_cardinalities
+from .cardinality import propagate_cardinalities
 from .matching import (
     _has_complete_copy_assignment,
     enforce_copy_feasibility,
@@ -51,14 +51,14 @@ from .predicates import (
     _guard_is_true,
     _source_is_active,
 )
-from .relations import _prepare_knowledge_frame_domains
+from .relations import prepare_knowledge_frame_domains
 from .results import FrameSolution
 from .state import (
     SolverState,
     initialize_solver_state,
     narrow_decision,
 )
-from .work import _saturating_add_count
+from .work import saturating_add_count
 
 
 def solve_knowledge_frame(
@@ -93,7 +93,7 @@ def solve_knowledge_frame(
         assumed_identity_mask = jnp.asarray(_FULL_IDENTITY_MASK, dtype=jnp.uint32)
     if assumed_identity_domains is None:
         assumed_identity_domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
-    domains, card_valid, nonempty = _prepare_knowledge_frame_domains(
+    domains, card_valid, nonempty = prepare_knowledge_frame_domains(
         program,
         frame_id,
         state,
@@ -101,7 +101,7 @@ def solve_knowledge_frame(
         assumed_identity_mask,
         assumed_identity_domains,
     )
-    domains, cardinalities_consistent, _ = _propagate_cardinalities(
+    domains, cardinalities_consistent, _ = propagate_cardinalities(
         program, frame_id, domains, state
     )
     solution = enforce_copy_feasibility(domains, card_valid)
@@ -164,27 +164,27 @@ def _solve_knowledge_frame_cached(
         else jnp.asarray(False)
     )
     work = work.replace(
-        frame_solve_requests=_saturating_add_count(
+        frame_solve_requests=saturating_add_count(
             work.frame_solve_requests, jnp.int32(1)
         ),
-        frame_cache_hits=_saturating_add_count(
+        frame_cache_hits=saturating_add_count(
             work.frame_cache_hits, hit.astype(jnp.int32)
         ),
-        frame_cache_misses=_saturating_add_count(
+        frame_cache_misses=saturating_add_count(
             work.frame_cache_misses, (~hit).astype(jnp.int32)
         ),
-        frame_cache_fallbacks=_saturating_add_count(
+        frame_cache_fallbacks=saturating_add_count(
             work.frame_cache_fallbacks,
             (~hit & ~frame_room).astype(jnp.int32),
         ),
-        cardinality_passes_avoided=_saturating_add_count(
+        cardinality_passes_avoided=saturating_add_count(
             work.cardinality_passes_avoided,
             jnp.where(hit, frame_avoided_passes, jnp.int32(0)),
         ),
     )
 
     def compute(current: KnowledgeWorkCache):
-        input_domains, card_valid, nonempty = _prepare_knowledge_frame_domains(
+        input_domains, card_valid, nonempty = prepare_knowledge_frame_domains(
             program,
             frame_id,
             state,
@@ -211,7 +211,7 @@ def _solve_knowledge_frame_cached(
         )
 
         def propagate(_):
-            domains, consistent, passes = _propagate_cardinalities(
+            domains, consistent, passes = propagate_cardinalities(
                 program,
                 frame_id,
                 input_domains,
@@ -268,31 +268,31 @@ def _solve_knowledge_frame_cached(
         return solution, current.replace(
             frames=frames,
             cardinalities=cardinality_cache,
-            cardinality_passes_avoided=_saturating_add_count(
+            cardinality_passes_avoided=saturating_add_count(
                 current.cardinality_passes_avoided,
                 jnp.where(cardinality_hit, avoided_passes, jnp.int32(0)),
             ),
-            cardinality_propagation_passes=_saturating_add_count(
+            cardinality_propagation_passes=saturating_add_count(
                 current.cardinality_propagation_passes,
                 actual_passes,
             ),
-            matching_requests=_saturating_add_count(
+            matching_requests=saturating_add_count(
                 current.matching_requests,
                 solution.matching_requests,
             ),
-            complete_matching_traversals=_saturating_add_count(
+            complete_matching_traversals=saturating_add_count(
                 current.complete_matching_traversals,
                 solution.complete_matching_traversals,
             ),
-            exact_matching_reused_results=_saturating_add_count(
+            exact_matching_reused_results=saturating_add_count(
                 current.exact_matching_reused_results,
                 solution.exact_reused_results,
             ),
-            supported_identity_edges=_saturating_add_count(
+            supported_identity_edges=saturating_add_count(
                 current.supported_identity_edges,
                 solution.supported_edges,
             ),
-            matching_avoided_duplicate_work=_saturating_add_count(
+            matching_avoided_duplicate_work=saturating_add_count(
                 current.matching_avoided_duplicate_work,
                 solution.avoided_duplicate_work,
             ),
@@ -386,15 +386,15 @@ def _solve_knowledge_queries_cached(
                 value_work,
             )
             value_work = value_work.replace(
-                query_cache_hits=_saturating_add_count(
+                query_cache_hits=saturating_add_count(
                     value_work.query_cache_hits,
                     query_hit.astype(jnp.int32),
                 ),
-                query_cache_misses=_saturating_add_count(
+                query_cache_misses=saturating_add_count(
                     value_work.query_cache_misses,
                     (~query_hit).astype(jnp.int32),
                 ),
-                query_cache_fallbacks=_saturating_add_count(
+                query_cache_fallbacks=saturating_add_count(
                     value_work.query_cache_fallbacks,
                     (~query_hit & ~query_room).astype(jnp.int32),
                 ),
@@ -536,7 +536,7 @@ def _has_feasible_frame_candidate(
                     jnp.uint32(_FULL_IDENTITY_MASK),
                 )
                 propagated_domains, cardinalities_consistent, _ = (
-                    _propagate_cardinalities(
+                    propagate_cardinalities(
                         program,
                         frame_id,
                         propagation_domains,

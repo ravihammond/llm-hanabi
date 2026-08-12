@@ -19,7 +19,7 @@ from ..replay.limits import MAX_TRANSITIONS
 from ..rules.meaning import NUM_CLASSIFIERS
 from .mistaken import MistakenActions
 from ..replay.projection import HSMEvaluationRequest
-from ..program import (
+from ..solver.program import (
     GuardedTemporalConstraintProgram,
     LicenseKind,
 )

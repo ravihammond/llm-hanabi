@@ -29,12 +29,11 @@ from .state import ObligationKind
 
 from ...projections.semantic import HSMResult
 
-from ..._runtime_shapes import license_contribution_count
+from ...solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ...program import KnowledgeFrameKind
-
+    from ...solver.capacities import RuntimeShape
+from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -44,7 +43,7 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from .projection import _pack_public_play_prerequisites
+from .projection import pack_public_play_prerequisites
 from ...solver.knowledge_plan import CompiledCluePhysicalSemantics
 
 
@@ -187,7 +186,7 @@ def append_guarded_finesse_relationships(
         != 0,
         axis=-1,
     ).astype(jnp.int16)
-    prerequisite_cards, prerequisite_masks = _pack_public_play_prerequisites(
+    prerequisite_cards, prerequisite_masks = pack_public_play_prerequisites(
         internal_prerequisite_cards,
         internal_prerequisite_identity,
         prerequisite_count,

@@ -23,7 +23,7 @@ from .limits import (
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
 from ..rules.meaning import NUM_CLASSIFIERS
-from ..program import (
+from .program import (
     GuardedTemporalConstraintProgram,
     LicenseKind,
     PhysicalPredicatePolarity,
@@ -593,7 +593,7 @@ def _physical_semantic_partition(
     )
 
 
-def _selected_interpretation_reducers(
+def selected_interpretation_reducers(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     state: SolverState,

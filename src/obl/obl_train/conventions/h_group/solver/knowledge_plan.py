@@ -33,26 +33,25 @@ from ..replay.limits import (
 
 from ..projections.semantic import HSMResult
 
-from .._runtime_shapes import (
+from .capacities import (
     ProgramTable,
     license_contribution_count,
 )
 
 if TYPE_CHECKING:
-    from .._runtime_shapes import RuntimeShape
+    from .capacities import RuntimeShape
     from ..rules.play_discard.current_actions import SelectedActionSemantics
-from ..program import (
+from .program import (
     CardinalityTable,
     DecisionKind,
     GuardedTemporalConstraintProgram,
     KnowledgeFrameTable,
     KnowledgeFrameKind,
-    empty_constraint_program,
 )
+from .program_initialization import empty_constraint_program
 
 
 from .state import SolverState
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

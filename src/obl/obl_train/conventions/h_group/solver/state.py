@@ -17,7 +17,7 @@ from ..replay.limits import (
 )
 
 
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8

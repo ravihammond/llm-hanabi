@@ -104,9 +104,7 @@ def decode_header(header: bytes) -> tuple[ProtocolFrameKind, int]:
     try:
         kind = ProtocolFrameKind(raw_kind)
     except ValueError as error:
-        raise ValueError(
-            "profiler protocol message kind is not recognized"
-        ) from error
+        raise ValueError("profiler protocol message kind is not recognized") from error
     if FRAME_HEADER_BYTES + payload_bytes > MAX_FRAME_BYTES:
         raise ValueError("profiler protocol frame exceeds its size bound")
     if payload_bytes > MAX_DECODED_PAYLOAD_BYTES:
@@ -137,7 +135,7 @@ def decode_payload(payload: bytes | bytearray) -> dict[str, Any]:
     return message
 
 
-class _ProtocolWriter:
+class ProtocolWriter:
     """Write flush-safe frames to one caller-owned worker protocol pipe.
 
     The writer never closes the binary stream. Its caller owns stream lifetime

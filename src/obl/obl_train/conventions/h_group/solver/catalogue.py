@@ -20,7 +20,7 @@ from ..replay.limits import (
 
 
 from ..rules.meaning import NUM_CLASSIFIERS
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -54,7 +54,7 @@ from .selected import (
 from .work import (
     _add_scheduler_diagnostics,
     _empty_scheduler_diagnostics,
-    _saturating_add_with_overflow,
+    saturating_add_with_overflow,
 )
 
 
@@ -169,11 +169,11 @@ def solve_exact_catalogue_program(
                 initial_knowledge_work=knowledge_work,
             )
             selected = selected_with_outputs.selected
-            retained, retained_overflow = _saturating_add_with_overflow(
+            retained, retained_overflow = saturating_add_with_overflow(
                 active.retained_interpretation_count,
                 selected.retained_interpretation_count,
             )
-            propagation, propagation_overflow = _saturating_add_with_overflow(
+            propagation, propagation_overflow = saturating_add_with_overflow(
                 active.propagation_count,
                 selected.propagation_count,
             )

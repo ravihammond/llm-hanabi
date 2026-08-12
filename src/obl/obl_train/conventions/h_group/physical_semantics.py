@@ -10,7 +10,7 @@ from .solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
-from .program import (
+from .solver.program import (
     NULL_ROW_ID,
     PhysicalPredicatePolarity,
     PhysicalPredicateSetTable,

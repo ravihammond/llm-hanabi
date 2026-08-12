@@ -39,12 +39,11 @@ from ...projections.profile_result import MAX_HSM_PROFILE_DECISIONS
 from ..evidence import CardNotes
 from ...projections.semantic import HSMResult
 
-from ..._runtime_shapes import license_contribution_count
+from ...solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ...program import KnowledgeFrameKind
-
+    from ...solver.capacities import RuntimeShape
+from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -56,7 +55,7 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 
 
-def _pack_public_play_prerequisites(
+def pack_public_play_prerequisites(
     prerequisite_card_ids: jnp.ndarray,
     prerequisite_identities: jnp.ndarray,
     prerequisite_count: jnp.ndarray,
@@ -404,7 +403,9 @@ def identity_lanes(
         possible,
         size=_MAX_HISTORICAL_FOCUS_LANES,
         fill_value=0,
-    )[0].astype(jnp.int16)
+    )[
+        0
+    ].astype(jnp.int16)
     lane_valid = (
         jnp.arange(_MAX_HISTORICAL_FOCUS_LANES, dtype=jnp.int8) < identity_count
     )

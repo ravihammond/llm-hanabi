@@ -37,14 +37,14 @@ from .semantic import (
     empty_hsm_result,
 )
 from ..solver.diagnostics import SolverDiagnostics
-from .._runtime_shapes import (
+from ..solver.capacities import (
     license_contribution_count,
     selected_action_license_count,
 )
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ..program import KnowledgeFrameKind
+    from ..solver.capacities import RuntimeShape
+from ..solver.program import KnowledgeFrameKind
 
 from ..rules.play_discard.current_actions import select_action_semantics
 from ..solver.work import (
@@ -86,7 +86,7 @@ from ..solver.knowledge_plan import (
 )
 
 
-def _scheduler_knowledge_work_counts(
+def scheduler_knowledge_work_counts(
     scheduler: SchedulerDiagnostics,
 ) -> KnowledgeWorkCounts:
     """Project exact-solver scheduler counters to the shared knowledge shape."""
@@ -118,7 +118,7 @@ def _scheduler_knowledge_work_counts(
     )
 
 
-def _merge_knowledge_work_diagnostics(
+def merge_knowledge_work_diagnostics(
     diagnostics: SolverDiagnostics,
     work: KnowledgeWorkCounts,
 ) -> SolverDiagnostics:
@@ -225,7 +225,7 @@ def _include_mistaken_action_knowledge_work(
     """Add historical-root exact-knowledge work to published diagnostics."""
 
     return result.replace(
-        solver_diagnostics=_merge_knowledge_work_diagnostics(
+        solver_diagnostics=merge_knowledge_work_diagnostics(
             result.solver_diagnostics,
             work,
         )

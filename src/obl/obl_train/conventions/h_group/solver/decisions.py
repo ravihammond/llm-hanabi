@@ -19,7 +19,7 @@ from ..replay.limits import (
 )
 
 
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -42,7 +42,7 @@ from .state import (
     _restore_solver_state,
     narrow_decision,
 )
-from .work import _saturating_add_with_overflow
+from .work import saturating_add_with_overflow
 
 
 def _future_relevant_decisions(
@@ -576,7 +576,16 @@ def profile_decision_coordinates(
     return normalize(card), normalize(source), normalize(root), normalize(rule)
 
 
-def _run_sequential_decision_search(program: GuardedTemporalConstraintProgram, *, root: SolverState, decision_ids: jnp.ndarray, search_decision_count: jnp.ndarray, aggregate: Any, retain_leaf: Callable[[SolverState, Any], Any], reverse_values: bool) -> tuple[Any, SchedulerDiagnostics]:
+def _run_sequential_decision_search(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    root: SolverState,
+    decision_ids: jnp.ndarray,
+    search_decision_count: jnp.ndarray,
+    aggregate: Any,
+    retain_leaf: Callable[[SolverState, Any], Any],
+    reverse_values: bool,
+) -> tuple[Any, SchedulerDiagnostics]:
     """Enumerate one exact decision tree into an arbitrary PyTree reducer.
 
     This is the shared exact search spine. Callers decide what a
@@ -602,80 +611,340 @@ def _run_sequential_decision_search(program: GuardedTemporalConstraintProgram, *
     """
     decision_capacity = program.decisions.valid.shape[0]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
-    search_decision_mask = jnp.zeros((decision_capacity,), dtype=jnp.bool_).at[decision_ids].set(decision_axis < search_decision_count)
-    initial_search = DepthFirstSearchState(active=jnp.asarray(True, dtype=jnp.bool_), depth=jnp.asarray(0, dtype=jnp.int32), decision_domains=root.decision_domains, guard_status=root.guard_status, consistent=root.consistent, cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8), trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32), choice_attempt_count=jnp.asarray(0, dtype=jnp.int32), immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32), completed_residual_count=jnp.asarray(0, dtype=jnp.int32), decision_choice_attempt_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_feasible_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_contradictory_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_completed_residual_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), counter_overflow=jnp.asarray(False, dtype=jnp.bool_), decision_counter_overflow=jnp.zeros((decision_capacity, 4), dtype=jnp.bool_))
+    search_decision_mask = (
+        jnp.zeros((decision_capacity,), dtype=jnp.bool_)
+        .at[decision_ids]
+        .set(decision_axis < search_decision_count)
+    )
+    initial_search = DepthFirstSearchState(
+        active=jnp.asarray(True, dtype=jnp.bool_),
+        depth=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=root.decision_domains,
+        guard_status=root.guard_status,
+        consistent=root.consistent,
+        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
+        trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32),
+        choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+        immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
+        completed_residual_count=jnp.asarray(0, dtype=jnp.int32),
+        decision_choice_attempt_count=jnp.zeros((decision_capacity,), dtype=jnp.int32),
+        decision_feasible_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32),
+        decision_contradictory_child_count=jnp.zeros(
+            (decision_capacity,), dtype=jnp.int32
+        ),
+        decision_completed_residual_count=jnp.zeros(
+            (decision_capacity,), dtype=jnp.int32
+        ),
+        counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        decision_counter_overflow=jnp.zeros((decision_capacity, 4), dtype=jnp.bool_),
+    )
 
-    def advance(carry: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+    def advance(
+        carry: tuple[DepthFirstSearchState, Any],
+    ) -> tuple[DepthFirstSearchState, Any]:
         search, current_aggregate = carry
 
-        def advance_active(value: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+        def advance_active(
+            value: tuple[DepthFirstSearchState, Any],
+        ) -> tuple[DepthFirstSearchState, Any]:
             current_search, active_aggregate = value
             depth = current_search.depth
-            state = SolverState(decision_domains=current_search.decision_domains, guard_status=current_search.guard_status, consistent=current_search.consistent)
+            state = SolverState(
+                decision_domains=current_search.decision_domains,
+                guard_status=current_search.guard_status,
+                consistent=current_search.consistent,
+            )
             decision_id = decision_ids[depth]
             cursor_by_depth = current_search.cursor
             trail_by_depth = current_search.trail_domain
-            domain = jnp.where(cursor_by_depth[depth] == 0, state.decision_domains[decision_id], trail_by_depth[depth])
+            domain = jnp.where(
+                cursor_by_depth[depth] == 0,
+                state.decision_domains[decision_id],
+                trail_by_depth[depth],
+            )
             values = jnp.arange(32, dtype=jnp.int32)
             value_order = jnp.where(reverse_values, 31 - values, values)
             bits = jnp.left_shift(jnp.uint32(1), value_order.astype(jnp.uint32))
-            eligible = (values >= cursor_by_depth[depth].astype(jnp.int32)) & (domain & bits != 0)
+            eligible = (values >= cursor_by_depth[depth].astype(jnp.int32)) & (
+                domain & bits != 0
+            )
             has_value = jnp.any(eligible)
             cursor = jnp.argmax(eligible).astype(jnp.int8)
             bit = bits[cursor.astype(jnp.int32)]
 
-            def choose(chosen: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+            def choose(
+                chosen: tuple[DepthFirstSearchState, Any],
+            ) -> tuple[DepthFirstSearchState, Any]:
                 chosen_search, chosen_aggregate = chosen
                 next_cursor = cursor_by_depth.at[depth].set(cursor + 1)
                 next_trail = trail_by_depth.at[depth].set(domain)
-                chosen_search = chosen_search.replace(cursor=next_cursor, trail_domain=next_trail)
+                chosen_search = chosen_search.replace(
+                    cursor=next_cursor, trail_domain=next_trail
+                )
                 child = narrow_decision(state, program, decision_id, bit)
                 leaf = depth + 1 == search_decision_count
-                choice_attempt_count, choice_overflow = _saturating_add_with_overflow(chosen_search.choice_attempt_count, jnp.int32(1))
-                inconsistent_choice_count, inconsistent_overflow = _saturating_add_with_overflow(chosen_search.immediately_inconsistent_choice_count, (~child.consistent).astype(jnp.int32))
-                completed_residual_count, residual_overflow = _saturating_add_with_overflow(chosen_search.completed_residual_count, leaf.astype(jnp.int32))
-                decision_choice_attempt, decision_choice_overflow = _saturating_add_with_overflow(chosen_search.decision_choice_attempt_count[decision_id], jnp.int32(1))
-                decision_feasible_child, decision_feasible_overflow = _saturating_add_with_overflow(chosen_search.decision_feasible_child_count[decision_id], child.consistent.astype(jnp.int32))
-                decision_contradictory_child, decision_contradictory_overflow = _saturating_add_with_overflow(chosen_search.decision_contradictory_child_count[decision_id], (~child.consistent).astype(jnp.int32))
+                choice_attempt_count, choice_overflow = saturating_add_with_overflow(
+                    chosen_search.choice_attempt_count, jnp.int32(1)
+                )
+                inconsistent_choice_count, inconsistent_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.immediately_inconsistent_choice_count,
+                        (~child.consistent).astype(jnp.int32),
+                    )
+                )
+                completed_residual_count, residual_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.completed_residual_count, leaf.astype(jnp.int32)
+                    )
+                )
+                decision_choice_attempt, decision_choice_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.decision_choice_attempt_count[decision_id],
+                        jnp.int32(1),
+                    )
+                )
+                decision_feasible_child, decision_feasible_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.decision_feasible_child_count[decision_id],
+                        child.consistent.astype(jnp.int32),
+                    )
+                )
+                decision_contradictory_child, decision_contradictory_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.decision_contradictory_child_count[decision_id],
+                        (~child.consistent).astype(jnp.int32),
+                    )
+                )
                 residual_increment = (search_decision_mask & leaf).astype(jnp.int32)
-                decision_completed_residual, decision_residual_overflow = _saturating_add_with_overflow(chosen_search.decision_completed_residual_count, residual_increment)
-                chosen_search = chosen_search.replace(choice_attempt_count=choice_attempt_count, immediately_inconsistent_choice_count=inconsistent_choice_count, completed_residual_count=completed_residual_count, decision_choice_attempt_count=chosen_search.decision_choice_attempt_count.at[decision_id].set(decision_choice_attempt), decision_feasible_child_count=chosen_search.decision_feasible_child_count.at[decision_id].set(decision_feasible_child), decision_contradictory_child_count=chosen_search.decision_contradictory_child_count.at[decision_id].set(decision_contradictory_child), decision_completed_residual_count=decision_completed_residual, counter_overflow=chosen_search.counter_overflow | choice_overflow | inconsistent_overflow | residual_overflow, decision_counter_overflow=chosen_search.decision_counter_overflow.at[decision_id, 0].set(chosen_search.decision_counter_overflow[decision_id, 0] | decision_choice_overflow).at[decision_id, 1].set(chosen_search.decision_counter_overflow[decision_id, 1] | decision_feasible_overflow).at[decision_id, 2].set(chosen_search.decision_counter_overflow[decision_id, 2] | decision_contradictory_overflow).at[:, 3].set(chosen_search.decision_counter_overflow[:, 3] | decision_residual_overflow))
+                decision_completed_residual, decision_residual_overflow = (
+                    saturating_add_with_overflow(
+                        chosen_search.decision_completed_residual_count,
+                        residual_increment,
+                    )
+                )
+                chosen_search = chosen_search.replace(
+                    choice_attempt_count=choice_attempt_count,
+                    immediately_inconsistent_choice_count=inconsistent_choice_count,
+                    completed_residual_count=completed_residual_count,
+                    decision_choice_attempt_count=chosen_search.decision_choice_attempt_count.at[
+                        decision_id
+                    ].set(
+                        decision_choice_attempt
+                    ),
+                    decision_feasible_child_count=chosen_search.decision_feasible_child_count.at[
+                        decision_id
+                    ].set(
+                        decision_feasible_child
+                    ),
+                    decision_contradictory_child_count=chosen_search.decision_contradictory_child_count.at[
+                        decision_id
+                    ].set(
+                        decision_contradictory_child
+                    ),
+                    decision_completed_residual_count=decision_completed_residual,
+                    counter_overflow=chosen_search.counter_overflow
+                    | choice_overflow
+                    | inconsistent_overflow
+                    | residual_overflow,
+                    decision_counter_overflow=chosen_search.decision_counter_overflow.at[
+                        decision_id, 0
+                    ]
+                    .set(
+                        chosen_search.decision_counter_overflow[decision_id, 0]
+                        | decision_choice_overflow
+                    )
+                    .at[decision_id, 1]
+                    .set(
+                        chosen_search.decision_counter_overflow[decision_id, 1]
+                        | decision_feasible_overflow
+                    )
+                    .at[decision_id, 2]
+                    .set(
+                        chosen_search.decision_counter_overflow[decision_id, 2]
+                        | decision_contradictory_overflow
+                    )
+                    .at[:, 3]
+                    .set(
+                        chosen_search.decision_counter_overflow[:, 3]
+                        | decision_residual_overflow
+                    ),
+                )
 
-                def retain(retained: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+                def retain(
+                    retained: tuple[DepthFirstSearchState, Any],
+                ) -> tuple[DepthFirstSearchState, Any]:
                     retained_search, retained_aggregate = retained
                     return (retained_search, retain_leaf(child, retained_aggregate))
 
-                def descend(pending: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+                def descend(
+                    pending: tuple[DepthFirstSearchState, Any],
+                ) -> tuple[DepthFirstSearchState, Any]:
                     pending_search, pending_aggregate = pending
                     child_depth = depth + 1
                     child_cursor = next_cursor.at[child_depth].set(0)
-                    return (pending_search.replace(depth=child_depth, decision_domains=child.decision_domains, guard_status=child.guard_status, consistent=child.consistent, cursor=child_cursor), pending_aggregate)
-                return lax.cond(leaf, retain, lambda pending: lax.cond(child.consistent, descend, lambda unchanged: unchanged, pending), (chosen_search, chosen_aggregate))
+                    return (
+                        pending_search.replace(
+                            depth=child_depth,
+                            decision_domains=child.decision_domains,
+                            guard_status=child.guard_status,
+                            consistent=child.consistent,
+                            cursor=child_cursor,
+                        ),
+                        pending_aggregate,
+                    )
 
-            def backtrack(exhausted: tuple[DepthFirstSearchState, Any]) -> tuple[DepthFirstSearchState, Any]:
+                return lax.cond(
+                    leaf,
+                    retain,
+                    lambda pending: lax.cond(
+                        child.consistent, descend, lambda unchanged: unchanged, pending
+                    ),
+                    (chosen_search, chosen_aggregate),
+                )
+
+            def backtrack(
+                exhausted: tuple[DepthFirstSearchState, Any],
+            ) -> tuple[DepthFirstSearchState, Any]:
                 exhausted_search, exhausted_aggregate = exhausted
                 retire = depth == 0
 
                 def finish(retired: DepthFirstSearchState) -> DepthFirstSearchState:
-                    return retired.replace(active=jnp.asarray(False, dtype=jnp.bool_), depth=jnp.asarray(0, dtype=jnp.int32), decision_domains=jnp.zeros_like(retired.decision_domains), guard_status=jnp.zeros_like(retired.guard_status), consistent=jnp.asarray(False, dtype=jnp.bool_), cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8), trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32))
+                    return retired.replace(
+                        active=jnp.asarray(False, dtype=jnp.bool_),
+                        depth=jnp.asarray(0, dtype=jnp.int32),
+                        decision_domains=jnp.zeros_like(retired.decision_domains),
+                        guard_status=jnp.zeros_like(retired.guard_status),
+                        consistent=jnp.asarray(False, dtype=jnp.bool_),
+                        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
+                        trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32),
+                    )
 
-                def restore_parent(restored: DepthFirstSearchState) -> DepthFirstSearchState:
+                def restore_parent(
+                    restored: DepthFirstSearchState,
+                ) -> DepthFirstSearchState:
                     parent_depth = depth - 1
                     parent_decision = decision_ids[parent_depth]
                     parent_domain = trail_by_depth[parent_depth]
-                    parent_domains = state.decision_domains.at[parent_decision].set(parent_domain)
+                    parent_domains = state.decision_domains.at[parent_decision].set(
+                        parent_domain
+                    )
                     parent = _restore_solver_state(program, parent_domains)
                     next_cursor = cursor_by_depth.at[depth].set(0)
-                    return restored.replace(depth=parent_depth, decision_domains=parent.decision_domains, guard_status=parent.guard_status, consistent=parent.consistent, cursor=next_cursor)
-                return (lax.cond(retire, finish, restore_parent, exhausted_search), exhausted_aggregate)
-            next_search, next_aggregate = lax.cond(has_value, choose, backtrack, (current_search, active_aggregate))
+                    return restored.replace(
+                        depth=parent_depth,
+                        decision_domains=parent.decision_domains,
+                        guard_status=parent.guard_status,
+                        consistent=parent.consistent,
+                        cursor=next_cursor,
+                    )
+
+                return (
+                    lax.cond(retire, finish, restore_parent, exhausted_search),
+                    exhausted_aggregate,
+                )
+
+            next_search, next_aggregate = lax.cond(
+                has_value, choose, backtrack, (current_search, active_aggregate)
+            )
             return (next_search, next_aggregate)
-        return lax.cond(search.active, advance_active, lambda value: value, (search, current_aggregate))
+
+        return lax.cond(
+            search.active,
+            advance_active,
+            lambda value: value,
+            (search, current_aggregate),
+        )
 
     def search_condition(state: tuple[DepthFirstSearchState, Any]) -> jnp.ndarray:
         return state[0].active
 
     def enumerate_sequential_search(value: Any) -> tuple[Any, SchedulerDiagnostics]:
-        final_search, result = lax.while_loop(search_condition, advance, (initial_search, value))
-        return (result, SchedulerDiagnostics(completed_branch_count=final_search.completed_residual_count, reused_residual_count=jnp.asarray(0, dtype=jnp.int32), distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32), cache_miss_count=jnp.asarray(0, dtype=jnp.int32), cache_fallback_count=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32), cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32), cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32), matching_requests=jnp.asarray(0, dtype=jnp.int32), complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32), exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32), supported_identity_edges=jnp.asarray(0, dtype=jnp.int32), matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32), search_decision_mask=search_decision_mask, choice_attempt_count=final_search.choice_attempt_count, immediately_inconsistent_choice_count=final_search.immediately_inconsistent_choice_count, semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32), semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32), decision_choice_attempt_count=final_search.decision_choice_attempt_count, decision_feasible_child_count=final_search.decision_feasible_child_count, decision_contradictory_child_count=final_search.decision_contradictory_child_count, decision_completed_residual_count=final_search.decision_completed_residual_count, counter_overflow=final_search.counter_overflow, decision_counter_overflow=final_search.decision_counter_overflow))
-    return lax.cond(search_decision_count == 0, lambda value: (retain_leaf(root, value), SchedulerDiagnostics(completed_branch_count=jnp.asarray(1, dtype=jnp.int32), reused_residual_count=jnp.asarray(0, dtype=jnp.int32), distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32), cache_miss_count=jnp.asarray(0, dtype=jnp.int32), cache_fallback_count=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32), knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32), knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32), cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32), cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32), matching_requests=jnp.asarray(0, dtype=jnp.int32), complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32), exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32), supported_identity_edges=jnp.asarray(0, dtype=jnp.int32), matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32), search_decision_mask=search_decision_mask, choice_attempt_count=jnp.asarray(0, dtype=jnp.int32), immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32), semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32), semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32), decision_choice_attempt_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_feasible_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_contradictory_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), decision_completed_residual_count=jnp.zeros((decision_capacity,), dtype=jnp.int32), counter_overflow=jnp.asarray(False, dtype=jnp.bool_), decision_counter_overflow=jnp.zeros((decision_capacity, 4), dtype=jnp.bool_))), enumerate_sequential_search, aggregate)
+        final_search, result = lax.while_loop(
+            search_condition, advance, (initial_search, value)
+        )
+        return (
+            result,
+            SchedulerDiagnostics(
+                completed_branch_count=final_search.completed_residual_count,
+                reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
+                distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
+                cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
+                cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
+                cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
+                cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
+                matching_requests=jnp.asarray(0, dtype=jnp.int32),
+                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
+                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
+                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
+                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
+                search_decision_mask=search_decision_mask,
+                choice_attempt_count=final_search.choice_attempt_count,
+                immediately_inconsistent_choice_count=final_search.immediately_inconsistent_choice_count,
+                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
+                decision_choice_attempt_count=final_search.decision_choice_attempt_count,
+                decision_feasible_child_count=final_search.decision_feasible_child_count,
+                decision_contradictory_child_count=final_search.decision_contradictory_child_count,
+                decision_completed_residual_count=final_search.decision_completed_residual_count,
+                counter_overflow=final_search.counter_overflow,
+                decision_counter_overflow=final_search.decision_counter_overflow,
+            ),
+        )
+
+    return lax.cond(
+        search_decision_count == 0,
+        lambda value: (
+            retain_leaf(root, value),
+            SchedulerDiagnostics(
+                completed_branch_count=jnp.asarray(1, dtype=jnp.int32),
+                reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
+                distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
+                cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
+                cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32),
+                knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
+                cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
+                cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
+                matching_requests=jnp.asarray(0, dtype=jnp.int32),
+                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
+                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
+                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
+                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
+                search_decision_mask=search_decision_mask,
+                choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
+                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
+                decision_choice_attempt_count=jnp.zeros(
+                    (decision_capacity,), dtype=jnp.int32
+                ),
+                decision_feasible_child_count=jnp.zeros(
+                    (decision_capacity,), dtype=jnp.int32
+                ),
+                decision_contradictory_child_count=jnp.zeros(
+                    (decision_capacity,), dtype=jnp.int32
+                ),
+                decision_completed_residual_count=jnp.zeros(
+                    (decision_capacity,), dtype=jnp.int32
+                ),
+                counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+                decision_counter_overflow=jnp.zeros(
+                    (decision_capacity, 4), dtype=jnp.bool_
+                ),
+            ),
+        ),
+        enumerate_sequential_search,
+        aggregate,
+    )

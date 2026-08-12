@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ._runtime_shapes import RetainedProjection, retained_runtime_shape
+from .solver.capacities import RetainedProjection, retained_runtime_shape
 from .replay.archive import ArchiveReplay
 from .replay.preparation import prepare_observer_boundary
 from .replay.projection import HSMEvaluationRequest

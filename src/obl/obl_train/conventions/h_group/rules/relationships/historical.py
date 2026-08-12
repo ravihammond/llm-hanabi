@@ -33,12 +33,11 @@ from .state import (
 
 from ...projections.semantic import HSMResult
 
-from ..._runtime_shapes import license_contribution_count
+from ...solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ...program import KnowledgeFrameKind
-
+    from ...solver.capacities import RuntimeShape
+from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -52,7 +51,7 @@ from ...history.semantic_tape import compile_historical_semantic_tape
 from .projection import (
     HistoricalSemanticReplay,
     HistoricalSemanticTape,
-    _pack_public_play_prerequisites,
+    pack_public_play_prerequisites,
 )
 
 
@@ -136,7 +135,7 @@ def project_historical_connections_at_boundary(
     (
         selected_prerequisite_cards,
         selected_prerequisite_identity_masks,
-    ) = _pack_public_play_prerequisites(
+    ) = pack_public_play_prerequisites(
         selected_prerequisite_cards_internal,
         selected_prerequisite_identities_internal,
         selected_prerequisite_count,

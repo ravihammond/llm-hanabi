@@ -8,7 +8,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from ._runtime_shapes import RuntimeShape, selected_action_license_count
+from .solver.capacities import RuntimeShape, selected_action_license_count
 from .replay.projection import HSMEvaluationRequest
 from .rules.play_discard.current_actions import (
     HierarchyWork,
@@ -37,7 +37,7 @@ from .projections.profile_result import (
 )
 from .projections.selected import FollowViolation
 from .outcomes import profiled_catalogue_status
-from .program import KnowledgeFrameKind
+from .solver.program import KnowledgeFrameKind
 
 
 class HSMNamedRegion(str, Enum):

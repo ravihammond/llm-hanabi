@@ -25,7 +25,7 @@ from ..replay.limits import (
 
 
 from ..rules.meaning import NUM_CLASSIFIERS
-from ..program import (
+from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,
     KnowledgeFrameKind,
@@ -89,8 +89,8 @@ from .state import (
 )
 from .work import (
     pad_profile_decision_axis,
-    _saturating_add_count,
-    _saturating_add_with_overflow,
+    saturating_add_count,
+    saturating_add_with_overflow,
     _saturating_sum_counts,
     knowledge_work_counts,
 )
@@ -529,7 +529,7 @@ def _stream_multi_root_symbolic_cells(
             current_work,
             assumed_identity_domains=physical_identity_domains,
         )
-        attempted, attempted_overflow = _saturating_add_with_overflow(
+        attempted, attempted_overflow = saturating_add_with_overflow(
             current_work.semantic_cells_attempted,
             jnp.int32(1),
         )
@@ -543,7 +543,7 @@ def _stream_multi_root_symbolic_cells(
                 constrained,
             )
         )
-        verified_count, verified_overflow = _saturating_add_with_overflow(
+        verified_count, verified_overflow = saturating_add_with_overflow(
             current_work.semantic_cells_verified,
             verified.astype(jnp.int32),
         )
@@ -580,7 +580,7 @@ def _stream_multi_root_symbolic_cells(
             first = value.count[root_id] == 0
             return value.replace(
                 count=value.count.at[root_id].set(
-                    _saturating_add_count(value.count[root_id], jnp.int32(1))
+                    saturating_add_count(value.count[root_id], jnp.int32(1))
                 ),
                 universal_rule_violation=value.universal_rule_violation.at[root_id].set(
                     jnp.where(

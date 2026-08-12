@@ -16,7 +16,7 @@ from ..replay.limits import (
 )
 
 
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -108,7 +108,7 @@ def _compile_play_connection_package_static_relations(
     )
 
 
-def _compile_exact_static_plan(
+def compile_exact_static_plan(
     program: GuardedTemporalConstraintProgram,
 ) -> _ExactStaticPlan:
     """Compile exact reducer structure that is invariant across search cells."""
@@ -539,7 +539,7 @@ def _apply_identity_relations(
     return identity_domains
 
 
-def _prepare_knowledge_frame_domains(
+def prepare_knowledge_frame_domains(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     state: SolverState,

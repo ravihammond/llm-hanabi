@@ -1,4 +1,4 @@
-"""Private fixed shapes for the two retained H-Group projections.
+"""Define proven fixed capacities for the two retained H-Group projections.
 
 The literal rows are copied from the reviewed emission-domain proofs. Runtime
 code consumes only these compact numeric shapes; proof expressions and report
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 from functools import lru_cache
 
-from .rules.meaning import NUM_CLASSIFIERS
+from ..rules.meaning import NUM_CLASSIFIERS
 
 
 class RetainedProjection(str, Enum):

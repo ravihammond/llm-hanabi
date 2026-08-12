@@ -33,11 +33,11 @@ from ..rules.meaning import (
 )
 
 
-from .._runtime_shapes import license_contribution_count
+from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ..program import KnowledgeFrameKind
+    from ..solver.capacities import RuntimeShape
+from ..solver.program import KnowledgeFrameKind
 from ..physical_semantics import (
     PhysicalPredicateSetOpportunities,
     pack_physical_predicate_sets,

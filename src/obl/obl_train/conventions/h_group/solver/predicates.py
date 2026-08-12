@@ -20,7 +20,7 @@ from .limits import (
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
 
-from ..program import (
+from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,
     PhysicalPredicatePolarity,

@@ -37,14 +37,14 @@ from .semantic import (
     empty_hsm_result,
 )
 from ..solver.diagnostics import SolverDiagnostics
-from .._runtime_shapes import (
+from ..solver.capacities import (
     license_contribution_count,
     selected_action_license_count,
 )
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ..program import KnowledgeFrameKind
+    from ..solver.capacities import RuntimeShape
+from ..solver.program import KnowledgeFrameKind
 
 from ..rules.play_discard.current_actions import select_action_semantics
 from ..solver.work import (
@@ -70,10 +70,10 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_historical_card_notes
 from ..history.source_projection import ProjectedBaseKnowledge
-from .action_semantics import _aggregate_projected_action_semantics
+from .action_semantics import aggregate_projected_action_semantics
 from .work import (
     _include_mistaken_action_knowledge_work,
-    _merge_knowledge_work_diagnostics,
+    merge_knowledge_work_diagnostics,
 )
 from .row_packing import append_valid_rows
 from ..rules.clues.post_clue import compile_post_clue_projection
@@ -340,7 +340,7 @@ def _project_compiled_knowledge(
             )
         )
     )
-    aggregate = _aggregate_projected_action_semantics(
+    aggregate = aggregate_projected_action_semantics(
         multi_root,
         projection,
         request,
@@ -567,7 +567,7 @@ def project_modeled_self_beliefs(
     )
     return (
         result.replace(
-            solver_diagnostics=_merge_knowledge_work_diagnostics(
+            solver_diagnostics=merge_knowledge_work_diagnostics(
                 result.solver_diagnostics,
                 extra_work,
             )

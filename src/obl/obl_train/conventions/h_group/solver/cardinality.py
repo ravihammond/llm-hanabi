@@ -14,7 +14,7 @@ from ..replay.limits import (
 )
 
 
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -35,7 +35,7 @@ from .predicates import (
 from .state import SolverState
 
 
-def _propagate_cardinalities(
+def propagate_cardinalities(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     identity_domains: jnp.ndarray,

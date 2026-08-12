@@ -12,7 +12,7 @@ from ..meaning import NUM_CLASSIFIERS, Classifier
 from .state import ObligationKind
 
 
-def _response_license_source_values(
+def response_license_source_values(
     *,
     archive,
     request,

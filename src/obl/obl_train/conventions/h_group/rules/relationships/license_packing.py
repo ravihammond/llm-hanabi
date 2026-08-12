@@ -24,16 +24,15 @@ from ..meaning import (
 )
 
 
-from ..._runtime_shapes import license_contribution_count
+from ...solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ...program import (
+    from ...solver.capacities import RuntimeShape
+from ...solver.program import (
     ActionLicenseTable,
     KnowledgeFrameKind,
     LicenseKind,
 )
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -59,7 +58,15 @@ class PackedActionLicenses:
     root_count: jnp.ndarray
 
 
-def pack_action_license_opportunities(opportunities: RootActionLicenseOpportunities, *, action_license_template: ActionLicenseTable, root_boundaries: jnp.ndarray, action_ids_by_root: jnp.ndarray, source_by_transition: jnp.ndarray, physical_predicate_set_ids_by_root: jnp.ndarray) -> PackedActionLicenses:
+def pack_action_license_opportunities(
+    opportunities: RootActionLicenseOpportunities,
+    *,
+    action_license_template: ActionLicenseTable,
+    root_boundaries: jnp.ndarray,
+    action_ids_by_root: jnp.ndarray,
+    source_by_transition: jnp.ndarray,
+    physical_predicate_set_ids_by_root: jnp.ndarray,
+) -> PackedActionLicenses:
     """Materialize sparse clauses and pack them in root-major order.
 
     Ordinary classifier contributions and correlated Good Touch duplicate
@@ -90,73 +97,223 @@ def pack_action_license_opportunities(opportunities: RootActionLicenseOpportunit
     root_count = ordinary.valid.shape[0]
     action_count = ordinary.valid.shape[3]
     if root_boundaries.shape != (root_count,):
-        raise ValueError('root boundaries must align with opportunity roots')
+        raise ValueError("root boundaries must align with opportunity roots")
     if action_ids_by_root.shape != (root_count, action_count):
-        raise ValueError('root action IDs must align with opportunity actions')
+        raise ValueError("root action IDs must align with opportunity actions")
     if duplicates.valid.shape[0] != root_count:
-        raise ValueError('duplicate opportunities must align with ordinary roots')
+        raise ValueError("duplicate opportunities must align with ordinary roots")
     if duplicates.valid.shape[2] != action_count:
-        raise ValueError('duplicate opportunities must align with ordinary actions')
+        raise ValueError("duplicate opportunities must align with ordinary actions")
     if guarded.valid.shape != (root_count, GUARDED_CLUE_LICENSE_COUNT):
-        raise ValueError('guarded clue licenses must align with semantic roots')
-    if physical_predicate_set_ids_by_root.shape != (root_count, ROOT_PHYSICAL_SEMANTIC_SET_COUNT):
-        raise ValueError('physical predicate sets must align with semantic roots')
+        raise ValueError("guarded clue licenses must align with semantic roots")
+    if physical_predicate_set_ids_by_root.shape != (
+        root_count,
+        ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
+    ):
+        raise ValueError("physical predicate sets must align with semantic roots")
     duplicate_shape = duplicates.valid.shape
     classifier_axis = jnp.arange(NUM_CLASSIFIERS, dtype=jnp.int8)
-    ordinary_classifiers = jnp.broadcast_to(classifier_axis[None, None, :, None], ordinary.valid.shape)
-    duplicate_classifiers = jnp.full(duplicate_shape, int(Classifier.GOOD_TOUCH), dtype=jnp.int8)
-    ordinary_actions = jnp.broadcast_to(action_ids_by_root[:, None, None, :], ordinary.valid.shape)
-    duplicate_actions = jnp.broadcast_to(action_ids_by_root[:, None, :], duplicate_shape)
+    ordinary_classifiers = jnp.broadcast_to(
+        classifier_axis[None, None, :, None], ordinary.valid.shape
+    )
+    duplicate_classifiers = jnp.full(
+        duplicate_shape, int(Classifier.GOOD_TOUCH), dtype=jnp.int8
+    )
+    ordinary_actions = jnp.broadcast_to(
+        action_ids_by_root[:, None, None, :], ordinary.valid.shape
+    )
+    duplicate_actions = jnp.broadcast_to(
+        action_ids_by_root[:, None, :], duplicate_shape
+    )
 
-    def combine_root_rows(ordinary_rows: jnp.ndarray, duplicate_rows: jnp.ndarray, guarded_rows: jnp.ndarray) -> jnp.ndarray:
+    def combine_root_rows(
+        ordinary_rows: jnp.ndarray,
+        duplicate_rows: jnp.ndarray,
+        guarded_rows: jnp.ndarray,
+    ) -> jnp.ndarray:
         """Join all sparse carriers without interleaving semantic roots."""
         trailing_shape = ordinary_rows.shape[4:]
-        return jnp.concatenate((ordinary_rows.reshape((root_count, -1) + trailing_shape), duplicate_rows.reshape((root_count, -1) + trailing_shape), guarded_rows.reshape((root_count, -1) + trailing_shape)), axis=1)
+        return jnp.concatenate(
+            (
+                ordinary_rows.reshape((root_count, -1) + trailing_shape),
+                duplicate_rows.reshape((root_count, -1) + trailing_shape),
+                guarded_rows.reshape((root_count, -1) + trailing_shape),
+            ),
+            axis=1,
+        )
+
     duplicate_references = jnp.full(duplicate_shape, -1, dtype=jnp.int32)
-    duplicate_required_sources = jnp.full(duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int16)
-    safe_physical_set_handle = jnp.clip(ordinary.physical_predicate_set_handle, 0, ROOT_PHYSICAL_SEMANTIC_SET_COUNT - 1)
-    root_physical_set_ids = jnp.broadcast_to(physical_predicate_set_ids_by_root[:, None, None, None, :], ordinary.physical_predicate_set_handle.shape[:-1] + (ROOT_PHYSICAL_SEMANTIC_SET_COUNT,))
-    resolved_ordinary_physical_set_ids = jnp.take_along_axis(root_physical_set_ids, safe_physical_set_handle, axis=-1)
-    ordinary_physical_set_slot = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32) < ordinary.physical_predicate_set_count[..., None]
-    ordinary_physical_sets_resolved = jnp.all(~ordinary_physical_set_slot | (ordinary.physical_predicate_set_handle >= 0) & (resolved_ordinary_physical_set_ids >= 0), axis=-1)
-    safe_guarded_physical_set_handle = jnp.clip(guarded.physical_predicate_set_handle, 0, ROOT_PHYSICAL_SEMANTIC_SET_COUNT - 1)
-    guarded_root_physical_set_ids = jnp.broadcast_to(physical_predicate_set_ids_by_root[:, None, :], guarded.physical_predicate_set_handle.shape[:-1] + (ROOT_PHYSICAL_SEMANTIC_SET_COUNT,))
-    resolved_guarded_physical_set_ids = jnp.take_along_axis(guarded_root_physical_set_ids, safe_guarded_physical_set_handle, axis=-1)
-    guarded_physical_set_slot = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32) < guarded.physical_predicate_set_count[..., None]
-    guarded_physical_sets_resolved = jnp.all(~guarded_physical_set_slot | (guarded.physical_predicate_set_handle >= 0) & (resolved_guarded_physical_set_ids >= 0), axis=-1)
+    duplicate_required_sources = jnp.full(
+        duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int16
+    )
+    safe_physical_set_handle = jnp.clip(
+        ordinary.physical_predicate_set_handle, 0, ROOT_PHYSICAL_SEMANTIC_SET_COUNT - 1
+    )
+    root_physical_set_ids = jnp.broadcast_to(
+        physical_predicate_set_ids_by_root[:, None, None, None, :],
+        ordinary.physical_predicate_set_handle.shape[:-1]
+        + (ROOT_PHYSICAL_SEMANTIC_SET_COUNT,),
+    )
+    resolved_ordinary_physical_set_ids = jnp.take_along_axis(
+        root_physical_set_ids, safe_physical_set_handle, axis=-1
+    )
+    ordinary_physical_set_slot = (
+        jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+        < ordinary.physical_predicate_set_count[..., None]
+    )
+    ordinary_physical_sets_resolved = jnp.all(
+        ~ordinary_physical_set_slot
+        | (ordinary.physical_predicate_set_handle >= 0)
+        & (resolved_ordinary_physical_set_ids >= 0),
+        axis=-1,
+    )
+    safe_guarded_physical_set_handle = jnp.clip(
+        guarded.physical_predicate_set_handle, 0, ROOT_PHYSICAL_SEMANTIC_SET_COUNT - 1
+    )
+    guarded_root_physical_set_ids = jnp.broadcast_to(
+        physical_predicate_set_ids_by_root[:, None, :],
+        guarded.physical_predicate_set_handle.shape[:-1]
+        + (ROOT_PHYSICAL_SEMANTIC_SET_COUNT,),
+    )
+    resolved_guarded_physical_set_ids = jnp.take_along_axis(
+        guarded_root_physical_set_ids, safe_guarded_physical_set_handle, axis=-1
+    )
+    guarded_physical_set_slot = (
+        jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+        < guarded.physical_predicate_set_count[..., None]
+    )
+    guarded_physical_sets_resolved = jnp.all(
+        ~guarded_physical_set_slot
+        | (guarded.physical_predicate_set_handle >= 0)
+        & (resolved_guarded_physical_set_ids >= 0),
+        axis=-1,
+    )
     guarded_references = jnp.full(guarded.valid.shape, -1, dtype=jnp.int32)
-    guarded_required_sources = jnp.full(guarded.valid.shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int16)
+    guarded_required_sources = jnp.full(
+        guarded.valid.shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int16
+    )
     dense_valid = combine_root_rows(ordinary.valid, duplicates.valid, guarded.valid)
-    dense_positive = combine_root_rows(ordinary.positive, duplicates.valid, guarded.positive)
-    dense_kind = combine_root_rows(ordinary.kind, jnp.full(duplicate_shape, int(LicenseKind.VIOLATION), dtype=jnp.uint8), guarded.kind)
-    dense_decision_id = combine_root_rows(ordinary.decision_id, duplicate_references, guarded_references)
-    dense_guard_id = combine_root_rows(ordinary.guard_id, duplicate_references, guarded_references)
-    dense_source_transition = combine_root_rows(ordinary.source_transition_index, duplicate_references.astype(jnp.int16), guarded_references.astype(jnp.int16))
-    dense_required_count = combine_root_rows(ordinary.required_source_count, jnp.zeros(duplicate_shape, dtype=jnp.int32), jnp.zeros(guarded.valid.shape, dtype=jnp.int32))
-    dense_required_transitions = combine_root_rows(ordinary.required_source_transition_indices, duplicate_required_sources, guarded_required_sources)
-    dense_physical_predicate_count = combine_root_rows(ordinary.physical_predicate_count, jnp.where(duplicates.valid, 2, 0).astype(jnp.int32), jnp.zeros(guarded.valid.shape, dtype=jnp.int32))
-    duplicate_physical_card_ids = jnp.full(duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32).at[..., 0].set(duplicates.new_card_id).at[..., 1].set(duplicates.gotten_card_id)
-    duplicate_physical_identity_masks = jnp.zeros(duplicate_shape + (MAX_HAND_SIZE,), dtype=jnp.uint32).at[..., 0].set(duplicates.identity_mask).at[..., 1].set(duplicates.identity_mask)
-    dense_physical_card_ids = combine_root_rows(ordinary.physical_card_ids, duplicate_physical_card_ids, jnp.full(guarded.valid.shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32))
-    dense_physical_identity_masks = combine_root_rows(ordinary.physical_identity_masks, duplicate_physical_identity_masks, jnp.zeros(guarded.valid.shape + (MAX_HAND_SIZE,), dtype=jnp.uint32))
-    dense_physical_predicate_set_count = combine_root_rows(ordinary.physical_predicate_set_count, jnp.zeros(duplicate_shape, dtype=jnp.int32), guarded.physical_predicate_set_count)
-    dense_physical_predicate_set_ids = combine_root_rows(jnp.where(ordinary_physical_set_slot, resolved_ordinary_physical_set_ids, -1), jnp.full(duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32), jnp.where(guarded_physical_set_slot, resolved_guarded_physical_set_ids, -1))
-    dense_physical_predicate_set_expected = combine_root_rows(ordinary.physical_predicate_set_expected, jnp.ones(duplicate_shape + (MAX_HAND_SIZE,), dtype=jnp.bool_), guarded.physical_predicate_set_expected)
-    dense_classifiers = combine_root_rows(ordinary_classifiers, duplicate_classifiers, guarded.classifier_id)
-    dense_actions = combine_root_rows(ordinary_actions, duplicate_actions, guarded.action_id)
-    dense_root_ids = jnp.broadcast_to(jnp.arange(root_count, dtype=jnp.int16)[:, None], dense_valid.shape)
+    dense_positive = combine_root_rows(
+        ordinary.positive, duplicates.valid, guarded.positive
+    )
+    dense_kind = combine_root_rows(
+        ordinary.kind,
+        jnp.full(duplicate_shape, int(LicenseKind.VIOLATION), dtype=jnp.uint8),
+        guarded.kind,
+    )
+    dense_decision_id = combine_root_rows(
+        ordinary.decision_id, duplicate_references, guarded_references
+    )
+    dense_guard_id = combine_root_rows(
+        ordinary.guard_id, duplicate_references, guarded_references
+    )
+    dense_source_transition = combine_root_rows(
+        ordinary.source_transition_index,
+        duplicate_references.astype(jnp.int16),
+        guarded_references.astype(jnp.int16),
+    )
+    dense_required_count = combine_root_rows(
+        ordinary.required_source_count,
+        jnp.zeros(duplicate_shape, dtype=jnp.int32),
+        jnp.zeros(guarded.valid.shape, dtype=jnp.int32),
+    )
+    dense_required_transitions = combine_root_rows(
+        ordinary.required_source_transition_indices,
+        duplicate_required_sources,
+        guarded_required_sources,
+    )
+    dense_physical_predicate_count = combine_root_rows(
+        ordinary.physical_predicate_count,
+        jnp.where(duplicates.valid, 2, 0).astype(jnp.int32),
+        jnp.zeros(guarded.valid.shape, dtype=jnp.int32),
+    )
+    duplicate_physical_card_ids = (
+        jnp.full(duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32)
+        .at[..., 0]
+        .set(duplicates.new_card_id)
+        .at[..., 1]
+        .set(duplicates.gotten_card_id)
+    )
+    duplicate_physical_identity_masks = (
+        jnp.zeros(duplicate_shape + (MAX_HAND_SIZE,), dtype=jnp.uint32)
+        .at[..., 0]
+        .set(duplicates.identity_mask)
+        .at[..., 1]
+        .set(duplicates.identity_mask)
+    )
+    dense_physical_card_ids = combine_root_rows(
+        ordinary.physical_card_ids,
+        duplicate_physical_card_ids,
+        jnp.full(guarded.valid.shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32),
+    )
+    dense_physical_identity_masks = combine_root_rows(
+        ordinary.physical_identity_masks,
+        duplicate_physical_identity_masks,
+        jnp.zeros(guarded.valid.shape + (MAX_HAND_SIZE,), dtype=jnp.uint32),
+    )
+    dense_physical_predicate_set_count = combine_root_rows(
+        ordinary.physical_predicate_set_count,
+        jnp.zeros(duplicate_shape, dtype=jnp.int32),
+        guarded.physical_predicate_set_count,
+    )
+    dense_physical_predicate_set_ids = combine_root_rows(
+        jnp.where(ordinary_physical_set_slot, resolved_ordinary_physical_set_ids, -1),
+        jnp.full(duplicate_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32),
+        jnp.where(guarded_physical_set_slot, resolved_guarded_physical_set_ids, -1),
+    )
+    dense_physical_predicate_set_expected = combine_root_rows(
+        ordinary.physical_predicate_set_expected,
+        jnp.ones(duplicate_shape + (MAX_HAND_SIZE,), dtype=jnp.bool_),
+        guarded.physical_predicate_set_expected,
+    )
+    dense_classifiers = combine_root_rows(
+        ordinary_classifiers, duplicate_classifiers, guarded.classifier_id
+    )
+    dense_actions = combine_root_rows(
+        ordinary_actions, duplicate_actions, guarded.action_id
+    )
+    dense_root_ids = jnp.broadcast_to(
+        jnp.arange(root_count, dtype=jnp.int16)[:, None], dense_valid.shape
+    )
     opportunity_source_transition = dense_source_transition.reshape(-1)
-    safe_opportunity_source = jnp.clip(opportunity_source_transition, 0, MAX_TRANSITIONS - 1)
+    safe_opportunity_source = jnp.clip(
+        opportunity_source_transition, 0, MAX_TRANSITIONS - 1
+    )
     opportunity_source_id = source_by_transition[safe_opportunity_source]
-    source_dependency_resolved = (opportunity_source_transition < 0) | (opportunity_source_transition < MAX_TRANSITIONS) & (opportunity_source_id >= 0)
+    source_dependency_resolved = (opportunity_source_transition < 0) | (
+        opportunity_source_transition < MAX_TRANSITIONS
+    ) & (opportunity_source_id >= 0)
     opportunity_required_count = dense_required_count.reshape(-1)
-    opportunity_required_transition = dense_required_transitions.reshape(-1, MAX_HAND_SIZE)
+    opportunity_required_transition = dense_required_transitions.reshape(
+        -1, MAX_HAND_SIZE
+    )
     required_slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
     required_slot = required_slot_axis[None, :] < opportunity_required_count[:, None]
-    safe_required_transition = jnp.clip(opportunity_required_transition, 0, MAX_TRANSITIONS - 1)
+    safe_required_transition = jnp.clip(
+        opportunity_required_transition, 0, MAX_TRANSITIONS - 1
+    )
     opportunity_required_source_ids = source_by_transition[safe_required_transition]
-    required_dependencies_resolved = (opportunity_required_count >= 0) & (opportunity_required_count <= MAX_HAND_SIZE) & jnp.all(~required_slot | (opportunity_required_transition >= 0) & (opportunity_required_transition < MAX_TRANSITIONS) & (opportunity_required_source_ids >= 0), axis=1)
-    resolved_valid = dense_valid.reshape(-1) & source_dependency_resolved & required_dependencies_resolved & combine_root_rows(ordinary_physical_sets_resolved, jnp.ones(duplicate_shape, dtype=jnp.bool_), guarded_physical_sets_resolved).reshape(-1)
+    required_dependencies_resolved = (
+        (opportunity_required_count >= 0)
+        & (opportunity_required_count <= MAX_HAND_SIZE)
+        & jnp.all(
+            ~required_slot
+            | (opportunity_required_transition >= 0)
+            & (opportunity_required_transition < MAX_TRANSITIONS)
+            & (opportunity_required_source_ids >= 0),
+            axis=1,
+        )
+    )
+    resolved_valid = (
+        dense_valid.reshape(-1)
+        & source_dependency_resolved
+        & required_dependencies_resolved
+        & combine_root_rows(
+            ordinary_physical_sets_resolved,
+            jnp.ones(duplicate_shape, dtype=jnp.bool_),
+            guarded_physical_sets_resolved,
+        ).reshape(-1)
+    )
     license_count = jnp.sum(resolved_valid, dtype=jnp.int32)
     license_capacity = action_license_template.valid.size
     packed_indices = jnp.nonzero(resolved_valid, size=license_capacity, fill_value=0)[0]
@@ -165,8 +322,87 @@ def pack_action_license_opportunities(opportunities: RootActionLicenseOpportunit
     packed_root_id = dense_root_ids.reshape(-1)[packed_indices]
     packed_source_transition = opportunity_source_transition[packed_indices]
     packed_source_id = opportunity_source_id[packed_indices]
-    table = action_license_template.replace(count=license_count, valid=license_valid, positive=jnp.where(license_valid, dense_positive.reshape(-1)[packed_indices], False), root_boundary=jnp.where(license_valid, root_boundaries[packed_root_id], jnp.asarray(-1, dtype=jnp.int16)), action_id=jnp.where(license_valid, dense_actions.reshape(-1)[packed_indices], jnp.asarray(-1, dtype=jnp.int16)).astype(jnp.int8), classifier_id=jnp.where(license_valid, dense_classifiers.reshape(-1)[packed_indices], jnp.asarray(-1, dtype=jnp.int8)), decision_id=jnp.where(license_valid, dense_decision_id.reshape(-1)[packed_indices], -1), guard_id=jnp.where(license_valid, dense_guard_id.reshape(-1)[packed_indices], -1), source_id=jnp.where(license_valid & (packed_source_transition >= 0), packed_source_id, -1), required_source_count=jnp.where(license_valid, opportunity_required_count[packed_indices], 0), required_source_ids=jnp.where(license_valid[:, None] & (required_slot_axis[None, :] < opportunity_required_count[packed_indices, None]), opportunity_required_source_ids[packed_indices], -1), physical_predicate_count=jnp.where(license_valid, dense_physical_predicate_count.reshape(-1)[packed_indices], 0), physical_card_ids=jnp.where(license_valid[:, None], dense_physical_card_ids.reshape(-1, MAX_HAND_SIZE)[packed_indices], -1), physical_identity_masks=jnp.where(license_valid[:, None], dense_physical_identity_masks.reshape(-1, MAX_HAND_SIZE)[packed_indices], jnp.uint32(0)), physical_predicate_set_count=jnp.where(license_valid, dense_physical_predicate_set_count.reshape(-1)[packed_indices], 0), physical_predicate_set_ids=jnp.where(license_valid[:, None], dense_physical_predicate_set_ids.reshape(-1, MAX_HAND_SIZE)[packed_indices], -1), physical_predicate_set_expected=jnp.where(license_valid[:, None], dense_physical_predicate_set_expected.reshape(-1, MAX_HAND_SIZE)[packed_indices], True), kind=jnp.where(license_valid, dense_kind.reshape(-1)[packed_indices], jnp.uint8(0)))
+    table = action_license_template.replace(
+        count=license_count,
+        valid=license_valid,
+        positive=jnp.where(
+            license_valid, dense_positive.reshape(-1)[packed_indices], False
+        ),
+        root_boundary=jnp.where(
+            license_valid,
+            root_boundaries[packed_root_id],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        action_id=jnp.where(
+            license_valid,
+            dense_actions.reshape(-1)[packed_indices],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ).astype(jnp.int8),
+        classifier_id=jnp.where(
+            license_valid,
+            dense_classifiers.reshape(-1)[packed_indices],
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        decision_id=jnp.where(
+            license_valid, dense_decision_id.reshape(-1)[packed_indices], -1
+        ),
+        guard_id=jnp.where(
+            license_valid, dense_guard_id.reshape(-1)[packed_indices], -1
+        ),
+        source_id=jnp.where(
+            license_valid & (packed_source_transition >= 0), packed_source_id, -1
+        ),
+        required_source_count=jnp.where(
+            license_valid, opportunity_required_count[packed_indices], 0
+        ),
+        required_source_ids=jnp.where(
+            license_valid[:, None]
+            & (
+                required_slot_axis[None, :]
+                < opportunity_required_count[packed_indices, None]
+            ),
+            opportunity_required_source_ids[packed_indices],
+            -1,
+        ),
+        physical_predicate_count=jnp.where(
+            license_valid, dense_physical_predicate_count.reshape(-1)[packed_indices], 0
+        ),
+        physical_card_ids=jnp.where(
+            license_valid[:, None],
+            dense_physical_card_ids.reshape(-1, MAX_HAND_SIZE)[packed_indices],
+            -1,
+        ),
+        physical_identity_masks=jnp.where(
+            license_valid[:, None],
+            dense_physical_identity_masks.reshape(-1, MAX_HAND_SIZE)[packed_indices],
+            jnp.uint32(0),
+        ),
+        physical_predicate_set_count=jnp.where(
+            license_valid,
+            dense_physical_predicate_set_count.reshape(-1)[packed_indices],
+            0,
+        ),
+        physical_predicate_set_ids=jnp.where(
+            license_valid[:, None],
+            dense_physical_predicate_set_ids.reshape(-1, MAX_HAND_SIZE)[packed_indices],
+            -1,
+        ),
+        physical_predicate_set_expected=jnp.where(
+            license_valid[:, None],
+            dense_physical_predicate_set_expected.reshape(-1, MAX_HAND_SIZE)[
+                packed_indices
+            ],
+            True,
+        ),
+        kind=jnp.where(
+            license_valid, dense_kind.reshape(-1)[packed_indices], jnp.uint8(0)
+        ),
+    )
     resolved_by_root = resolved_valid.reshape(dense_valid.shape)
     root_license_count = jnp.sum(resolved_by_root, axis=1, dtype=jnp.int32)
     root_license_end = jnp.cumsum(root_license_count, dtype=jnp.int32)
-    return PackedActionLicenses(table=table, root_start=root_license_end - root_license_count, root_count=root_license_count)
+    return PackedActionLicenses(
+        table=table,
+        root_start=root_license_end - root_license_count,
+        root_count=root_license_count,
+    )

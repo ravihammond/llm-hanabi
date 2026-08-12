@@ -32,16 +32,15 @@ from ...solver.limits import (
 from ..meaning import Classifier
 
 
-from ..._runtime_shapes import license_contribution_count
+from ...solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ._runtime_shapes import RuntimeShape
-from ...program import (
+    from ...solver.capacities import RuntimeShape
+from ...solver.program import (
     KnowledgeFrameKind,
     LicenseKind,
 )
 from ...physical_semantics import PhysicalPredicateSetOpportunities
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

@@ -15,7 +15,7 @@ from ..replay.limits import (
 from ..projections.profile_result import MAX_HSM_PROFILE_DECISIONS
 
 
-from ..program import GuardedTemporalConstraintProgram
+from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -96,14 +96,14 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
     )
 
 
-def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
+def saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
     """Add nonnegative interpretation counts with saturation."""
 
     maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     return jnp.where(left > maximum - right, maximum, left + right)
 
 
-def _saturating_add_with_overflow(
+def saturating_add_with_overflow(
     left: jnp.ndarray,
     right: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -180,7 +180,7 @@ def _add_scheduler_diagnostics(
         lambda left_value, right_value: (
             left_value | right_value
             if left_value.dtype == jnp.dtype(jnp.bool_)
-            else _saturating_add_count(left_value, right_value)
+            else saturating_add_count(left_value, right_value)
         ),
         left,
         right,
@@ -212,7 +212,7 @@ def _add_scheduler_diagnostics(
     )
     scalar_overflow = jnp.asarray(False, dtype=jnp.bool_)
     for field_name in scalar_count_fields:
-        _, overflow = _saturating_add_with_overflow(
+        _, overflow = saturating_add_with_overflow(
             getattr(left, field_name),
             getattr(right, field_name),
         )
@@ -226,7 +226,7 @@ def _add_scheduler_diagnostics(
         "decision_contradictory_child_count",
         "decision_completed_residual_count",
     ):
-        values, overflow = _saturating_add_with_overflow(
+        values, overflow = saturating_add_with_overflow(
             getattr(left, field_name),
             getattr(right, field_name),
         )
@@ -271,7 +271,7 @@ def _saturating_sum_counts(values: jnp.ndarray) -> jnp.ndarray:
     return lax.fori_loop(
         0,
         values.size,
-        lambda index, total: _saturating_add_count(total, values[index]),
+        lambda index, total: saturating_add_count(total, values[index]),
         jnp.asarray(0, dtype=jnp.int32),
     )
 
@@ -345,7 +345,7 @@ def add_knowledge_work_counts(
         lambda left_value, right_value: (
             left_value | right_value
             if left_value.dtype == jnp.dtype(jnp.bool_)
-            else _saturating_add_count(left_value, right_value)
+            else saturating_add_count(left_value, right_value)
         ),
         left,
         right,

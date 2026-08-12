@@ -8,14 +8,14 @@ import json
 import os
 from typing import TYPE_CHECKING, Any
 
-from .profile_protocol import (
+from .protocol import (
     PROTOCOL_FD_ENV,
     ProfileWorkerFailureKind,
-    _ProtocolWriter,
+    ProtocolWriter,
 )
 
 if TYPE_CHECKING:
-    from .profile import ProfileConfig
+    from .model import ProfileConfig
 
 
 def encode_profile_config(config: ProfileConfig) -> str:
@@ -41,7 +41,7 @@ def encode_profile_config(config: ProfileConfig) -> str:
 def decode_profile_config(encoded: str) -> ProfileConfig:
     """Decode and validate public profiler arguments in the worker."""
 
-    from .profile import ProfileConfig
+    from .model import ProfileConfig
 
     raw: dict[str, Any] = json.loads(
         base64.urlsafe_b64decode(encoded.encode("ascii")).decode()
@@ -80,12 +80,10 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     protocol_fd = int(os.environ[PROTOCOL_FD_ENV])
     os.set_inheritable(protocol_fd, False)
-    from .profile import (
-        ProfileRun,
-        _failure_structured_result,
-        _format_production_failure_report,
-        run_profile,
-    )
+    from .execution import run_profile
+    from .model import ProfileRun
+    from .rendering import format_production_failure_report
+    from .reporting import failure_structured_result
 
     exit_status = 0
     config: ProfileConfig | None = None
@@ -94,7 +92,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         mode="wb",
         buffering=0,
     ) as stream:
-        writer = _ProtocolWriter(stream)
+        writer = ProtocolWriter(stream)
         try:
             config = decode_profile_config(args.config)
             try:
@@ -103,17 +101,14 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     phase_callback=writer.phase,
                 )
             except (OSError, RuntimeError, ValueError) as error:
-                message = (
-                    "profiling initialization failed "
-                    f"({type(error).__name__})"
-                )
-                report = _format_production_failure_report(
+                message = "profiling initialization failed " f"({type(error).__name__})"
+                report = format_production_failure_report(
                     config,
                     failure="INITIALIZATION",
                     message=message,
                     executable_compilations=0,
                 )
-                structured_result = _failure_structured_result(
+                structured_result = failure_structured_result(
                     config,
                     failure="INITIALIZATION",
                     message=message,
@@ -148,21 +143,19 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                 report = ""
                 structured_result = {}
             else:
-                report = _format_production_failure_report(
+                report = format_production_failure_report(
                     config,
                     failure="UNEXPECTED_EXCEPTION",
                     message="The calculation ended unexpectedly.",
                     executable_compilations=0,
                 )
-                structured_result = _failure_structured_result(
+                structured_result = failure_structured_result(
                     config,
                     failure="UNEXPECTED_EXCEPTION",
                     message="The calculation ended unexpectedly.",
                     timings={},
                 )
-                structured_result["outcome"]["presentations"] = {
-                    "text": report
-                }
+                structured_result["outcome"]["presentations"] = {"text": report}
             try:
                 writer.failure(
                     failure_type=(ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION.value),
