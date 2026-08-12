@@ -88,6 +88,104 @@ def test_prepared_boundary_excludes_observers_hidden_physical_identity() -> None
     )
 
 
+def test_prepared_boundary_excludes_unavailable_later_evidence() -> None:
+    """Prepared inputs cannot change when history advances past evidence."""
+
+    builder = ReplayScenarioBuilder()
+    boundary_zero = builder.initialize_history(
+        generation_id=12,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="boundary-zero",
+    )
+    later = builder.record_action(boundary_zero, action_id=13)
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+    )
+
+    prepared_at_zero = prepare_observer_boundary(boundary_zero.archive, request)
+    prepared_after_later_action = prepare_observer_boundary(later.archive, request)
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            prepared_at_zero,
+            prepared_after_later_action,
+        )
+    )
+
+
+def test_prepared_boundary_ignores_downstream_convention_configuration() -> None:
+    """Convention-derived MCVP configuration cannot alter prepared evidence."""
+
+    history = ReplayScenarioBuilder().initialize_history(
+        generation_id=13,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="convention-configuration",
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+        mcvp_enabled=False,
+    )
+
+    baseline = prepare_observer_boundary(history.archive, request)
+    convention_configured = prepare_observer_boundary(
+        history.archive,
+        request.replace(mcvp_enabled=True),
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, baseline, convention_configured)
+    )
+
+
+@pytest.mark.parametrize(
+    "unsupported_input",
+    (
+        "assumed_convention_compliance",
+        "convention_derived_assumptions",
+        "physical_truth_overlay",
+    ),
+)
+def test_preparation_rejects_non_observer_evidence_inputs(
+    unsupported_input: str,
+) -> None:
+    """Semantic assumptions and Physical Truth Overlay are outside the seam."""
+
+    history = ReplayScenarioBuilder().initialize_history(
+        generation_id=14,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="unsupported-preparation-input",
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+    )
+
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        prepare_observer_boundary(
+            history.archive,
+            request,
+            **{unsupported_input: object()},
+        )
+
+
 def test_canonical_action_normalization_composes_with_jit() -> None:
     """The sole accepted-action normalizer is usable by compiled runtimes."""
 
@@ -110,6 +208,26 @@ def test_canonical_action_normalization_composes_with_jit() -> None:
     assert int(archive.transition_action_kind[0]) == 2
     assert int(archive.transition_target_player[0]) == 1
     assert int(archive.transition_clue_value[0]) == 3
+
+
+@pytest.mark.parametrize("action_id", (0, 5, 10, 15))
+def test_canonical_action_normalization_matches_under_jit(action_id: int) -> None:
+    """Eager and transformed calls expose identical canonical transition facts."""
+
+    history = ReplayScenarioBuilder().initialize_history(
+        generation_id=34,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="normalization-equivalence",
+    )
+
+    eager = canonical_transition_from_action_id(history.archive, action_id)
+    transformed = jax.jit(canonical_transition_from_action_id)(
+        history.archive,
+        jnp.asarray(action_id, dtype=jnp.int32),
+    )
+
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, eager, transformed))
 
 
 def test_four_player_replay_preserves_clue_and_stable_card_movement() -> None:

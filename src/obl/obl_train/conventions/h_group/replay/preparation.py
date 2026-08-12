@@ -8,7 +8,6 @@ Overlay data must remain outside this module's inputs.
 
 from __future__ import annotations
 
-import jax
 import jax.numpy as jnp
 from flax import struct
 
@@ -16,7 +15,6 @@ from .projection import (
     HSMEvaluationRequest,
     ObserverReplayProjection,
     build_observer_projection,
-    observer_identity_domains,
 )
 from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
 from ..contract import (
@@ -25,13 +23,45 @@ from ..contract import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .state import ActionKind, HSMArchiveState
-from .hand_geometry import select_chop_slot
-from .domains import (
-    CardinalityRelations,
-    PhysicalDomains,
-    copy_supported_identity_membership,
-)
+from .state import HSMArchiveState
+
+
+@struct.dataclass
+class CardinalityRelations:
+    """Inclusive copy bounds prepared for exact physical solving.
+
+    Attributes:
+        cell_membership: Active symbolic cells participating in each row.
+        identity_membership: Physical Card Identities counted by each row.
+        minimum_counts: Inclusive minimum matching-cell counts.
+        maximum_counts: Inclusive maximum matching-cell counts.
+        cell_incidence: Rows whose result can change with each cell domain.
+    """
+
+    cell_membership: jnp.ndarray
+    identity_membership: jnp.ndarray
+    minimum_counts: jnp.ndarray
+    maximum_counts: jnp.ndarray
+    cell_incidence: jnp.ndarray
+
+
+@struct.dataclass
+class PhysicalDomains:
+    """Observer-relative physical feasibility inputs prepared for solving.
+
+    Attributes:
+        identity_membership: Candidate Identity Mask membership by hand cell.
+        cell_valid: Structural validity for each symbolic hand cell.
+        remaining_identity_counts: Observer-possible copies by identity.
+        cardinalities: Exact inclusive relations over cells and identities.
+        fixed_evidence_feasible: Whether all born cards retain evidence domains.
+    """
+
+    identity_membership: jnp.ndarray
+    cell_valid: jnp.ndarray
+    remaining_identity_counts: jnp.ndarray
+    cardinalities: CardinalityRelations
+    fixed_evidence_feasible: jnp.ndarray
 
 
 @struct.dataclass
@@ -52,7 +82,6 @@ class PreparedReplayBoundary:
         trash_identity_membership: Identities already played, unreachable
             through a dead suit, or duplicated by two known literally gotten
             copies.
-        early_game: Whether no prior non-Trash chop discard has occurred.
         physical: Canonical Candidate Identity Masks, structural cell validity,
             and exact remaining copy multiplicities for the actor's hand.
     """
@@ -65,7 +94,6 @@ class PreparedReplayBoundary:
     literal_gotten: jnp.ndarray
     playable_identity_membership: jnp.ndarray
     trash_identity_membership: jnp.ndarray
-    early_game: jnp.ndarray
     physical: PhysicalDomains
 
 
@@ -87,24 +115,7 @@ def prepare_observer_boundary(
     return _prepare_projected_boundary(projection, request)
 
 
-def _known_trash(
-    candidate_membership: jnp.ndarray,
-    trash_identity_membership: jnp.ndarray,
-    valid: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return cards whose every observer-possible identity is Trash."""
-
-    return (
-        valid
-        & jnp.any(candidate_membership, axis=-1)
-        & jnp.all(
-            ~candidate_membership | trash_identity_membership,
-            axis=-1,
-        )
-    )
-
-
-def _remaining_identity_counts(
+def remaining_identity_counts(
     domains: jnp.ndarray,
     hand_card_ids: jnp.ndarray,
     hand_valid: jnp.ndarray,
@@ -147,127 +158,6 @@ def _remaining_identity_counts(
     return jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.int8) - visible_counts
 
 
-def _is_early_game(
-    projection: ObserverReplayProjection,
-    target: jnp.ndarray,
-) -> jnp.ndarray:
-    """Determine whether public history contains a non-Trash chop discard.
-
-    Historical hands use the acting player's pre-action literal knowledge.
-    Padded transitions and slots are clipped only for fixed-shape indexing and
-    remain excluded from semantics by their validity masks.
-
-    Args:
-        projection: Observer Replay Projection containing public chronology.
-        target: Replay Boundary after the history being classified.
-
-    Returns:
-        Whether no earlier ordinary chop discard ended Early Game.
-    """
-
-    def classify_prior(
-        index: jnp.ndarray,
-        early_game: jnp.ndarray,
-    ) -> jnp.ndarray:
-        """Inspect one prior discard while Early Game can still end."""
-
-        def classify_discard(current: jnp.ndarray) -> jnp.ndarray:
-            """Return whether one historical discard preserves Early Game.
-
-            The historical actor's pre-action knowledge combines literal clue
-            domains, remembered visible identities, and Grounded Repairs that
-            were available at this Replay Boundary. Exact copy support is then
-            solved jointly before reconstructing that actor's ordinary chop.
-
-            Args:
-                current: Whether no earlier discard has ended Early Game.
-
-            Returns:
-                ``current`` cleared only by a non-Trash ordinary chop discard.
-            """
-
-            actor = jnp.clip(
-                projection.transition_actor[index],
-                0,
-                projection.hand_card_ids.shape[1] - 1,
-            )
-            hands = projection.hand_card_ids[index, actor]
-            valid = hands >= 0
-            safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
-            actor_domains = observer_identity_domains(
-                projection,
-                evidence_boundary=index,
-                perspective_player=actor,
-            )
-            candidate_masks = actor_domains[safe_hands]
-            identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-            identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-            remaining_counts = _remaining_identity_counts(
-                actor_domains,
-                hands,
-                valid,
-            )
-            # Historical known-Trash uses the same exact copy-capacity CSP as
-            # current selected and profiler action folds.
-            candidate_membership = copy_supported_identity_membership(
-                (candidate_masks[:, None] & identity_bits[None, :]) != 0,
-                valid,
-                remaining_counts,
-            )
-            trash_mask = unreachable_identity_mask(
-                projection.fireworks[index],
-                projection.discard_counts[index],
-            )
-            # Canonical semantic helpers still consume the archive's packed
-            # Candidate Identity Mask. Repack only at that boundary, then return
-            # immediately to the CSP's sole Boolean membership representation.
-            supported_masks = jnp.bitwise_or.reduce(
-                jnp.where(
-                    candidate_membership,
-                    identity_bits[None, :],
-                    jnp.uint32(0),
-                ),
-                axis=1,
-            )
-            trash_mask |= known_duplicate_identity_mask(
-                projection,
-                index,
-                actor,
-                supported_masks,
-                actor_domains,
-                projection.literal_gotten_before[index],
-            )
-            trash_membership = (trash_mask & identity_bits) != 0
-            known_trash = _known_trash(
-                candidate_membership,
-                trash_membership,
-                valid,
-            )
-            gotten = projection.literal_gotten_before[index][safe_hands]
-            chop_slot = select_chop_slot(valid, gotten | known_trash)
-            safe_chop = jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
-            is_non_trash_chop = (
-                (chop_slot < projection.hand_size)
-                & (projection.transition_card_id[index] == hands[safe_chop])
-                & ~known_trash[safe_chop]
-            )
-            return current & ~is_non_trash_chop
-
-        inspect = early_game & (
-            projection.transition_action_kind[index] == int(ActionKind.DISCARD)
-        )
-        return jax.lax.cond(
-            inspect, classify_discard, lambda current: current, early_game
-        )
-
-    return jax.lax.fori_loop(
-        0,
-        target.astype(jnp.int32),
-        classify_prior,
-        jnp.asarray(True, dtype=jnp.bool_),
-    )
-
-
 def _prepare_projected_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -301,7 +191,7 @@ def _prepare_projected_boundary(
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.asarray(1, dtype=jnp.uint32), identity_axis)
     domains = projection.card_identity_mask
-    remaining_counts = _remaining_identity_counts(
+    remaining_counts = remaining_identity_counts(
         domains,
         hand_card_ids,
         hand_valid,
@@ -338,7 +228,6 @@ def _prepare_projected_boundary(
         literal_gotten=literal_gotten,
         playable_identity_membership=playable,
         trash_identity_membership=(trash_identity_mask & identity_bits) != 0,
-        early_game=_is_early_game(projection, request.target_boundary),
         physical=PhysicalDomains(
             identity_membership=(candidate_masks[:, None] & identity_bits) != 0,
             cell_valid=cell_valid,

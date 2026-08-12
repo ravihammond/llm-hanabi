@@ -203,6 +203,50 @@ def _observer_identity_domains_by_boundary(
     )
 
 
+def _mask_checkpoint_suffix(
+    values: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+) -> jnp.ndarray:
+    """Clear checkpoint rows unavailable at the evidence Replay Boundary.
+
+    Args:
+        values: Fixed-capacity array whose leading axis is a Replay Boundary.
+        evidence_boundary: Greatest checkpoint available to the observer.
+
+    Returns:
+        ``values`` through the evidence checkpoint and zero-filled later rows.
+    """
+
+    available = jnp.arange(values.shape[0], dtype=jnp.int16) <= evidence_boundary
+    return jnp.where(
+        available.reshape((values.shape[0],) + (1,) * (values.ndim - 1)),
+        values,
+        jnp.zeros((), dtype=values.dtype),
+    )
+
+
+def _mask_transition_suffix(
+    values: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+) -> jnp.ndarray:
+    """Clear transition rows unavailable at the evidence Replay Boundary.
+
+    Args:
+        values: Fixed-capacity array whose leading axis is a transition index.
+        evidence_boundary: Number of accepted transitions available as evidence.
+
+    Returns:
+        ``values`` before the evidence boundary and zero-filled later rows.
+    """
+
+    available = jnp.arange(values.shape[0], dtype=jnp.int16) < evidence_boundary
+    return jnp.where(
+        available.reshape((values.shape[0],) + (1,) * (values.ndim - 1)),
+        values,
+        jnp.zeros((), dtype=values.dtype),
+    )
+
+
 def build_observer_projection(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -226,20 +270,37 @@ def build_observer_projection(
         archive,
         request.perspective_player,
     )
-    outer_singleton_evidence = (outer_domains_by_boundary != 0) & (
-        (outer_domains_by_boundary & (outer_domains_by_boundary - 1)) == 0
+    observer_axis = jnp.arange(
+        archive.remembered_identity_mask_before.shape[1], dtype=jnp.int8
     )
+    visible_to_historical_actor = (
+        archive.card_owner_seat[:, None, :] != observer_axis[None, :, None]
+    )
+    # This is the moved source-observer rule from the mature compiler: a
+    # historical actor receives their own literal domains and only the outer
+    # observer's domain for cards that actor could see. It does not consult the
+    # archive's omniscient per-player remembered identities.
     observer_safe_memory = jnp.where(
-        outer_singleton_evidence[:, None, :],
-        archive.remembered_identity_mask_before,
+        visible_to_historical_actor,
+        outer_domains_by_boundary[:, None, :],
         jnp.uint32(0),
     )
 
-    # Physical and literal chronology is already persisted incrementally at each
-    # Replay Boundary. Semantic consumers index or loop only through the request
-    # coordinate, so forwarding those checkpoints avoids rebuilding a masked
-    # prefix while the single evidence-bounded identity domain remains the
-    # privacy barrier.
+    checkpoint = lambda values: _mask_checkpoint_suffix(  # noqa: E731
+        values, request.evidence_boundary
+    )
+    transition = lambda values: _mask_transition_suffix(  # noqa: E731
+        values, request.evidence_boundary
+    )
+    born_by_evidence = (
+        (archive.card_birth_boundary >= 0)
+        & (archive.card_birth_boundary <= request.evidence_boundary)
+    )
+
+    # Physical and literal chronology is persisted incrementally at each Replay
+    # Boundary. Clearing fixed-capacity suffixes makes the prepared value itself
+    # invariant to unavailable later history, even before semantic consumers
+    # apply their target/evidence loop bounds.
     return ObserverReplayProjection(
         generation_id=archive.generation_id,
         target_boundary=request.target_boundary,
@@ -247,33 +308,41 @@ def build_observer_projection(
         perspective_player=request.perspective_player,
         num_players=archive.num_players,
         hand_size=archive.hand_size,
-        current_player=archive.current_player,
-        hand_card_ids=archive.hand_card_ids,
-        card_zone=archive.card_zone,
-        card_owner_seat=archive.card_owner_seat,
-        card_slot=archive.card_slot,
-        card_birth_boundary=archive.card_birth_boundary,
+        current_player=checkpoint(archive.current_player),
+        hand_card_ids=checkpoint(archive.hand_card_ids),
+        card_zone=checkpoint(archive.card_zone),
+        card_owner_seat=checkpoint(archive.card_owner_seat),
+        card_slot=checkpoint(archive.card_slot),
+        card_birth_boundary=jnp.where(
+            born_by_evidence, archive.card_birth_boundary, jnp.int16(-1)
+        ),
         card_identity_mask=observer_domains,
-        information_tokens=archive.information_tokens,
-        life_tokens=archive.life_tokens,
-        fireworks=archive.fireworks,
-        discard_counts=archive.discard_counts,
-        terminal=archive.terminal,
-        final_turns_remaining=archive.final_turns_remaining,
-        transition_action_id=archive.transition_action_id,
-        transition_action_kind=archive.transition_action_kind,
-        transition_card_id=archive.transition_card_id,
-        transition_target_player=archive.transition_target_player,
-        transition_clue_value=archive.transition_clue_value,
-        transition_clue_is_color=archive.transition_clue_is_color,
-        transition_actor=archive.transition_actor,
-        play_successful=archive.play_successful,
-        touched_card_mask=archive.touched_card_mask,
-        focus_card_id=archive.focus_card_id,
-        grounded_repair_valid=archive.grounded_repair_valid,
-        grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask,
-        grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask,
-        remembered_identity_mask_before=observer_safe_memory,
-        literal_gotten_before=archive.literal_gotten_before,
-        literal_identity_mask_before=archive.literal_identity_mask_before,
+        information_tokens=checkpoint(archive.information_tokens),
+        life_tokens=checkpoint(archive.life_tokens),
+        fireworks=checkpoint(archive.fireworks),
+        discard_counts=checkpoint(archive.discard_counts),
+        terminal=checkpoint(archive.terminal),
+        final_turns_remaining=checkpoint(archive.final_turns_remaining),
+        transition_action_id=transition(archive.transition_action_id),
+        transition_action_kind=transition(archive.transition_action_kind),
+        transition_card_id=transition(archive.transition_card_id),
+        transition_target_player=transition(archive.transition_target_player),
+        transition_clue_value=transition(archive.transition_clue_value),
+        transition_clue_is_color=transition(archive.transition_clue_is_color),
+        transition_actor=transition(archive.transition_actor),
+        play_successful=transition(archive.play_successful),
+        touched_card_mask=transition(archive.touched_card_mask),
+        focus_card_id=transition(archive.focus_card_id),
+        grounded_repair_valid=checkpoint(archive.grounded_repair_valid),
+        grounded_allowed_identity_mask=checkpoint(
+            archive.grounded_allowed_identity_mask
+        ),
+        grounded_excluded_identity_mask=checkpoint(
+            archive.grounded_excluded_identity_mask
+        ),
+        remembered_identity_mask_before=checkpoint(observer_safe_memory),
+        literal_gotten_before=checkpoint(archive.literal_gotten_before),
+        literal_identity_mask_before=checkpoint(
+            archive.literal_identity_mask_before
+        ),
     )

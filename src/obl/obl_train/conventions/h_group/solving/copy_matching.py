@@ -1,62 +1,15 @@
-"""Own prepared Candidate Identity Masks and exact copy support."""
+"""Solve exact copy-capacity matching for prepared Candidate Identity Masks."""
 
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from flax import struct
 
 from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
 
 _CELL_SUBSET_COUNT = 1 << MAX_HAND_SIZE
 _CELL_SUBSETS = tuple(range(_CELL_SUBSET_COUNT))
 _CELL_SUBSET_SIZES = tuple(subset.bit_count() for subset in range(_CELL_SUBSET_COUNT))
-
-
-@struct.dataclass
-class CardinalityRelations:
-    """Exact inclusive bounds over named cell and identity sets.
-
-    Every retained identity owns one row, so row validity is structural in the
-    fixed identity axis rather than repeated in a parallel Boolean array.
-
-    Attributes:
-        cell_membership: Named active cells participating in each row.
-        identity_membership: Physical Card Identities counted by each row.
-        minimum_counts: Inclusive minimum matching-cell counts.
-        maximum_counts: Inclusive maximum matching-cell counts.
-        cell_incidence: Cardinality rows whose result can change when each
-            symbolic cell's domain changes.
-    """
-
-    cell_membership: jnp.ndarray
-    identity_membership: jnp.ndarray
-    minimum_counts: jnp.ndarray
-    maximum_counts: jnp.ndarray
-    cell_incidence: jnp.ndarray
-
-
-@struct.dataclass
-class PhysicalDomains:
-    """Exact physical feasibility input shared by both retained workflows.
-
-    Attributes:
-        identity_membership: Candidate Identity Mask membership for each
-            symbolic card cell and normalized Physical Card Identity.
-        cell_valid: Structural validity for each symbolic card cell.
-        remaining_identity_counts: Available indistinguishable copies by
-            normalized Physical Card Identity.
-        cardinalities: Exact retained relations over arbitrary named cell and
-            identity sets. Standard copy limits occupy one row per identity.
-        fixed_evidence_feasible: Whether every structurally present fixed cell
-            retains a nonempty signed-restriction domain.
-    """
-
-    identity_membership: jnp.ndarray
-    cell_valid: jnp.ndarray
-    remaining_identity_counts: jnp.ndarray
-    cardinalities: CardinalityRelations
-    fixed_evidence_feasible: jnp.ndarray
 
 
 def _matching_reachability(

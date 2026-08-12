@@ -13,8 +13,8 @@ from flax import struct
 
 from ..contract import MAX_HAND_SIZE, NUM_IDENTITIES
 from ..replay.state import ActionKind
-from .physical import matching_feasible, matching_solution
-from .plan import SolverPlan
+from .copy_matching import matching_feasible, matching_solution
+from .action_plan import SolverPlan
 
 
 @struct.dataclass

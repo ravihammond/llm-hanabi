@@ -25,15 +25,33 @@ from obl.obl_train.conventions.h_group.replay.state import (
 
 @dataclass(frozen=True)
 class ReplayHistory:
-    """Archive carrier used only while arranging behavioral scenarios."""
+    """Archive carrier used only while arranging behavioral scenarios.
+
+    Attributes:
+        archive: Canonical archive produced through production replay behavior.
+    """
 
     archive: HSMArchiveState
 
 
 class ReplayScenarioBuilder:
-    """Build explicit histories through canonical production replay behavior."""
+    """Build explicit histories through canonical production replay behavior.
+
+    The builder owns only test arrangement. It retains a production replay
+    reducer and does not reproduce normalization or archive algorithms.
+
+    Attributes:
+        _replay: Canonical reducer retained by reference for all scenarios.
+    """
 
     def __init__(self, replay: ArchiveReplay | None = None) -> None:
+        """Initialize a scenario builder with one replay owner.
+
+        Args:
+            replay: Optional reducer retained by reference. A fresh reducer is
+                created when omitted.
+        """
+
         self._replay = replay or ArchiveReplay()
 
     def initialize_history(
@@ -45,7 +63,22 @@ class ReplayScenarioBuilder:
         source_id: str,
         first_player: int = 0,
     ) -> ReplayHistory:
-        """Create Boundary zero from an explicit worked Deck Order."""
+        """Create Boundary zero from an explicit worked Deck Order.
+
+        Args:
+            generation_id: Nonzero Archive Generation identity.
+            deck_order: Complete standard deck in deal-and-draw order.
+            num_players: Supported two-to-five-player topology.
+            source_id: Descriptive test provenance, excluded from replay state.
+            first_player: Seat acting at Replay Boundary zero.
+
+        Returns:
+            Test carrier containing the initialized canonical archive.
+
+        Raises:
+            ValueError: If the topology, first player, or Deck Order length is
+                outside standard Hanabi geometry.
+        """
 
         del source_id
         hand_size = 5 if num_players <= 3 else 4
@@ -94,7 +127,18 @@ class ReplayScenarioBuilder:
         *,
         action_id: int,
     ) -> ReplayHistory:
-        """Advance a scenario through canonical normalization and replay."""
+        """Advance a scenario through canonical normalization and replay.
+
+        Args:
+            history: Scenario at the pre-action Replay Boundary.
+            action_id: Authority-legal Canonical Action ID for the current actor.
+
+        Returns:
+            A new carrier containing the advanced canonical archive.
+
+        Raises:
+            ValueError: If normalization or replay rejects the action.
+        """
 
         transition = canonical_transition_from_action_id(history.archive, action_id)
         return replace(
@@ -107,7 +151,18 @@ class ReplayScenarioBuilder:
         history: ReplayHistory,
         repair: GroundedRepair,
     ) -> ReplayHistory:
-        """Admit one scenario repair through canonical replay ownership."""
+        """Admit one scenario repair through canonical replay ownership.
+
+        Args:
+            history: Scenario whose grounded physical domain is restricted.
+            repair: Authority-validated Grounded Repair to admit.
+
+        Returns:
+            A new carrier containing the repaired canonical archive.
+
+        Raises:
+            ValueError: If replay rejects the repair's identity or boundary.
+        """
 
         return replace(
             history,

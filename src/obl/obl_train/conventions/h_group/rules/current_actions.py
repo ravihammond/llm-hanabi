@@ -9,8 +9,6 @@ Game behavior.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -28,22 +26,19 @@ from ..contract import (
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
+from ..compiler import SelectedActionSemantics, select_action_semantics
 from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,
 )
-from .hierarchy import project_action_hierarchy, reduce_hierarchy
-from .plan import SolverPlan, compile_action
-from .solver import (
+from ..projections.hierarchy import project_action_hierarchy, reduce_hierarchy
+from ..solving.action_plan import SolverPlan, compile_action
+from ..solving.world_fold import (
     TrainingWorldFold,
     WorldFold,
     fold_profiler_worlds,
     fold_training_worlds,
 )
-
-if TYPE_CHECKING:
-    from ..compiler import SelectedActionSemantics
-
 
 @struct.dataclass
 class CurrentActionFacts:
@@ -176,6 +171,7 @@ def _classify_action(
     plan: SolverPlan,
     worlds: WorldFold | TrainingWorldFold,
     qualifying_clue_remains: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> CurrentActionFacts:
     """Derive current play/discard facts from one exact physical fold.
 
@@ -185,6 +181,7 @@ def _classify_action(
         plan: Action-local physical and semantic SolverPlan.
         worlds: Exact selected or exhaustive feasible-world fold.
         qualifying_clue_remains: Whether Early Game still has a clue veto.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Current-action rule and evidence facts before hierarchy reduction.
@@ -279,13 +276,13 @@ def _classify_action(
     early_follow = (
         plan.active
         & is_discard
-        & boundary.early_game
+        & early_game
         & (known_trash | (chop & ~qualifying_clue_remains))
     )
     early_violation = (
         plan.active
         & is_discard
-        & boundary.early_game
+        & early_game
         & chop
         & qualifying_clue_remains
         & ~known_trash
@@ -311,6 +308,7 @@ def analyze_action(
     action_id: jnp.ndarray,
     result: HSMResult,
     qualifying_clue_remains: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> CurrentActionFacts:
     """Analyze one selected action through the shared physical world fold.
 
@@ -320,12 +318,11 @@ def analyze_action(
         action_id: Selected authority-legal Canonical Action ID.
         result: Retained historical and clue semantics used by current actions.
         qualifying_clue_remains: Whether an opening clue veto remains.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Current-action facts ready for hierarchy projection.
     """
-
-    from ..compiler import select_action_semantics
 
     return analyze_selected_semantics(
         boundary,
@@ -333,6 +330,7 @@ def analyze_action(
         action_id,
         select_action_semantics(result, action_id),
         qualifying_clue_remains,
+        early_game,
     )
 
 
@@ -342,6 +340,7 @@ def analyze_selected_semantics(
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
     qualifying_clue_remains: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> CurrentActionFacts:
     """Analyze one selected action from width-one retained semantic state.
 
@@ -351,6 +350,7 @@ def analyze_selected_semantics(
         action_id: Already-authority-legal Canonical Action ID.
         semantics: Width-one semantic state retained from the shared compiler.
         qualifying_clue_remains: Whether an opening clue veto remains.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Current-action facts ready for hierarchy projection.
@@ -363,6 +363,7 @@ def analyze_selected_semantics(
         plan,
         fold_training_worlds(plan),
         qualifying_clue_remains,
+        early_game,
     )
 
 
@@ -371,6 +372,7 @@ def _analyze_profiler_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     result: HSMResult,
+    early_game: jnp.ndarray,
 ) -> ProfiledClassification:
     """Exhaust one profiler action and derive equivalent training work.
 
@@ -379,12 +381,11 @@ def _analyze_profiler_action(
         request: Profiler coordinate and authority legal-action mask.
         action_id: Canonical Action ID independently solved by the catalogue.
         result: Retained all-action historical and clue semantics.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Current-action facts and branch counts for both projections.
     """
-
-    from ..compiler import select_action_semantics
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_profiler_worlds(plan)
@@ -422,6 +423,7 @@ def _analyze_profiler_action(
             plan,
             worlds,
             qualifying_clue_remains,
+            early_game,
         ),
         hierarchy_work=HierarchyWork(
             training_worlds_visited=training_worlds_visited,
@@ -512,6 +514,7 @@ def project_selected_action(
     action_id: jnp.ndarray,
     result: HSMResult,
     qualifying_clue_remains: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> ActionClassification:
     """Project current-action facts onto one selected training action.
 
@@ -525,6 +528,7 @@ def project_selected_action(
         action_id: Selected authority-legal Canonical Action ID.
         result: Retained semantic result to update.
         qualifying_clue_remains: Whether an opening clue veto remains.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Action Classification with current-action rows and evidence projected.
@@ -537,6 +541,7 @@ def project_selected_action(
         action_id,
         result,
         qualifying_clue_remains,
+        early_game,
     )
     safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     return _project_current_action_facts(classification, analyzed, safe_action)
@@ -548,6 +553,7 @@ def project_selected_follow_violation(
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
     qualifying_clue_remains: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> FollowViolation:
     """Reduce one selected action without publishing an action table.
 
@@ -557,6 +563,7 @@ def project_selected_follow_violation(
         action_id: Already-authority-legal Canonical Action ID.
         semantics: Width-one semantic facts produced by the shared solve.
         qualifying_clue_remains: Whether an opening clue veto remains.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         The hierarchy-resolved Follow and Violation pair.
@@ -568,6 +575,7 @@ def project_selected_follow_violation(
         action_id,
         semantics,
         qualifying_clue_remains,
+        early_game,
     )
     rule_follow = semantics.rule_follow
     rule_violation = semantics.rule_violation
@@ -600,6 +608,7 @@ def project_profiler_catalogue(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    early_game: jnp.ndarray,
 ) -> CatalogueProjection:
     """Project independently solved current-action facts onto the catalogue.
 
@@ -607,6 +616,7 @@ def project_profiler_catalogue(
         boundary: Once-prepared observer-relative boundary shared by actions.
         request: Profiler coordinate and authority legal-action mask.
         result: Retained all-action semantics to update.
+        early_game: Whether public history remains in Early Game.
 
     Returns:
         Hierarchy-resolved catalogue plus aggregate selected/exhaustive work.
@@ -620,6 +630,7 @@ def project_profiler_catalogue(
             request,
             action_id,
             result,
+            early_game,
         )
     )(action_axis)
     action_classification = analyzed.classification

@@ -87,9 +87,22 @@ def boundary_zero_from_jaxmarl_state(state: object) -> BoundaryZeroGame:
 
 
 class JAXMARLHSMAdapter:
-    """Apply supported compiled JAXMARL inputs to canonical replay ownership."""
+    """Apply supported compiled JAXMARL inputs to canonical replay ownership.
+
+    The adapter retains no authority state and delegates every accepted
+    transition to the supplied replay owner.
+
+    Attributes:
+        _replay: Canonical archive reducer that owns accepted chronology.
+    """
 
     def __init__(self, replay: ArchiveReplay) -> None:
+        """Initialize the adapter with its canonical archive reducer.
+
+        Args:
+            replay: Reducer retained by reference for the adapter lifetime.
+        """
+
         self._replay = replay
 
     def record_action_archive(
@@ -101,6 +114,17 @@ class JAXMARLHSMAdapter:
 
         Invalid traced sentinels and padding preserve the archive. Eager invalid
         inputs raise at the canonical normalizer.
+
+        Args:
+            archive: Archive at the authority's pre-action Replay Boundary.
+            action_id: Authority action-space index accepted for the actor.
+
+        Returns:
+            The advanced archive, or the unchanged archive for a traced sentinel.
+
+        Raises:
+            ValueError: If an eager action is outside canonical geometry or
+                names a padded HSM Hand Slot.
         """
 
         transition = canonical_transition_from_action_id(archive, action_id)
@@ -118,7 +142,20 @@ class JAXMARLHSMAdapter:
         archive: HSMArchiveState,
         authority_mask: jnp.ndarray,
     ) -> jnp.ndarray:
-        """Pad one authority legal-action mask onto the canonical fixed axis."""
+        """Pad one authority legal-action mask onto the canonical fixed axis.
+
+        Args:
+            archive: Archive supplying the live topology geometry.
+            authority_mask: One-dimensional authority legality mask, including
+                the authority NOOP position.
+
+        Returns:
+            Boolean legality on the fixed HSM action axis.
+
+        Raises:
+            ValueError: If the mask dtype, rank, or eager topology width is
+                inconsistent with the archive.
+        """
 
         if authority_mask.ndim != 1 or authority_mask.dtype != jnp.dtype(jnp.bool_):
             raise ValueError(
@@ -157,7 +194,7 @@ def canonical_transition_from_action_id(
     if isinstance(archive.transition_count, jax.core.Tracer) or isinstance(
         action_id, jax.core.Tracer
     ):
-        return _canonical_transition_from_action_id_jax(archive, action_id)
+        return _normalize_action_geometry(archive, action_id)
 
     num_players = int(archive.num_players)
     hand_size = int(archive.hand_size)
@@ -168,38 +205,30 @@ def canonical_transition_from_action_id(
     if action_id == action_count - 1:
         raise ValueError("acting-player NOOP never becomes a Canonical Transition")
 
-    boundary = int(archive.transition_count)
-    actor = int(archive.current_player[boundary])
-    if action_id < 2 * hand_size:
-        slot = action_id % hand_size
-        card_id = int(archive.hand_card_ids[boundary, actor, slot])
-        if card_id == NULL_CARD_ID:
-            raise ValueError("Canonical Action ID names a padded hand slot")
-        kind = ActionKind.DISCARD if action_id < hand_size else ActionKind.PLAY
-        return _transition(action_id=action_id, kind=kind, card_id=card_id)
-
-    clue_index = action_id - 2 * hand_size
-    color_axis_size = (num_players - 1) * 5
-    clue_is_color = clue_index < color_axis_size
-    if not clue_is_color:
-        clue_index -= color_axis_size
-    relative_target, clue_value = divmod(clue_index, 5)
-    target = (actor + relative_target + 1) % num_players
-    kind = ActionKind.REVEAL_COLOR if clue_is_color else ActionKind.REVEAL_RANK
-    return _transition(
-        action_id=action_id,
-        kind=kind,
-        target_player=target,
-        clue_value=clue_value,
-        clue_is_color=clue_is_color,
-    )
+    transition = _normalize_action_geometry(archive, action_id)
+    if int(transition.card_id) == NULL_CARD_ID and action_id < 2 * hand_size:
+        raise ValueError("Canonical Action ID names a padded hand slot")
+    return transition
 
 
-def _canonical_transition_from_action_id_jax(
+def _normalize_action_geometry(
     archive: HSMArchiveState,
     action_id: int | jnp.ndarray,
 ) -> CanonicalTransition:
-    """Normalize an authority-validated action with fixed-shape operations."""
+    """Normalize action geometry for eager and transformed execution.
+
+    This is the sole implementation of card-slot, clue-axis, relative-target,
+    and Canonical Action ID geometry. Eager callers validate authority inputs
+    before entering it; transformed callers receive invalid sentinels that the
+    adapter prevents from reaching replay.
+
+    Args:
+        archive: Archive at the authority's pre-action Replay Boundary.
+        action_id: Authority action-space index or transformed scalar.
+
+    Returns:
+        Canonical transition fields with fixed scalar dtypes.
+    """
 
     action = jnp.asarray(action_id, dtype=jnp.int32)
     boundary = archive.transition_count
@@ -244,25 +273,4 @@ def _canonical_transition_from_action_id_jax(
         target_player=jnp.where(is_card, NULL_PLAYER_ID, target).astype(jnp.int8),
         clue_value=jnp.where(is_card, NULL_CLUE_VALUE, clue_value).astype(jnp.int8),
         clue_is_color=(~is_card) & clue_is_color,
-    )
-
-
-def _transition(
-    *,
-    action_id: int,
-    kind: ActionKind,
-    card_id: int = NULL_CARD_ID,
-    target_player: int = NULL_PLAYER_ID,
-    clue_value: int = NULL_CLUE_VALUE,
-    clue_is_color: bool = False,
-) -> CanonicalTransition:
-    """Build one eager Canonical Transition with canonical scalar dtypes."""
-
-    return CanonicalTransition(
-        action_id=jnp.asarray(action_id, dtype=jnp.int8),
-        action_kind=jnp.asarray(kind, dtype=jnp.uint8),
-        card_id=jnp.asarray(card_id, dtype=jnp.int8),
-        target_player=jnp.asarray(target_player, dtype=jnp.int8),
-        clue_value=jnp.asarray(clue_value, dtype=jnp.int8),
-        clue_is_color=jnp.asarray(clue_is_color, dtype=jnp.bool_),
     )

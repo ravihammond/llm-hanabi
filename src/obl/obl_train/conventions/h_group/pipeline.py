@@ -10,11 +10,12 @@ import jax.numpy as jnp
 
 from ._runtime_shapes import RuntimeShape, selected_action_license_count
 from .replay.projection import HSMEvaluationRequest
-from ._shared_core.analyzer import (
+from .rules.current_actions import (
     HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
+from .rules.early_game import is_early_game
 from .replay.preparation import PreparedReplayBoundary
 from .compiler import (
     ChronologicalKnowledgeCompilation,
@@ -106,6 +107,7 @@ def _solve_and_project_selected_action(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
+    early_game: jnp.ndarray,
     *,
     runtime_shape: RuntimeShape,
 ) -> FollowViolation:
@@ -126,6 +128,7 @@ def _solve_and_project_selected_action(
             selected_action_id,
             selected_context.semantics,
             selected_context.qualifying_clue_remains,
+            early_game,
         )
 
 
@@ -134,6 +137,7 @@ def _solve_and_project_profiled_catalogue(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    early_game: jnp.ndarray,
     *,
     runtime_shape: RuntimeShape,
     include_decisions: bool,
@@ -145,6 +149,7 @@ def _solve_and_project_profiled_catalogue(
         request: Catalogue coordinate and authority-legal action mask.
         compilation: Chronological knowledge shared by all candidate actions.
         multi_root: Compiled historical and current action semantics.
+        early_game: Whether public history remains in Early Game.
         runtime_shape: Static topology-specific capacity contract.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
@@ -164,6 +169,7 @@ def _solve_and_project_profiled_catalogue(
             boundary,
             request,
             result,
+            early_game,
         )
         result = result.replace(action_classification=catalogue.classification)
         result, modeled_self_beliefs = project_modeled_self_beliefs(
@@ -494,6 +500,7 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
+        early_game = is_early_game(boundary.replay, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -513,6 +520,7 @@ def evaluate_profiled_catalogue_jax(
             request,
             compilation,
             multi_root,
+            early_game,
             runtime_shape=runtime_shape,
             include_decisions=include_decisions,
         )
@@ -544,6 +552,7 @@ def _evaluate_selected_action_computation_jax(
     """
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
+        early_game = is_early_game(boundary.replay, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -564,6 +573,7 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             multi_root,
             selected_action_id,
+            early_game,
             runtime_shape=runtime_shape,
         )
 

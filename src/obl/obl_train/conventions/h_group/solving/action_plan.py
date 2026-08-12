@@ -12,8 +12,7 @@ from flax import struct
 from ..contract import MAX_HAND_SIZE
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
-from ..replay.preparation import PreparedReplayBoundary
-from ..replay.domains import PhysicalDomains
+from ..replay.preparation import PhysicalDomains, PreparedReplayBoundary
 
 
 @struct.dataclass

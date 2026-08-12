@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from jax import jit, lax
 
 from .replay.preparation import PreparedReplayBoundary
-from ._shared_core.connections import (
+from .rules.connections import (
     compile_prompt_connections,
     current_obligation_candidate_card_ids,
     effective_gotten,
@@ -20,7 +20,7 @@ from ._shared_core.connections import (
     select_finesse_owner,
     successful_play_identity_outcome,
 )
-from ._shared_core.history import (
+from .history.chronology import (
     HistoricalSourceDependencies,
     resolve_mistaken_actions,
 )

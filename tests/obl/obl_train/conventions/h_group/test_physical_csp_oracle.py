@@ -22,7 +22,7 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     supported_identities,
 )
 from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
-    ReplayScenarioBuilder as JAXMARLHSMAdapter,
+    ReplayScenarioBuilder,
 )
 
 
@@ -294,7 +294,7 @@ def test_selected_action_training_matches_bounded_physical_oracle(
     _assert_oracle_case(case.physical)
 
     implementation = ArchiveReplay()
-    adapter = JAXMARLHSMAdapter(implementation)
+    adapter = ReplayScenarioBuilder(implementation)
     history = adapter.initialize_history(
         generation_id=189,
         deck_order=_standard_deck_with_initial_identities(
