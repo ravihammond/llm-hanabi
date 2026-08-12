@@ -108,6 +108,79 @@ from ..solver.knowledge_plan import (
 from ..solver.source_formulas import attach_source_linked_predicate_formulas
 
 
+def _append_relationship_decisions(
+    decisions,
+    represented_decision_count,
+    required_typed_decisions,
+    typed_relations_within_capacity,
+    typed_connection_valid,
+    typed_prerequisite_valid,
+    progress_decision_ids,
+    witness_decision_ids,
+    packed_connection_prerequisite_count,
+):
+    """Append progress and witness decisions for packed relationship rows."""
+
+    decision_capacity = jnp.asarray(decisions.valid.size, dtype=jnp.int32)
+    progress_state = jnp.where(
+        packed_connection_prerequisite_count == 0,
+        int(ProgressState.READY),
+        int(ProgressState.WAITING),
+    ).astype(jnp.uint32)
+    progress_rows = jnp.where(
+        typed_connection_valid, progress_decision_ids, decision_capacity
+    )
+    decisions = decisions.replace(
+        count=jnp.where(
+            typed_relations_within_capacity,
+            required_typed_decisions,
+            represented_decision_count,
+        ),
+        valid=decisions.valid.at[progress_rows].set(
+            typed_connection_valid, mode="drop"
+        ),
+        kind=decisions.kind.at[progress_rows].set(
+            jnp.where(typed_connection_valid, int(DecisionKind.PROGRESS), 0).astype(
+                jnp.uint8
+            ),
+            mode="drop",
+        ),
+        domain_size=decisions.domain_size.at[progress_rows].set(
+            jnp.where(typed_connection_valid, len(ProgressState), 0).astype(jnp.uint8),
+            mode="drop",
+        ),
+        domain_mask=decisions.domain_mask.at[progress_rows].set(
+            jnp.where(
+                typed_connection_valid,
+                jnp.left_shift(jnp.uint32(1), progress_state),
+                jnp.uint32(0),
+            ),
+            mode="drop",
+        ),
+    )
+    witness_rows = jnp.where(
+        typed_prerequisite_valid, witness_decision_ids, decision_capacity
+    )
+    return decisions.replace(
+        valid=decisions.valid.at[witness_rows].set(
+            typed_prerequisite_valid, mode="drop"
+        ),
+        kind=decisions.kind.at[witness_rows].set(
+            jnp.where(typed_prerequisite_valid, int(DecisionKind.WITNESS), 0).astype(
+                jnp.uint8
+            ),
+            mode="drop",
+        ),
+        domain_size=decisions.domain_size.at[witness_rows].set(
+            jnp.where(typed_prerequisite_valid, 2, 0).astype(jnp.uint8), mode="drop"
+        ),
+        domain_mask=decisions.domain_mask.at[witness_rows].set(
+            jnp.where(typed_prerequisite_valid, jnp.uint32(1), jnp.uint32(0)),
+            mode="drop",
+        ),
+    )
+
+
 def pack_projected_relationship_rows(
     request,
     result,
@@ -360,62 +433,16 @@ def pack_projected_relationship_rows(
             jnp.uint32(0),
         ),
     )
-    progress_state = jnp.where(
-        packed_connection_prerequisite_count == 0,
-        int(ProgressState.READY),
-        int(ProgressState.WAITING),
-    ).astype(jnp.uint32)
-    progress_rows = jnp.where(
-        typed_connection_valid, progress_decision_ids, decision_capacity
-    )
-    decisions = decisions.replace(
-        count=jnp.where(
-            typed_relations_within_capacity,
-            required_typed_decisions,
-            represented_decision_count,
-        ),
-        valid=decisions.valid.at[progress_rows].set(
-            typed_connection_valid, mode="drop"
-        ),
-        kind=decisions.kind.at[progress_rows].set(
-            jnp.where(typed_connection_valid, int(DecisionKind.PROGRESS), 0).astype(
-                jnp.uint8
-            ),
-            mode="drop",
-        ),
-        domain_size=decisions.domain_size.at[progress_rows].set(
-            jnp.where(typed_connection_valid, len(ProgressState), 0).astype(jnp.uint8),
-            mode="drop",
-        ),
-        domain_mask=decisions.domain_mask.at[progress_rows].set(
-            jnp.where(
-                typed_connection_valid,
-                jnp.left_shift(jnp.uint32(1), progress_state),
-                jnp.uint32(0),
-            ),
-            mode="drop",
-        ),
-    )
-    witness_rows = jnp.where(
-        typed_prerequisite_valid, witness_decision_ids, decision_capacity
-    )
-    decisions = decisions.replace(
-        valid=decisions.valid.at[witness_rows].set(
-            typed_prerequisite_valid, mode="drop"
-        ),
-        kind=decisions.kind.at[witness_rows].set(
-            jnp.where(typed_prerequisite_valid, int(DecisionKind.WITNESS), 0).astype(
-                jnp.uint8
-            ),
-            mode="drop",
-        ),
-        domain_size=decisions.domain_size.at[witness_rows].set(
-            jnp.where(typed_prerequisite_valid, 2, 0).astype(jnp.uint8), mode="drop"
-        ),
-        domain_mask=decisions.domain_mask.at[witness_rows].set(
-            jnp.where(typed_prerequisite_valid, jnp.uint32(1), jnp.uint32(0)),
-            mode="drop",
-        ),
+    decisions = _append_relationship_decisions(
+        decisions,
+        represented_decision_count,
+        required_typed_decisions,
+        typed_relations_within_capacity,
+        typed_connection_valid,
+        typed_prerequisite_valid,
+        progress_decision_ids,
+        witness_decision_ids,
+        packed_connection_prerequisite_count,
     )
     represented_decision_count = decisions.count
     program = program.replace(

@@ -9,50 +9,109 @@ compiler, solver, replay, and lane objects are implementation details.
 
 ```text
 h_group/
-├── history/
-│   ├── chronology.py          mistaken-action chronology
-│   ├── source_projection.py   boundary-scoped historical Sources
-│   ├── semantic_tape.py       chronological semantic tape
-│   ├── card_notes.py          observer/historical card notes
-│   └── knowledge.py           historical and multi-root compilation
-├── projections/
-│   ├── knowledge.py           base Knowledge projection
-│   ├── action_semantics.py    rule-family semantic aggregation
-│   ├── profile_result.py      privacy-safe profiler result schemas
-│   ├── semantic.py            semantic projection schemas
-│   ├── work.py                Knowledge-work projection
-│   └── selected.py            selected Follow/Violation value
-├── replay/
-│   ├── state.py               archive-owned state and registry schemas
-│   ├── limits.py              replay capacities
-│   ├── archive.py             chronology and Stable Card Registry reducer
-│   ├── normalization.py       real-authority action normalization
-│   ├── projection.py          evidence-bounded observer projection
-│   ├── preparation.py         observer-relative prepared boundaries
-│   ├── hand_geometry.py       literal hand/focus/chop geometry
-│   └── copy_evidence.py       grounded copy evidence
-├── rules/
-│   ├── meaning.py             rule meaning schemas
-│   ├── evidence.py            evidence/repair schemas
-│   ├── clues/                 clue and post-clue projections
-│   ├── play_discard/          current action and license rules
-│   └── relationships/         Prompt/Finesse/conditional relationships
-├── solver/
-│   ├── domains.py             exact physical domains
-│   ├── copy_matching.py       copy-capacity matching
-│   ├── world_fold.py          feasible-world fold
-│   ├── action_plan.py         action-local plan lowering
-│   ├── predicates.py          predicate truth
-│   ├── relations.py           relation propagation
-│   ├── decisions.py           bounded decision search
-│   ├── knowledge.py           Knowledge Frame solving
-│   ├── selected.py            selected exact enumeration
-│   ├── historical.py          multi-root exact enumeration
-│   ├── catalogue.py           catalogue solve composition
-│   └── results.py             exact solve results and diagnostics
-├── pipeline.py                narrow composition of final owners
-├── runtime.py                 private lane integration
-└── wrapper.py                 supported selected-training adapter
+  __init__.py
+  canonical_semantics.py
+  config.py
+  history/__init__.py
+  history/card_notes.py
+  history/chronology.py
+  history/knowledge.py
+  history/mistaken.py
+  history/semantic_tape.py
+  history/source_projection.py
+  outcomes.py
+  physical_semantics.py
+  pipeline.py
+  profiling/__init__.py
+  profiling/command.py
+  profiling/configuration.py
+  profiling/execution.py
+  profiling/live_progress.py
+  profiling/model.py
+  profiling/process_cleanup.py
+  profiling/protocol.py
+  profiling/rendering.py
+  profiling/replay_execution.py
+  profiling/reporting.py
+  profiling/supervision.py
+  profiling/supervision_models.py
+  profiling/supervision_protocol.py
+  profiling/supervision_reports.py
+  profiling/worker.py
+  projections/__init__.py
+  projections/action_context.py
+  projections/action_semantics.py
+  projections/knowledge.py
+  projections/output_metadata.py
+  projections/output_rows.py
+  projections/profile_result.py
+  projections/relationship_rows.py
+  projections/row_packing.py
+  projections/selected.py
+  projections/semantic.py
+  projections/work.py
+  replay/__init__.py
+  replay/archive.py
+  replay/copy_evidence.py
+  replay/hand_geometry.py
+  replay/limits.py
+  replay/normalization.py
+  replay/preparation.py
+  replay/projection.py
+  replay/state.py
+  rules/__init__.py
+  rules/clues/__init__.py
+  rules/clues/physical.py
+  rules/clues/post_clue.py
+  rules/evidence.py
+  rules/meaning.py
+  rules/play_discard/__init__.py
+  rules/play_discard/clue_license_context.py
+  rules/play_discard/current_actions.py
+  rules/play_discard/early_game.py
+  rules/play_discard/licenses.py
+  rules/relationships/__init__.py
+  rules/relationships/conditional.py
+  rules/relationships/connections.py
+  rules/relationships/guarded.py
+  rules/relationships/historical.py
+  rules/relationships/license_packing.py
+  rules/relationships/licenses.py
+  rules/relationships/projection.py
+  rules/relationships/state.py
+  runtime.py
+  solver/__init__.py
+  solver/action_licenses.py
+  solver/action_plan.py
+  solver/activation.py
+  solver/cache.py
+  solver/capacities.py
+  solver/cardinality.py
+  solver/catalogue.py
+  solver/copy_matching.py
+  solver/decisions.py
+  solver/diagnostics.py
+  solver/domains.py
+  solver/hierarchy.py
+  solver/historical.py
+  solver/knowledge.py
+  solver/knowledge_plan.py
+  solver/license_opportunities.py
+  solver/limits.py
+  solver/matching.py
+  solver/predicates.py
+  solver/program.py
+  solver/program_initialization.py
+  solver/relations.py
+  solver/results.py
+  solver/selected.py
+  solver/semantic_cells.py
+  solver/source_formulas.py
+  solver/state.py
+  solver/work.py
+  solver/world_fold.py
+  training.py
+  wrapper.py
 ```
 
 The displaced root `compiler.py`, `contract.py`, and `solver.py` are deleted.
@@ -70,11 +129,13 @@ are identity-only; they do not forward or re-export implementations.
 | Grounded physical domains | `replay.copy_evidence` and `solver.domains` |
 | Chronological Sources and mistaken actions | `history.chronology`, `history.source_projection`, `history.semantic_tape` |
 | Clue, Play/Discard, and relationship meaning | modules beneath `rules/` |
+| Historical clue-license physical context | `rules.play_discard.clue_license_context` |
 | Exact copy/world/Knowledge solving | modules beneath `solver/` |
+| Semantic output metadata and references | `projections.output_metadata`, `projections.output_rows` |
 | Width-one selected projection | `rules.play_discard.current_actions.select_action_semantics` |
 | Selected runtime composition | `pipeline.evaluate_selected_action_jax` |
 | Catalogue runtime composition | `pipeline.evaluate_profiled_catalogue_jax` |
-| Supported selected-training seam | public `HGroupRuntime.wrap_environment` |
+| Supported selected-training seam | public `training.HGroupRuntime.wrap_environment` |
 | Supported diagnostic seam | installed `hsm-profiler` command |
 
 The package root exports only `HGroupRuntime` and `FollowViolation`. Cross-owner
@@ -99,6 +160,10 @@ replay schemas/limits
 ```
 
 Schema and capacity modules are imported by their behavioral consumers. The
+selected completed-state schema now lives with `solver.cache`, so the solver
+result/cache edge is directional. Profiler command composition supplies its
+worker command to supervision, removing the former lazy command/supervision
+cycle. The complete 103-module runtime import graph has zero cycles. The
 root pipeline composes named operations but owns no replay, rule, contract, or
 exact-solver state machine. In particular, `history/chronology.py` imports
 solver-owned result/work interfaces and catalogue solving directly; it does not
@@ -116,12 +181,14 @@ later evidence, or Physical Truth Overlay. An actor's own hidden cards use only
 literal observer knowledge, while cards visible to that actor are bounded by
 the selected outer observer's evidence.
 
-The short current-actor privacy test varies hidden physical identities in a
-test-owned real-authority adapter and observes only the supported wrapper's
-`h_group_follows`/`h_group_violates` information. Both worlds produce the same
-classification. It does not import lane, archive, compiler, contract, replay
-projection, or solver types and does not invoke the private evaluator. This is
-the missing supported-seam evidence for acceptance criteria 7, 10, and 14.
+Supported-seam privacy scenarios vary the current actor's hidden identities,
+future draw order, historical-actor hidden truth, and forbidden authority-side
+decoys for assumed compliance, convention-derived assumptions, and Physical
+Truth Overlay. They observe only wrapper-published Follow/Violation values.
+The discriminating visible-clue control changes classification, proving the
+test is sensitive to legal visible evidence while the forbidden coordinates
+remain inert. These tests do not import archive, projection, preparation, or
+solver internals.
 
 Physical Truth Overlay remains a profiler presentation constructed after the
 solve. Grounded Facts and Repairs enter through replay-owned, generation- and
@@ -135,6 +202,9 @@ or physically empty repairs are rejected.
 - Boundary-zero blind Play classification through the selected wrapper;
 - recorded-action chronology through repeated wrapper steps;
 - current-actor hidden-truth invariance through a test-owned authority adapter;
+- future-evidence, historical-actor, semantic-assumption, and truth-overlay
+  invariance through a physically valid preset-deck authority;
+- independent chronology when two wrapped game lanes are interleaved;
 - terminal generation identity before automatic reset through wrapper info;
 - independent duplicate-copy physical oracle outcomes; and
 - installed-profiler parity and compaction chronology.
@@ -147,6 +217,14 @@ longer calls the private selected evaluator.
 These tests assert chronology, privacy, identity, terminal behavior, and
 supported observations. They do not preserve private table layout, helper
 ordering, compiler choreography, or lane state.
+
+Targeted Sandcastle validation passed the complete workflow-adapter file, the
+complete capacity-proof file, the short selected-training Boundary-zero node,
+the bounded profiler-supervisor success envelope, module import for all 102
+H-Group modules, and `compileall` over `src` and `tests`. The new multi-world
+privacy nodes require repeated long JAX compilation; one was stopped during
+its second compilation under the explicit short-JAX guardrail. Their exact
+execution remains a reviewer/host gap rather than an unreported Sandcastle run.
 
 ## Deleted legacy regions and absence checks
 
@@ -161,10 +239,12 @@ ordering, compiler choreography, or lane state.
 | private-runtime workflow-scenario acceptance evidence | Deleted; supported wrapper/profiler evidence replaces it |
 | duplicated current-action classifier row updates | Replaced by one shared row specification/helper |
 | suffix-masking lambdas named as nouns | Replaced by direct verb-named masking helpers |
+| root `_runtime_shapes.py` | Deleted; capacities and retained shapes live with `solver.capacities` |
+| root profiler modules and catch-alls | Deleted; command, execution, rendering, protocol, reporting, and supervision live beneath `profiling/` |
 
 Search and import-graph audits establish that no source or acceptance test
 imports `h_group.compiler`, `h_group.contract`, root `h_group.solver`, old
-`solving`, or the moved root rule modules. No compatibility module, forwarding
+`solving`, `_runtime_shapes`, root profiler modules, or moved root rule modules. No compatibility module, forwarding
 facade, generic helper/common/core module, or root catch-all was added.
 
 ## Physical architecture evidence

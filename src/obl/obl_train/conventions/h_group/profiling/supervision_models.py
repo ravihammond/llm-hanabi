@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, TextIO
 
 import psutil
 
@@ -27,9 +27,6 @@ from .protocol import (
     decode_header,
     decode_payload,
 )
-
-if TYPE_CHECKING:
-    from .model import ProfileConfig
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0

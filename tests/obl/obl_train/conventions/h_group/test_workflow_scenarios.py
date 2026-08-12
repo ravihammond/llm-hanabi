@@ -26,7 +26,6 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     supported_identities,
 )
 
-
 _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
     name="boundary-zero-duplicate-rank-five",
     identity_copy_counts=(1, 3),
@@ -80,16 +79,106 @@ class _CurrentActorHiddenTruthAuthority(JaxMARLWrapper):
         return observations, state
 
 
+class _PresetDeckAuthority(JaxMARLWrapper):
+    """Expose one physically valid Deck Order through the real authority seam."""
+
+    def __init__(
+        self,
+        env: Any,
+        *,
+        deck_order: tuple[int, ...],
+        first_player: int = 0,
+        semantic_decoys: int = 0,
+    ) -> None:
+        super().__init__(env)
+        self._deck_order = deck_order
+        self._first_player = first_player
+        self._semantic_decoys = semantic_decoys
+
+    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
+        """Reset authority with the supplied standard physical Deck Order."""
+
+        observations, state = self._env.reset(key, **kwargs)
+        cards = jnp.stack(
+            [
+                jnp.outer(
+                    jax.nn.one_hot(identity // 5, 5),
+                    jax.nn.one_hot(identity % 5, 5),
+                )
+                for identity in self._deck_order
+            ]
+        )
+        dealt = state.player_hands.shape[0] * state.player_hands.shape[1]
+        hands = cards[:dealt].reshape(state.player_hands.shape)
+        deck = jnp.zeros_like(state.deck).at[dealt:].set(cards[dealt:])
+        current_player = jax.nn.one_hot(
+            self._first_player,
+            state.player_hands.shape[0],
+        )
+        state = state.replace(
+            player_hands=hands,
+            deck=deck,
+            cur_player_idx=current_player,
+            seat_order=jnp.arange(state.player_hands.shape[0], dtype=jnp.int32),
+        )
+        return observations, state
+
+    def step_env(
+        self,
+        key: jnp.ndarray,
+        state: Any,
+        action: dict[str, jnp.ndarray],
+    ) -> tuple[
+        Any, Any, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]
+    ]:
+        """Attach authority-side decoys that canonical preparation must ignore."""
+
+        observations, next_state, reward, done, info = self._env.step_env(
+            key,
+            state,
+            action,
+        )
+        info = {
+            **info,
+            "later_physical_evidence": jnp.asarray(self._semantic_decoys),
+            "assumed_convention_compliance": jnp.asarray(
+                bool(self._semantic_decoys & 1)
+            ),
+            "convention_derived_assumption": jnp.asarray(self._semantic_decoys),
+            "physical_truth_overlay": jnp.asarray(self._semantic_decoys),
+        }
+        return observations, next_state, reward, done, info
+
+
+def _standard_identity_deck() -> tuple[int, ...]:
+    """Return the complete standard Deck Order as physical identity indices."""
+
+    return tuple(
+        identity for identity in range(25) for _ in range((3, 2, 2, 2, 1)[identity % 5])
+    )
+
+
+def _deck_with_prefix(identities: tuple[int, ...]) -> tuple[int, ...]:
+    """Return a standard Deck Order beginning with exact physical identities."""
+
+    deck = list(_standard_identity_deck())
+    for destination, identity in enumerate(identities):
+        source = deck.index(identity, destination)
+        deck[destination], deck[source] = deck[source], deck[destination]
+    return tuple(deck)
+
+
 def _step_selected_training(
     *,
     game_seed: int,
     num_players: int,
     action_ids: tuple[int, ...],
     authority: Any | None = None,
+    mcvp_enabled: bool = False,
 ) -> dict[str, Any]:
     """Run accepted actions through the selected-training environment seam."""
 
-    environment = HGroupRuntime().wrap_environment(
+    environment = HGroupRuntime(mcvp_enabled=mcvp_enabled).wrap_environment(
         authority or jaxmarl.make("hanabi", num_agents=num_players)
     )
     reset_key = keys_from_game_seed_range(game_seed, 1)[0]
@@ -205,6 +294,113 @@ def test_selected_training_ignores_current_actor_hidden_truth_through_wrapped_au
         return _selected_pair(info)
 
     assert observe(False) == observe(True) == (False, True)
+
+
+def _classify_direct_clue(
+    actor_hand: tuple[int, ...],
+    *,
+    recipient_hand: tuple[int, ...] = (1, 2, 5, 3, 4),
+    future_swap: bool = False,
+    semantic_decoys: int = 0,
+    response: bool = False,
+) -> tuple[bool, bool]:
+    """Classify one identity-sensitive direct clue through selected training."""
+
+    deck = list(_deck_with_prefix(actor_hand + recipient_hand))
+    if future_swap:
+        deck[10], deck[11] = deck[11], deck[10]
+    info = _step_selected_training(
+        game_seed=0,
+        num_players=2,
+        action_ids=(15, 7) if response else (15,),
+        authority=_PresetDeckAuthority(
+            jaxmarl.make("hanabi", num_agents=2),
+            deck_order=tuple(deck),
+            semantic_decoys=semantic_decoys,
+        ),
+    )
+    return _selected_pair(info)
+
+
+@pytest.mark.jax
+def test_current_actor_hidden_truth_cannot_affect_observer_preparation() -> None:
+    """Vary hidden truth while retaining a discriminating visible-clue control."""
+
+    first_hidden_hand = (5, 6, 7, 8, 9)
+    second_hidden_hand = (10, 11, 12, 13, 14)
+    assert _classify_direct_clue(
+        first_hidden_hand,
+        recipient_hand=(5, 5, 6, 7, 8),
+    ) == (False, True)
+    assert _classify_direct_clue(first_hidden_hand) == (True, False)
+    assert _classify_direct_clue(first_hidden_hand) == _classify_direct_clue(
+        second_hidden_hand
+    )
+
+
+@pytest.mark.jax
+def test_unavailable_later_evidence_cannot_affect_observer_preparation() -> None:
+    """Exchange future draw identities without changing the current clue result."""
+
+    hidden_hand = (5, 6, 7, 8, 9)
+    assert _classify_direct_clue(hidden_hand) == _classify_direct_clue(
+        hidden_hand,
+        future_swap=True,
+    )
+
+
+@pytest.mark.jax
+def test_semantic_assumptions_and_truth_overlay_cannot_enter_preparation() -> None:
+    """Ignore forbidden authority metadata before selected-action calculation."""
+
+    hidden_hand = (5, 6, 7, 8, 9)
+    assert _classify_direct_clue(hidden_hand, semantic_decoys=0) == (
+        _classify_direct_clue(hidden_hand, semantic_decoys=15)
+    )
+
+
+@pytest.mark.jax
+def test_historical_actor_preparation_does_not_gain_hidden_truth() -> None:
+    """Interpret a prior clue at its actor boundary without hindsight truth."""
+
+    assert _classify_direct_clue((5, 6, 7, 8, 9), response=True) == (
+        _classify_direct_clue((10, 11, 12, 13, 14), response=True)
+    )
+
+
+@pytest.mark.jax
+def test_wrapped_selected_training_keeps_multiple_games_independent() -> None:
+    """Interleaving one wrapped environment cannot leak chronology across lanes."""
+
+    environment = HGroupRuntime().wrap_environment(jaxmarl.make("hanabi", num_agents=2))
+    first_key, second_key = keys_from_game_seed_range(20, 2)
+    _, first_state = environment.reset(first_key)
+    _, second_state = environment.reset(second_key)
+
+    def step(
+        state: Any, key: jnp.ndarray, action_id: int
+    ) -> tuple[Any, dict[str, Any]]:
+        actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
+        acting_agent = int(state.env_state.seat_order[actor_seat])
+        actions = {
+            agent: jnp.asarray(
+                action_id if index == acting_agent else 20,
+                dtype=jnp.int32,
+            )
+            for index, agent in enumerate(environment.agents)
+        }
+        _, next_state, _, _, info = environment.step(key, state, actions)
+        return next_state, info
+
+    _, isolated_second = step(second_state, second_key, 5)
+    advanced_first, first_info = step(first_state, first_key, 10)
+    _, first_info = step(advanced_first, jax.random.fold_in(first_key, 1), 5)
+    _, interleaved_second = step(second_state, second_key, 5)
+
+    assert _selected_pair(isolated_second) == _selected_pair(interleaved_second)
+    assert isolated_second["hsm_generation_was_reset"].tolist() == [False, False]
+    assert interleaved_second["hsm_generation_was_reset"].tolist() == [False, False]
+    assert _selected_pair(first_info) == (False, True)
 
 
 @pytest.mark.jax

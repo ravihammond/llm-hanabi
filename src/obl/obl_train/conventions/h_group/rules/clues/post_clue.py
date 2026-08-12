@@ -72,29 +72,9 @@ from ..relationships.projection import (
 )
 
 
-@partial(jit, static_argnames=("include_history",))
-def compile_post_clue_projection(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    historical_replay: HistoricalSemanticReplay | None,
-    *,
-    include_history: bool = True,
-) -> HSMResult:
-    """Compile immutable direct-clue facts at the selected boundary.
+def _candidate_clue_geometry(archive, request):
+    """Decode canonical clue actions into observer-visible hand geometry."""
 
-    The returned value is a counterfactual Post-Clue Projection. It restricts
-    only the candidate clue's positive and negative literal domains and adds
-    jointly supported direct meanings. It does not record a transition,
-    reveal or draw a card, advance the turn, or mutate authority state. Final
-    Follow/Violation reduction belongs to the shared-core analyzer used by the
-    two retained workflows.
-
-    Args:
-        include_history: Whether historical touches and ready-Play sources may
-            contribute to current clue meaning. Boundary 0 passes `False` so
-            those unreachable operations are not staged.
-    """
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     acting_player = archive.current_player[request.target_boundary]
     hand_size = archive.hand_size.astype(jnp.int32)
@@ -125,27 +105,286 @@ def compile_post_clue_projection(
     ranks = identities % 5
     attributes = jnp.where(is_color[:, None], colors, ranks)
     touched = card_valid & (attributes == clue_value[:, None]) & clue_valid[:, None]
+    return (
+        action_axis,
+        acting_player,
+        hand_size,
+        clue_start,
+        clue_end,
+        clue_valid,
+        is_color,
+        clue_value,
+        recipient,
+        cards,
+        card_valid,
+        safe_cards,
+        identities,
+        touched,
+    )
+
+
+def _project_clue_result(
+    request,
+    result,
+    clue_valid,
+    focused_follow,
+    focused_violation,
+    good_touch_follow,
+    good_touch_violation,
+    play,
+    five_save,
+    two_save,
+    critical_save,
+    ready_play,
+    waiting_play,
+    prompt_connection,
+    finesse_connection,
+    save_principle,
+    tempo,
+    mcvp_follow,
+    connection_projection,
+    prerequisite_count,
+    prerequisite_card_ids,
+    prerequisite_identity,
+    focus_card_id,
+    focus_identity,
+    focus_slot,
+    prompt_owner,
+    finesse_owner,
+):
+    """Pack direct-clue meanings, relationships, obligations, and capacity."""
+
+    save_follow = save_principle
+    mcvp_enabled = request.mcvp_enabled
+    mcvp_follow = clue_valid & mcvp_enabled & mcvp_follow
+    mcvp_violation = clue_valid & mcvp_enabled & ~mcvp_follow
+    rule_follow = result.action_classification.rule_follow_mask
+    rule_violation = result.action_classification.rule_violation_mask
+    rule_follow = rule_follow.at[int(Classifier.FOCUSED_CLUE)].set(focused_follow)
+    rule_violation = rule_violation.at[int(Classifier.FOCUSED_CLUE)].set(
+        focused_violation
+    )
+    rule_follow = rule_follow.at[int(Classifier.GOOD_TOUCH)].set(good_touch_follow)
+    rule_violation = rule_violation.at[int(Classifier.GOOD_TOUCH)].set(
+        good_touch_violation
+    )
+    rule_follow = rule_follow.at[int(Classifier.SAVE_PRINCIPLE)].set(save_follow)
+    rule_follow = rule_follow.at[int(Classifier.MCVP)].set(mcvp_follow)
+    rule_violation = rule_violation.at[int(Classifier.MCVP)].set(mcvp_violation)
+    focused_meanings = result.action_classification.focused_meaning_mask
+    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.PLAY)].set(
+        clue_valid & play
+    )
+    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.FIVE_SAVE)].set(
+        clue_valid & five_save
+    )
+    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.TWO_SAVE)].set(
+        clue_valid & two_save
+    )
+    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.CRITICAL_SAVE)].set(
+        clue_valid & critical_save
+    )
+    evidence = result.action_classification.semantic_evidence_mask
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_READY)].set(clue_valid & ready_play)
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_WAITING)].set(
+        clue_valid & waiting_play
+    )
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_PROMPT)].set(
+        clue_valid & prompt_connection
+    )
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_FINESSE)].set(
+        clue_valid & finesse_connection
+    )
+    evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
+    evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
+    classification = result.action_classification.replace(
+        rule_follow_mask=rule_follow,
+        rule_violation_mask=rule_violation,
+        focused_meaning_mask=focused_meanings,
+        semantic_evidence_mask=evidence,
+        clue_focus_slot=jnp.where(clue_valid, focus_slot, -1).astype(jnp.int8),
+    )
+    connection_actions = jnp.nonzero(
+        clue_valid & play, size=result.play_connections.valid.shape[0], fill_value=0
+    )[0]
+    connection_count = jnp.sum(clue_valid & play, dtype=jnp.int32)
+    connection_axis = jnp.arange(result.play_connections.valid.shape[0])
+    connection_valid = connection_axis < connection_count
+    selected_prerequisite_count = prerequisite_count[connection_actions]
+    selected_prerequisites_internal = prerequisite_card_ids[connection_actions]
+    selected_prerequisite_identity_internal = prerequisite_identity[connection_actions]
+    selected_prerequisites, selected_prerequisite_identity_masks = (
+        pack_public_play_prerequisites(
+            selected_prerequisites_internal,
+            selected_prerequisite_identity_internal,
+            selected_prerequisite_count,
+        )
+    )
+    connections = result.play_connections.replace(
+        valid=connection_valid,
+        source_transition_index=jnp.where(
+            connection_valid, request.target_boundary, -1
+        ).astype(jnp.int16),
+        available_from_boundary=jnp.where(
+            connection_valid, request.target_boundary + 1, -1
+        ).astype(jnp.int16),
+        provenance_id=jnp.where(connection_valid, connection_axis, -1).astype(
+            jnp.int16
+        ),
+        focus_card_id=jnp.where(
+            connection_valid, focus_card_id[connection_actions], -1
+        ).astype(jnp.int8),
+        focus_identity_mask=jnp.where(
+            connection_valid,
+            jnp.left_shift(
+                jnp.uint32(1), focus_identity[connection_actions].astype(jnp.uint32)
+            ),
+            jnp.uint32(0),
+        ).astype(jnp.uint32),
+        prerequisite_count=jnp.where(
+            connection_valid, selected_prerequisite_count, 0
+        ).astype(jnp.int8),
+        prerequisite_card_ids=jnp.where(
+            connection_valid[:, None], selected_prerequisites, -1
+        ).astype(jnp.int8),
+        prerequisite_identity_masks=jnp.where(
+            connection_valid[:, None],
+            selected_prerequisite_identity_masks,
+            jnp.uint32(0),
+        ).astype(jnp.uint32),
+    )
+    selected_prompt = prompt_connection[connection_actions] & connection_valid
+    selected_finesse = finesse_connection[connection_actions] & connection_valid
+    selected_obligation = selected_prompt | selected_finesse
+    selected_obligation_owner = jnp.where(
+        selected_prompt,
+        prompt_owner[connection_actions],
+        finesse_owner[connection_actions],
+    )
+    ordered_candidate_ids = connection_projection.candidate_card_ids[
+        connection_actions, 0
+    ]
+    candidate_count = connection_projection.candidate_counts[connection_actions, 0]
+    candidate_valid = (
+        jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)[None, :] < candidate_count[:, None]
+    )
+    obligations = result.obligations.replace(
+        valid=selected_obligation,
+        source_transition_index=jnp.where(
+            selected_obligation, request.target_boundary, -1
+        ).astype(jnp.int16),
+        available_from_boundary=jnp.where(
+            selected_obligation, request.target_boundary + 1, -1
+        ).astype(jnp.int16),
+        provenance_id=jnp.where(selected_obligation, connection_axis, -1).astype(
+            jnp.int16
+        ),
+        kind=jnp.where(
+            selected_prompt,
+            int(ObligationKind.PROMPT),
+            jnp.where(selected_finesse, int(ObligationKind.FINESSE), 0),
+        ).astype(jnp.uint8),
+        owner_player=jnp.where(
+            selected_obligation, selected_obligation_owner, -1
+        ).astype(jnp.int8),
+        focus_card_id=jnp.where(
+            selected_obligation, focus_card_id[connection_actions], -1
+        ).astype(jnp.int8),
+        focus_identity_mask=jnp.where(
+            selected_obligation,
+            jnp.left_shift(
+                jnp.uint32(1), focus_identity[connection_actions].astype(jnp.uint32)
+            ),
+            jnp.uint32(0),
+        ).astype(jnp.uint32),
+        candidate_count=jnp.where(selected_obligation, candidate_count, 0).astype(
+            jnp.int8
+        ),
+        current_candidate_index=jnp.where(selected_obligation, 0, -1).astype(jnp.int8),
+        candidate_card_ids=jnp.where(
+            selected_obligation[:, None] & candidate_valid, ordered_candidate_ids, -1
+        ).astype(jnp.int8),
+        candidate_identity_masks=jnp.where(
+            selected_obligation[:, None] & candidate_valid,
+            selected_prerequisite_identity_masks[:, :1],
+            jnp.uint32(0),
+        ).astype(jnp.uint32),
+    )
+    capacity = result.capacity_diagnostics.replace(
+        connection_count=connection_count.astype(jnp.int8),
+        obligation_count=jnp.sum(selected_obligation, dtype=jnp.int8),
+    )
+    return result.replace(
+        action_classification=classification,
+        play_connections=connections,
+        obligations=obligations,
+        capacity_diagnostics=capacity,
+    )
+
+
+def _historical_clue_context(
+    archive, request, result, historical_replay, include_history
+):
+    """Select the ordinary historical context or Boundary-zero empties."""
+
     if include_history:
         assert historical_replay is not None
-        already_gotten_by_card = historical_replay.timeline.already_gotten_before[
-            request.target_boundary
-        ]
-        effective_identity_by_card = (
+        return (
+            historical_replay.timeline.already_gotten_before[request.target_boundary],
             historical_replay.timeline.effective_identity_mask_before[
                 request.target_boundary
-            ]
+            ],
+            archive.literal_identity_mask_before[request.target_boundary],
+            historical_replay.result.obligations,
         )
-        literal_by_player = archive.literal_identity_mask_before[
-            request.target_boundary
-        ]
-        historical_obligations = historical_replay.result.obligations
-    else:
-        already_gotten_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-        effective_identity_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
-        literal_by_player = jnp.full(
-            (MAX_PLAYERS, MAX_CARDS), _FULL_IDENTITY_MASK, dtype=jnp.uint32
-        )
-        historical_obligations = result.obligations
+    return (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_),
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32),
+        jnp.full((MAX_PLAYERS, MAX_CARDS), _FULL_IDENTITY_MASK, dtype=jnp.uint32),
+        result.obligations,
+    )
+
+
+@partial(jit, static_argnames=("include_history",))
+def compile_post_clue_projection(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+    historical_replay: HistoricalSemanticReplay | None,
+    *,
+    include_history: bool = True,
+) -> HSMResult:
+    """Compile immutable counterfactual direct-clue facts at one boundary.
+
+    Args:
+        include_history: Whether historical touches and ready-Play sources may
+            contribute to current clue meaning. Boundary 0 passes `False` so
+            those unreachable operations are not staged.
+    """
+    (
+        action_axis,
+        acting_player,
+        hand_size,
+        clue_start,
+        clue_end,
+        clue_valid,
+        is_color,
+        clue_value,
+        recipient,
+        cards,
+        card_valid,
+        safe_cards,
+        identities,
+        touched,
+    ) = _candidate_clue_geometry(archive, request)
+    (
+        already_gotten_by_card,
+        effective_identity_by_card,
+        literal_by_player,
+        historical_obligations,
+    ) = _historical_clue_context(
+        archive, request, result, historical_replay, include_history
+    )
     already_gotten = already_gotten_by_card[safe_cards] & card_valid
     newly_touched = touched & ~already_gotten
     slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
@@ -375,169 +614,32 @@ def compile_post_clue_projection(
     good_touch_follow, good_touch_violation = canonical_gtp(
         clue_valid, actual_bad_touch
     )
-    save_follow = save_principle
-    mcvp_enabled = request.mcvp_enabled
-    mcvp_follow = clue_valid & mcvp_enabled & mcvp_follow
-    mcvp_violation = clue_valid & mcvp_enabled & ~mcvp_follow
-    rule_follow = result.action_classification.rule_follow_mask
-    rule_violation = result.action_classification.rule_violation_mask
-    rule_follow = rule_follow.at[int(Classifier.FOCUSED_CLUE)].set(focused_follow)
-    rule_violation = rule_violation.at[int(Classifier.FOCUSED_CLUE)].set(
-        focused_violation
-    )
-    rule_follow = rule_follow.at[int(Classifier.GOOD_TOUCH)].set(good_touch_follow)
-    rule_violation = rule_violation.at[int(Classifier.GOOD_TOUCH)].set(
-        good_touch_violation
-    )
-    rule_follow = rule_follow.at[int(Classifier.SAVE_PRINCIPLE)].set(save_follow)
-    rule_follow = rule_follow.at[int(Classifier.MCVP)].set(mcvp_follow)
-    rule_violation = rule_violation.at[int(Classifier.MCVP)].set(mcvp_violation)
-    focused_meanings = result.action_classification.focused_meaning_mask
-    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.PLAY)].set(
-        clue_valid & play
-    )
-    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.FIVE_SAVE)].set(
-        clue_valid & five_save
-    )
-    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.TWO_SAVE)].set(
-        clue_valid & two_save
-    )
-    focused_meanings = focused_meanings.at[:, int(FocusedMeaning.CRITICAL_SAVE)].set(
-        clue_valid & critical_save
-    )
-    evidence = result.action_classification.semantic_evidence_mask
-    evidence = evidence.at[:, int(EvidenceFlag.PLAY_READY)].set(clue_valid & ready_play)
-    evidence = evidence.at[:, int(EvidenceFlag.PLAY_WAITING)].set(
-        clue_valid & waiting_play
-    )
-    evidence = evidence.at[:, int(EvidenceFlag.PLAY_PROMPT)].set(
-        clue_valid & prompt_connection
-    )
-    evidence = evidence.at[:, int(EvidenceFlag.PLAY_FINESSE)].set(
-        clue_valid & finesse_connection
-    )
-    evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
-    evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
-    classification = result.action_classification.replace(
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
-        focused_meaning_mask=focused_meanings,
-        semantic_evidence_mask=evidence,
-        clue_focus_slot=jnp.where(clue_valid, focus_slot, -1).astype(jnp.int8),
-    )
-    connection_actions = jnp.nonzero(
-        clue_valid & play, size=result.play_connections.valid.shape[0], fill_value=0
-    )[0]
-    connection_count = jnp.sum(clue_valid & play, dtype=jnp.int32)
-    connection_axis = jnp.arange(result.play_connections.valid.shape[0])
-    connection_valid = connection_axis < connection_count
-    selected_prerequisite_count = prerequisite_count[connection_actions]
-    selected_prerequisites_internal = prerequisite_card_ids[connection_actions]
-    selected_prerequisite_identity_internal = prerequisite_identity[connection_actions]
-    selected_prerequisites, selected_prerequisite_identity_masks = (
-        pack_public_play_prerequisites(
-            selected_prerequisites_internal,
-            selected_prerequisite_identity_internal,
-            selected_prerequisite_count,
-        )
-    )
-    connections = result.play_connections.replace(
-        valid=connection_valid,
-        source_transition_index=jnp.where(
-            connection_valid, request.target_boundary, -1
-        ).astype(jnp.int16),
-        available_from_boundary=jnp.where(
-            connection_valid, request.target_boundary + 1, -1
-        ).astype(jnp.int16),
-        provenance_id=jnp.where(connection_valid, connection_axis, -1).astype(
-            jnp.int16
-        ),
-        focus_card_id=jnp.where(
-            connection_valid, focus_card_id[connection_actions], -1
-        ).astype(jnp.int8),
-        focus_identity_mask=jnp.where(
-            connection_valid,
-            jnp.left_shift(
-                jnp.uint32(1), focus_identity[connection_actions].astype(jnp.uint32)
-            ),
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-        prerequisite_count=jnp.where(
-            connection_valid, selected_prerequisite_count, 0
-        ).astype(jnp.int8),
-        prerequisite_card_ids=jnp.where(
-            connection_valid[:, None], selected_prerequisites, -1
-        ).astype(jnp.int8),
-        prerequisite_identity_masks=jnp.where(
-            connection_valid[:, None],
-            selected_prerequisite_identity_masks,
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-    )
-    selected_prompt = prompt_connection[connection_actions] & connection_valid
-    selected_finesse = finesse_connection[connection_actions] & connection_valid
-    selected_obligation = selected_prompt | selected_finesse
-    selected_obligation_owner = jnp.where(
-        selected_prompt,
-        prompt_owner[connection_actions],
-        finesse_owner[connection_actions],
-    )
-    ordered_candidate_ids = connection_projection.candidate_card_ids[
-        connection_actions, 0
-    ]
-    candidate_count = connection_projection.candidate_counts[connection_actions, 0]
-    candidate_valid = (
-        jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)[None, :] < candidate_count[:, None]
-    )
-    obligations = result.obligations.replace(
-        valid=selected_obligation,
-        source_transition_index=jnp.where(
-            selected_obligation, request.target_boundary, -1
-        ).astype(jnp.int16),
-        available_from_boundary=jnp.where(
-            selected_obligation, request.target_boundary + 1, -1
-        ).astype(jnp.int16),
-        provenance_id=jnp.where(selected_obligation, connection_axis, -1).astype(
-            jnp.int16
-        ),
-        kind=jnp.where(
-            selected_prompt,
-            int(ObligationKind.PROMPT),
-            jnp.where(selected_finesse, int(ObligationKind.FINESSE), 0),
-        ).astype(jnp.uint8),
-        owner_player=jnp.where(
-            selected_obligation, selected_obligation_owner, -1
-        ).astype(jnp.int8),
-        focus_card_id=jnp.where(
-            selected_obligation, focus_card_id[connection_actions], -1
-        ).astype(jnp.int8),
-        focus_identity_mask=jnp.where(
-            selected_obligation,
-            jnp.left_shift(
-                jnp.uint32(1), focus_identity[connection_actions].astype(jnp.uint32)
-            ),
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-        candidate_count=jnp.where(selected_obligation, candidate_count, 0).astype(
-            jnp.int8
-        ),
-        current_candidate_index=jnp.where(selected_obligation, 0, -1).astype(jnp.int8),
-        candidate_card_ids=jnp.where(
-            selected_obligation[:, None] & candidate_valid, ordered_candidate_ids, -1
-        ).astype(jnp.int8),
-        candidate_identity_masks=jnp.where(
-            selected_obligation[:, None] & candidate_valid,
-            selected_prerequisite_identity_masks[:, :1],
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-    )
-    capacity = result.capacity_diagnostics.replace(
-        connection_count=connection_count.astype(jnp.int8),
-        obligation_count=jnp.sum(selected_obligation, dtype=jnp.int8),
-    )
-    return result.replace(
-        action_classification=classification,
-        play_connections=connections,
-        obligations=obligations,
-        capacity_diagnostics=capacity,
+    return _project_clue_result(
+        request,
+        result,
+        clue_valid,
+        focused_follow,
+        focused_violation,
+        good_touch_follow,
+        good_touch_violation,
+        play,
+        five_save,
+        two_save,
+        critical_save,
+        ready_play,
+        waiting_play,
+        prompt_connection,
+        finesse_connection,
+        save_principle,
+        tempo,
+        mcvp_follow,
+        connection_projection,
+        prerequisite_count,
+        prerequisite_card_ids,
+        prerequisite_identity,
+        focus_card_id,
+        focus_identity,
+        focus_slot,
+        prompt_owner,
+        finesse_owner,
     )

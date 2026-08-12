@@ -147,12 +147,7 @@ def supervise_profile_worker(
     """Run a test-owned executable without adding production injection."""
 
     config = ProfileConfig(preset_action_ids=())
-    with mock.patch.object(
-        hsm_profile,
-        "profile_worker_command",
-        return_value=command,
-    ):
-        return _production_supervise_profile_worker(config, **kwargs)
+    return _production_supervise_profile_worker(config, command=command, **kwargs)
 
 
 def _run_profile_command_process(

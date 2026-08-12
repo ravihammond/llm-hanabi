@@ -87,369 +87,32 @@ from ..relationships.projection import (
 from ...solver.knowledge_plan import build_clue_identity_mask
 
 
-def compile_action_license_opportunities(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    acting_player: jnp.ndarray,
-    historical_replay: HistoricalSemanticReplay,
-    *,
-    retained_action_id: jnp.ndarray | None = None,
-) -> RootActionLicenseOpportunities:
-    """Compile exact action licenses for one semantic root.
+def _compile_physical_license_rows(
+    domain,
+    save_principle_by_identity,
+    identity_bits,
+    rule_follow,
+    override_active,
+    opportunity_action_id,
+    follow_domain,
+    violation_domain,
+    rule_violation,
+    focus_card,
+    side_new,
+    hand,
+    side_good_touch_masks,
+    focus_good_touch_domain,
+    side_bad_touch_masks,
+    slot_axis,
+    active,
+    focus_bad_touch_domain,
+    correlated_duplicate_valid,
+    correlated_new_card_ids,
+    correlated_gotten_card_ids,
+    correlated_identity_masks,
+):
+    """Build ordinary and correlated Good Touch physical license rows."""
 
-    The selected outer observer determines the surviving physical domains, but
-    the historical actor interprets the action in each such world. Ordinary
-    projected rule rows and hindsight physical predicates are emitted through
-    this one canonical compiler.
-    """
-    transition = request.target_boundary.astype(jnp.int32)
-    action_id = archive.transition_action_id[transition]
-    kind = archive.transition_action_kind[transition]
-    clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
-        kind == int(ActionKind.REVEAL_RANK)
-    )
-    hindsight_visible = transition < request.evidence_boundary
-    hand = archive.hand_card_ids[
-        transition, archive.transition_target_player[transition].astype(jnp.int32)
-    ]
-    safe_hand = jnp.clip(hand, 0, MAX_CARDS - 1)
-    safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
-    classification = result.action_classification
-    projected_focus_slot = classification.clue_focus_slot[safe_action].astype(jnp.int32)
-    literal_focus_card = archive.focus_card_id[transition].astype(jnp.int32)
-    focus_card = jnp.where(
-        projected_focus_slot >= 0,
-        hand[jnp.clip(projected_focus_slot, 0, MAX_HAND_SIZE - 1)],
-        literal_focus_card,
-    ).astype(jnp.int32)
-    safe_focus_card = jnp.clip(focus_card, 0, MAX_CARDS - 1)
-    domain = archive.card_identity_mask[safe_focus_card]
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
-    colors = identity_axis // 5
-    ranks = identity_axis % 5
-    fireworks = archive.fireworks[transition]
-    ready = fireworks[colors] == ranks
-    historical_timeline = historical_replay.timeline
-    already_gotten_by_card = historical_timeline.already_gotten_before[transition]
-    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    chop_slot = select_chop_slot(hand >= 0, already_gotten_by_card[safe_hand])
-    focus_slot = archive.card_slot[transition, safe_focus_card].astype(jnp.int32)
-    focus_on_chop = (focus_card >= 0) & (focus_slot == chop_slot)
-    clue_value = archive.transition_clue_value[transition].astype(jnp.int32)
-    is_color = archive.transition_clue_is_color[transition]
-    trash_identity_mask = unreachable_identity_mask(
-        fireworks, archive.discard_counts[transition]
-    )
-    remaining_copies = _COPY_COUNTS[identity_axis] - archive.discard_counts[
-        transition, identity_axis
-    ].astype(jnp.uint8)
-    critical = remaining_copies == 1
-    visible_hands = archive.hand_card_ids[transition]
-    visible_safe = jnp.clip(visible_hands, 0, MAX_CARDS - 1)
-    visible_domains = archive.card_identity_mask[visible_safe]
-    visible_to_actor = (visible_hands >= 0) & (
-        jnp.arange(MAX_PLAYERS, dtype=jnp.int8)[:, None] != acting_player
-    )
-    matching_visible = canonical_visible_copy_matches(
-        visible_to_giver=visible_to_actor[None, :, :],
-        visible_identity_domains=visible_domains[None, :, :],
-        visible_card_ids=visible_hands[None, :, :],
-        identity_bits=identity_bits,
-        focus_card_id=jnp.broadcast_to(focus_card, (NUM_IDENTITIES,)),
-        focus_can_be_identity=domain & identity_bits != 0,
-    )
-    visible_previously_touched = already_gotten_by_card[visible_safe] & (
-        visible_hands >= 0
-    )
-    ordinary_two_eligible = canonical_two_save_visible_copy_eligibility(
-        matching_visible, visible_hands, visible_previously_touched
-    )
-    clue_matches_identity = jnp.where(
-        is_color, colors == clue_value, ranks == clue_value
-    )
-    save_meanings = canonical_focused_save_meanings(
-        focus_on_chop=focus_on_chop,
-        clue_is_color=is_color,
-        clue_value=clue_value,
-        focus_rank=ranks,
-        focus_ready=ready,
-        focus_critical=critical,
-        focus_trash=trash_identity_mask & identity_bits != 0,
-        focus_firework_rank=fireworks[colors],
-        two_save_visible_copy_eligible=ordinary_two_eligible,
-        clue_matches_focus=clue_matches_identity,
-    )
-    two_save_structural = canonical_focused_save_meanings(
-        focus_on_chop=focus_on_chop,
-        clue_is_color=is_color,
-        clue_value=clue_value,
-        focus_rank=ranks,
-        focus_ready=ready,
-        focus_critical=critical,
-        focus_trash=trash_identity_mask & identity_bits != 0,
-        focus_firework_rank=fireworks[colors],
-        two_save_visible_copy_eligible=jnp.ones_like(
-            ordinary_two_eligible, dtype=jnp.bool_
-        ),
-        clue_matches_focus=clue_matches_identity,
-    ).two_save
-    five_save = save_meanings.five_save
-    two_save = save_meanings.two_save
-    critical_save = save_meanings.critical_save
-    recipient = archive.transition_target_player[transition].astype(jnp.int32)
-    effective_identity_masks = historical_timeline.effective_identity_mask_before[
-        transition
-    ]
-    literal_by_player = archive.literal_identity_mask_before[transition]
-    prompt_identity_domains = literal_owner_identity_domains(
-        literal_by_player, archive.card_owner_seat[transition]
-    )
-    source_domains = effective_or_observer_identity_domains(
-        effective_identity_masks,
-        archive.observer_identity_mask_by_boundary[transition, acting_player],
-    )
-    blocked_finesse_owner = historical_timeline.blocked_finesse_owner_before[transition]
-    exact_connections = canonical_play_connection_projection(
-        focus_identity=identity_axis.astype(jnp.int16),
-        focus_card_id=jnp.broadcast_to(focus_card, (NUM_IDENTITIES,)),
-        giver=acting_player,
-        recipient=jnp.broadcast_to(recipient, (NUM_IDENTITIES,)),
-        num_players=archive.num_players,
-        fireworks=fireworks,
-        hand_card_ids=visible_hands,
-        card_in_hand=archive.card_zone[transition] == int(CardZone.HAND),
-        card_owner=archive.card_owner_seat[transition],
-        card_slot=archive.card_slot[transition],
-        already_gotten_by_card=already_gotten_by_card,
-        prompt_candidate_gotten_by_card=archive.literal_gotten_before[transition],
-        prompt_identity_domains=prompt_identity_domains,
-        finesse_identity_domains=source_domains,
-        blocked_finesse_owner=blocked_finesse_owner,
-    )
-    waiting_play = exact_connections.waiting_play
-    literal_recipient_masks = literal_by_player[recipient]
-    known_trash = (
-        (hand >= 0)
-        & (literal_recipient_masks[safe_hand] != 0)
-        & (literal_recipient_masks[safe_hand] & ~trash_identity_mask == 0)
-    )
-    recipient_has_known_trash = jnp.any(known_trash)
-    touched_now = (hand >= 0) & archive.touched_card_mask[transition, safe_hand]
-    newly_touched = touched_now & ~already_gotten_by_card[safe_hand]
-    side_new = newly_touched & (hand != focus_card)
-    ready_source_by_card = historical_replay.ready_play_source_by_card
-    clue_identity_mask = build_clue_identity_mask(clue_value, is_color)
-    clue_restriction = jnp.where(
-        archive.touched_card_mask[transition],
-        clue_identity_mask,
-        jnp.bitwise_xor(clue_identity_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
-    )
-    card_in_hand = archive.card_zone[transition] == int(CardZone.HAND)
-    card_owner = archive.card_owner_seat[transition]
-    recipient_hand_card = card_in_hand & (card_owner == recipient)
-    source_post_clue_domains = source_domains & jnp.where(
-        recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
-    )
-    outer_observer = request.perspective_player.astype(jnp.int32)
-    outer_domains = effective_or_observer_identity_domains(
-        effective_identity_masks,
-        archive.observer_identity_mask_by_boundary[transition, outer_observer],
-    )
-    outer_post_clue_domains = outer_domains & jnp.where(
-        recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
-    )
-    hand_domains = source_post_clue_domains[safe_hand]
-    post_clue_gotten_by_card = (
-        already_gotten_by_card | archive.touched_card_mask[transition]
-    )
-    clue_identity_lanes = canonical_clue_identity_bits(clue_value, is_color)
-    duplicate_projection = canonical_gtp_duplicate_projection(
-        source_identity_domains=source_post_clue_domains,
-        outer_identity_domains=outer_post_clue_domains,
-        card_in_hand=card_in_hand,
-        card_owner=card_owner,
-        already_gotten_after_clue=post_clue_gotten_by_card,
-        newly_touched_by_card=archive.touched_card_mask[transition]
-        & ~already_gotten_by_card,
-        candidate_card_ids=hand,
-        outer_hand_card_ids=archive.hand_card_ids[transition, outer_observer],
-        clue_identity_bits=clue_identity_lanes,
-        giver=acting_player,
-        outer_observer=outer_observer,
-    )
-    _, _, hand_good_touch_masks, hand_bad_touch_masks = canonical_gtp_payload(
-        candidate_identity_mask=hand_domains,
-        newly_touched=newly_touched,
-        duplicate_or_already_gotten_identity_mask=duplicate_projection.unary_identity_mask,
-        trash_identity_mask=trash_identity_mask,
-    )
-    focus_good_touch_domain = hand_good_touch_masks[
-        jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)
-    ]
-    focus_bad_touch_domain = hand_bad_touch_masks[
-        jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)
-    ]
-    side_good_touch_masks = hand_good_touch_masks
-    side_bad_touch_masks = hand_bad_touch_masks
-    correlated_duplicate_valid = duplicate_projection.correlated_valid.reshape(
-        (CORRELATED_DUPLICATE_PREDICATE_COUNT,)
-    )
-    correlated_new_card_ids = duplicate_projection.correlated_new_card_id.reshape(
-        (CORRELATED_DUPLICATE_PREDICATE_COUNT,)
-    )
-    correlated_gotten_card_ids = duplicate_projection.correlated_gotten_card_id.reshape(
-        (CORRELATED_DUPLICATE_PREDICATE_COUNT,)
-    )
-    correlated_identity_masks = duplicate_projection.correlated_identity_mask.reshape(
-        (CORRELATED_DUPLICATE_PREDICATE_COUNT,)
-    )
-    active = (
-        clue
-        & hindsight_visible
-        & (focus_card >= 0)
-        & (action_id >= 0)
-        & (acting_player == archive.transition_actor[transition])
-    )
-    giver_visible_cards, giver_visible_is_chop = _giver_visible_hand_geometry(
-        visible_hands, acting_player, already_gotten_by_card
-    )
-    clue_physical_semantics = _compile_clue_physical_semantic_opportunities(
-        active=active,
-        focus_card_id=focus_card,
-        focus_identity_domain=domain,
-        clue_identity_bits=clue_identity_lanes,
-        giver=acting_player,
-        recipient=recipient,
-        num_players=archive.num_players,
-        connection_projection=exact_connections,
-        blocked_finesse_owner=blocked_finesse_owner,
-        outer_identity_domains=outer_post_clue_domains,
-        giver_visible_card_ids=giver_visible_cards,
-        giver_visible_is_chop=giver_visible_is_chop,
-        two_save_structural=two_save_structural,
-    )
-    guarded_two_save_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            clue_physical_semantics.two_save_valid,
-            clue_physical_semantics.focus_identity_mask,
-            jnp.uint32(0),
-        )
-    )
-    conditional_two_save = guarded_two_save_identity_mask & identity_bits != 0
-    two_save &= ~conditional_two_save
-    peer_meaning = ready | waiting_play | five_save | two_save | critical_save
-    follow_domain = domain & jnp.bitwise_or.reduce(
-        jnp.where(peer_meaning, identity_bits, jnp.uint32(0))
-    )
-    violation_domain = domain & ~follow_domain
-    if retained_action_id is None:
-        rule_follow = classification.rule_follow_mask
-        rule_violation = classification.rule_violation_mask
-        focused_meaning_valid = classification.focused_meaning_mask
-        opportunity_action_id = safe_action
-        override_active = active
-        response_action_ids = None
-    else:
-        safe_retained_action = jnp.clip(retained_action_id, 0, MAX_ACTIONS - 1)
-        rule_follow = lax.dynamic_index_in_dim(
-            classification.rule_follow_mask, safe_retained_action, axis=1, keepdims=True
-        )
-        rule_violation = lax.dynamic_index_in_dim(
-            classification.rule_violation_mask,
-            safe_retained_action,
-            axis=1,
-            keepdims=True,
-        )
-        focused_meaning_valid = lax.dynamic_index_in_dim(
-            classification.focused_meaning_mask,
-            safe_retained_action,
-            axis=0,
-            keepdims=True,
-        )
-        opportunity_action_id = jnp.asarray(0, dtype=jnp.int32)
-        override_active = active & (safe_retained_action == safe_action)
-        response_action_ids = jnp.reshape(safe_retained_action, (1,))
-    focused_meaning_domains = jnp.stack(
-        (
-            domain
-            & jnp.bitwise_or.reduce(
-                jnp.where(ready | waiting_play, identity_bits, jnp.uint32(0))
-            ),
-            domain
-            & jnp.bitwise_or.reduce(jnp.where(five_save, identity_bits, jnp.uint32(0))),
-            domain
-            & jnp.bitwise_or.reduce(jnp.where(two_save, identity_bits, jnp.uint32(0))),
-            domain
-            & jnp.bitwise_or.reduce(
-                jnp.where(critical_save, identity_bits, jnp.uint32(0))
-            ),
-        )
-    )
-    focused_meaning_physical_card_id = jnp.full(
-        focused_meaning_valid.shape, -1, dtype=jnp.int32
-    )
-    focused_meaning_identity_mask = jnp.zeros(
-        focused_meaning_valid.shape, dtype=jnp.uint32
-    )
-    focused_meaning_valid = focused_meaning_valid.at[opportunity_action_id].set(
-        jnp.where(
-            override_active,
-            focused_meaning_domains != 0,
-            focused_meaning_valid[opportunity_action_id],
-        )
-    )
-    focused_meaning_physical_card_id = focused_meaning_physical_card_id.at[
-        opportunity_action_id
-    ].set(jnp.where(override_active & (focused_meaning_domains != 0), focus_card, -1))
-    focused_meaning_identity_mask = focused_meaning_identity_mask.at[
-        opportunity_action_id
-    ].set(jnp.where(override_active, focused_meaning_domains, jnp.uint32(0)))
-    focus_newly_gotten = jnp.any(newly_touched & (hand == focus_card))
-    focus_already_gotten = already_gotten_by_card[safe_focus_card]
-    focus_known_trash = known_trash[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
-    focus_bad_touch_by_identity = focus_bad_touch_domain & identity_bits != 0
-    save_principle_by_identity = canonical_save_principle(
-        clue_valid=active,
-        focus_on_chop=focus_on_chop,
-        focus_newly_gotten=focus_newly_gotten,
-        focus_bad_touch=focus_bad_touch_by_identity,
-        focus_already_gotten=focus_already_gotten,
-        focus_known_trash=focus_known_trash,
-        recipient_has_known_trash=recipient_has_known_trash,
-        protective_meaning=peer_meaning,
-    )
-    guarded_save_principle_by_identity = canonical_save_principle(
-        clue_valid=active,
-        focus_on_chop=focus_on_chop,
-        focus_newly_gotten=focus_newly_gotten,
-        focus_bad_touch=focus_bad_touch_by_identity,
-        focus_already_gotten=focus_already_gotten,
-        focus_known_trash=focus_known_trash,
-        recipient_has_known_trash=recipient_has_known_trash,
-        protective_meaning=jnp.ones_like(peer_meaning, dtype=jnp.bool_),
-    )
-    guarded_save_principle_by_lane = jnp.any(
-        (
-            clue_physical_semantics.focus_identity_mask[:, None]
-            & identity_bits[None, :]
-            != 0
-        )
-        & guarded_save_principle_by_identity[None, :],
-        axis=1,
-    )
-    clue_physical_semantics = clue_physical_semantics.replace(
-        save_principle_valid=clue_physical_semantics.set_opportunities.set_valid.reshape(
-            _MAX_HISTORICAL_FOCUS_LANES, _PHYSICAL_SEMANTIC_VARIANT_COUNT
-        )
-        & guarded_save_principle_by_lane[:, None]
-    )
-    guarded_clue_licenses = _compile_guarded_clue_license_opportunities(
-        clue_semantics=clue_physical_semantics,
-        action_id=action_id,
-        save_principle_by_lane=guarded_save_principle_by_lane,
-    )
     save_principle_domain = domain & jnp.bitwise_or.reduce(
         jnp.where(save_principle_by_identity, identity_bits, jnp.uint32(0))
     )
@@ -624,6 +287,46 @@ def compile_action_license_opportunities(
             jnp.where(duplicate_clause_valid, correlated_identity_masks, jnp.uint32(0))
         )
     )
+    return (
+        valid,
+        physical_predicate_count,
+        physical_card_ids,
+        physical_identity_masks,
+        follow_valid,
+        good_touch_duplicate_valid,
+        good_touch_duplicate_new_card_id,
+        good_touch_duplicate_gotten_card_id,
+        good_touch_duplicate_identity_mask,
+    )
+
+
+def _attach_response_dependencies(
+    archive,
+    request,
+    result,
+    acting_player,
+    response_action_ids,
+    classification,
+    ready_source_by_card,
+    retained_action_id,
+    safe_retained_action,
+    valid,
+    follow_valid,
+    physical_predicate_count,
+    physical_card_ids,
+    physical_identity_masks,
+    clue_physical_semantics,
+    guarded_clue_licenses,
+    focused_meaning_valid,
+    focused_meaning_physical_card_id,
+    focused_meaning_identity_mask,
+    good_touch_duplicate_valid,
+    good_touch_duplicate_new_card_id,
+    good_touch_duplicate_gotten_card_id,
+    good_touch_duplicate_identity_mask,
+) -> RootActionLicenseOpportunities:
+    """Attach chronological response Sources and waiting-play fallbacks."""
+
     response_source_transition = response_license_source_values(
         archive=archive,
         request=request,
@@ -830,4 +533,229 @@ def compile_action_license_opportunities(
         ),
         clue_physical_semantics=clue_physical_semantics,
         guarded_clue_licenses=guarded_clue_licenses,
+    )
+
+
+from .clue_license_context import _prepare_historical_clue_license_context
+
+
+def compile_action_license_opportunities(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+    acting_player: jnp.ndarray,
+    historical_replay: HistoricalSemanticReplay,
+    *,
+    retained_action_id: jnp.ndarray | None = None,
+) -> RootActionLicenseOpportunities:
+    """Compile exact action licenses for one semantic root.
+
+    The selected outer observer determines the surviving physical domains, but
+    the historical actor interprets the action in each such world. Ordinary
+    projected rule rows and hindsight physical predicates are emitted through
+    this one canonical compiler.
+    """
+    (
+        action_id,
+        active,
+        already_gotten_by_card,
+        classification,
+        clue_physical_semantics,
+        correlated_duplicate_valid,
+        correlated_gotten_card_ids,
+        correlated_identity_masks,
+        correlated_new_card_ids,
+        critical_save,
+        domain,
+        five_save,
+        focus_bad_touch_domain,
+        focus_card,
+        focus_good_touch_domain,
+        focus_on_chop,
+        focus_slot,
+        follow_domain,
+        hand,
+        identity_bits,
+        known_trash,
+        newly_touched,
+        peer_meaning,
+        ready,
+        ready_source_by_card,
+        recipient_has_known_trash,
+        safe_action,
+        safe_focus_card,
+        side_bad_touch_masks,
+        side_good_touch_masks,
+        side_new,
+        slot_axis,
+        two_save,
+        violation_domain,
+        waiting_play,
+    ) = _prepare_historical_clue_license_context(
+        archive, request, result, acting_player, historical_replay
+    )
+    if retained_action_id is None:
+        rule_follow = classification.rule_follow_mask
+        rule_violation = classification.rule_violation_mask
+        focused_meaning_valid = classification.focused_meaning_mask
+        opportunity_action_id = safe_action
+        override_active = active
+        response_action_ids = None
+    else:
+        safe_retained_action = jnp.clip(retained_action_id, 0, MAX_ACTIONS - 1)
+        rule_follow = lax.dynamic_index_in_dim(
+            classification.rule_follow_mask, safe_retained_action, axis=1, keepdims=True
+        )
+        rule_violation = lax.dynamic_index_in_dim(
+            classification.rule_violation_mask,
+            safe_retained_action,
+            axis=1,
+            keepdims=True,
+        )
+        focused_meaning_valid = lax.dynamic_index_in_dim(
+            classification.focused_meaning_mask,
+            safe_retained_action,
+            axis=0,
+            keepdims=True,
+        )
+        opportunity_action_id = jnp.asarray(0, dtype=jnp.int32)
+        override_active = active & (safe_retained_action == safe_action)
+        response_action_ids = jnp.reshape(safe_retained_action, (1,))
+    focused_meaning_domains = jnp.stack(
+        (
+            domain
+            & jnp.bitwise_or.reduce(
+                jnp.where(ready | waiting_play, identity_bits, jnp.uint32(0))
+            ),
+            domain
+            & jnp.bitwise_or.reduce(jnp.where(five_save, identity_bits, jnp.uint32(0))),
+            domain
+            & jnp.bitwise_or.reduce(jnp.where(two_save, identity_bits, jnp.uint32(0))),
+            domain
+            & jnp.bitwise_or.reduce(
+                jnp.where(critical_save, identity_bits, jnp.uint32(0))
+            ),
+        )
+    )
+    focused_meaning_physical_card_id = jnp.full(
+        focused_meaning_valid.shape, -1, dtype=jnp.int32
+    )
+    focused_meaning_identity_mask = jnp.zeros(
+        focused_meaning_valid.shape, dtype=jnp.uint32
+    )
+    focused_meaning_valid = focused_meaning_valid.at[opportunity_action_id].set(
+        jnp.where(
+            override_active,
+            focused_meaning_domains != 0,
+            focused_meaning_valid[opportunity_action_id],
+        )
+    )
+    focused_meaning_physical_card_id = focused_meaning_physical_card_id.at[
+        opportunity_action_id
+    ].set(jnp.where(override_active & (focused_meaning_domains != 0), focus_card, -1))
+    focused_meaning_identity_mask = focused_meaning_identity_mask.at[
+        opportunity_action_id
+    ].set(jnp.where(override_active, focused_meaning_domains, jnp.uint32(0)))
+    focus_newly_gotten = jnp.any(newly_touched & (hand == focus_card))
+    focus_already_gotten = already_gotten_by_card[safe_focus_card]
+    focus_known_trash = known_trash[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
+    focus_bad_touch_by_identity = focus_bad_touch_domain & identity_bits != 0
+    save_principle_by_identity = canonical_save_principle(
+        clue_valid=active,
+        focus_on_chop=focus_on_chop,
+        focus_newly_gotten=focus_newly_gotten,
+        focus_bad_touch=focus_bad_touch_by_identity,
+        focus_already_gotten=focus_already_gotten,
+        focus_known_trash=focus_known_trash,
+        recipient_has_known_trash=recipient_has_known_trash,
+        protective_meaning=peer_meaning,
+    )
+    guarded_save_principle_by_identity = canonical_save_principle(
+        clue_valid=active,
+        focus_on_chop=focus_on_chop,
+        focus_newly_gotten=focus_newly_gotten,
+        focus_bad_touch=focus_bad_touch_by_identity,
+        focus_already_gotten=focus_already_gotten,
+        focus_known_trash=focus_known_trash,
+        recipient_has_known_trash=recipient_has_known_trash,
+        protective_meaning=jnp.ones_like(peer_meaning, dtype=jnp.bool_),
+    )
+    guarded_save_principle_by_lane = jnp.any(
+        (
+            clue_physical_semantics.focus_identity_mask[:, None]
+            & identity_bits[None, :]
+            != 0
+        )
+        & guarded_save_principle_by_identity[None, :],
+        axis=1,
+    )
+    clue_physical_semantics = clue_physical_semantics.replace(
+        save_principle_valid=clue_physical_semantics.set_opportunities.set_valid.reshape(
+            _MAX_HISTORICAL_FOCUS_LANES, _PHYSICAL_SEMANTIC_VARIANT_COUNT
+        )
+        & guarded_save_principle_by_lane[:, None]
+    )
+    guarded_clue_licenses = _compile_guarded_clue_license_opportunities(
+        clue_semantics=clue_physical_semantics,
+        action_id=action_id,
+        save_principle_by_lane=guarded_save_principle_by_lane,
+    )
+    (
+        valid,
+        physical_predicate_count,
+        physical_card_ids,
+        physical_identity_masks,
+        follow_valid,
+        good_touch_duplicate_valid,
+        good_touch_duplicate_new_card_id,
+        good_touch_duplicate_gotten_card_id,
+        good_touch_duplicate_identity_mask,
+    ) = _compile_physical_license_rows(
+        domain,
+        save_principle_by_identity,
+        identity_bits,
+        rule_follow,
+        override_active,
+        opportunity_action_id,
+        follow_domain,
+        violation_domain,
+        rule_violation,
+        focus_card,
+        side_new,
+        hand,
+        side_good_touch_masks,
+        focus_good_touch_domain,
+        side_bad_touch_masks,
+        slot_axis,
+        active,
+        focus_bad_touch_domain,
+        correlated_duplicate_valid,
+        correlated_new_card_ids,
+        correlated_gotten_card_ids,
+        correlated_identity_masks,
+    )
+    return _attach_response_dependencies(
+        archive,
+        request,
+        result,
+        acting_player,
+        response_action_ids,
+        classification,
+        ready_source_by_card,
+        retained_action_id,
+        safe_retained_action,
+        valid,
+        follow_valid,
+        physical_predicate_count,
+        physical_card_ids,
+        physical_identity_masks,
+        clue_physical_semantics,
+        guarded_clue_licenses,
+        focused_meaning_valid,
+        focused_meaning_physical_card_id,
+        focused_meaning_identity_mask,
+        good_touch_duplicate_valid,
+        good_touch_duplicate_new_card_id,
+        good_touch_duplicate_gotten_card_id,
+        good_touch_duplicate_identity_mask,
     )

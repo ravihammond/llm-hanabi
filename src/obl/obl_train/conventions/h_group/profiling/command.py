@@ -481,6 +481,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     config = parse_profile_args(argv)
     result = supervise_profile_worker(
         config,
+        command=profile_worker_command(config),
         timeout_seconds=config.timeout_seconds,
         heartbeat_interval_seconds=config.heartbeat_interval_seconds,
         sample_interval_seconds=config.sample_interval_seconds,

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-
 from flax import struct
 
 import jax.numpy as jnp
@@ -14,10 +11,6 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-if TYPE_CHECKING:
-    from .cache import KnowledgeWorkCache
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -30,46 +23,6 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     ],
     dtype=jnp.int8,
 )
-
-
-@struct.dataclass
-class SelectedCompletedStateIndex:
-    """Fixed-shape completed residuals for selected-action exact solving.
-
-    Each state row owns one fully reduced exact contribution because selected
-    solving reduces classifications without retaining per-world payloads.
-    Route rows remain separate so equal residuals reached under distinct
-    Decision-domain conditions still contribute independently.
-
-    Attributes:
-        state_valid: Fully solved reusable residual rows.
-        state_hash: Non-authoritative residual-key shortlist hashes.
-        state_decision_domains: Complete collision-safe residual keys.
-        contribution: Exact selected-action reducer contribution per state.
-        route_valid: Retained complete incoming route rows.
-        route_state_id: Completed state reached by each route.
-        route_decision_domains: Complete Decision-domain condition per route.
-        completed_branch_count: Saturating count of completed route branches.
-        reused_residual_count: Saturating count of completed-state hits.
-        distinct_guard_reuse_count: Saturating count of routes added after reuse.
-        cache_miss_count: Saturating count of absent residual keys.
-        cache_fallback_count: Saturating count of exact uncached fallbacks.
-        knowledge_work: Request-local exact knowledge caches and counters.
-    """
-
-    state_valid: jnp.ndarray
-    state_hash: jnp.ndarray
-    state_decision_domains: jnp.ndarray
-    contribution: "_SelectedInterpretationAggregate"
-    route_valid: jnp.ndarray
-    route_state_id: jnp.ndarray
-    route_decision_domains: jnp.ndarray
-    completed_branch_count: jnp.ndarray
-    reused_residual_count: jnp.ndarray
-    distinct_guard_reuse_count: jnp.ndarray
-    cache_miss_count: jnp.ndarray
-    cache_fallback_count: jnp.ndarray
-    knowledge_work: "KnowledgeWorkCache"
 
 
 @struct.dataclass

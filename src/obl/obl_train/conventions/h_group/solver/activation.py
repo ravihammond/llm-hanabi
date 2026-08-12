@@ -56,108 +56,17 @@ from .state import (
 )
 
 
-def interpretation_reducers(
+def _reduce_output_contributions(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     state: SolverState,
-    physical_identity_domains: jnp.ndarray | None = None,
-    *,
-    static_plan: _ExactStaticPlan | None = None,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Evaluate one verified interpretation's fixed-shape reducer inputs.
-
-    ``physical_identity_domains`` is one exact symbolic cell of the verified
-    physical assignment space. Compiler-declared identity-valued applications
-    are intersected with that cell before their semantic signature is reduced.
-    This preserves compatible semantic support while preventing incompatible
-    connections or beliefs from being unioned into an impossible result.
-    """
-    static_plan = (
-        compile_exact_static_plan(program) if static_plan is None else static_plan
-    )
-    semantic_domains = (
-        jnp.full((MAX_CARDS,), jnp.uint32(_FULL_IDENTITY_MASK))
-        if physical_identity_domains is None
-        else physical_identity_domains
-    )
-    predicate_set_truth = physical_predicate_set_truth(
-        program.physical_predicate_sets, semantic_domains
-    )
-    formula_truth = predicate_formula_truth(
-        program,
-        frame_id,
-        state,
-        semantic_domains,
-        predicate_set_truth=predicate_set_truth,
-    )
-    licenses = program.action_licenses
-    safe_guards = jnp.maximum(licenses.guard_id, 0)
-    guard_active = (licenses.guard_id < 0) | program.guards.valid[safe_guards] & (
-        state.guard_status[safe_guards] == int(GuardStatus.TRUE)
-    )
-    source_active = jax.vmap(
-        lambda source_id: _source_is_active(program, state, source_id, frame_id)
-    )(licenses.source_id)
-    required_sources_active = _license_required_sources_are_active(
-        program, state, licenses, frame_id
-    )
-    safe_decisions = jnp.maximum(licenses.decision_id, 0)
-    decision_active = (licenses.decision_id < 0) | (
-        state.decision_domains[safe_decisions] == jnp.uint32(2)
-    )
-    license_physical_active = (
-        licenses.physical_predicate_count == 0
-        if physical_identity_domains is None
-        else _physical_predicate_conjunction_holds(
-            licenses.physical_predicate_count,
-            licenses.physical_card_ids,
-            licenses.physical_identity_masks,
-            physical_identity_domains,
-        )
-    )
-    license_predicate_sets_active = (
-        licenses.physical_predicate_set_count == 0
-        if physical_identity_domains is None
-        else _physical_predicate_set_conjunction_truth(
-            program.physical_predicate_sets,
-            licenses.physical_predicate_set_count,
-            licenses.physical_predicate_set_ids,
-            licenses.physical_predicate_set_expected,
-            physical_identity_domains,
-            predicate_set_truth,
-        )[1]
-    )
-    license_formula_active = _predicate_formula_gate_holds(
-        formula_truth, licenses.formula_id, licenses.formula_expected
-    )
-    active = (
-        licenses.valid
-        & guard_active
-        & source_active
-        & required_sources_active
-        & decision_active
-        & license_physical_active
-        & license_predicate_sets_active
-        & license_formula_active
-    )
-    safe_actions = jnp.maximum(licenses.action_id, 0)
-    safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
-    positive = active & licenses.positive
-    negative = active & ~licenses.positive
-
-    def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
-        selected = licenses.kind == int(kind)
-        asserted = (
-            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
-            .at[safe_classifiers, safe_actions]
-            .max(positive & selected, mode="drop")
-        )
-        retracted = (
-            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
-            .at[safe_classifiers, safe_actions]
-            .max(negative & selected, mode="drop")
-        )
-        return asserted & ~retracted
+    semantic_domains: jnp.ndarray,
+    static_plan: _ExactStaticPlan,
+    formula_truth: jnp.ndarray,
+    predicate_set_truth: jnp.ndarray,
+    physical_identity_domains: jnp.ndarray | None,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Reduce output rows by destination after evaluating their gates."""
 
     outputs = program.output_contributions
     safe_output_guards = jnp.maximum(outputs.guard_id, 0)
@@ -359,6 +268,124 @@ def interpretation_reducers(
     output_active = jnp.zeros_like(outputs.valid).at[order].set(reduced_active)
     output_identity_mask = (
         jnp.zeros_like(outputs.identity_mask).at[order].set(reduced_masks)
+    )
+    return application_active, output_active, output_identity_mask
+
+
+def interpretation_reducers(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    physical_identity_domains: jnp.ndarray | None = None,
+    *,
+    static_plan: _ExactStaticPlan | None = None,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Evaluate one verified interpretation's fixed-shape reducer inputs.
+
+    ``physical_identity_domains`` is one exact symbolic cell of the verified
+    physical assignment space. Compiler-declared identity-valued applications
+    are intersected with that cell before their semantic signature is reduced.
+    This preserves compatible semantic support while preventing incompatible
+    connections or beliefs from being unioned into an impossible result.
+    """
+    static_plan = (
+        compile_exact_static_plan(program) if static_plan is None else static_plan
+    )
+    semantic_domains = (
+        jnp.full((MAX_CARDS,), jnp.uint32(_FULL_IDENTITY_MASK))
+        if physical_identity_domains is None
+        else physical_identity_domains
+    )
+    predicate_set_truth = physical_predicate_set_truth(
+        program.physical_predicate_sets, semantic_domains
+    )
+    formula_truth = predicate_formula_truth(
+        program,
+        frame_id,
+        state,
+        semantic_domains,
+        predicate_set_truth=predicate_set_truth,
+    )
+    licenses = program.action_licenses
+    safe_guards = jnp.maximum(licenses.guard_id, 0)
+    guard_active = (licenses.guard_id < 0) | program.guards.valid[safe_guards] & (
+        state.guard_status[safe_guards] == int(GuardStatus.TRUE)
+    )
+    source_active = jax.vmap(
+        lambda source_id: _source_is_active(program, state, source_id, frame_id)
+    )(licenses.source_id)
+    required_sources_active = _license_required_sources_are_active(
+        program, state, licenses, frame_id
+    )
+    safe_decisions = jnp.maximum(licenses.decision_id, 0)
+    decision_active = (licenses.decision_id < 0) | (
+        state.decision_domains[safe_decisions] == jnp.uint32(2)
+    )
+    license_physical_active = (
+        licenses.physical_predicate_count == 0
+        if physical_identity_domains is None
+        else _physical_predicate_conjunction_holds(
+            licenses.physical_predicate_count,
+            licenses.physical_card_ids,
+            licenses.physical_identity_masks,
+            physical_identity_domains,
+        )
+    )
+    license_predicate_sets_active = (
+        licenses.physical_predicate_set_count == 0
+        if physical_identity_domains is None
+        else _physical_predicate_set_conjunction_truth(
+            program.physical_predicate_sets,
+            licenses.physical_predicate_set_count,
+            licenses.physical_predicate_set_ids,
+            licenses.physical_predicate_set_expected,
+            physical_identity_domains,
+            predicate_set_truth,
+        )[1]
+    )
+    license_formula_active = _predicate_formula_gate_holds(
+        formula_truth, licenses.formula_id, licenses.formula_expected
+    )
+    active = (
+        licenses.valid
+        & guard_active
+        & source_active
+        & required_sources_active
+        & decision_active
+        & license_physical_active
+        & license_predicate_sets_active
+        & license_formula_active
+    )
+    safe_actions = jnp.maximum(licenses.action_id, 0)
+    safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
+    positive = active & licenses.positive
+    negative = active & ~licenses.positive
+
+    def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
+        selected = licenses.kind == int(kind)
+        asserted = (
+            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
+            .at[safe_classifiers, safe_actions]
+            .max(positive & selected, mode="drop")
+        )
+        retracted = (
+            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
+            .at[safe_classifiers, safe_actions]
+            .max(negative & selected, mode="drop")
+        )
+        return asserted & ~retracted
+
+    application_active, output_active, output_identity_mask = (
+        _reduce_output_contributions(
+            program,
+            frame_id,
+            state,
+            semantic_domains,
+            static_plan,
+            formula_truth,
+            predicate_set_truth,
+            physical_identity_domains,
+        )
     )
     hierarchy = reduce_hierarchy(
         scatter_kind(LicenseKind.FOLLOW)[None],
