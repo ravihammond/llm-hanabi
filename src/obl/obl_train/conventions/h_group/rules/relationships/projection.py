@@ -2,28 +2,16 @@
 
 from __future__ import annotations
 
-
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
-from flax import struct
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
-from .connections import (
-    compile_prompt_connections,
-    finesse_qualifying_owner_mask,
-    select_finesse_owner,
-)
-
-from ...replay.projection import ObserverReplayProjection
-from ...replay.state import ActionKind
-
-
+from ...projections.profile_result import MAX_HSM_PROFILE_DECISIONS
+from ...projections.semantic import HSMResult
 from ...replay.hand_geometry import select_finesse_position_slot
 from ...replay.limits import (
     MAX_CARDS,
@@ -32,17 +20,18 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-from ...projections.profile_result import MAX_HSM_PROFILE_DECISIONS
-
-
-from ..evidence import CardNotes
-from ...projections.semantic import HSMResult
-
+from ...replay.projection import ObserverReplayProjection
+from ...replay.state import ActionKind
 from ...solver.capacities import license_contribution_count
+from ..evidence import CardNotes
+from .connections import (
+    compile_prompt_connections,
+    finesse_qualifying_owner_mask,
+    select_finesse_owner,
+)
 
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
+    pass
 from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

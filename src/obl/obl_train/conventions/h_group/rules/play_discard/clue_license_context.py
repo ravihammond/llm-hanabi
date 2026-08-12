@@ -26,8 +26,8 @@ from ...replay.state import ActionKind, CardZone
 from ...solver.knowledge_plan import build_clue_identity_mask
 from ...solver.license_opportunities import CORRELATED_DUPLICATE_PREDICATE_COUNT
 from ..clues.physical import (
-    _compile_clue_physical_semantic_opportunities,
-    _giver_visible_hand_geometry,
+    compile_clue_physical_semantic_opportunities,
+    giver_visible_hand_geometry,
 )
 from ..relationships.projection import (
     canonical_play_connection_projection,
@@ -39,7 +39,7 @@ _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 
 
-def _prepare_historical_clue_license_context(
+def prepare_historical_clue_license_context(
     archive,
     request,
     result,
@@ -257,10 +257,10 @@ def _prepare_historical_clue_license_context(
         & (action_id >= 0)
         & (acting_player == archive.transition_actor[transition])
     )
-    giver_visible_cards, giver_visible_is_chop = _giver_visible_hand_geometry(
+    giver_visible_cards, giver_visible_is_chop = giver_visible_hand_geometry(
         visible_hands, acting_player, already_gotten_by_card
     )
-    clue_physical_semantics = _compile_clue_physical_semantic_opportunities(
+    clue_physical_semantics = compile_clue_physical_semantic_opportunities(
         active=active,
         focus_card_id=focus_card,
         focus_identity_domain=domain,

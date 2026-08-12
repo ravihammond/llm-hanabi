@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-from flax import struct
+
 import jax
 import jax.numpy as jnp
 from jax import lax
-from ..replay.preparation import PreparedReplayBoundary
-
-from .chronology import HistoricalSourceDependencies
-from ..replay.projection import HSMEvaluationRequest
-from ..replay.state import ActionKind
-
 
 from ..replay.limits import (
     MAX_ACTIONS,
@@ -23,32 +16,23 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..rules.relationships.state import ObligationKind
-
-
-from ..rules.meaning import (
-    NUM_CLASSIFIERS,
-    NUM_FOCUSED_MEANINGS,
-    Classifier,
-)
-
-
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
+from ..replay.state import ActionKind
+from ..rules.meaning import NUM_CLASSIFIERS, NUM_FOCUSED_MEANINGS
 from ..solver.capacities import license_contribution_count
+from .chronology import HistoricalSourceDependencies
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
-from ..solver.program import KnowledgeFrameKind
+
 from ..physical_semantics import (
     PhysicalPredicateSetOpportunities,
     pack_physical_predicate_sets,
 )
-
-
+from ..solver.knowledge import solve_knowledge_frame, solve_knowledge_queries
+from ..solver.program import KnowledgeFrameKind
 from ..solver.state import initialize_solver_state
-from ..solver.knowledge import (
-    solve_knowledge_frame,
-    solve_knowledge_queries,
-)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -58,7 +42,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from .semantic_tape import compile_historical_semantic_tape
 from ..projections.knowledge import project_base_knowledge
 from ..rules.clues.physical import (
     empty_clue_physical_semantic_opportunities,
@@ -75,12 +58,13 @@ from ..solver.knowledge_plan import (
     knowledge_frame_id,
 )
 from ..solver.license_opportunities import (
-    ActionLicenseOpportunities,
     CORRELATED_DUPLICATE_PREDICATE_COUNT,
-    CorrelatedGoodTouchDuplicateOpportunities,
     ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
+    ActionLicenseOpportunities,
+    CorrelatedGoodTouchDuplicateOpportunities,
     RootActionLicenseOpportunities,
 )
+from .semantic_tape import compile_historical_semantic_tape
 
 
 def compile_chronological_knowledge(

@@ -8,18 +8,8 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from flax import struct
 
-from ..replay.limits import (
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-)
-from .limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
-from .capacities import ProgramTable
-
 if TYPE_CHECKING:
-    from .capacities import RuntimeShape
+    pass
 
 NULL_ROW_ID = -1
 

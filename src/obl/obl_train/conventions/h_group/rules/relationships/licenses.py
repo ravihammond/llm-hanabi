@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ...projections.semantic import HSMResult
 from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
-from ...replay.projection import ObserverReplayProjection
-from ...replay.state import ActionKind
 from ..meaning import NUM_CLASSIFIERS, Classifier
 from .state import ObligationKind
 

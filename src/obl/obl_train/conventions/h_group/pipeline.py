@@ -8,21 +8,12 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from .solver.capacities import RuntimeShape, selected_action_license_count
-from .replay.projection import HSMEvaluationRequest
-from .rules.play_discard.current_actions import (
-    HierarchyWork,
-    project_profiler_catalogue,
-    project_selected_follow_violation,
-)
-from .rules.play_discard.early_game import is_early_game
-from .replay.preparation import PreparedReplayBoundary
 from .history.knowledge import (
     ChronologicalKnowledgeCompilation,
     compile_chronological_knowledge,
     compile_multi_root_semantics,
 )
-from .solver.knowledge_plan import CompiledMultiRootSemantics
+from .outcomes import profiled_catalogue_status
 from .projections.knowledge import (
     project_compiled_knowledge,
     project_modeled_self_beliefs,
@@ -36,7 +27,16 @@ from .projections.profile_result import (
     empty_hsm_profile_telemetry,
 )
 from .projections.selected import FollowViolation
-from .outcomes import profiled_catalogue_status
+from .replay.preparation import PreparedReplayBoundary
+from .replay.projection import HSMEvaluationRequest
+from .rules.play_discard.current_actions import (
+    HierarchyWork,
+    project_profiler_catalogue,
+    project_selected_follow_violation,
+)
+from .rules.play_discard.early_game import is_early_game
+from .solver.capacities import RuntimeShape, selected_action_license_count
+from .solver.knowledge_plan import CompiledMultiRootSemantics
 from .solver.program import KnowledgeFrameKind
 
 

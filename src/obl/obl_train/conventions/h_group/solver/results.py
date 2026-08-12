@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
+import jax.numpy as jnp
 from flax import struct
 
-import jax.numpy as jnp
-
-
-from ..replay.limits import (
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
+from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8

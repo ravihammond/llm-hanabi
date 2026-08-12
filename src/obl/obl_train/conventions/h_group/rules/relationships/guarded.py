@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-from flax import struct
+
 import jax
 import jax.numpy as jnp
+from flax import struct
 
-
-from ...replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-from ...replay.state import CardZone
-
-
+from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -24,15 +17,13 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.state import CardZone
+from ...solver.capacities import license_contribution_count
 from .state import ObligationKind
 
-
-from ...projections.semantic import HSMResult
-
-from ...solver.capacities import license_contribution_count
-
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
+    pass
 from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -43,8 +34,8 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from .projection import pack_public_play_prerequisites
 from ...solver.knowledge_plan import CompiledCluePhysicalSemantics
+from .projection import pack_public_play_prerequisites
 
 
 def mask_invalid_projected_rows(tree, padding, row_valid):

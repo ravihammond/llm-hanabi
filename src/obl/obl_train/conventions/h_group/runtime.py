@@ -6,19 +6,19 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .solver.capacities import RetainedProjection, retained_runtime_shape
-from .replay.archive import ArchiveReplay
-from .replay.preparation import prepare_observer_boundary
-from .replay.projection import HSMEvaluationRequest
-from .replay.state import BoundaryZeroGame, GroundedRepair, HSMArchiveState
-from .replay.limits import MAX_ACTIONS
-from .projections.selected import FollowViolation
+from .pipeline import evaluate_profiled_catalogue_jax, evaluate_selected_action_jax
 from .projections.profile_result import (
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
 )
+from .projections.selected import FollowViolation
+from .replay.archive import ArchiveReplay
+from .replay.limits import MAX_ACTIONS
 from .replay.normalization import canonical_transition_from_action_id
-from .pipeline import evaluate_profiled_catalogue_jax, evaluate_selected_action_jax
+from .replay.preparation import prepare_observer_boundary
+from .replay.projection import HSMEvaluationRequest
+from .replay.state import BoundaryZeroGame, GroundedRepair, HSMArchiveState
+from .solver.capacities import RetainedProjection, retained_runtime_shape
 
 
 @struct.dataclass

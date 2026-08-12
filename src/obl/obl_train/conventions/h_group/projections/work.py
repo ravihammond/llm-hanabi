@@ -2,63 +2,25 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
-
-import jax
 import jax.numpy as jnp
-from jax import lax
-
-
-from ..history.chronology import resolve_mistaken_actions
-from ..replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-
 
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-from .profile_result import ModeledSelfBeliefs
-
-from ..rules.meaning import EvidenceFlag
-
-from .semantic import (
-    HSMResult,
-    empty_hsm_result,
-)
+from ..solver.capacities import license_contribution_count
 from ..solver.diagnostics import SolverDiagnostics
-from ..solver.capacities import (
-    license_contribution_count,
-    selected_action_license_count,
-)
+from .semantic import HSMResult
 
 if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
+    pass
 from ..solver.program import KnowledgeFrameKind
-
-from ..rules.play_discard.current_actions import select_action_semantics
-from ..solver.work import (
-    DEFAULT_COMPLETED_STATE_CAPACITY,
-    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    add_knowledge_work_counts,
-    empty_knowledge_work_counts,
-)
-from ..solver.results import (
-    KnowledgeWorkCounts,
-    SchedulerDiagnostics,
-)
-
-from ..solver.knowledge import solve_knowledge_frame
+from ..solver.results import KnowledgeWorkCounts, SchedulerDiagnostics
+from ..solver.work import add_knowledge_work_counts, empty_knowledge_work_counts
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -68,22 +30,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..history.card_notes import project_historical_card_notes
-from ..history.source_projection import ProjectedBaseKnowledge
-from ..rules.clues.post_clue import compile_post_clue_projection
-from ..rules.relationships.historical import (
-    project_historical_connections,
-    project_historical_connections_at_boundary,
-    project_obligation_notes,
-)
-from ..rules.relationships.projection import HistoricalSemanticTape
-from ..solver.knowledge_plan import (
-    ChronologicalKnowledgeCompilation,
-    CompiledMultiRootSemantics,
-    SelectedKnowledgeProjection,
-    apply_evidence_grounding,
-    knowledge_frame_id,
-)
 
 
 def scheduler_knowledge_work_counts(

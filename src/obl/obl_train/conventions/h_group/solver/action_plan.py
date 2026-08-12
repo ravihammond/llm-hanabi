@@ -6,18 +6,14 @@ keeps the boundary's one canonical physical-domain and multiplicity invariant.
 
 from __future__ import annotations
 
-
 import jax.numpy as jnp
 from flax import struct
 
 from ..replay.limits import MAX_HAND_SIZE
+from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
-from ..replay.preparation import PreparedReplayBoundary
-from .domains import (
-    PhysicalDomains,
-    physical_domains_from_boundary,
-)
+from .domains import PhysicalDomains, physical_domains_from_boundary
 
 
 @struct.dataclass

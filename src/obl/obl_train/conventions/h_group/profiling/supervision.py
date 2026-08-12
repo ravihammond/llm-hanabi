@@ -12,20 +12,15 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 import psutil
 
 from .protocol import (
-    FRAME_HEADER_BYTES,
     PROTOCOL_FD_ENV,
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
     ProtocolFrameKind,
-    decode_header,
-    decode_payload,
 )
 
 if TYPE_CHECKING:
@@ -53,18 +48,13 @@ _PHASE_DISPLAY_NAMES = {
 
 
 from .live_progress import LIVE_ANIMATION_INTERVAL_SECONDS, LivePipeline
-from .process_cleanup import (
-    cleanup_owned_process_group,
-    plain_termination_actions,
-    process_group_exists,
-    terminate_process_group,
-)
+from .process_cleanup import cleanup_owned_process_group, terminate_process_group
 from .supervision_models import (
-    ProfileSupervisorEvidence,
-    SupervisedProfileRun,
     BoundedStreamCapture,
     PhaseObservation,
+    ProfileSupervisorEvidence,
     ProtocolState,
+    SupervisedProfileRun,
     TreeSample,
     active_phase,
     drain_worker_stream,
@@ -75,15 +65,13 @@ from .supervision_models import (
 from .supervision_protocol import (
     apply_message,
     close_descriptors,
-    queue_protocol_event,
+    process_tree_sample,
     read_message,
     read_protocol,
-    process_tree_sample,
 )
 from .supervision_reports import (
     failure_evidence_report,
     malformed_run,
-    plain_protocol_issue,
     resource_failure_report,
 )
 

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from flax import struct
 import jax.numpy as jnp
+from flax import struct
 
 from .canonical_semantics import CanonicalSignedDNF
-from .solver.limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
+from .solver.limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .solver.program import (
     NULL_ROW_ID,
     PhysicalPredicatePolarity,

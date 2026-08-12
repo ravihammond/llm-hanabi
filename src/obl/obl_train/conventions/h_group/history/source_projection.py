@@ -2,22 +2,13 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-from flax import struct
+
 import jax
 import jax.numpy as jnp
+from flax import struct
 
-
-from ..rules.relationships.connections import (
-    effective_gotten,
-    successful_play_identity_outcome,
-)
-
-from ..replay.projection import ObserverReplayProjection
-from ..replay.state import CardZone
-
-
+from ..projections.semantic import HSMResult
 from ..replay.limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
@@ -27,15 +18,17 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ..replay.projection import ObserverReplayProjection
+from ..replay.state import CardZone
+from ..rules.relationships.connections import (
+    effective_gotten,
+    successful_play_identity_outcome,
+)
 from ..rules.relationships.state import ObligationKind
-
-
-from ..projections.semantic import HSMResult
-
 from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
+    pass
 from ..solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

@@ -322,6 +322,28 @@ def _classify_direct_clue(
     return _selected_pair(info)
 
 
+def _classify_preset_history(
+    dealt_prefix: tuple[int, ...],
+    action_ids: tuple[int, ...],
+    *,
+    num_players: int = 2,
+    mcvp_enabled: bool = False,
+) -> tuple[bool, bool]:
+    """Classify the final action of one physical supported-workflow history."""
+
+    info = _step_selected_training(
+        game_seed=0,
+        num_players=num_players,
+        action_ids=action_ids,
+        authority=_PresetDeckAuthority(
+            jaxmarl.make("hanabi", num_agents=num_players),
+            deck_order=_deck_with_prefix(dealt_prefix),
+        ),
+        mcvp_enabled=mcvp_enabled,
+    )
+    return _selected_pair(info)
+
+
 @pytest.mark.jax
 def test_current_actor_hidden_truth_cannot_affect_observer_preparation() -> None:
     """Vary hidden truth while retaining a discriminating visible-clue control."""
@@ -336,6 +358,104 @@ def test_current_actor_hidden_truth_cannot_affect_observer_preparation() -> None
     assert _classify_direct_clue(first_hidden_hand) == _classify_direct_clue(
         second_hidden_hand
     )
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("num_players", (2, 3, 4, 5))
+def test_boundary_zero_replay_supports_every_player_topology(num_players: int) -> None:
+    """The ordinary wrapper path classifies all supported 2-5 player shapes."""
+
+    hand_size = 5 if num_players <= 3 else 4
+    info = _step_selected_training(
+        game_seed=num_players,
+        num_players=num_players,
+        action_ids=(hand_size,),
+    )
+
+    assert _selected_pair(info) == (False, True)
+
+
+@pytest.mark.jax
+def test_dead_suit_and_duplicate_trash_preserve_selected_workflows() -> None:
+    """Dead-suit and duplicate-copy evidence outrank ordinary chop geometry."""
+
+    dead_suit = _classify_preset_history(
+        (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7),
+        (10, 0, 18, 4, 17, 15, 0, 0),
+    )
+    duplicate = _classify_preset_history(
+        (3, 5, 6, 7, 8, 3, 10, 11, 12, 13),
+        (18, 18, 10, 10, 0),
+    )
+
+    assert dead_suit == (True, False)
+    assert duplicate == (True, False)
+
+
+@pytest.mark.jax
+def test_early_game_and_static_mcvp_preserve_selected_workflows() -> None:
+    """Early Game and optional MCVP retain their distinct clue/discard rules."""
+
+    opening_discard = _classify_preset_history(
+        (5, 6, 7, 8, 9, 0, 11, 12, 13, 14),
+        (0,),
+    )
+    tempo_default = _classify_preset_history(
+        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
+        (15, 15, 15),
+    )
+    tempo_mcvp = _classify_preset_history(
+        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
+        (15, 15, 15),
+        mcvp_enabled=True,
+    )
+
+    assert opening_discard == (False, True)
+    assert tempo_default == (True, False)
+    assert tempo_mcvp == (False, True)
+
+
+@pytest.mark.jax
+def test_prompt_meaning_constraint_and_response_connection_are_preserved() -> None:
+    """Prompt ownership and its ordered response survive canonical replay."""
+
+    unique_owner = _step_selected_training(
+        game_seed=7,
+        num_players=3,
+        action_ids=(20, 13, 26),
+    )
+    split_owner = _step_selected_training(
+        game_seed=7,
+        num_players=3,
+        action_ids=(20, 25, 26),
+    )
+    response = _step_selected_training(
+        game_seed=7,
+        num_players=3,
+        action_ids=(20, 13, 26, 18, 7),
+    )
+
+    assert _selected_pair(unique_owner) == (True, False)
+    assert _selected_pair(split_owner) == (False, True)
+    assert _selected_pair(response) == (True, False)
+
+
+@pytest.mark.jax
+def test_finesse_source_justification_and_retraction_are_preserved() -> None:
+    """Historical Sources license a Finesse response until its source retracts."""
+
+    response = _classify_preset_history(
+        (3, 15, 0, 10, 1, 10, 0, 1, 7, 15, 7, 23, 13, 16, 23),
+        (18, 9),
+        num_players=3,
+    )
+    failed_prerequisite = _classify_preset_history(
+        (5, 4, 0, 2, 3, 6, 7, 10, 11, 12),
+        (16, 19, 5, 19, 17),
+    )
+
+    assert response == (True, False)
+    assert failed_prerequisite == (False, True)
 
 
 @pytest.mark.jax

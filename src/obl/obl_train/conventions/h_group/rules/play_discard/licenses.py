@@ -2,33 +2,13 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-
 
 import jax.numpy as jnp
 from jax import lax
 
-
-from ...replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-from ...replay.state import (
-    ActionKind,
-    CardZone,
-)
-from ...canonical_semantics import (
-    canonical_clue_identity_bits,
-    canonical_focused_save_meanings,
-    canonical_gtp_duplicate_projection,
-    canonical_gtp_payload,
-    canonical_save_principle,
-    canonical_two_save_visible_copy_eligibility,
-    canonical_visible_copy_matches,
-)
-from ...replay.copy_evidence import unreachable_identity_mask
-from ...replay.hand_geometry import select_chop_slot
+from ...canonical_semantics import canonical_save_principle
+from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -38,25 +18,13 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..meaning import (
-    Classifier,
-    EvidenceFlag,
-    FocusedMeaning,
-)
-
-from ...projections.semantic import HSMResult
-
+from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
 from ...solver.capacities import license_contribution_count
+from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
 
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
-from ...solver.program import (
-    ActionLicenseTable,
-    KnowledgeFrameKind,
-    LicenseKind,
-)
+    pass
+from ...solver.program import KnowledgeFrameKind, LicenseKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -67,24 +35,14 @@ _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ...solver.license_opportunities import (
-    ActionLicenseOpportunities,
     CORRELATED_DUPLICATE_PREDICATE_COUNT,
+    ActionLicenseOpportunities,
     CorrelatedGoodTouchDuplicateOpportunities,
     RootActionLicenseOpportunities,
 )
+from ..clues.physical import compile_guarded_clue_license_opportunities
 from ..relationships.licenses import response_license_source_values
-from ..clues.physical import (
-    _compile_clue_physical_semantic_opportunities,
-    _compile_guarded_clue_license_opportunities,
-    _giver_visible_hand_geometry,
-)
-from ..relationships.projection import (
-    HistoricalSemanticReplay,
-    canonical_play_connection_projection,
-    effective_or_observer_identity_domains,
-    literal_owner_identity_domains,
-)
-from ...solver.knowledge_plan import build_clue_identity_mask
+from ..relationships.projection import HistoricalSemanticReplay
 
 
 def _compile_physical_license_rows(
@@ -536,7 +494,7 @@ def _attach_response_dependencies(
     )
 
 
-from .clue_license_context import _prepare_historical_clue_license_context
+from .clue_license_context import prepare_historical_clue_license_context
 
 
 def compile_action_license_opportunities(
@@ -591,7 +549,7 @@ def compile_action_license_opportunities(
         two_save,
         violation_domain,
         waiting_play,
-    ) = _prepare_historical_clue_license_context(
+    ) = prepare_historical_clue_license_context(
         archive, request, result, acting_player, historical_replay
     )
     if retained_action_id is None:
@@ -695,7 +653,7 @@ def compile_action_license_opportunities(
         )
         & guarded_save_principle_by_lane[:, None]
     )
-    guarded_clue_licenses = _compile_guarded_clue_license_opportunities(
+    guarded_clue_licenses = compile_guarded_clue_license_opportunities(
         clue_semantics=clue_physical_semantics,
         action_id=action_id,
         save_principle_by_lane=guarded_save_principle_by_lane,

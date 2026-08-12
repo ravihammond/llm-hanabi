@@ -2,23 +2,12 @@
 
 from __future__ import annotations
 
-
-from typing import (
-    Any,
-    Callable,
-)
-
+from typing import Any, Callable
 
 import jax.numpy as jnp
 from jax import lax
 
-
-from ..replay.limits import (
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
+from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -33,15 +22,8 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .results import (
-    DepthFirstSearchState,
-    SchedulerDiagnostics,
-)
-from .state import (
-    SolverState,
-    _restore_solver_state,
-    narrow_decision,
-)
+from .results import DepthFirstSearchState, SchedulerDiagnostics
+from .state import SolverState, _restore_solver_state, narrow_decision
 from .work import saturating_add_with_overflow
 
 
@@ -587,6 +569,8 @@ def _advance_sequential_search(
     decision_capacity: int,
     retain_leaf,
 ) -> tuple[DepthFirstSearchState, Any]:
+    """Advance one bounded depth-first Decision search to its next leaf."""
+
     search, current_aggregate = carry
 
     def advance_active(

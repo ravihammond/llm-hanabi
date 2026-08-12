@@ -2,31 +2,13 @@
 
 from __future__ import annotations
 
-import contextlib
-import math
-import os
-import queue
-import secrets
-import signal
-import subprocess
-import sys
 import threading
-import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO
 
 import psutil
 
-from .protocol import (
-    FRAME_HEADER_BYTES,
-    PROTOCOL_FD_ENV,
-    ProfileWorkerFailureKind,
-    ProfileWorkerPhase,
-    ProtocolFrameKind,
-    decode_header,
-    decode_payload,
-)
+from .protocol import ProfileWorkerFailureKind, ProfileWorkerPhase
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
@@ -172,6 +154,22 @@ class SupervisedProfileRun:
 
 @dataclass
 class ProtocolState:
+    """Mutable parent-side reduction of one bounded worker message stream.
+
+    The protocol reader is the sole writer. Supervision and report construction
+    may inspect the accumulated lifecycle phases and exactly one terminal
+    outcome, but semantic execution never consumes this transport state.
+
+    Attributes:
+        phases: Validated worker phases in arrival order.
+        report: Complete terminal human report, or ``None`` before termination.
+        failure_kind: Typed worker failure, or ``None`` for success/in progress.
+        terminal_received: Whether a terminal success or failure frame arrived.
+        timings: Validated worker timings from the terminal frame.
+        hsm_search_counters: Bounded progress counters from the latest frame.
+        structured_result: Complete versioned terminal report envelope.
+    """
+
     phases: list[ProfileWorkerPhase] = field(default_factory=list)
     report: str | None = None
     failure_kind: ProfileWorkerFailureKind | None = None
@@ -196,6 +194,14 @@ def resource_phase(state: ProtocolState) -> ProfileWorkerPhase:
 
 @dataclass(frozen=True)
 class TreeSample:
+    """One parent-observed snapshot of the owned worker process tree.
+
+    Attributes:
+        rss_bytes: Summed resident bytes across the discovered process tree.
+        process_count: Number of live processes represented by the sample.
+        processes: Concrete processes retained for later ownership cleanup.
+    """
+
     rss_bytes: int
     process_count: int
     processes: tuple[psutil.Process, ...]

@@ -5,18 +5,10 @@ and physical predicates are combined into one bounded output table."""
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-
-
-from ..replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-
 
 from ..replay.limits import (
     MAX_ACTIONS,
@@ -27,46 +19,12 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..rules.meaning import (
-    NUM_FOCUSED_MEANINGS,
-    Classifier,
-    EvidenceFlag,
-    FocusedMeaning,
-    HSMApplicationMeaning,
-    HSMApplicationRule,
-    HSMApplicationSubjectKind,
-)
-
-from .semantic import (
-    HSMResult,
-    empty_hsm_result,
-)
-
+from ..rules.meaning import EvidenceFlag, FocusedMeaning
 from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
-from ..solver.program import (
-    DecisionKind,
-    KnowledgeFrameKind,
-    OutputKind,
-    ProgressState,
-    WitnessKind,
-)
-
-
-from ..solver.work import (
-    DEFAULT_COMPLETED_STATE_CAPACITY,
-    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-)
-
-
-from ..solver.catalogue import (
-    solve_exact_catalogue_program,
-    solve_exact_selected_program,
-)
+    pass
+from ..solver.program import KnowledgeFrameKind, OutputKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -78,34 +36,11 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_observer_card_notes
 from ..history.source_projection import empty_historical_semantic_timeline
-from .work import (
-    merge_knowledge_work_diagnostics,
-    scheduler_knowledge_work_counts,
-)
-from ..solver.action_licenses import compact_action_licenses
+from ..rules.relationships.projection import historical_side_good_touch_identity_masks
 from ..solver.license_opportunities import (
     ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
     TWO_SAVE_PHYSICAL_SEMANTIC_VARIANT,
 )
-from ..rules.relationships.conditional import (
-    append_conditional_geometry_action_licenses,
-    append_conditional_ready_focus_connections,
-)
-from ..rules.relationships.guarded import (
-    append_guarded_finesse_relationships,
-    conditional_effective_geometry,
-    mask_invalid_projected_rows,
-)
-from ..rules.relationships.projection import (
-    HistoricalSemanticReplay,
-    historical_side_good_touch_identity_masks,
-    pad_profile_decision_axis,
-)
-from ..solver.knowledge_plan import (
-    CompiledMultiRootSemantics,
-    knowledge_frame_id,
-)
-from ..solver.source_formulas import attach_source_linked_predicate_formulas
 
 
 class PreparedOutputSemanticContext(NamedTuple):

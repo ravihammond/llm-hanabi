@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-
 
 import jax.numpy as jnp
 
-
-from ..replay.projection import HSMEvaluationRequest
-
-
+from ..projections.semantic import HSMResult
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -19,14 +14,11 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..projections.semantic import HSMResult
-
+from ..replay.projection import HSMEvaluationRequest
 from .capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from .capacities import RuntimeShape
+    pass
 from .program import (
     GuardedTemporalConstraintProgram,
     KnowledgeFrameKind,

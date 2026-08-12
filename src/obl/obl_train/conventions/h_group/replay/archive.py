@@ -6,17 +6,17 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from .hand_geometry import select_focus_slot
 from .limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
+    NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .hand_geometry import select_focus_slot
 from .state import (
     ActionKind,
     BoundaryZeroGame,

@@ -7,16 +7,10 @@ identity evidence. All helpers preserve fixed Hanabi axes for JAX compilation.
 
 from __future__ import annotations
 
-
 import jax.numpy as jnp
 from flax import struct
 
-from ...replay.limits import (
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    NUM_IDENTITIES,
-)
+from ...replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
 from .state import ObligationKind
 
 

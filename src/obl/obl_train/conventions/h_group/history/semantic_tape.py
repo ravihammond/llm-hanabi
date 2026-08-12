@@ -2,27 +2,17 @@
 
 from __future__ import annotations
 
-
 from functools import partial
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from jax import (
-    jit,
-    lax,
-)
+from jax import jit, lax
 
-
-from ..replay.projection import ObserverReplayProjection
-from ..replay.state import (
-    ActionKind,
-    CardZone,
-)
 from ..canonical_semantics import (
-    canonical_gtp_unary_duplicate_identity_masks,
     canonical_gtp,
     canonical_gtp_payload,
+    canonical_gtp_unary_duplicate_identity_masks,
 )
 from ..replay.copy_evidence import unreachable_identity_mask
 from ..replay.hand_geometry import select_focus_slot
@@ -33,13 +23,13 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ..replay.projection import ObserverReplayProjection
+from ..replay.state import ActionKind, CardZone
 from ..rules.relationships.state import ObligationKind
-
-
 from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
+    pass
 from ..solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -50,13 +40,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from .source_projection import (
-    _batch_historical_source_facts,
-    _effective_geometry_from_projection,
-    _empty_historical_source_facts,
-    _project_historical_sources_at_boundary,
-    _successful_play_by_boundary,
-)
 from ..rules.relationships.projection import (
     HistoricalSemanticTape,
     HistoricalSemanticTimeline,
@@ -67,6 +50,13 @@ from ..rules.relationships.projection import (
     literal_owner_identity_domains,
 )
 from ..solver.knowledge_plan import build_clue_identity_mask
+from .source_projection import (
+    _batch_historical_source_facts,
+    _effective_geometry_from_projection,
+    _empty_historical_source_facts,
+    _project_historical_sources_at_boundary,
+    _successful_play_by_boundary,
+)
 
 
 def _historical_source_facts(

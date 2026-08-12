@@ -2,34 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import math
-import os
-import queue
-import secrets
-import signal
-import subprocess
-import sys
-import threading
-import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
+from typing import TYPE_CHECKING
 
-import psutil
-
-from .protocol import (
-    FRAME_HEADER_BYTES,
-    PROTOCOL_FD_ENV,
-    ProfileWorkerFailureKind,
-    ProfileWorkerPhase,
-    ProtocolFrameKind,
-    decode_header,
-    decode_payload,
-)
+from .protocol import ProfileWorkerFailureKind, ProfileWorkerPhase
 
 if TYPE_CHECKING:
-    from .model import ProfileConfig
+    pass
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
@@ -52,17 +30,15 @@ _PHASE_DISPLAY_NAMES = {
 }
 
 
+from .process_cleanup import exit_state, plain_termination_actions
 from .supervision_models import (
     PhaseObservation,
     ProfilePhaseObservation,
     ProfileSupervisorEvidence,
-    ProcessCleanup,
-    ProtocolState,
     SupervisedProfileRun,
     TreeSample,
     phase_display_name,
 )
-from .process_cleanup import exit_state, plain_termination_actions
 
 
 def resource_failure_report(

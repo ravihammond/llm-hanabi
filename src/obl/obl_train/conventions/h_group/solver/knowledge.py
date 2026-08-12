@@ -2,22 +2,11 @@
 
 from __future__ import annotations
 
-
 import jax.numpy as jnp
 from jax import lax
 
-
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
-from .program import (
-    GuardedTemporalConstraintProgram,
-    KnowledgeQueryKind,
-)
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from .program import GuardedTemporalConstraintProgram, KnowledgeQueryKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -43,21 +32,11 @@ from .cache import (
     query_cache_store,
 )
 from .cardinality import propagate_cardinalities
-from .matching import (
-    _has_complete_copy_assignment,
-    enforce_copy_feasibility,
-)
-from .predicates import (
-    _guard_is_true,
-    _source_is_active,
-)
+from .matching import _has_complete_copy_assignment, enforce_copy_feasibility
+from .predicates import _guard_is_true, _source_is_active
 from .relations import prepare_knowledge_frame_domains
 from .results import FrameSolution
-from .state import (
-    SolverState,
-    initialize_solver_state,
-    narrow_decision,
-)
+from .state import SolverState, initialize_solver_state, narrow_decision
 from .work import saturating_add_count
 
 

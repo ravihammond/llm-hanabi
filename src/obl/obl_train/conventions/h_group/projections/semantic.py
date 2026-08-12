@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
@@ -17,26 +16,16 @@ from ..replay.limits import (
     NULL_CARD_ID,
     NULL_PLAYER_ID,
 )
-from .profile_result import MAX_HSM_PROFILE_DECISIONS
-from ..rules.evidence import (
-    ActionClassification,
-    CardNotes,
-)
-from ..rules.meaning import (
-    NUM_CLASSIFIERS,
-    NUM_EVIDENCE_FLAGS,
-    NUM_FOCUSED_MEANINGS,
-)
+from ..rules.evidence import ActionClassification, CardNotes
+from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
 from ..rules.relationships.state import (
     MAX_CONNECTIONS,
     MAX_OBLIGATIONS,
     Obligations,
     PlayConnections,
 )
-from ..solver.diagnostics import (
-    CapacityDiagnostics,
-    SolverDiagnostics,
-)
+from ..solver.diagnostics import CapacityDiagnostics, SolverDiagnostics
+from .profile_result import MAX_HSM_PROFILE_DECISIONS
 
 if TYPE_CHECKING:
     from ..replay.projection import HSMEvaluationRequest

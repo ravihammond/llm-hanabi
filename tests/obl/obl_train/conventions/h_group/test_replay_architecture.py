@@ -1,0 +1,188 @@
+"""Offline privacy and dependency proofs for canonical Replay preparation."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+_PACKAGE = Path(__file__).parents[5] / "src/obl/obl_train/conventions/h_group"
+_SEMANTIC_OWNERS = ("history", "rules", "solver", "projections")
+
+
+def _tree(relative_path: str) -> ast.Module:
+    """Parse one H-Group production module without importing JAX runtime."""
+
+    return ast.parse((_PACKAGE / relative_path).read_text(encoding="utf-8"))
+
+
+def _class_fields(tree: ast.Module, class_name: str) -> tuple[str, ...]:
+    """Return annotated owner-local fields for one named schema."""
+
+    definition = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == class_name
+    )
+    return tuple(
+        node.target.id
+        for node in definition.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    )
+
+
+def _relative_imports(path: Path) -> tuple[tuple[int, str, tuple[str, ...]], ...]:
+    """Return relative modules and imported symbols from one module."""
+
+    return tuple(
+        (node.level, node.module or "", tuple(alias.name for alias in node.names))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ImportFrom) and node.level
+    )
+
+
+def test_prepared_schema_cannot_carry_forbidden_privacy_inputs() -> None:
+    """Projection schemas admit evidence masks but no forbidden truth channel."""
+
+    projection = _tree("replay/projection.py")
+    request_fields = set(_class_fields(projection, "HSMEvaluationRequest"))
+    replay_fields = set(_class_fields(projection, "ObserverReplayProjection"))
+    forbidden_fragments = {
+        "physical_truth_overlay",
+        "physical_card_identity",
+        "draw_order",
+        "later_evidence",
+        "assumed_convention_compliance",
+        "convention_derived_assumption",
+    }
+
+    assert not forbidden_fragments & request_fields
+    assert not forbidden_fragments & replay_fields
+    assert "card_identity" not in replay_fields
+    assert "card_identity_mask" in replay_fields
+    assert "observer_identity_mask_by_boundary" in replay_fields
+
+
+def test_projection_reads_no_hidden_scalar_identity_or_future_draw_order() -> None:
+    """Archive truth reaches preparation only as evidence-bounded domains."""
+
+    projection = _tree("replay/projection.py")
+    archive_reads = {
+        node.attr
+        for node in ast.walk(projection)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "archive"
+    }
+
+    assert "card_identity" not in archive_reads
+    assert "draw_pile_identity" not in archive_reads
+    assert "draw_order" not in archive_reads
+    assert {
+        "literal_identity_mask_before",
+        "remembered_identity_mask_before",
+        "grounded_repair_valid",
+        "grounded_allowed_identity_mask",
+        "grounded_excluded_identity_mask",
+    } <= archive_reads
+
+
+def test_semantic_owners_cannot_reach_archive_or_projection_implementations() -> None:
+    """Rules and solving depend on prepared boundaries, never archive internals."""
+
+    violations: list[str] = []
+    durable_projection_types = {"HSMEvaluationRequest", "ObserverReplayProjection"}
+    durable_state_enums = {"ActionKind", "CardZone"}
+    for owner in _SEMANTIC_OWNERS:
+        for path in (_PACKAGE / owner).rglob("*.py"):
+            for _, module, names in _relative_imports(path):
+                imported = set(names)
+                if "replay.archive" in module:
+                    violations.append(f"{path.relative_to(_PACKAGE)} -> {module}")
+                if "replay.state" in module and not imported <= durable_state_enums:
+                    violations.append(
+                        f"{path.relative_to(_PACKAGE)} -> {module}:{sorted(imported)}"
+                    )
+                if (
+                    "replay.projection" in module
+                    and not imported <= durable_projection_types
+                ):
+                    violations.append(
+                        f"{path.relative_to(_PACKAGE)} -> {module}:{sorted(imported)}"
+                    )
+
+    assert violations == []
+
+
+def test_profiler_owners_have_only_responsibility_specific_dependencies() -> None:
+    """Configuration, model, rendering, and reporting avoid execution reach-through."""
+
+    forbidden_by_module = {
+        "profiling/configuration.py": ("replay", "rules", "runtime", "solver"),
+        "profiling/model.py": ("replay", "rules"),
+        "profiling/rendering.py": ("replay", "runtime"),
+        "profiling/reporting.py": ("replay", "rules", "runtime", "solver"),
+    }
+    violations: list[str] = []
+    for relative_path, forbidden in forbidden_by_module.items():
+        for _, module, _ in _relative_imports(_PACKAGE / relative_path):
+            if any(part in module.split(".") for part in forbidden):
+                violations.append(f"{relative_path} -> {module}")
+
+    assert violations == []
+
+
+def test_h_group_import_graph_is_acyclic_and_root_exports_are_narrow() -> None:
+    """Every internal import follows an acyclic graph behind two root exports."""
+
+    modules: dict[str, Path] = {}
+    for path in _PACKAGE.rglob("*.py"):
+        relative = path.relative_to(_PACKAGE)
+        parts = relative.with_suffix("").parts
+        module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        modules[module] = path
+
+    edges: dict[str, set[str]] = {module: set() for module in modules}
+    for module, path in modules.items():
+        package = (
+            module.split(".")[:-1] if path.name != "__init__.py" else module.split(".")
+        )
+        for level, imported, _ in _relative_imports(path):
+            retained = package[: len(package) - (level - 1)]
+            target = ".".join(retained + imported.split("."))
+            if target in modules:
+                edges[module].add(target)
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(module: str, path: tuple[str, ...]) -> None:
+        """Reject a back edge while traversing internal module dependencies."""
+
+        if module in visiting:
+            raise AssertionError("import cycle: " + " -> ".join(path + (module,)))
+        if module in visited:
+            return
+        visiting.add(module)
+        for target in sorted(edges[module]):
+            visit(target, path + (module,))
+        visiting.remove(module)
+        visited.add(module)
+
+    for module in sorted(modules):
+        visit(module, ())
+
+    root = _tree("__init__.py")
+    exports = next(
+        node.value
+        for node in root.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        )
+    )
+    assert isinstance(exports, (ast.List, ast.Tuple))
+    assert [element.value for element in exports.elts] == [
+        "FollowViolation",
+        "HGroupRuntime",
+    ]

@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
 
-
 import jax.numpy as jnp
-
 
 from ...canonical_semantics import (
     CanonicalSignedDNF,
     canonical_hidden_source_finesse_uniqueness,
     canonical_two_save_visible_copy_dnf,
 )
-
 from ...replay.hand_geometry import select_chop_slot
 from ...replay.limits import (
     MAX_CARDS,
@@ -23,24 +19,17 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
+from ...solver.capacities import license_contribution_count
 from ...solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
 from ..meaning import Classifier
 
-
-from ...solver.capacities import license_contribution_count
-
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
-from ...solver.program import (
-    KnowledgeFrameKind,
-    LicenseKind,
-)
+    pass
 from ...physical_semantics import PhysicalPredicateSetOpportunities
+from ...solver.program import KnowledgeFrameKind, LicenseKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -51,12 +40,12 @@ _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ...solver.license_opportunities import (
-    CluePhysicalSemanticOpportunities,
     GUARDED_CLUE_LICENSE_COUNT,
     GUARDED_CLUE_LICENSE_ROWS_PER_SET,
-    GuardedClueLicenseOpportunities,
     ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
     TWO_SAVE_PHYSICAL_SEMANTIC_VARIANT,
+    CluePhysicalSemanticOpportunities,
+    GuardedClueLicenseOpportunities,
 )
 from ..relationships.projection import CanonicalPlayConnectionProjection
 
@@ -156,7 +145,7 @@ def empty_guarded_clue_license_opportunities() -> GuardedClueLicenseOpportunitie
     )
 
 
-def _giver_visible_hand_geometry(
+def giver_visible_hand_geometry(
     hand_card_ids: jnp.ndarray,
     giver: jnp.ndarray,
     already_gotten_by_card: jnp.ndarray,
@@ -191,7 +180,7 @@ def _giver_visible_hand_geometry(
     return visible_hands.reshape(-1), visible_is_chop.reshape(-1)
 
 
-def _compile_clue_physical_semantic_opportunities(
+def compile_clue_physical_semantic_opportunities(
     *,
     active: jnp.ndarray,
     focus_card_id: jnp.ndarray,
@@ -479,7 +468,7 @@ def _compile_clue_physical_semantic_opportunities(
     )
 
 
-def _compile_guarded_clue_license_opportunities(
+def compile_guarded_clue_license_opportunities(
     *,
     clue_semantics: CluePhysicalSemanticOpportunities,
     action_id: jnp.ndarray,

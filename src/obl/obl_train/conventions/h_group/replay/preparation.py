@@ -12,19 +12,19 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
+from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
+from .limits import (
+    MAX_BOUNDARIES,
+    MAX_CARDS,
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
+)
 from .projection import (
     HSMEvaluationRequest,
     ObserverReplayProjection,
     build_observer_projection,
     observer_identity_domains,
-)
-from .copy_evidence import known_duplicate_identity_mask, unreachable_identity_mask
-from .limits import (
-    MAX_CARDS,
-    MAX_BOUNDARIES,
-    MAX_HAND_SIZE,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from .state import HSMArchiveState
 

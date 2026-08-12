@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-from flax import struct
 
 import jax.numpy as jnp
-
+from flax import struct
 
 from ...replay.limits import (
     MAX_HAND_SIZE,
@@ -16,23 +14,12 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..meaning import (
-    NUM_CLASSIFIERS,
-    Classifier,
-)
-
-
 from ...solver.capacities import license_contribution_count
+from ..meaning import NUM_CLASSIFIERS, Classifier
 
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
-from ...solver.program import (
-    ActionLicenseTable,
-    KnowledgeFrameKind,
-    LicenseKind,
-)
+    pass
+from ...solver.program import ActionLicenseTable, KnowledgeFrameKind, LicenseKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

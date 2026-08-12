@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-
-from flax import struct
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
-
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

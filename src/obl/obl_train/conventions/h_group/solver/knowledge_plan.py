@@ -2,25 +2,14 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
-from flax import struct
 
 import jax.numpy as jnp
+from flax import struct
 from jax import jit
 
-
 from ..history.chronology import HistoricalSourceDependencies
-from ..replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-from ..replay.state import (
-    ActionKind,
-    CardZone,
-)
-
-
+from ..projections.semantic import HSMResult
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -29,28 +18,22 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..projections.semantic import HSMResult
-
-from .capacities import (
-    ProgramTable,
-    license_contribution_count,
-)
+from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ..replay.state import ActionKind, CardZone
+from .capacities import ProgramTable, license_contribution_count
 
 if TYPE_CHECKING:
     from .capacities import RuntimeShape
     from ..rules.play_discard.current_actions import SelectedActionSemantics
+
 from .program import (
     CardinalityTable,
     DecisionKind,
     GuardedTemporalConstraintProgram,
-    KnowledgeFrameTable,
     KnowledgeFrameKind,
+    KnowledgeFrameTable,
 )
 from .program_initialization import empty_constraint_program
-
-
 from .state import SolverState
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from flax import struct
 
-from .capacities import correlated_duplicate_predicate_count
 from ..replay.limits import MAX_HAND_SIZE, MAX_PLAYERS
+from .capacities import correlated_duplicate_predicate_count
 
 if TYPE_CHECKING:
     from ..physical_semantics import PhysicalPredicateSetOpportunities

@@ -2,24 +2,13 @@
 
 from __future__ import annotations
 
-
-from flax import struct
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
-
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-from .limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
-
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,

@@ -2,27 +2,16 @@
 
 from __future__ import annotations
 
-
 from typing import Any
-
 
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from .hierarchy import reduce_hierarchy
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-from .limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from ..rules.meaning import NUM_CLASSIFIERS
+from .hierarchy import reduce_hierarchy
+from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .program import (
     GuardedTemporalConstraintProgram,
     LicenseKind,
@@ -53,10 +42,7 @@ from .predicates import (
     predicate_formula_truth,
 )
 from .results import ExactSemanticProgram
-from .state import (
-    GuardStatus,
-    SolverState,
-)
+from .state import GuardStatus, SolverState
 
 
 def _referenced_physical_predicate_sets(

@@ -2,24 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
-
-import jax
 import jax.numpy as jnp
 from jax import lax
 
-
 from ..history.chronology import resolve_mistaken_actions
-from ..replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-
-
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -27,38 +15,26 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-from .profile_result import ModeledSelfBeliefs
-
+from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
 from ..rules.meaning import EvidenceFlag
-
-from .semantic import (
-    HSMResult,
-    empty_hsm_result,
-)
-from ..solver.diagnostics import SolverDiagnostics
 from ..solver.capacities import (
     license_contribution_count,
     selected_action_license_count,
 )
+from .profile_result import ModeledSelfBeliefs
+from .semantic import HSMResult, empty_hsm_result
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
-from ..solver.program import KnowledgeFrameKind
 
 from ..rules.play_discard.current_actions import select_action_semantics
+from ..solver.knowledge import solve_knowledge_frame
+from ..solver.program import KnowledgeFrameKind
 from ..solver.work import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    add_knowledge_work_counts,
     empty_knowledge_work_counts,
 )
-from ..solver.results import (
-    KnowledgeWorkCounts,
-    SchedulerDiagnostics,
-)
-
-from ..solver.knowledge import solve_knowledge_frame
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -70,12 +46,6 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_historical_card_notes
 from ..history.source_projection import ProjectedBaseKnowledge
-from .action_semantics import aggregate_projected_action_semantics
-from .work import (
-    _include_mistaken_action_knowledge_work,
-    merge_knowledge_work_diagnostics,
-)
-from .row_packing import append_valid_rows
 from ..rules.clues.post_clue import compile_post_clue_projection
 from ..rules.relationships.historical import (
     project_historical_connections,
@@ -89,6 +59,12 @@ from ..solver.knowledge_plan import (
     SelectedKnowledgeProjection,
     apply_evidence_grounding,
     knowledge_frame_id,
+)
+from .action_semantics import aggregate_projected_action_semantics
+from .row_packing import append_valid_rows
+from .work import (
+    _include_mistaken_action_knowledge_work,
+    merge_knowledge_work_diagnostics,
 )
 
 

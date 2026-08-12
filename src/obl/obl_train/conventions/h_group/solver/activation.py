@@ -2,26 +2,19 @@
 
 from __future__ import annotations
 
-
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from .hierarchy import reduce_hierarchy
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
 from ..rules.meaning import NUM_CLASSIFIERS
-from .program import (
-    GuardedTemporalConstraintProgram,
-    LicenseKind,
-)
+from .hierarchy import reduce_hierarchy
+from .program import GuardedTemporalConstraintProgram, LicenseKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -47,13 +40,10 @@ from .predicates import (
 )
 from .relations import (
     _ExactStaticPlan,
-    compile_exact_static_plan,
     _play_connection_package_holds,
+    compile_exact_static_plan,
 )
-from .state import (
-    GuardStatus,
-    SolverState,
-)
+from .state import GuardStatus, SolverState
 
 
 def _reduce_output_contributions(

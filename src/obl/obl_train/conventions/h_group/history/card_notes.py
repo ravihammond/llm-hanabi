@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from jax import jit
 
-
-from ..replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-from ..replay.state import ActionKind
 from ..canonical_semantics import (
     canonical_focused_save_meanings,
     canonical_gtp_identity_domain,
@@ -33,15 +26,13 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
+from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ..replay.state import ActionKind
 from ..rules.evidence import CardNotes
-
-
 from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
+    pass
 from ..solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

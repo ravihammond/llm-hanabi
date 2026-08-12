@@ -2,34 +2,24 @@
 
 from __future__ import annotations
 
-
 from functools import partial
 from typing import TYPE_CHECKING
-
 
 import jax.numpy as jnp
 from jax import jit
 
-
-from ...replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-from ...replay.state import CardZone
 from ...canonical_semantics import (
     canonical_focused_save_meanings,
-    canonical_gtp_unary_duplicate_identity_masks,
     canonical_gtp,
     canonical_gtp_payload,
+    canonical_gtp_unary_duplicate_identity_masks,
     canonical_save_principle,
     canonical_two_save_visible_copy_eligibility,
     canonical_visible_copy_matches,
 )
+from ...projections.semantic import HSMResult
 from ...replay.copy_evidence import unreachable_identity_mask
-from ...replay.hand_geometry import (
-    select_chop_slot,
-    select_focus_slot,
-)
+from ...replay.hand_geometry import select_chop_slot, select_focus_slot
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -37,21 +27,14 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.state import CardZone
+from ...solver.capacities import license_contribution_count
+from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
 from ..relationships.state import ObligationKind
 
-
-from ..meaning import (
-    Classifier,
-    EvidenceFlag,
-    FocusedMeaning,
-)
-
-from ...projections.semantic import HSMResult
-
-from ...solver.capacities import license_contribution_count
-
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
+    pass
 from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

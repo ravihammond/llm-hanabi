@@ -5,12 +5,12 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from .projections.profile_result import (
+    MAX_UNSATISFIABLE_CORE_ROWS,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
     HSMSemanticCoordinateKind,
     HSMUnsatisfiableCore,
-    MAX_UNSATISFIABLE_CORE_ROWS,
 )
 from .projections.semantic import HSMResult
 from .replay.projection import HSMEvaluationRequest

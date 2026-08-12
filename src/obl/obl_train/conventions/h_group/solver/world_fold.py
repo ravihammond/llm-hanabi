@@ -7,21 +7,14 @@ without creating factorially duplicated semantic worlds.
 
 from __future__ import annotations
 
-
 import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..replay.limits import (
-    MAX_HAND_SIZE,
-    NUM_IDENTITIES,
-)
+from ..replay.limits import MAX_HAND_SIZE, NUM_IDENTITIES
 from ..replay.state import ActionKind
-from .copy_matching import (
-    matching_feasible,
-    matching_solution,
-)
 from .action_plan import SolverPlan
+from .copy_matching import matching_feasible, matching_solution
 
 
 @struct.dataclass

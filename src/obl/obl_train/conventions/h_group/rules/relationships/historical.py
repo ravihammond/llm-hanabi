@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -10,14 +9,7 @@ import jax
 import jax.numpy as jnp
 from jax import jit
 
-from .connections import current_obligation_candidate_card_ids
-
-from ...replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-
-
+from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -25,18 +17,13 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .state import (
-    MAX_CONNECTIONS,
-    ObligationKind,
-)
-
-
-from ...projections.semantic import HSMResult
-
+from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
 from ...solver.capacities import license_contribution_count
+from .connections import current_obligation_candidate_card_ids
+from .state import MAX_CONNECTIONS, ObligationKind
 
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
+    pass
 from ...solver.program import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

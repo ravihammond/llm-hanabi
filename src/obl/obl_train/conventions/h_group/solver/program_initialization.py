@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .capacities import ProgramTable, RuntimeShape
 from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE
-from .limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
+from .capacities import ProgramTable, RuntimeShape
+from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .program import (
+    NULL_ROW_ID,
     ActionLicenseTable,
     CardinalityTable,
     DecisionTable,
@@ -26,7 +24,6 @@ from .program import (
     IdentityRestrictionTable,
     KnowledgeFrameTable,
     KnowledgeQueryTable,
-    NULL_ROW_ID,
     ObligationTable,
     OutputContributionTable,
     PhysicalPredicatePolarity,
@@ -54,6 +51,8 @@ def _refs(capacity: int, amount: int = 1) -> jnp.ndarray:
 
 
 def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgram:
+    """Allocate owner-local empty program tables for one static topology."""
+
     capacity = capacities[ProgramTable.DECISIONS]
     decisions = DecisionTable(
         **_base(capacity),

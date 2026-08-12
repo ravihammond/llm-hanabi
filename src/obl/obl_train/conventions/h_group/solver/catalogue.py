@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-
 from functools import partial
-
 
 import jax
 import jax.numpy as jnp
 from jax import lax
-
 
 from ..replay.limits import (
     MAX_ACTIONS,
@@ -17,8 +14,6 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
 from ..rules.meaning import NUM_CLASSIFIERS
 from .program import GuardedTemporalConstraintProgram
 
@@ -34,23 +29,10 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .cache import (
-    KnowledgeWorkCache,
-    empty_knowledge_work_cache,
-)
-from .historical import (
-    _enumerate_multi_root_program,
-    _program_without_disabled_sources,
-)
-from .results import (
-    ExactSelectedSolveResult,
-    ExactSolveResult,
-    MultiRootExactSummary,
-)
-from .selected import (
-    _enumerate_selected_program,
-    _enumerate_selected_program_with_work,
-)
+from .cache import KnowledgeWorkCache, empty_knowledge_work_cache
+from .historical import _enumerate_multi_root_program, _program_without_disabled_sources
+from .results import ExactSelectedSolveResult, ExactSolveResult, MultiRootExactSummary
+from .selected import _enumerate_selected_program, _enumerate_selected_program_with_work
 from .work import (
     _add_scheduler_diagnostics,
     _empty_scheduler_diagnostics,

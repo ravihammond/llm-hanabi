@@ -9,44 +9,31 @@ Game behavior.
 
 from __future__ import annotations
 
-
 import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ...replay.limits import (
-    MAX_ACTIONS,
-    MAX_HAND_SIZE,
-)
-from ..evidence import ActionClassification
-from ..meaning import (
-    Classifier,
-    EvidenceFlag,
-)
 from ...projections.selected import FollowViolation
 from ...projections.semantic import HSMResult
-from ..relationships.state import ObligationKind
+from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...replay.state import ActionKind
-from ..relationships.connections import (
-    current_obligation_candidate_card_ids,
-    effective_gotten,
-)
-from ...solver.hierarchy import (
-    project_action_hierarchy,
-    reduce_hierarchy,
-)
-from ...solver.action_plan import (
-    SolverPlan,
-    compile_action,
-)
+from ...solver.action_plan import SolverPlan, compile_action
+from ...solver.hierarchy import project_action_hierarchy, reduce_hierarchy
 from ...solver.world_fold import (
     TrainingWorldFold,
     WorldFold,
     fold_profiler_worlds,
     fold_training_worlds,
 )
+from ..evidence import ActionClassification
+from ..meaning import Classifier, EvidenceFlag
+from ..relationships.connections import (
+    current_obligation_candidate_card_ids,
+    effective_gotten,
+)
+from ..relationships.state import ObligationKind
 
 
 @struct.dataclass

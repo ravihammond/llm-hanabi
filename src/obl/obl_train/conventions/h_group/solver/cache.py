@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-
-from flax import struct
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
-
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from ..rules.meaning import NUM_CLASSIFIERS
 from .program import GuardedTemporalConstraintProgram
 
@@ -31,10 +23,7 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .results import (
-    FrameSolution,
-    _SelectedInterpretationAggregate,
-)
+from .results import FrameSolution, _SelectedInterpretationAggregate
 
 
 @struct.dataclass

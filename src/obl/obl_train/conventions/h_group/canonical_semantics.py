@@ -6,17 +6,9 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from .replay.limits import (
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    NUM_IDENTITIES,
-)
-from .solver.limits import (
-    MAX_PHYSICAL_PREDICATE_ATOMS,
-    MAX_PHYSICAL_PREDICATE_CLAUSES,
-)
 from .replay.hand_geometry import select_chop_slot
+from .replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
+from .solver.limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 

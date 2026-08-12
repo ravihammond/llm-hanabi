@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from ...replay.projection import (
-    HSMEvaluationRequest,
-    ObserverReplayProjection,
-)
-
-
+from ...projections.semantic import HSMResult
 from ...replay.hand_geometry import select_focus_slot
 from ...replay.limits import (
     MAX_ACTIONS,
@@ -26,19 +19,13 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
-from ..meaning import (
-    NUM_CLASSIFIERS,
-    FocusedMeaning,
-)
-from ..evidence import ActionClassification
-from ...projections.semantic import HSMResult
-
+from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
 from ...solver.capacities import license_contribution_count
+from ..evidence import ActionClassification
+from ..meaning import NUM_CLASSIFIERS, FocusedMeaning
 
 if TYPE_CHECKING:
-    from ...solver.capacities import RuntimeShape
+    pass
 from ...solver.program import (
     GuardedTemporalConstraintProgram,
     KnowledgeFrameKind,
@@ -55,14 +42,8 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ...projections.row_packing import append_valid_rows
 from ..clues.post_clue import compile_post_clue_projection
-from .guarded import (
-    ConditionalEffectiveGeometry,
-    GuardedResultSemanticReferences,
-)
-from .projection import (
-    HistoricalSemanticReplay,
-    representative_identity,
-)
+from .guarded import ConditionalEffectiveGeometry, GuardedResultSemanticReferences
+from .projection import HistoricalSemanticReplay, representative_identity
 
 
 def append_conditional_ready_focus_connections(

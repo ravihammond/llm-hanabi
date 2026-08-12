@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from enum import IntEnum
 
 import jax.numpy as jnp
@@ -20,15 +19,8 @@ from ..replay.limits import (
     NULL_PLAYER_ID,
     NUM_IDENTITIES,
 )
-from ..rules.evidence import (
-    ActionClassification,
-    CardNotes,
-)
-from ..rules.meaning import (
-    NUM_CLASSIFIERS,
-    NUM_EVIDENCE_FLAGS,
-    NUM_FOCUSED_MEANINGS,
-)
+from ..rules.evidence import ActionClassification, CardNotes
+from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
 from ..rules.relationships.state import MAX_CONNECTIONS, MAX_OBLIGATIONS
 from ..solver.diagnostics import CapacityDiagnostics
 

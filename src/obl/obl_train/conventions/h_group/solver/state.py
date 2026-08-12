@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-
 from enum import IntEnum
 
-
+import jax.numpy as jnp
 from flax import struct
 
-import jax.numpy as jnp
-
-
-from ..replay.limits import (
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
+from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

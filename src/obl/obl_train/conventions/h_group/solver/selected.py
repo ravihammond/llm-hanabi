@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from .hierarchy import reduce_hierarchy
-from ..replay.limits import (
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-
-
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from ..rules.meaning import NUM_CLASSIFIERS
+from .hierarchy import reduce_hierarchy
 from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -57,17 +49,11 @@ from .results import (
 from .semantic_cells import (
     _compile_exact_semantic_program,
     _physical_semantic_partition,
-    selected_interpretation_reducers,
     _semantic_cell_for_card,
+    selected_interpretation_reducers,
 )
-from .state import (
-    SolverState,
-    _restore_solver_state,
-)
-from .work import (
-    saturating_add_count,
-    saturating_add_with_overflow,
-)
+from .state import SolverState, _restore_solver_state
+from .work import saturating_add_count, saturating_add_with_overflow
 
 
 def _compute_selected_leaf_contribution(

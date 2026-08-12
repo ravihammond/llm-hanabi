@@ -10,29 +10,22 @@ cannot be disabled by this stage.
 
 from __future__ import annotations
 
-
 import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
 from ..replay.limits import MAX_TRANSITIONS
-from ..rules.meaning import NUM_CLASSIFIERS
-from .mistaken import MistakenActions
 from ..replay.projection import HSMEvaluationRequest
-from ..solver.program import (
-    GuardedTemporalConstraintProgram,
-    LicenseKind,
-)
+from ..rules.meaning import NUM_CLASSIFIERS
+from ..solver.catalogue import solve_exact_multi_root
+from ..solver.program import GuardedTemporalConstraintProgram, LicenseKind
+from ..solver.results import KnowledgeWorkCounts, MultiRootExactSummary
 from ..solver.work import (
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
 )
-from ..solver.results import (
-    KnowledgeWorkCounts,
-    MultiRootExactSummary,
-)
-from ..solver.catalogue import solve_exact_multi_root
+from .mistaken import MistakenActions
 
 
 @struct.dataclass

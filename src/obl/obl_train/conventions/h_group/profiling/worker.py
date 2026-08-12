@@ -8,11 +8,7 @@ import json
 import os
 from typing import TYPE_CHECKING, Any
 
-from .protocol import (
-    PROTOCOL_FD_ENV,
-    ProfileWorkerFailureKind,
-    ProtocolWriter,
-)
+from .protocol import PROTOCOL_FD_ENV, ProfileWorkerFailureKind, ProtocolWriter
 
 if TYPE_CHECKING:
     from .model import ProfileConfig

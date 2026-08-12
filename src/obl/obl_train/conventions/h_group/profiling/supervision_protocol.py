@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
-import math
 import os
 import queue
-import secrets
-import signal
-import subprocess
-import sys
 import threading
-import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import psutil
 
 from .protocol import (
     FRAME_HEADER_BYTES,
-    PROTOCOL_FD_ENV,
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
     ProtocolFrameKind,
@@ -29,7 +19,7 @@ from .protocol import (
 )
 
 if TYPE_CHECKING:
-    from .model import ProfileConfig
+    pass
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
@@ -52,17 +42,7 @@ _PHASE_DISPLAY_NAMES = {
 }
 
 
-from .supervision_models import (
-    ProfileSupervisorEvidence,
-    ProfilePhaseObservation,
-    PhaseObservation,
-    TreeSample,
-    ProtocolError,
-    ProtocolState,
-    active_phase,
-    public_phase_observations,
-    resource_phase,
-)
+from .supervision_models import ProtocolError, ProtocolState, TreeSample
 
 
 def terminal_mapping(message: dict[str, Any], name: str) -> dict[str, Any]:

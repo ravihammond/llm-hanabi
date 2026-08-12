@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from ..replay.limits import (
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
 from ..projections.profile_result import MAX_HSM_PROFILE_DECISIONS
-
-
+from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .program import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -30,10 +23,7 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
 )
 
 from .cache import KnowledgeWorkCache
-from .results import (
-    KnowledgeWorkCounts,
-    SchedulerDiagnostics,
-)
+from .results import KnowledgeWorkCounts, SchedulerDiagnostics
 
 
 def empty_knowledge_work_counts() -> KnowledgeWorkCounts:

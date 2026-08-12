@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-
-from typing import (
-    Any,
-    Callable,
-)
-
+from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-
-from .hierarchy import reduce_hierarchy
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -22,9 +15,8 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-
-
 from ..rules.meaning import NUM_CLASSIFIERS
+from .hierarchy import reduce_hierarchy
 from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,
@@ -45,10 +37,7 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .cache import (
-    KnowledgeWorkCache,
-    empty_knowledge_work_cache,
-)
+from .cache import KnowledgeWorkCache, empty_knowledge_work_cache
 from .decisions import (
     _canonical_decision_keys,
     _derived_knowledge_query_decisions,
@@ -82,17 +71,13 @@ from .semantic_cells import (
     _referenced_physical_predicate_sets,
     _semantic_cell_for_card,
 )
-from .state import (
-    GuardStatus,
-    SolverState,
-    initialize_solver_state,
-)
+from .state import GuardStatus, SolverState, initialize_solver_state
 from .work import (
+    _saturating_sum_counts,
+    knowledge_work_counts,
     pad_profile_decision_axis,
     saturating_add_count,
     saturating_add_with_overflow,
-    _saturating_sum_counts,
-    knowledge_work_counts,
 )
 
 

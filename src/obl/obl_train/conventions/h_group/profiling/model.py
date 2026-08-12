@@ -2,64 +2,24 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
-import os
-import re
-import sys
-import textwrap
-from dataclasses import dataclass, field, fields
-from pathlib import Path
-from time import monotonic, perf_counter_ns
-from typing import Any, Callable, NamedTuple
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 
-import jax
 import jax.numpy as jnp
-import jaxmarl
-import numpy as np
 
-from llm_hanabi.game_seed import (
-    game_seed_from_run_coordinates,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed,
-)
-from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
-from obl.obl_train.hanabi_render import (
-    format_card_identity,
-    format_profiler_game_state,
-)
-from ..replay.archive import ArchiveReplay
-from ..replay.state import generation_id_from_game_seed_key
-from ..rules.meaning import (
-    EvidenceFlag,
-    FocusedMeaning,
-    Classifier,
-)
-from ..projections.profile_result import (
-    HSMEvaluationFailureCategory,
-    HSMEvaluationPhase,
-    HSMProfileCounter,
-    HSMProfileTelemetry,
-    empty_hsm_profile_telemetry,
-)
+from llm_hanabi.game_seed import game_seed_from_run_coordinates
+
+from ..projections.profile_result import HSMProfileTelemetry
+from ..runtime import HGroupLaneState
 from ..solver.capacities import standard_topology_shape
+from .protocol import ProfileWorkerFailureKind
 from .supervision_models import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_SAMPLE_INTERVAL_SECONDS,
     DEFAULT_TERMINATION_GRACE_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
-)
-from .protocol import ProfileWorkerFailureKind, ProfileWorkerPhase
-from ..solver.program import DecisionKind
-from ..runtime import (
-    HGroupLaneState,
-    evaluate_h_group_profiled_catalogue,
-    initialize_h_group_lane,
-)
-from ..replay.normalization import (
-    JAXMARLHSMAdapter,
-    boundary_zero_from_jaxmarl_state,
 )
 
 
