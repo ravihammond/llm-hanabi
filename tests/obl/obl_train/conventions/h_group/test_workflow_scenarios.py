@@ -346,43 +346,62 @@ def test_boundary_zero_replay_supports_every_player_topology(num_players: int) -
 
 
 @pytest.mark.jax
-def test_dead_suit_and_duplicate_trash_preserve_selected_workflows() -> None:
+@pytest.mark.parametrize(
+    ("dealt_prefix", "action_ids"),
+    (
+        (
+            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7),
+            (10, 0, 18, 4, 17, 15, 0, 0),
+        ),
+        ((3, 5, 6, 7, 8, 3, 10, 11, 12, 13), (18, 18, 10, 10, 0)),
+    ),
+    ids=("dead-suit", "duplicate-trash"),
+)
+def test_trash_evidence_preserves_selected_workflows(
+    dealt_prefix: tuple[int, ...], action_ids: tuple[int, ...]
+) -> None:
     """Dead-suit and duplicate-copy evidence outrank ordinary chop geometry."""
 
-    dead_suit = _classify_preset_history(
-        (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7),
-        (10, 0, 18, 4, 17, 15, 0, 0),
-    )
-    duplicate = _classify_preset_history(
-        (3, 5, 6, 7, 8, 3, 10, 11, 12, 13),
-        (18, 18, 10, 10, 0),
-    )
-
-    assert dead_suit == (True, False)
-    assert duplicate == (True, False)
+    assert _classify_preset_history(dealt_prefix, action_ids) == (True, False)
 
 
 @pytest.mark.jax
-def test_early_game_and_static_mcvp_preserve_selected_workflows() -> None:
+@pytest.mark.parametrize(
+    ("dealt_prefix", "action_ids", "mcvp_enabled", "expected"),
+    (
+        (
+            (5, 6, 7, 8, 9, 0, 11, 12, 13, 14),
+            (0,),
+            False,
+            (False, True),
+        ),
+        (
+            (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
+            (15, 15, 15),
+            False,
+            (True, False),
+        ),
+        (
+            (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
+            (15, 15, 15),
+            True,
+            (False, True),
+        ),
+    ),
+    ids=("early-game", "tempo-default", "tempo-mcvp"),
+)
+def test_early_game_and_mcvp_preserve_selected_workflows(
+    dealt_prefix: tuple[int, ...],
+    action_ids: tuple[int, ...],
+    mcvp_enabled: bool,
+    expected: tuple[bool, bool],
+) -> None:
     """Early Game and optional MCVP retain their distinct clue/discard rules."""
 
-    opening_discard = _classify_preset_history(
-        (5, 6, 7, 8, 9, 0, 11, 12, 13, 14),
-        (0,),
+    assert (
+        _classify_preset_history(dealt_prefix, action_ids, mcvp_enabled=mcvp_enabled)
+        == expected
     )
-    tempo_default = _classify_preset_history(
-        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
-        (15, 15, 15),
-    )
-    tempo_mcvp = _classify_preset_history(
-        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
-        (15, 15, 15),
-        mcvp_enabled=True,
-    )
-
-    assert opening_discard == (False, True)
-    assert tempo_default == (True, False)
-    assert tempo_mcvp == (False, True)
 
 
 @pytest.mark.jax

@@ -414,7 +414,7 @@ def _compile_multi_root_semantics(
                 historical_semantic_tape=historical_semantic_tape,
             )
             return compile_action_license_opportunities(
-                projection,
+                boundary,
                 root_request,
                 base.result,
                 root_actor,

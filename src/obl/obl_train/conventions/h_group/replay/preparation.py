@@ -42,6 +42,11 @@ class PreparedActorBoundaries:
         valid: Boolean boundary axis with shape ``[MAX_BOUNDARIES]``; rows
             through the requested target Replay Boundary are true.
         actor: Acting-seat scalar for each boundary, shape ``[MAX_BOUNDARIES]``.
+        hand_card_ids_by_player: Stable Card IDs with axes
+            ``[boundary, player, hand_slot]``. This is the canonical public hand
+            geometry used by historical rule compilation.
+        hand_valid_by_player: Structural validity aligned with
+            ``hand_card_ids_by_player``.
         hand_card_ids: Stable Card IDs with axes ``[boundary, hand_slot]``.
         hand_valid: Structural validity with axes ``[boundary, hand_slot]``.
         candidate_identity_masks: Packed actor-relative Candidate Identity
@@ -51,17 +56,31 @@ class PreparedActorBoundaries:
             ``[boundary, hand_slot]``.
         remaining_identity_counts: Visible-copy multiplicities with axes
             ``[boundary, identity]``.
+        unplayed_identity_counts: Standard-deck multiplicities minus public
+            discards, with axes ``[boundary, identity]``. Unlike remaining
+            counts, visible in-hand copies are not removed.
+        identity_domains: Actor-relative Candidate Identity Masks for every born
+            Stable Card ID, with axes ``[boundary, card]``. Cards visible to a
+            historical actor remain bounded by the outer observer's evidence.
+        outer_identity_domains: Candidate Identity Masks available to the
+            selected outer observer at each boundary, with axes
+            ``[boundary, card]``.
         trash_identity_membership: Observer-legal Trash membership with axes
             ``[boundary, identity]``.
     """
 
     valid: jnp.ndarray
     actor: jnp.ndarray
+    hand_card_ids_by_player: jnp.ndarray
+    hand_valid_by_player: jnp.ndarray
     hand_card_ids: jnp.ndarray
     hand_valid: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
     literal_gotten: jnp.ndarray
     remaining_identity_counts: jnp.ndarray
+    unplayed_identity_counts: jnp.ndarray
+    identity_domains: jnp.ndarray
+    outer_identity_domains: jnp.ndarray
     trash_identity_membership: jnp.ndarray
 
 
@@ -199,11 +218,11 @@ def _prepare_projected_boundary(
                 padding and therefore invalid.
 
         Returns:
-            A tuple containing row validity, actor seat, Stable Card IDs,
-            HSM-Hand-Slot validity, Candidate Identity Masks, literal-gotten
-            flags, remaining copy counts, and Trash identity membership. Hand
-            arrays use ``MAX_HAND_SIZE`` oldest/rightmost-first order; identity
-            arrays use the canonical ``NUM_IDENTITIES`` color-major axis.
+            A tuple containing row validity, actor seat, public hand geometry,
+            actor hand evidence, remaining copy counts, all-card actor-relative
+            domains, and Trash identity membership. Hand arrays use
+            ``MAX_HAND_SIZE`` oldest/rightmost-first order; identity arrays use
+            the canonical ``NUM_IDENTITIES`` color-major axis.
 
         Notes:
             The actor's own cards use only that actor's literal knowledge.
@@ -215,7 +234,9 @@ def _prepare_projected_boundary(
 
         valid = boundary <= request.target_boundary
         actor = projection.current_player[boundary]
-        hands = projection.hand_card_ids[boundary, actor]
+        hands_by_player = projection.hand_card_ids[boundary]
+        hands_by_player_valid = valid & (hands_by_player >= 0)
+        hands = hands_by_player[actor]
         hand_valid = valid & (hands >= 0)
         safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
         domains = observer_identity_domains(
@@ -223,11 +244,19 @@ def _prepare_projected_boundary(
             evidence_boundary=boundary,
             perspective_player=actor,
         )
+        outer_domains = observer_identity_domains(
+            projection,
+            evidence_boundary=boundary,
+            perspective_player=request.perspective_player,
+        )
         candidate_masks = jnp.where(hand_valid, domains[safe_hands], jnp.uint32(0))
         literal_gotten = (
             projection.literal_gotten_before[boundary][safe_hands] & hand_valid
         )
         remaining_counts = remaining_identity_counts(domains, hands, hand_valid)
+        unplayed_counts = jnp.asarray(
+            STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.int8
+        ) - projection.discard_counts[boundary].astype(jnp.int8)
         trash_mask = unreachable_identity_mask(
             projection.fireworks[boundary],
             projection.discard_counts[boundary],
@@ -242,11 +271,16 @@ def _prepare_projected_boundary(
         return (
             valid,
             jnp.where(valid, actor, jnp.int8(-1)),
+            jnp.where(hands_by_player_valid, hands_by_player, jnp.int8(-1)),
+            hands_by_player_valid,
             jnp.where(hand_valid, hands, jnp.int8(-1)),
             hand_valid,
             candidate_masks,
             literal_gotten,
             jnp.where(valid, remaining_counts, jnp.int8(0)),
+            jnp.where(valid, unplayed_counts, jnp.int8(0)),
+            jnp.where(valid, domains, jnp.uint32(0)),
+            jnp.where(valid, outer_domains, jnp.uint32(0)),
             jnp.where(
                 valid,
                 (trash_mask & identity_bits) != 0,
@@ -257,21 +291,31 @@ def _prepare_projected_boundary(
     (
         actor_valid,
         actors,
+        actor_hands_by_player,
+        actor_hands_by_player_valid,
         actor_hands,
         actor_hand_valid,
         actor_candidate_masks,
         actor_literal_gotten,
         actor_remaining_counts,
+        actor_unplayed_counts,
+        actor_identity_domains,
+        outer_identity_domains,
         actor_trash_membership,
     ) = jax.vmap(prepare_actor)(boundary_axis)
     prepared_actors = PreparedActorBoundaries(
         valid=actor_valid,
         actor=actors,
+        hand_card_ids_by_player=actor_hands_by_player,
+        hand_valid_by_player=actor_hands_by_player_valid,
         hand_card_ids=actor_hands,
         hand_valid=actor_hand_valid,
         candidate_identity_masks=actor_candidate_masks,
         literal_gotten=actor_literal_gotten,
         remaining_identity_counts=actor_remaining_counts,
+        unplayed_identity_counts=actor_unplayed_counts,
+        identity_domains=actor_identity_domains,
+        outer_identity_domains=outer_identity_domains,
         trash_identity_membership=actor_trash_membership,
     )
     actor = actors[request.target_boundary]

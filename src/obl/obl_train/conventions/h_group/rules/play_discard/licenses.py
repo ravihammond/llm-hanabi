@@ -18,7 +18,8 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.preparation import PreparedReplayBoundary
+from ...replay.projection import HSMEvaluationRequest
 from ...solver.capacities import license_contribution_count
 from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
 
@@ -501,7 +502,7 @@ from .clue_license_context import prepare_historical_clue_license_context
 
 
 def compile_action_license_opportunities(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
     acting_player: jnp.ndarray,
@@ -516,45 +517,45 @@ def compile_action_license_opportunities(
     projected rule rows and hindsight physical predicates are emitted through
     this one canonical compiler.
     """
-    (
-        action_id,
-        active,
-        already_gotten_by_card,
-        classification,
-        clue_physical_semantics,
-        correlated_duplicate_valid,
-        correlated_gotten_card_ids,
-        correlated_identity_masks,
-        correlated_new_card_ids,
-        critical_save,
-        domain,
-        five_save,
-        focus_bad_touch_domain,
-        focus_card,
-        focus_good_touch_domain,
-        focus_on_chop,
-        focus_slot,
-        follow_domain,
-        hand,
-        identity_bits,
-        known_trash,
-        newly_touched,
-        peer_meaning,
-        ready,
-        ready_source_by_card,
-        recipient_has_known_trash,
-        safe_action,
-        safe_focus_card,
-        side_bad_touch_masks,
-        side_good_touch_masks,
-        side_new,
-        slot_axis,
-        two_save,
-        violation_domain,
-        waiting_play,
-    ) = prepare_historical_clue_license_context(
-        archive, request, result, acting_player, historical_replay
+    archive = boundary.replay
+    context = prepare_historical_clue_license_context(
+        boundary, request, result, acting_player, historical_replay
     )
+    action_id = context.action_id
+    active = context.active
+    already_gotten_by_card = context.already_gotten_by_card
+    classification = context.classification
+    clue_physical_semantics = context.clue_physical_semantics
+    correlated_duplicate_valid = context.correlated_duplicate_valid
+    correlated_gotten_card_ids = context.correlated_gotten_card_ids
+    correlated_identity_masks = context.correlated_identity_masks
+    correlated_new_card_ids = context.correlated_new_card_ids
+    critical_save = context.critical_save
+    domain = context.domain
+    five_save = context.five_save
+    focus_bad_touch_domain = context.focus_bad_touch_domain
+    focus_card = context.focus_card
+    focus_good_touch_domain = context.focus_good_touch_domain
+    focus_on_chop = context.focus_on_chop
+    focus_slot = context.focus_slot
+    follow_domain = context.follow_domain
+    hand = context.hand
+    identity_bits = context.identity_bits
+    known_trash = context.known_trash
+    newly_touched = context.newly_touched
+    peer_meaning = context.peer_meaning
+    ready = context.ready
+    ready_source_by_card = context.ready_source_by_card
+    recipient_has_known_trash = context.recipient_has_known_trash
+    safe_action = context.safe_action
+    safe_focus_card = context.safe_focus_card
+    side_bad_touch_masks = context.side_bad_touch_masks
+    side_good_touch_masks = context.side_good_touch_masks
+    side_new = context.side_new
+    slot_axis = context.slot_axis
+    two_save = context.two_save
+    violation_domain = context.violation_domain
+    waiting_play = context.waiting_play
     if retained_action_id is None:
         rule_follow = classification.rule_follow_mask
         rule_violation = classification.rule_violation_mask

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import jax.numpy as jnp
 
 from ..canonical import (
@@ -12,7 +14,6 @@ from ..canonical import (
     canonical_two_save_visible_copy_eligibility,
     canonical_visible_copy_matches,
 )
-from ...replay.copy_evidence import unreachable_identity_mask
 from ...replay.hand_geometry import select_chop_slot
 from ...replay.limits import (
     MAX_ACTIONS,
@@ -20,15 +21,17 @@ from ...replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ...replay.preparation import PreparedReplayBoundary
 from ...replay.state import ActionKind, CardZone
 from ...solver.knowledge_plan import build_clue_identity_mask
 from ...solver.license_opportunities import CORRELATED_DUPLICATE_PREDICATE_COUNT
+from ...solver.license_opportunities import CluePhysicalSemanticOpportunities
 from ..clues.physical import (
     compile_clue_physical_semantic_opportunities,
     giver_visible_hand_geometry,
 )
+from ..evidence import ActionClassification
 from ..relationships.projection import (
     canonical_play_connection_projection,
     effective_or_observer_identity_domains,
@@ -36,26 +39,111 @@ from ..relationships.projection import (
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
+
+
+@dataclass(frozen=True)
+class HistoricalClueLicenseContext:
+    """Rule-ready evidence for one historical clue at its Replay Boundary.
+
+    The value groups the focus meaning, Good Touch evidence, connection state,
+    and response geometry that one Action License compilation consumes. Every
+    physical field originates in ``PreparedReplayBoundary``; convention-derived
+    fields originate in the historical semantic replay.
+
+    Attributes:
+        action_id: Accepted Canonical Action ID at the target boundary.
+        active: Whether the target is a visible clue by the supplied actor.
+        already_gotten_by_card: Pre-clue gotten state by Stable Card ID.
+        classification: Projected peer rule classification for the clue.
+        clue_physical_semantics: Exact focus and connection predicate candidates.
+        correlated_duplicate_valid: Valid correlated Good Touch duplicate rows.
+        correlated_gotten_card_ids: Previously gotten cards for duplicate rows.
+        correlated_identity_masks: Identity guards for duplicate rows.
+        correlated_new_card_ids: Newly touched cards for duplicate rows.
+        critical_save: Focus identities licensed by Critical Save.
+        domain: Actor-relative Candidate Identity Mask for the focus card.
+        five_save: Focus identities licensed by 5 Save.
+        focus_bad_touch_domain: Bad Touch identities for the focus card.
+        focus_card: Stable Card ID selected as the literal/projected focus.
+        focus_good_touch_domain: Good Touch identities for the focus card.
+        focus_on_chop: Whether the focus occupies the recipient's chop slot.
+        focus_slot: HSM Hand Slot occupied by the focus card.
+        follow_domain: Focus identities supported by a peer clue meaning.
+        hand: Recipient Stable Card IDs in HSM Hand Slot order.
+        identity_bits: Canonical one-bit masks for all physical identities.
+        known_trash: Recipient slots literally known to be Trash.
+        newly_touched: Recipient slots first touched by this clue.
+        peer_meaning: Per-identity direct clue meanings before Save Principle.
+        ready: Focus identities immediately playable at this boundary.
+        ready_source_by_card: Chronological ready-Play Source by Stable Card ID.
+        recipient_has_known_trash: Whether any recipient slot is known Trash.
+        safe_action: In-range action index used for fixed-shape reads.
+        safe_focus_card: In-range Stable Card index used for fixed-shape reads.
+        side_bad_touch_masks: Bad Touch domains for recipient side cards.
+        side_good_touch_masks: Good Touch domains for recipient side cards.
+        side_new: Newly touched non-focus recipient slots.
+        slot_axis: Canonical fixed HSM Hand Slot axis.
+        two_save: Focus identities licensed by ordinary 2 Save.
+        violation_domain: Focus identities lacking a peer clue meaning.
+        waiting_play: Focus identities supported by a waiting Play Connection.
+    """
+
+    action_id: jnp.ndarray
+    active: jnp.ndarray
+    already_gotten_by_card: jnp.ndarray
+    classification: ActionClassification
+    clue_physical_semantics: CluePhysicalSemanticOpportunities
+    correlated_duplicate_valid: jnp.ndarray
+    correlated_gotten_card_ids: jnp.ndarray
+    correlated_identity_masks: jnp.ndarray
+    correlated_new_card_ids: jnp.ndarray
+    critical_save: jnp.ndarray
+    domain: jnp.ndarray
+    five_save: jnp.ndarray
+    focus_bad_touch_domain: jnp.ndarray
+    focus_card: jnp.ndarray
+    focus_good_touch_domain: jnp.ndarray
+    focus_on_chop: jnp.ndarray
+    focus_slot: jnp.ndarray
+    follow_domain: jnp.ndarray
+    hand: jnp.ndarray
+    identity_bits: jnp.ndarray
+    known_trash: jnp.ndarray
+    newly_touched: jnp.ndarray
+    peer_meaning: jnp.ndarray
+    ready: jnp.ndarray
+    ready_source_by_card: jnp.ndarray
+    recipient_has_known_trash: jnp.ndarray
+    safe_action: jnp.ndarray
+    safe_focus_card: jnp.ndarray
+    side_bad_touch_masks: jnp.ndarray
+    side_good_touch_masks: jnp.ndarray
+    side_new: jnp.ndarray
+    slot_axis: jnp.ndarray
+    two_save: jnp.ndarray
+    violation_domain: jnp.ndarray
+    waiting_play: jnp.ndarray
 
 
 def prepare_historical_clue_license_context(
-    archive,
+    boundary: PreparedReplayBoundary,
     request,
     result,
     acting_player,
     historical_replay,
-):
-    """Prepare actor-relative physical and direct-meaning clue evidence."""
+) -> HistoricalClueLicenseContext:
+    """Compile actor-relative physical and direct-meaning clue evidence."""
 
+    archive = boundary.replay
     transition = request.target_boundary.astype(jnp.int32)
+    prepared_actor = boundary.actors
     action_id = archive.transition_action_id[transition]
     kind = archive.transition_action_kind[transition]
     clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
         kind == int(ActionKind.REVEAL_RANK)
     )
     hindsight_visible = transition < request.evidence_boundary
-    hand = archive.hand_card_ids[
+    hand = prepared_actor.hand_card_ids_by_player[
         transition, archive.transition_target_player[transition].astype(jnp.int32)
     ]
     safe_hand = jnp.clip(hand, 0, MAX_CARDS - 1)
@@ -69,7 +157,8 @@ def prepare_historical_clue_license_context(
         literal_focus_card,
     ).astype(jnp.int32)
     safe_focus_card = jnp.clip(focus_card, 0, MAX_CARDS - 1)
-    domain = archive.card_identity_mask[safe_focus_card]
+    actor_domains = prepared_actor.identity_domains[transition]
+    domain = actor_domains[safe_focus_card]
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     colors = identity_axis // 5
@@ -84,16 +173,20 @@ def prepare_historical_clue_license_context(
     focus_on_chop = (focus_card >= 0) & (focus_slot == chop_slot)
     clue_value = archive.transition_clue_value[transition].astype(jnp.int32)
     is_color = archive.transition_clue_is_color[transition]
-    trash_identity_mask = unreachable_identity_mask(
-        fireworks, archive.discard_counts[transition]
+    trash_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            prepared_actor.trash_identity_membership[transition],
+            identity_bits,
+            jnp.uint32(0),
+        )
     )
-    remaining_copies = _COPY_COUNTS[identity_axis] - archive.discard_counts[
-        transition, identity_axis
-    ].astype(jnp.uint8)
+    remaining_copies = prepared_actor.unplayed_identity_counts[transition].astype(
+        jnp.uint8
+    )
     critical = remaining_copies == 1
-    visible_hands = archive.hand_card_ids[transition]
+    visible_hands = prepared_actor.hand_card_ids_by_player[transition]
     visible_safe = jnp.clip(visible_hands, 0, MAX_CARDS - 1)
-    visible_domains = archive.card_identity_mask[visible_safe]
+    visible_domains = actor_domains[visible_safe]
     visible_to_actor = (visible_hands >= 0) & (
         jnp.arange(MAX_PLAYERS, dtype=jnp.int8)[:, None] != acting_player
     )
@@ -153,7 +246,7 @@ def prepare_historical_clue_license_context(
     )
     source_domains = effective_or_observer_identity_domains(
         effective_identity_masks,
-        archive.observer_identity_mask_by_boundary[transition, acting_player],
+        actor_domains,
     )
     blocked_finesse_owner = historical_timeline.blocked_finesse_owner_before[transition]
     exact_connections = canonical_play_connection_projection(
@@ -200,7 +293,7 @@ def prepare_historical_clue_license_context(
     outer_observer = request.perspective_player.astype(jnp.int32)
     outer_domains = effective_or_observer_identity_domains(
         effective_identity_masks,
-        archive.observer_identity_mask_by_boundary[transition, outer_observer],
+        prepared_actor.outer_identity_domains[transition],
     )
     outer_post_clue_domains = outer_domains & jnp.where(
         recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
@@ -219,7 +312,9 @@ def prepare_historical_clue_license_context(
         newly_touched_by_card=archive.touched_card_mask[transition]
         & ~already_gotten_by_card,
         candidate_card_ids=hand,
-        outer_hand_card_ids=archive.hand_card_ids[transition, outer_observer],
+        outer_hand_card_ids=prepared_actor.hand_card_ids_by_player[
+            transition, outer_observer
+        ],
         clue_identity_bits=clue_identity_lanes,
         giver=acting_player,
         outer_observer=outer_observer,
@@ -289,40 +384,40 @@ def prepare_historical_clue_license_context(
         jnp.where(peer_meaning, identity_bits, jnp.uint32(0))
     )
     violation_domain = domain & ~follow_domain
-    return (
-        action_id,
-        active,
-        already_gotten_by_card,
-        classification,
-        clue_physical_semantics,
-        correlated_duplicate_valid,
-        correlated_gotten_card_ids,
-        correlated_identity_masks,
-        correlated_new_card_ids,
-        critical_save,
-        domain,
-        five_save,
-        focus_bad_touch_domain,
-        focus_card,
-        focus_good_touch_domain,
-        focus_on_chop,
-        focus_slot,
-        follow_domain,
-        hand,
-        identity_bits,
-        known_trash,
-        newly_touched,
-        peer_meaning,
-        ready,
-        ready_source_by_card,
-        recipient_has_known_trash,
-        safe_action,
-        safe_focus_card,
-        side_bad_touch_masks,
-        side_good_touch_masks,
-        side_new,
-        slot_axis,
-        two_save,
-        violation_domain,
-        waiting_play,
+    return HistoricalClueLicenseContext(
+        action_id=action_id,
+        active=active,
+        already_gotten_by_card=already_gotten_by_card,
+        classification=classification,
+        clue_physical_semantics=clue_physical_semantics,
+        correlated_duplicate_valid=correlated_duplicate_valid,
+        correlated_gotten_card_ids=correlated_gotten_card_ids,
+        correlated_identity_masks=correlated_identity_masks,
+        correlated_new_card_ids=correlated_new_card_ids,
+        critical_save=critical_save,
+        domain=domain,
+        five_save=five_save,
+        focus_bad_touch_domain=focus_bad_touch_domain,
+        focus_card=focus_card,
+        focus_good_touch_domain=focus_good_touch_domain,
+        focus_on_chop=focus_on_chop,
+        focus_slot=focus_slot,
+        follow_domain=follow_domain,
+        hand=hand,
+        identity_bits=identity_bits,
+        known_trash=known_trash,
+        newly_touched=newly_touched,
+        peer_meaning=peer_meaning,
+        ready=ready,
+        ready_source_by_card=ready_source_by_card,
+        recipient_has_known_trash=recipient_has_known_trash,
+        safe_action=safe_action,
+        safe_focus_card=safe_focus_card,
+        side_bad_touch_masks=side_bad_touch_masks,
+        side_good_touch_masks=side_good_touch_masks,
+        side_new=side_new,
+        slot_axis=slot_axis,
+        two_save=two_save,
+        violation_domain=violation_domain,
+        waiting_play=waiting_play,
     )

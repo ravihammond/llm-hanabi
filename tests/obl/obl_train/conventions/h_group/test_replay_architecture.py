@@ -113,6 +113,37 @@ def test_semantic_owners_cannot_reach_archive_or_projection_implementations() ->
     assert violations == []
 
 
+def test_historical_rules_consume_canonical_prepared_actor_evidence() -> None:
+    """Historical clue rules cannot reconstruct observer-relative preparation."""
+
+    context = _tree("rules/play_discard/clue_license_context.py")
+    calls = {
+        node.func.id
+        for node in ast.walk(context)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    archive_reads = {
+        node.attr
+        for node in ast.walk(context)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "archive"
+    }
+
+    assert (
+        not {
+            "observer_identity_domains",
+            "remaining_identity_counts",
+            "unreachable_identity_mask",
+            "known_duplicate_identity_mask",
+        }
+        & calls
+    )
+    assert "hand_card_ids" not in archive_reads
+    assert "card_identity_mask" not in archive_reads
+    assert "discard_counts" not in archive_reads
+
+
 def test_profiler_owners_have_only_responsibility_specific_dependencies() -> None:
     """Configuration, model, rendering, and reporting avoid execution reach-through."""
 
@@ -184,28 +215,24 @@ def test_replay_choreography_is_behind_one_deep_owner() -> None:
 
 
 def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None:
-    """Physical-oracle behavior cannot call the private runtime evaluator."""
+    """Behavioral evidence uses supported workflows or independent oracles."""
 
     oracle_test = (
         _PACKAGE.parents[4]
         / "tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py"
     )
     source = oracle_test.read_text(encoding="utf-8")
-    replay_test = (
+    workflow_test = (
         _PACKAGE.parents[4]
-        / "tests/obl/obl_train/conventions/h_group/test_replay_boundary.py"
+        / "tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py"
     ).read_text(encoding="utf-8")
 
     assert "evaluate_h_group_selected_action" not in source
     assert "HGroupLaneState" not in source
     assert "ReplayScenarioBuilder" not in source
-    assert ".replay." not in replay_test
-    assert "hand_card_ids" not in replay_test
-    assert "card_zone" not in replay_test
-    assert "card_slot" not in replay_test
-    assert "transition_action_id" not in replay_test
-    assert "transition_card_id" not in replay_test
-    assert "drawn_card_id" not in replay_test
+    assert "CanonicalReplay" not in workflow_test
+    assert "HSMArchiveState" not in workflow_test
+    assert "ReplayScenarioBuilder" not in workflow_test
 
 
 def test_root_and_exact_program_have_responsibility_owned_implementations() -> None:
