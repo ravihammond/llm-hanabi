@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import ast
-import io
 import subprocess
-import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,14 +90,15 @@ def _commits() -> list[str]:
     return [_git("rev-parse", BASE).strip(), *branch]
 
 
-def _snapshot(commit: str) -> list[tuple[str, str, bool]]:
-    """Read all audited Python blobs from one commit in one Git operation."""
+def _snapshot_entries(commit: str) -> list[tuple[str, str, bool]]:
+    """Return path, blob identity, and test ownership for one commit."""
 
-    archive = subprocess.run(
+    raw = subprocess.run(
         [
             "git",
-            "archive",
-            "--format=tar",
+            "ls-tree",
+            "-r",
+            "-z",
             commit,
             "--",
             str(PACKAGE),
@@ -110,20 +109,50 @@ def _snapshot(commit: str) -> list[tuple[str, str, bool]]:
         capture_output=True,
     ).stdout
     rows: list[tuple[str, str, bool]] = []
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as stream:
-        for member in stream.getmembers():
-            if not member.isfile() or not member.name.endswith(".py"):
-                continue
-            blob = stream.extractfile(member)
-            assert blob is not None
-            rows.append(
-                (
-                    member.name,
-                    blob.read().decode("utf-8"),
-                    member.name.startswith(TEST_PACKAGE.as_posix() + "/"),
-                )
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        path = raw_path.decode("utf-8")
+        if not path.endswith(".py"):
+            continue
+        blob_id = metadata.split()[2].decode("ascii")
+        rows.append(
+            (
+                path,
+                blob_id,
+                path.startswith(TEST_PACKAGE.as_posix() + "/"),
             )
+        )
     return sorted(rows)
+
+
+def _read_blobs(blob_ids: set[str]) -> dict[str, str]:
+    """Read every unique historical source blob through one batch process."""
+
+    ordered = sorted(blob_ids)
+    completed = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=ROOT,
+        check=True,
+        input="".join(f"{blob_id}\n" for blob_id in ordered).encode("ascii"),
+        capture_output=True,
+    )
+    output = completed.stdout
+    offset = 0
+    sources: dict[str, str] = {}
+    for expected_blob_id in ordered:
+        header_end = output.index(b"\n", offset)
+        header = output[offset:header_end].decode("ascii").split()
+        blob_id, kind, raw_size = header
+        if blob_id != expected_blob_id or kind != "blob":
+            raise RuntimeError(f"unexpected Git batch header: {header}")
+        size = int(raw_size)
+        start = header_end + 1
+        end = start + size
+        sources[blob_id] = output[start:end].decode("utf-8")
+        offset = end + 1
+    return sources
 
 
 def _assignment_names(node: ast.Assign | ast.AnnAssign) -> tuple[str, ...]:
@@ -193,10 +222,19 @@ def _committed_inventory() -> list[SourceItem]:
     """Inventory baseline and transitional identities across every branch commit."""
 
     commits = _commits()
+    snapshots = [_snapshot_entries(commit) for commit in commits]
+    sources = _read_blobs(
+        {blob_id for snapshot in snapshots for _, blob_id, _ in snapshot}
+    )
+    parsed: dict[tuple[str, str, bool], list[tuple[int, str, str]]] = {}
     seen: dict[tuple[str, str, str], tuple[int, int, int]] = {}
-    for commit_index, commit in enumerate(commits):
-        for path, source, tests in _snapshot(commit):
-            for line, kind, name in _surfaces(path, source, tests=tests):
+    for commit_index, snapshot in enumerate(snapshots):
+        for path, blob_id, tests in snapshot:
+            cache_key = (path, blob_id, tests)
+            if cache_key not in parsed:
+                parsed[cache_key] = _surfaces(path, sources[blob_id], tests=tests)
+            surfaces = parsed[cache_key]
+            for line, kind, name in surfaces:
                 key = (path, kind, name)
                 first, _, first_line = seen.get(key, (commit_index, commit_index, line))
                 seen[key] = (first, commit_index, first_line)
