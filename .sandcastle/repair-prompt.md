@@ -11,7 +11,7 @@ The following things must be fully implemented from the <todo-list>:
 
 You must completely and correctly implement everything listed in the <todo-list>. An item is resolved only when every clause is implemented, the reported failure no longer exists, and direct implementation and validation evidence supports it. Read the whole ticket and applicable PRD context so every change aligns with the ticket and PRD.
 
-You may use subagents to divide exploration, implementation, and verification work, but the lead agent remains responsible for closing every completion-ledger entry, integrating all changes, running final validation, and deciding whether every completion condition is satisfied.
+You may use subagents only for clearly independent work that can proceed in parallel with explicit, non-overlapping file and responsibility scopes; keep dependent work sequential, and the lead agent remains responsible for coordinating order, integrating results, closing every completion-ledger entry, running final validation, and deciding whether every completion condition is satisfied.
 
 Treat cited files and examples as confirmed instances, not necessarily the full scope. Find and fix the underlying cause and every equivalent production path. Do not substitute renaming, forwarding wrappers, aggregate facades, or structural name/count checks for the architecture or behavior the criterion requires.
 
