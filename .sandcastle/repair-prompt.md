@@ -11,6 +11,8 @@ The following things must be fully implemented from the <todo-list>:
 
 You must completely and correctly implement everything listed in the <todo-list>. An item is resolved only when every clause is implemented, the reported failure no longer exists, and direct implementation and validation evidence supports it. Read the whole ticket and applicable PRD context so every change aligns with the ticket and PRD.
 
+You may use subagents to divide exploration, implementation, and verification work, but the lead agent remains responsible for closing every completion-ledger entry, integrating all changes, running final validation, and deciding whether every completion condition is satisfied.
+
 Treat cited files and examples as confirmed instances, not necessarily the full scope. Find and fix the underlying cause and every equivalent production path. Do not substitute renaming, forwarding wrappers, aggregate facades, or structural name/count checks for the architecture or behavior the criterion requires.
 
 Inspect the ticket's current acceptance-criteria checkboxes. Before editing, create an internal completion ledger that preserves the original identifier and text of every supplied <todo-list> item, splits every compound item into its individual clauses, adds every currently unchecked criterion, and records the currently checked criteria as the regression baseline. Never merge, omit, deprioritize, or mark a ledger entry complete without direct implementation and validation evidence.
