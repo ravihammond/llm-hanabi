@@ -1,4 +1,9 @@
-"""Relations ownership for exact H-Group solving."""
+"""Compile and propagate exact identity and Play Connection relations.
+
+Static package relations align executable connection rows before search.
+Frame preparation then applies guarded equalities, restrictions, cardinalities,
+and copy feasibility monotonically to produce one consistent identity domain.
+"""
 
 from __future__ import annotations
 
@@ -317,6 +322,8 @@ def _apply_identity_relations(
         row_active: jnp.ndarray | None = None,
         resolved_masks: jnp.ndarray | None = None,
     ):
+        """Apply one typed relation table to the shared card domains."""
+
         cards = getattr(table, card_field)
         masks = getattr(table, mask_field)
         decision_ids = getattr(table, decision_field)
@@ -324,6 +331,8 @@ def _apply_identity_relations(
             row_enabled = jnp.ones_like(table.valid)
 
         def apply_row(index, domains):
+            """Intersect one active relation row into its referenced card."""
+
             card = cards[index]
             safe_card = jnp.maximum(card, 0)
             decision = decision_ids[index]
@@ -461,6 +470,8 @@ def _apply_identity_relations(
     )
 
     def apply_package_group(index, domains):
+        """Narrow one equivalent connection-package group by joint support."""
+
         group = same_package_group[index]
         focus_card = safe_connection_cards[index]
         focus_compatible = (domains[safe_connection_cards] & connection_masks) != 0
@@ -504,10 +515,14 @@ def _apply_identity_relations(
     # Package compatibility is domain-dependent, so independent source groups
     # are propagated to a monotone fixed point rather than relying on row order.
     def package_condition(loop_state):
+        """Continue package propagation while domains change within its bound."""
+
         iteration, _, changed = loop_state
         return changed & (iteration < MAX_CARDS * NUM_IDENTITIES)
 
     def package_body(loop_state):
+        """Apply every package-group leader once to the current domains."""
+
         iteration, domains, _ = loop_state
         narrowed = lax.fori_loop(
             0,
@@ -544,6 +559,8 @@ def prepare_knowledge_frame_domains(
     card_valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
 
     def apply_restriction(index, restriction_state):
+        """Apply one available frame-local identity restriction to a card."""
+
         current_domains, current_valid = restriction_state
         card = restrictions.card_id[index]
         safe_card = jnp.maximum(card, 0)

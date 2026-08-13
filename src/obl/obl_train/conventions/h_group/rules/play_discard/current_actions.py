@@ -1,10 +1,9 @@
-"""Analyze migrated current actions through both retained projections.
+"""Project current Play and Discard rules from the canonical exact solve.
 
-This module composes private boundary preparation, action-local lowering, the
-physical world fold, and violation-wins hierarchy reduction. Its projections
-update direct focused clues, Prompt/Finesse connections and responses, Good
-Touch, Save Principle, static MCVP, current play, Trash-before-chop, and Early
-Game behavior.
+Current-action rules consume the exact Candidate Identity Masks already
+produced by chronological knowledge solving.  Selected training and profiling
+therefore share one rule kernel and differ only in their width and final
+projection; this module owns no physical solver, plan, or replay preparation.
 """
 
 from __future__ import annotations
@@ -15,18 +14,10 @@ from flax import struct
 
 from ...projections.selected import FollowViolation
 from ...projections.semantic import HSMResult
-from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
+from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ...replay.state import ActionKind
-from ...solver.action_plan import SolverPlan, compile_action
 from ...solver.hierarchy import project_action_hierarchy, reduce_hierarchy
-from ...solver.world_fold import (
-    TrainingWorldFold,
-    WorldFold,
-    fold_profiler_worlds,
-    fold_training_worlds,
-)
 from ..evidence import ActionClassification
 from ..meaning import Classifier, EvidenceFlag
 from ..relationships.connections import (
@@ -147,47 +138,6 @@ class CurrentActionFacts:
     chop: jnp.ndarray
 
 
-@struct.dataclass
-class ProfiledClassification:
-    """One profiler classification plus projection-owned work evidence.
-
-    Attributes:
-        classification: Hierarchy result for one catalogue action.
-        hierarchy_work: Training-equivalent and exhaustive profiler branch work.
-    """
-
-    classification: CurrentActionFacts
-    hierarchy_work: "HierarchyWork"
-
-
-@struct.dataclass
-class HierarchyWork:
-    """Semantic-branch work for both hierarchy projections.
-
-    Attributes:
-        training_worlds_visited: Branches training needs before the pair is final.
-        profiler_worlds_visited: Branches the exhaustive profiler evaluates.
-        local_propagation_steps: Incident cardinality constraints processed.
-    """
-
-    training_worlds_visited: jnp.ndarray
-    profiler_worlds_visited: jnp.ndarray
-    local_propagation_steps: jnp.ndarray
-
-
-@struct.dataclass
-class CatalogueProjection:
-    """Profiler catalogue projection and aggregate hierarchy work.
-
-    Attributes:
-        classification: Hierarchy-resolved catalogue classification.
-        hierarchy_work: Aggregate branch work across active catalogue actions.
-    """
-
-    classification: ActionClassification
-    hierarchy_work: HierarchyWork
-
-
 def _ready_play_slot(
     boundary: PreparedReplayBoundary,
     semantics: SelectedActionSemantics,
@@ -243,19 +193,22 @@ def _ready_play_slot(
 
 def _classify_action(
     boundary: PreparedReplayBoundary,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
-    plan: SolverPlan,
-    worlds: WorldFold | TrainingWorldFold,
+    candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
 ) -> CurrentActionFacts:
-    """Derive current play/discard facts from one exact physical fold.
+    """Derive current Play/Discard facts from canonical exact domains.
 
     Args:
         boundary: Once-prepared observer-relative Replay Boundary.
+        request: Evaluation coordinate and authority-provided legal actions.
+        action_id: Candidate Canonical Action ID.
         semantics: Retained width-one historical and clue semantic facts.
-        plan: Action-local physical and semantic SolverPlan.
-        worlds: Exact selected or exhaustive feasible-world fold.
+        candidate_identity_masks: Exactly supported current-actor card domains
+            returned by the chronological Knowledge Frame solve.
         qualifying_clue_remains: Whether Early Game still has a clue veto.
         early_game: Whether public history remains in Early Game.
 
@@ -263,17 +216,42 @@ def _classify_action(
         Current-action rule and evidence facts before hierarchy reduction.
     """
 
-    slot = plan.condition_cells[0].astype(jnp.int32)
-    is_play = plan.action_kind == int(ActionKind.PLAY)
-    is_discard = plan.action_kind == int(ActionKind.DISCARD)
-    known_query = worlds.feasible & worlds.query_known
+    action = action_id.astype(jnp.int32)
+    hand_size = boundary.hand_size.astype(jnp.int32)
+    play_slot = action - hand_size
+    is_play = (play_slot >= 0) & (play_slot < hand_size)
+    is_discard = (action >= 0) & (action < hand_size)
+    slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
+    action_legal = request.legal_action_mask[
+        jnp.clip(action, 0, request.legal_action_mask.size - 1)
+    ]
+    active = (
+        boundary.active
+        & boundary.fixed_evidence_feasible
+        & action_legal
+        & (is_play | is_discard)
+        & boundary.cell_valid[slot]
+    )
+    identity_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    )
+    supported = (candidate_identity_masks[:, None] & identity_bits[None, :]) != 0
+    query_membership = jnp.where(
+        is_play,
+        boundary.playable_identity_membership,
+        boundary.trash_identity_membership,
+    )
+    selected_supported = supported[slot]
+    known_query = jnp.any(selected_supported) & jnp.all(
+        ~selected_supported | query_membership
+    )
     save_peer = (
         (semantics.five_save_identity_mask[slot] != 0)
         | (semantics.two_save_identity_mask[slot] != 0)
         | (semantics.critical_save_identity_mask[slot] != 0)
     )
     play_follow = (
-        plan.active
+        active
         & is_play
         & (known_query | _ready_play_slot(boundary, semantics, slot))
         & ~save_peer
@@ -286,7 +264,7 @@ def _classify_action(
         ),
     )
     selected_obligation = (
-        plan.active
+        active
         & is_play
         & semantics.obligation_valid
         & (semantics.obligation_owner_player == boundary.actor)
@@ -298,11 +276,8 @@ def _classify_action(
     finesse_follow = jnp.any(
         selected_obligation & (semantics.obligation_kind == int(ObligationKind.FINESSE))
     )
-    play_violation = (
-        plan.active & is_play & ~(play_follow | prompt_follow | finesse_follow)
-    )
+    play_violation = active & is_play & ~(play_follow | prompt_follow | finesse_follow)
 
-    supported = worlds.supported_identity_membership
     known_trash_by_slot = (
         boundary.cell_valid
         & jnp.any(supported, axis=1)
@@ -336,34 +311,24 @@ def _classify_action(
             MAX_HAND_SIZE,
         )
     )
-    known_trash = plan.active & is_discard & known_trash_by_slot[slot]
-    chop = (
-        plan.active
-        & is_discard
-        & (slot == chop_slot)
-        & (chop_slot < boundary.hand_size)
-    )
+    known_trash = active & is_discard & known_trash_by_slot[slot]
+    chop = active & is_discard & (slot == chop_slot) & (chop_slot < boundary.hand_size)
     has_known_trash = jnp.any(known_trash_by_slot)
     discard_target = jnp.where(has_known_trash, known_trash, chop)
-    trash_follow = plan.active & is_discard & discard_target
-    trash_violation = plan.active & is_discard & ~discard_target
+    trash_follow = active & is_discard & discard_target
+    trash_violation = active & is_discard & ~discard_target
 
     early_follow = (
-        plan.active
+        active
         & is_discard
         & early_game
         & (known_trash | (chop & ~qualifying_clue_remains))
     )
     early_violation = (
-        plan.active
-        & is_discard
-        & early_game
-        & chop
-        & qualifying_clue_remains
-        & ~known_trash
+        active & is_discard & early_game & chop & qualifying_clue_remains & ~known_trash
     )
     return CurrentActionFacts(
-        active=plan.active,
+        active=active,
         play_follow=play_follow,
         play_violation=play_violation,
         prompt_follow=prompt_follow,
@@ -377,43 +342,12 @@ def _classify_action(
     )
 
 
-def analyze_action(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    action_id: jnp.ndarray,
-    result: HSMResult,
-    qualifying_clue_remains: jnp.ndarray,
-    early_game: jnp.ndarray,
-) -> CurrentActionFacts:
-    """Analyze one selected action through the shared physical world fold.
-
-    Args:
-        boundary: Workflow's once-prepared observer-relative boundary.
-        request: Evaluation coordinate and authority legal-action mask.
-        action_id: Selected authority-legal Canonical Action ID.
-        result: Retained historical and clue semantics used by current actions.
-        qualifying_clue_remains: Whether an opening clue veto remains.
-        early_game: Whether public history remains in Early Game.
-
-    Returns:
-        Current-action facts ready for hierarchy projection.
-    """
-
-    return analyze_selected_semantics(
-        boundary,
-        request,
-        action_id,
-        select_action_semantics(result, action_id),
-        qualifying_clue_remains,
-        early_game,
-    )
-
-
 def analyze_selected_semantics(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
+    candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
 ) -> CurrentActionFacts:
@@ -424,6 +358,7 @@ def analyze_selected_semantics(
         request: Selected-action evaluation coordinate.
         action_id: Already-authority-legal Canonical Action ID.
         semantics: Width-one semantic state retained from the shared compiler.
+        candidate_identity_masks: Exact current-actor Candidate Identity Masks.
         qualifying_clue_remains: Whether an opening clue veto remains.
         early_game: Whether public history remains in Early Game.
 
@@ -431,80 +366,14 @@ def analyze_selected_semantics(
         Current-action facts ready for hierarchy projection.
     """
 
-    plan = compile_action(boundary, request, action_id)
     return _classify_action(
         boundary,
+        request,
+        action_id,
         semantics,
-        plan,
-        fold_training_worlds(plan),
+        candidate_identity_masks,
         qualifying_clue_remains,
         early_game,
-    )
-
-
-def _analyze_profiler_action(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    action_id: jnp.ndarray,
-    result: HSMResult,
-    early_game: jnp.ndarray,
-) -> ProfiledClassification:
-    """Exhaust one profiler action and derive equivalent training work.
-
-    Args:
-        boundary: Once-prepared observer-relative boundary.
-        request: Profiler coordinate and authority legal-action mask.
-        action_id: Canonical Action ID independently solved by the catalogue.
-        result: Retained all-action historical and clue semantics.
-        early_game: Whether public history remains in Early Game.
-
-    Returns:
-        Current-action facts and branch counts for both projections.
-    """
-
-    plan = compile_action(boundary, request, action_id)
-    worlds = fold_profiler_worlds(plan)
-    semantics = select_action_semantics(result, action_id)
-    clue_meaning = jnp.any(
-        result.action_classification.focused_meaning_mask,
-        axis=1,
-    )
-    tempo = result.action_classification.semantic_evidence_mask[
-        :, int(EvidenceFlag.TEMPO)
-    ]
-    qualifying_clue_remains = jnp.any(
-        result.action_classification.final_follow_mask & clue_meaning & ~tempo
-    )
-    # A feasible false branch makes a Play violation final after one physical
-    # evaluation. Otherwise training attempts both semantic choices but counts
-    # only the branches whose propagated domains require a physical solve.
-    training_worlds_visited = jnp.where(
-        plan.active,
-        jnp.where(
-            plan.action_kind == int(ActionKind.DISCARD),
-            worlds.worlds_visited,
-            jnp.where(
-                worlds.feasible & ~worlds.query_known,
-                jnp.int8(1),
-                worlds.worlds_visited,
-            ),
-        ),
-        jnp.int8(0),
-    )
-    return ProfiledClassification(
-        classification=_classify_action(
-            boundary,
-            semantics,
-            plan,
-            worlds,
-            qualifying_clue_remains,
-            early_game,
-        ),
-        hierarchy_work=HierarchyWork(
-            training_worlds_visited=training_worlds_visited,
-            profiler_worlds_visited=worlds.worlds_visited,
-            local_propagation_steps=worlds.local_propagation_steps,
-        ),
     )
 
 
@@ -591,50 +460,12 @@ def _current_action_rule_rows(
     )
 
 
-def project_selected_action(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    action_id: jnp.ndarray,
-    result: HSMResult,
-    qualifying_clue_remains: jnp.ndarray,
-    early_game: jnp.ndarray,
-) -> ActionClassification:
-    """Project current-action facts onto one selected training action.
-
-    Only the selected Canonical Action ID is overwritten. Other statically
-    shaped rows remain unchanged, and the shared hierarchy reducer resolves
-    Violation precedence after all migrated rule rows are installed.
-
-    Args:
-        boundary: Once-prepared observer-relative boundary.
-        request: Evaluation coordinate and authority legal-action mask.
-        action_id: Selected authority-legal Canonical Action ID.
-        result: Retained semantic result to update.
-        qualifying_clue_remains: Whether an opening clue veto remains.
-        early_game: Whether public history remains in Early Game.
-
-    Returns:
-        Action Classification with current-action rows and evidence projected.
-    """
-
-    classification = result.action_classification
-    analyzed = analyze_action(
-        boundary,
-        request,
-        action_id,
-        result,
-        qualifying_clue_remains,
-        early_game,
-    )
-    safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    return _project_current_action_facts(classification, analyzed, safe_action)
-
-
 def project_selected_follow_violation(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     semantics: SelectedActionSemantics,
+    candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
 ) -> FollowViolation:
@@ -645,6 +476,7 @@ def project_selected_follow_violation(
         request: Selected-action evaluation coordinate.
         action_id: Already-authority-legal Canonical Action ID.
         semantics: Width-one semantic facts produced by the shared solve.
+        candidate_identity_masks: Exact current-actor Candidate Identity Masks.
         qualifying_clue_remains: Whether an opening clue veto remains.
         early_game: Whether public history remains in Early Game.
 
@@ -657,6 +489,7 @@ def project_selected_follow_violation(
         request,
         action_id,
         semantics,
+        candidate_identity_masks,
         qualifying_clue_remains,
         early_game,
     )
@@ -681,49 +514,38 @@ def project_profiler_catalogue(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    candidate_identity_masks: jnp.ndarray,
     early_game: jnp.ndarray,
-) -> CatalogueProjection:
-    """Project independently solved current-action facts onto the catalogue.
+) -> ActionClassification:
+    """Project the shared current-action kernel across the legal catalogue.
 
     Args:
         boundary: Once-prepared observer-relative boundary shared by actions.
         request: Profiler coordinate and authority legal-action mask.
         result: Retained all-action semantics to update.
+        candidate_identity_masks: Exact current-actor Candidate Identity Masks.
         early_game: Whether public history remains in Early Game.
 
     Returns:
-        Hierarchy-resolved catalogue plus aggregate selected/exhaustive work.
+        Hierarchy-resolved catalogue classification.
     """
 
     classification = result.action_classification
+    clue_meaning = jnp.any(classification.focused_meaning_mask, axis=1)
+    tempo = classification.semantic_evidence_mask[:, int(EvidenceFlag.TEMPO)]
+    qualifying_clue_remains = jnp.any(
+        classification.final_follow_mask & clue_meaning & ~tempo
+    )
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
     analyzed = jax.vmap(
-        lambda action_id: _analyze_profiler_action(
+        lambda action_id: _classify_action(
             boundary,
             request,
             action_id,
-            result,
+            select_action_semantics(result, action_id),
+            candidate_identity_masks,
+            qualifying_clue_remains,
             early_game,
         )
     )(action_axis)
-    action_classification = analyzed.classification
-    return CatalogueProjection(
-        classification=_project_current_action_facts(
-            classification,
-            action_classification,
-        ),
-        hierarchy_work=HierarchyWork(
-            training_worlds_visited=jnp.sum(
-                analyzed.hierarchy_work.training_worlds_visited,
-                dtype=jnp.int32,
-            ),
-            profiler_worlds_visited=jnp.sum(
-                analyzed.hierarchy_work.profiler_worlds_visited,
-                dtype=jnp.int32,
-            ),
-            local_propagation_steps=jnp.sum(
-                analyzed.hierarchy_work.local_propagation_steps,
-                dtype=jnp.int32,
-            ),
-        ),
-    )
+    return _project_current_action_facts(classification, analyzed)

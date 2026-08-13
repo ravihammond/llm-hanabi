@@ -14,19 +14,15 @@ from ..rules.canonical import (
     canonical_two_save_visible_copy_eligibility,
     canonical_visible_copy_matches,
 )
-from ..replay.copy_evidence import (
-    known_duplicate_identity_mask,
-    unreachable_identity_mask,
-)
 from ..replay.hand_geometry import select_chop_slot
 from ..replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
 from ..rules.evidence import CardNotes
 from ..solver.capacities import license_contribution_count
@@ -38,7 +34,6 @@ from ..solver.vocabulary import KnowledgeFrameKind
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
@@ -52,15 +47,17 @@ from ..solver.knowledge_plan import build_clue_identity_mask
 
 @jit
 def project_historical_card_notes(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     card_notes: CardNotes,
     disabled_source_transitions: jnp.ndarray,
     semantic_actor: jnp.ndarray,
     replay: HistoricalSemanticReplay,
 ) -> CardNotes:
-    """Replay accepted focused meanings onto the observer's current hand."""
+    """Replay accepted meanings from canonical prepared actor evidence."""
 
+    archive = boundary.replay
+    prepared = boundary.actors
     timeline = replay.timeline
     source_count = replay.sources.active.shape[0]
     source_slice = slice(0, source_count)
@@ -105,23 +102,27 @@ def project_historical_card_notes(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     boundary_fireworks = archive.fireworks[transition_axis]
     identity_ready = boundary_fireworks[:, colors] == ranks[None, :]
-    source_trash_identity_mask = unreachable_identity_mask(
-        boundary_fireworks,
-        archive.discard_counts[transition_axis],
+    source_trash_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            prepared.trash_identity_membership[transition_axis],
+            identity_bits[None, :],
+            jnp.uint32(0),
+        ),
+        axis=1,
     )
-    remaining = _COPY_COUNTS[None, :].astype(jnp.int16) - archive.discard_counts[
-        transition_axis
-    ].astype(jnp.int16)
+    remaining = prepared.unplayed_identity_counts[transition_axis]
     critical = remaining == 1
-    visible_hands = archive.hand_card_ids[transition_axis]
+    visible_hands = prepared.hand_card_ids_by_player[transition_axis]
     visible_safe = jnp.clip(visible_hands, 0, MAX_CARDS - 1)
-    visible_domains = archive.card_identity_mask[visible_safe]
+    visible_domains = prepared.identity_domains[
+        transition_axis[:, None, None], visible_safe
+    ]
     player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
     visible_to_giver = (visible_hands >= 0) & (
         player_axis[None, :, None] != archive.transition_actor[source_slice, None, None]
     )
-    source_focus_domain = archive.card_identity_mask[
-        jnp.clip(source_focus, 0, MAX_CARDS - 1)
+    source_focus_domain = prepared.identity_domains[
+        transition_axis, jnp.clip(source_focus, 0, MAX_CARDS - 1)
     ]
     focus_can_be_identity = (source_focus_domain[:, None] & identity_bits[None, :]) != 0
     matching_visible_copy = canonical_visible_copy_matches(
@@ -207,6 +208,8 @@ def project_historical_card_notes(
     )
 
     def collect(masks: jnp.ndarray) -> jnp.ndarray:
+        """Reduce applicable clue evidence into each stable card lane."""
+
         return (
             jnp.bitwise_or.reduce(
                 jnp.where(applies, masks[:, None], jnp.uint32(0)), axis=0
@@ -240,17 +243,12 @@ def project_historical_card_notes(
         source_side_good_touch,
         axis=0,
     )
-    trash_bits = unreachable_identity_mask(
-        archive.fireworks[request.target_boundary],
-        archive.discard_counts[request.target_boundary],
-    )
-    trash_bits |= known_duplicate_identity_mask(
-        archive,
-        request.target_boundary,
-        semantic_actor,
-        card_notes.candidate_identity_mask,
-        archive.card_identity_mask,
-        timeline.already_gotten_before[request.target_boundary],
+    trash_bits = jnp.bitwise_or.reduce(
+        jnp.where(
+            prepared.trash_identity_membership[request.target_boundary],
+            identity_bits,
+            jnp.uint32(0),
+        )
     )
     return card_notes.replace(
         play_identity_mask=card_notes.play_identity_mask | play_masks,
@@ -273,7 +271,7 @@ def project_historical_card_notes(
 
 
 def project_observer_card_notes(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     template: CardNotes,
     disabled_source_transitions: jnp.ndarray,
@@ -287,6 +285,7 @@ def project_observer_card_notes(
     the other's semantic calculation.
     """
 
+    archive = boundary.replay
     observer = request.perspective_player.astype(jnp.int32)
     cards = archive.hand_card_ids[request.target_boundary, observer]
     valid = cards >= 0
@@ -297,7 +296,7 @@ def project_observer_card_notes(
         stable_card_id=jnp.where(valid, cards, -1).astype(jnp.int8),
         candidate_identity_mask=jnp.where(
             valid,
-            archive.card_identity_mask[safe_cards],
+            boundary.actors.outer_identity_domains[request.target_boundary, safe_cards],
             jnp.uint32(0),
         ),
         play_identity_mask=empty_masks,
@@ -312,7 +311,7 @@ def project_observer_card_notes(
         trash_identity_mask=empty_masks,
     )
     return project_historical_card_notes(
-        archive,
+        boundary,
         request,
         notes,
         disabled_source_transitions,

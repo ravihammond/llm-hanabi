@@ -11,10 +11,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest import mock
-
-import jax
-import jaxmarl
 import psutil
 import pytest
 
@@ -44,9 +40,6 @@ from obl.obl_train.conventions.h_group.profiling.worker import (
     decode_profile_config,
     encode_profile_config,
 )
-from obl.obl_train.production_step import Transition
-
-
 class _TtyStringIO(io.StringIO):
     def isatty(self) -> bool:
         return True
@@ -2349,12 +2342,6 @@ def test_real_installed_boundary_zero_profile(
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["schema_version"] == 5
     outcome = structured["outcome"]
-    hierarchy_work = outcome["calculation"]["hierarchy_work"]
-    assert hierarchy_work["local_propagation_steps"] > 0
-    assert (
-        hierarchy_work["training_worlds_visited"]
-        <= hierarchy_work["profiler_worlds_visited"]
-    )
     assert outcome["coordinates"]["num_players"] == num_players
     assert outcome["coordinates"]["replay_boundary"] == 0
     assert [action["action_id"] for action in outcome["classifications"]] == action_ids

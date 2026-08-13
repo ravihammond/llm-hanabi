@@ -16,6 +16,10 @@ from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
+from obl.obl_train.conventions.h_group.replay import CanonicalReplay
+from obl.obl_train.conventions.h_group.runtime import (
+    evaluate_h_group_selected_action,
+)
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -184,6 +188,36 @@ def _selected_pair(info: dict[str, Any]) -> tuple[bool, bool]:
         bool(info["hsm_follow"][acting_agent]),
         bool(info["hsm_violation"][acting_agent]),
     )
+
+
+def _selected_after_canonical_replay(
+    *,
+    game_seed: int,
+    num_players: int,
+    accepted_action_ids: tuple[int, ...],
+    candidate_action_id: int,
+) -> tuple[bool, bool]:
+    """Replay accepted history and classify one selected runtime candidate."""
+
+    reset_key = keys_from_game_seed_range(game_seed, 1)[0]
+    authority = jaxmarl.make("hanabi", num_agents=num_players)
+    _, authority_state = authority.reset(reset_key)
+    replay = CanonicalReplay()
+    lane = replay.initialize_from_authority(
+        generation_id=replay.generation_id(reset_key),
+        authority_state=authority_state,
+    )
+    for action_id in accepted_action_ids:
+        lane = replay.advance(
+            lane,
+            selected_action_id=jnp.asarray(action_id, dtype=jnp.int32),
+        )
+    result = evaluate_h_group_selected_action(
+        lane,
+        selected_action_id=jnp.asarray(candidate_action_id, dtype=jnp.int32),
+        num_players=num_players,
+    )
+    return bool(result.follows), bool(result.violates)
 
 
 def _run_installed_profiler(
@@ -503,8 +537,8 @@ def test_wrapped_selected_training_keeps_multiple_games_independent() -> None:
 
 
 @pytest.mark.jax
-def test_selected_runtime_reports_terminal_generation_before_reset() -> None:
-    """Publish terminal replay identity before activating replacement Boundary zero."""
+def test_selected_runtime_keeps_terminal_replay_diagnostics_private() -> None:
+    """Terminal reset preserves the Follow/Violation-only selected contract."""
 
     info = _step_selected_training(
         game_seed=0,
@@ -513,9 +547,11 @@ def test_selected_runtime_reports_terminal_generation_before_reset() -> None:
     )
 
     assert info["hsm_generation_was_reset"].tolist() == [True, True]
-    assert info["hsm_completed_transition_count"].tolist() == [3, 3]
-    assert info["hsm_completed_terminal"].tolist() == [True, True]
-    assert all(value != 0 for value in info["hsm_completed_generation_id"].tolist())
+    assert {
+        "hsm_completed_generation_id",
+        "hsm_completed_transition_count",
+        "hsm_completed_terminal",
+    }.isdisjoint(info)
 
 
 def test_boundary_zero_duplicate_copy_case_is_oracle_infeasible() -> None:
@@ -556,15 +592,16 @@ def test_post_opening_chop_discard_matches_installed_profiler(tmp_path: Path) ->
     profiled = next(
         action for action in _profiled_actions(structured) if action["action_id"] == 1
     )
-    selected_info = _step_selected_training(
+    selected = _selected_after_canonical_replay(
         game_seed=0,
         num_players=2,
-        action_ids=(10, 1, 10, 1),
+        accepted_action_ids=(10, 1, 10),
+        candidate_action_id=1,
     )
 
     assert re.search(r"^Discard card 1 \(1\).*FOLLOWS$", completed.stdout, re.MULTILINE)
     assert profiled == {"action_id": 1, "follows": True, "violates": False}
-    assert _selected_pair(selected_info) == (profiled["follows"], profiled["violates"])
+    assert selected == (profiled["follows"], profiled["violates"])
 
 
 @pytest.mark.jax

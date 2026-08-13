@@ -49,6 +49,8 @@ from .vocabulary import (
 
 
 def _base(capacity: int) -> dict[str, jnp.ndarray]:
+    """Return empty count and validity axes for one bounded program table."""
+
     return {
         "count": jnp.asarray(0, dtype=jnp.int32),
         "valid": jnp.zeros((capacity,), dtype=jnp.bool_),
@@ -56,6 +58,8 @@ def _base(capacity: int) -> dict[str, jnp.ndarray]:
 
 
 def _refs(capacity: int, amount: int = 1) -> jnp.ndarray:
+    """Return a bounded reference axis filled with the canonical null row."""
+
     shape = (capacity,) if amount == 1 else (capacity, amount)
     return jnp.full(shape, NULL_ROW_ID, dtype=jnp.int32)
 

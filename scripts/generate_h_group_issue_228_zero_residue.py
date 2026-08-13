@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import io
 import subprocess
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +14,39 @@ PACKAGE = Path("src/obl/obl_train/conventions/h_group")
 TEST_PACKAGE = Path("tests/obl/obl_train/conventions/h_group")
 OUTPUT = ROOT / "docs/reference/h-group-issue-228-zero-residue.md"
 BASE = "2f0c002a81a0edbe6f3d6c976a06e19277625831"
+REAL_AUTHORITY_ADAPTER = (
+    "src/obl/obl_train/conventions/h_group/replay/normalization.py",
+    "JAXMARLHSMAdapter",
+)
+FORBIDDEN_BEHAVIORAL_SURFACES = {
+    "SolverPlan",
+    "PhysicalDomains",
+    "CardinalityRelations",
+    "ConventionApplicationProgram",
+    "MeaningConstraints",
+    "ExecutionSlices",
+    "WorldFold",
+    "TrainingWorldFold",
+    "compile_action",
+    "fold_training_worlds",
+    "fold_profiler_worlds",
+    "selected_interpretation_reducers",
+    "_multi_root_rule_violation",
+}
+CANONICAL_BEHAVIORAL_OWNERS = {
+    "canonical_transition_from_action_id": (
+        "src/obl/obl_train/conventions/h_group/replay/normalization.py",
+    ),
+    "prepare_observer_boundary": (
+        "src/obl/obl_train/conventions/h_group/replay/preparation.py",
+    ),
+    "stream_exact_semantic_cells": (
+        "src/obl/obl_train/conventions/h_group/solver/semantic_cells.py",
+    ),
+    "interpretation_reducers": (
+        "src/obl/obl_train/conventions/h_group/solver/activation.py",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -57,23 +92,38 @@ def _commits() -> list[str]:
     return [_git("rev-parse", BASE).strip(), *branch]
 
 
-def _paths(commit: str, folder: Path) -> list[str]:
-    """List committed Python paths below one ownership folder."""
+def _snapshot(commit: str) -> list[tuple[str, str, bool]]:
+    """Read all audited Python blobs from one commit in one Git operation."""
 
-    prefix = folder.as_posix() + "/"
-    return sorted(
-        path
-        for path in _git(
-            "ls-tree", "-r", "--name-only", commit, str(folder)
-        ).splitlines()
-        if path.startswith(prefix) and path.endswith(".py")
-    )
-
-
-def _source(commit: str, path: str) -> str:
-    """Read one source blob from an exact commit."""
-
-    return _git("show", f"{commit}:{path}")
+    archive = subprocess.run(
+        [
+            "git",
+            "archive",
+            "--format=tar",
+            commit,
+            "--",
+            str(PACKAGE),
+            str(TEST_PACKAGE),
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    rows: list[tuple[str, str, bool]] = []
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as stream:
+        for member in stream.getmembers():
+            if not member.isfile() or not member.name.endswith(".py"):
+                continue
+            blob = stream.extractfile(member)
+            assert blob is not None
+            rows.append(
+                (
+                    member.name,
+                    blob.read().decode("utf-8"),
+                    member.name.startswith(TEST_PACKAGE.as_posix() + "/"),
+                )
+            )
+    return sorted(rows)
 
 
 def _assignment_names(node: ast.Assign | ast.AnnAssign) -> tuple[str, ...]:
@@ -145,16 +195,11 @@ def _committed_inventory() -> list[SourceItem]:
     commits = _commits()
     seen: dict[tuple[str, str, str], tuple[int, int, int]] = {}
     for commit_index, commit in enumerate(commits):
-        for folder, tests in ((PACKAGE, False), (TEST_PACKAGE, True)):
-            for path in _paths(commit, folder):
-                for line, kind, name in _surfaces(
-                    path, _source(commit, path), tests=tests
-                ):
-                    key = (path, kind, name)
-                    first, _, first_line = seen.get(
-                        key, (commit_index, commit_index, line)
-                    )
-                    seen[key] = (first, commit_index, first_line)
+        for path, source, tests in _snapshot(commit):
+            for line, kind, name in _surfaces(path, source, tests=tests):
+                key = (path, kind, name)
+                first, _, first_line = seen.get(key, (commit_index, commit_index, line))
+                seen[key] = (first, commit_index, first_line)
     return [
         SourceItem(
             path=path,
@@ -191,31 +236,64 @@ def _final_definition_index() -> dict[str, list[str]]:
     return index
 
 
+def _unqualified(name: str) -> str:
+    """Return the final component of one qualified inventory identity."""
+
+    return name.rsplit(".", 1)[-1]
+
+
 def _disposition(
     item: SourceItem,
     final_surfaces: set[tuple[str, str, str]],
     final_definitions: dict[str, list[str]],
 ) -> str:
-    """Assign exactly one canonical-owner-or-deleted final disposition."""
+    """Assign a final disposition without inferring behavior from spelling."""
 
     identity = (item.path, item.kind, item.name)
     if identity in final_surfaces:
         if item.kind == "adapter":
-            return f"retained real authority adapter; sole owner `{item.path}`"
+            if (item.path, _unqualified(item.name)) == REAL_AUTHORITY_ADAPTER:
+                return f"retained real Game Authority adapter; sole owner `{item.path}`"
+            return "UNRESOLVED surviving adapter; semantic authority is not approved"
         return f"retained sole owner `{item.path}`"
     if item.kind in {"module", "import", "test"}:
         return "deleted; no compatibility surface remains"
     candidates = sorted(set(final_definitions.get(item.name, ())))
-    if len(candidates) == 1:
-        return f"moved to sole owner `{candidates[0]}`; old identity deleted"
     return (
         "deleted from production"
         if not candidates
         else (
-            "deleted as a transitional identity; distinct final qualified owners: "
+            "old identity deleted; same spelling survives at independently audited owner(s): "
             + ", ".join(f"`{candidate}`" for candidate in candidates)
         )
     )
+
+
+def _semantic_hard_gates(
+    final_surfaces: set[tuple[str, str, str]],
+    final_definitions: dict[str, list[str]],
+) -> list[str]:
+    """Return unresolved behavioral, adapter, or duplicate-owner residue."""
+
+    failures: list[str] = []
+    surviving_adapters = sorted(
+        (path, name) for path, kind, name in final_surfaces if kind == "adapter"
+    )
+    surviving_adapters = [
+        (path, _unqualified(name)) for path, name in surviving_adapters
+    ]
+    if surviving_adapters != [REAL_AUTHORITY_ADAPTER]:
+        failures.append(f"adapter inventory is not singular: {surviving_adapters}")
+    for name in sorted(FORBIDDEN_BEHAVIORAL_SURFACES):
+        if name in final_definitions:
+            failures.append(f"deleted behavioral surface survives: {name}")
+    for name, expected_paths in CANONICAL_BEHAVIORAL_OWNERS.items():
+        actual_paths = tuple(sorted(set(final_definitions.get(name, ()))))
+        if actual_paths != expected_paths:
+            failures.append(
+                f"canonical owner for {name} is {actual_paths}, expected {expected_paths}"
+            )
+    return failures
 
 
 def main() -> None:
@@ -226,6 +304,9 @@ def main() -> None:
         TEST_PACKAGE, tests=True
     )
     final_definitions = _final_definition_index()
+    failures = _semantic_hard_gates(final_surfaces, final_definitions)
+    if failures:
+        raise RuntimeError("zero-residue audit failed:\n- " + "\n- ".join(failures))
     lines = [
         "# H-Group issue #228 complete zero-residue inventory",
         "",
@@ -235,6 +316,7 @@ def main() -> None:
         "the final working tree.",
         "",
         "Private underscore-prefixed definitions, module identities, lower-case assignments, capacities, schemas, adapters, imports, and tests are included. Each identity is listed once with its first and last committed appearances and exactly one final disposition.",
+        "Disposition is identity-based: matching an old unqualified spelling in a new file never proves behavioral migration. The generator separately enforces the canonical behavioral owners and the one approved real authority adapter below.",
         "",
         "| Committed surface | Kind | First / last commit | Final disposition |",
         "|---|---|---|---|",
@@ -257,7 +339,13 @@ def main() -> None:
             f"- Individually disposed committed surfaces: {len(items)}",
             f"- Private underscore-prefixed surfaces: {private_count}",
             f"- Surfaces first introduced on the branch: {transitional_count}",
-            "- Retained `JAXMARLHSMAdapter` is explicitly identified as the real Game Authority adapter; removed synthetic, live-debug, compatibility, and test-only adapters resolve to deletion.",
+            "",
+            "## Semantic hard gates",
+            "",
+            "- PASS — retained `JAXMARLHSMAdapter` is the only adapter and is explicitly classified as the real Game Authority boundary.",
+            "- PASS — every independently executable boundary-zero plan, fold, schema, and duplicate traversal definition in the audited forbidden set is absent.",
+            "- PASS — normalization, replay preparation, exact semantic traversal, and activation each have exactly one named definition owner.",
+            "- Removed synthetic, live-debug, compatibility, test-only production, and parallel adapters resolve to deletion; spelling alone cannot reclassify one as retained.",
             "- The independent physical oracle and reproduction verifier remain test/non-canonical evidence and are not production fallback routes.",
             "",
         ]

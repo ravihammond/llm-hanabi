@@ -45,9 +45,9 @@ class PackedActionLicenses:
     """Canonical action-license table and its root-local prefix slices.
 
     Attributes:
-        table: Owned table value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        root_start: Owned root start value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        root_count: Owned root count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        table: Densely packed executable Action License rows.
+        root_start: Starting table row for each semantic root's stable slice.
+        root_count: Number of valid table rows owned by each root slice.
     """
 
     table: ActionLicenseTable

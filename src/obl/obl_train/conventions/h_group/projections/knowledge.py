@@ -15,7 +15,8 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
 from ..rules.meaning import EvidenceFlag
 from ..solver.capacities import (
     license_contribution_count,
@@ -111,7 +112,7 @@ def _append_historical_semantics(
 
 
 def project_base_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     disabled_source_transitions: jnp.ndarray,
@@ -122,7 +123,7 @@ def project_base_knowledge(
     """Project one coordinate after applying shared Mistaken Actions.
 
     Args:
-        projection: Privacy-safe replay view for the evaluation coordinate.
+        boundary: Prepared replay and actor-relative physical evidence.
         request: Target/evidence boundaries and selected observer perspective.
         compilation: Transient program and observer-facing hand projection.
         disabled_source_transitions: Historical actions whose convention-derived
@@ -135,7 +136,7 @@ def project_base_knowledge(
         The projected pre-solver result.
     """
 
-    archive = projection
+    archive = boundary.replay
     result = empty_hsm_result(
         generation_id=archive.generation_id,
         request=request,
@@ -177,7 +178,7 @@ def project_base_knowledge(
     transition_capacity = max(compilation.roots.valid.shape[0] - 1, 1)
     historical_replay = (
         project_historical_connections(
-            archive,
+            boundary,
             request,
             result,
             disabled_source_transitions,
@@ -192,7 +193,7 @@ def project_base_knowledge(
     )
     historical_result = historical_replay.result
     historical_card_notes = project_historical_card_notes(
-        archive,
+        boundary,
         request,
         historical_result.card_notes,
         disabled_source_transitions,
@@ -204,7 +205,7 @@ def project_base_knowledge(
     result = lax.cond(
         jnp.any(legal_clue),
         lambda current: compile_post_clue_projection(
-            archive,
+            boundary,
             request,
             current,
             historical_replay,
@@ -225,7 +226,7 @@ def project_base_knowledge(
 
 
 def _project_compiled_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -246,7 +247,7 @@ def _project_compiled_knowledge(
     """Project compiled knowledge through one statically selected executable.
 
     Args:
-        projection: Observer Replay Projection for the complete request.
+        boundary: Prepared replay and actor-relative physical evidence.
         request: Target/evidence coordinate being evaluated.
         compilation: Chronological Knowledge compilation for the request.
         multi_root: Multi-root semantic program and bounded root structures.
@@ -270,6 +271,7 @@ def _project_compiled_knowledge(
         An HSM Result or selected projection with its retained clue dependency.
     """
 
+    projection = boundary.replay
     seed_result = empty_hsm_result(
         generation_id=projection.generation_id,
         request=request,
@@ -292,7 +294,7 @@ def _project_compiled_knowledge(
     )
     semantic_actor = projection.current_player[request.target_boundary]
     base = project_base_knowledge(
-        projection,
+        boundary,
         request,
         compilation,
         mistaken_actions.valid,
@@ -320,7 +322,7 @@ def _project_compiled_knowledge(
     )
     aggregate = aggregate_projected_action_semantics(
         multi_root,
-        projection,
+        boundary,
         request,
         result,
         historical_replay,
@@ -347,7 +349,7 @@ def _project_compiled_knowledge(
 
 
 def project_compiled_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -357,7 +359,7 @@ def project_compiled_knowledge(
     """Project one selected action and its current-action clue dependency.
 
     Args:
-        projection: Observer Replay Projection for the requested coordinate.
+        boundary: Prepared replay and actor-relative physical evidence.
         request: Selected-action evaluation coordinate and legal-action mask.
         compilation: Chronological knowledge shared by semantic roots.
         multi_root: Compiled historical and current semantic roots.
@@ -374,7 +376,7 @@ def project_compiled_knowledge(
         shape.topology.hand_size,
     )
     result = _project_compiled_knowledge(
-        projection,
+        boundary,
         request,
         compilation,
         multi_root,
@@ -394,7 +396,7 @@ def project_compiled_knowledge(
 
 
 def project_profiled_catalogue_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -407,7 +409,7 @@ def project_profiled_catalogue_knowledge(
         shape.topology.hand_size,
     )
     result = _project_compiled_knowledge(
-        projection,
+        boundary,
         request,
         compilation,
         multi_root,
@@ -425,7 +427,7 @@ def project_profiled_catalogue_knowledge(
 
 
 def project_modeled_self_beliefs(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     result: HSMResult,
@@ -438,6 +440,7 @@ def project_modeled_self_beliefs(
     result's same-run diagnostics.
     """
 
+    projection = boundary.replay
     player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
     player_valid = player_axis < projection.num_players
     hand_card_ids = projection.hand_card_ids[request.target_boundary]
@@ -450,9 +453,13 @@ def project_modeled_self_beliefs(
     )
 
     def solve_player(coordinate):
+        """Solve one valid player's current Knowledge Frame and work counts."""
+
         valid, frame_id, cards, cards_valid = coordinate
 
         def solve(_):
+            """Project exact hand domains and matching work for one player."""
+
             solution = solve_knowledge_frame(
                 compilation.program,
                 frame_id,
@@ -494,7 +501,7 @@ def project_modeled_self_beliefs(
         request=request,
     ).card_notes
     historical_replay = project_historical_connections(
-        projection,
+        boundary,
         request,
         empty_hsm_result(
             generation_id=projection.generation_id,
@@ -505,6 +512,8 @@ def project_modeled_self_beliefs(
     )
 
     def annotate_player(coordinate):
+        """Project one player's historical Card Notes and obligations."""
+
         player, cards_valid, cards, masks = coordinate
         notes = seed_notes.replace(
             valid=cards_valid,
@@ -513,7 +522,7 @@ def project_modeled_self_beliefs(
         )
         historical = historical_replay.result.replace(card_notes=notes)
         notes = project_historical_card_notes(
-            projection,
+            boundary,
             request,
             historical.card_notes,
             result.mistaken_actions.valid,

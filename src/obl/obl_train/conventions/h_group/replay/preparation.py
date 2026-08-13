@@ -65,6 +65,12 @@ class PreparedActorBoundaries:
         outer_identity_domains: Candidate Identity Masks available to the
             selected outer observer at each boundary, with axes
             ``[boundary, card]``.
+        literal_owner_identity_domains: Literal Candidate Identity Mask for
+            each card from its hand owner's perspective, with axes
+            ``[boundary, card]``. Non-hand cards retain the clipped sentinel
+            owner row and are ignored by structurally masked consumers.
+        playable_identity_membership: Public immediately-playable identities
+            with axes ``[boundary, identity]``.
         trash_identity_membership: Observer-legal Trash membership with axes
             ``[boundary, identity]``.
     """
@@ -81,6 +87,8 @@ class PreparedActorBoundaries:
     unplayed_identity_counts: jnp.ndarray
     identity_domains: jnp.ndarray
     outer_identity_domains: jnp.ndarray
+    literal_owner_identity_domains: jnp.ndarray
+    playable_identity_membership: jnp.ndarray
     trash_identity_membership: jnp.ndarray
 
 
@@ -250,6 +258,13 @@ def _prepare_projected_boundary(
             perspective_player=request.perspective_player,
         )
         candidate_masks = jnp.where(hand_valid, domains[safe_hands], jnp.uint32(0))
+        safe_owner = jnp.clip(
+            projection.card_owner_seat[boundary], 0, projection.num_players - 1
+        )
+        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
+        owner_domains = projection.literal_identity_mask_before[
+            boundary, safe_owner, card_axis
+        ]
         literal_gotten = (
             projection.literal_gotten_before[boundary][safe_hands] & hand_valid
         )
@@ -268,6 +283,9 @@ def _prepare_projected_boundary(
             domains,
             projection.literal_gotten_before[boundary],
         )
+        playable_membership = (
+            projection.fireworks[boundary, identity_axis // 5] == identity_axis % 5
+        )
         return (
             valid,
             jnp.where(valid, actor, jnp.int8(-1)),
@@ -281,6 +299,12 @@ def _prepare_projected_boundary(
             jnp.where(valid, unplayed_counts, jnp.int8(0)),
             jnp.where(valid, domains, jnp.uint32(0)),
             jnp.where(valid, outer_domains, jnp.uint32(0)),
+            jnp.where(valid, owner_domains, jnp.uint32(0)),
+            jnp.where(
+                valid,
+                playable_membership,
+                jnp.zeros((NUM_IDENTITIES,), dtype=jnp.bool_),
+            ),
             jnp.where(
                 valid,
                 (trash_mask & identity_bits) != 0,
@@ -301,6 +325,8 @@ def _prepare_projected_boundary(
         actor_unplayed_counts,
         actor_identity_domains,
         outer_identity_domains,
+        literal_owner_identity_domains,
+        actor_playable_membership,
         actor_trash_membership,
     ) = jax.vmap(prepare_actor)(boundary_axis)
     prepared_actors = PreparedActorBoundaries(
@@ -316,6 +342,8 @@ def _prepare_projected_boundary(
         unplayed_identity_counts=actor_unplayed_counts,
         identity_domains=actor_identity_domains,
         outer_identity_domains=outer_identity_domains,
+        literal_owner_identity_domains=literal_owner_identity_domains,
+        playable_identity_membership=actor_playable_membership,
         trash_identity_membership=actor_trash_membership,
     )
     actor = actors[request.target_boundary]
@@ -327,10 +355,7 @@ def _prepare_projected_boundary(
     cell_valid = hand_valid & (
         jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8) < projection.hand_size
     )
-    playable = (
-        projection.fireworks[request.target_boundary, identity_axis // 5]
-        == identity_axis % 5
-    )
+    playable = actor_playable_membership[request.target_boundary]
     literal_gotten = actor_literal_gotten[request.target_boundary]
     return PreparedReplayBoundary(
         replay=projection,

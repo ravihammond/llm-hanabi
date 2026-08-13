@@ -24,11 +24,11 @@ class ProfileStepState(NamedTuple):
     """Raw authority and canonical archive state during preset replay.
 
     Attributes:
-        authority_state: Owned authority state value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        hsm_lane: Owned hsm lane value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        rng: Owned rng value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        active: Owned active value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        replay_valid: Owned replay valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        authority_state: Current real Game Authority state after the preset prefix.
+        hsm_lane: Canonical replay lane advanced by the same accepted actions.
+        rng: JAX PRNG key reserved for the next authority step.
+        active: Scalar flag that no earlier preset action terminated the game.
+        replay_valid: Scalar conjunction of preset legality and replay success.
     """
 
     authority_state: Any
@@ -125,14 +125,14 @@ def make_replay_scan(
                 current.authority_state,
                 actions,
             )
-            next_archive = replay.record_authority_action(
-                current.hsm_lane.archive,
-                action_id,
+            next_lane = replay.advance(
+                current.hsm_lane,
+                selected_action_id=action_id,
             )
             returned_episode = done["__all__"]
             next_state = ProfileStepState(
                 authority_state=next_authority_state,
-                hsm_lane=current.hsm_lane.replace(archive=next_archive),
+                hsm_lane=next_lane,
                 rng=next_rng,
                 active=~returned_episode,
                 replay_valid=current.replay_valid,

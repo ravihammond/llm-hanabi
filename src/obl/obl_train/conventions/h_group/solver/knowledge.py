@@ -1,4 +1,9 @@
-"""Knowledge ownership for exact H-Group solving."""
+"""Solve observer-relative knowledge frames and derived knowledge queries.
+
+The routines combine monotone domain propagation, bounded search, and
+solver-owned caches without exposing intermediate mutable frames. Returned
+truth and work evidence remain exact for the represented possible worlds.
+"""
 
 from __future__ import annotations
 
@@ -205,6 +210,8 @@ def _solve_knowledge_frame_cached(
         )
 
         def propagate(_):
+            """Compute and cache the cardinality fixed point on a cache miss."""
+
             domains, consistent, passes = propagate_cardinalities(
                 program,
                 frame_id,
@@ -224,6 +231,8 @@ def _solve_knowledge_frame_cached(
             return domains, consistent, passes, updated
 
         def reuse(_):
+            """Reuse cached cardinality domains without charging new passes."""
+
             return (
                 propagated_domains,
                 cardinalities_consistent,
@@ -305,6 +314,8 @@ def _solve_knowledge_queries_cached(
     queries = program.knowledge_queries
 
     def solve_query(index, current):
+        """Resolve one dependency-ordered knowledge query into its Decision."""
+
         current_state, current_work = current
         active = (
             queries.valid[index]
@@ -320,6 +331,8 @@ def _solve_knowledge_queries_cached(
         )
 
         def resolve(value):
+            """Solve or reuse one active query and narrow its result Decision."""
+
             value_state, value_work = value
             query_mask = queries.identity_mask[index]
             is_possible = queries.kind[index] == int(KnowledgeQueryKind.POSSIBLE)
@@ -477,10 +490,14 @@ def _has_feasible_frame_candidate(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
 
     def condition(search_state):
+        """Continue witness search until a leaf is found or the root exhausts."""
+
         _, _, _, _, _, found, done = search_state
         return ~found & ~done
 
     def body(search_state):
+        """Enter, branch, or backtrack one bounded physical-search node."""
+
         (
             depth,
             current_stack,
@@ -492,6 +509,8 @@ def _has_feasible_frame_candidate(
         ) = search_state
 
         def enter_node(_):
+            """Select the narrowest ambiguous card or accept a singleton leaf."""
+
             domains = current_stack[depth]
             widths = lax.population_count(domains).astype(jnp.int32)
             ambiguous = solution.card_valid & (widths > 1)
@@ -500,6 +519,8 @@ def _has_feasible_frame_candidate(
             card = jnp.argmin(score).astype(jnp.int32)
 
             def prepare_branch(_):
+                """Initialize the current depth's remaining identity choices."""
+
                 return (
                     depth,
                     current_stack,
@@ -511,6 +532,8 @@ def _has_feasible_frame_candidate(
                 )
 
             def accept_leaf(_):
+                """Mark the fully singleton domain assignment as a witness."""
+
                 return (
                     depth,
                     current_stack,
@@ -524,10 +547,14 @@ def _has_feasible_frame_candidate(
             return lax.cond(has_branch, prepare_branch, accept_leaf, operand=None)
 
         def choose_or_backtrack(_):
+            """Try the next identity choice or pop an exhausted search depth."""
+
             options = current_remaining[depth]
             has_option = options != 0
 
             def choose(_):
+                """Propagate one card-identity choice and test exact feasibility."""
+
                 card = current_branch_card[depth]
                 eligible = (options & identity_bits) != 0
                 identity = jnp.argmax(eligible).astype(jnp.uint32)
@@ -565,6 +592,8 @@ def _has_feasible_frame_candidate(
                 )
 
                 def descend(_):
+                    """Push one feasible propagated child onto the search stack."""
+
                     return (
                         depth + 1,
                         current_stack.at[depth + 1].set(child_domains),
@@ -576,6 +605,8 @@ def _has_feasible_frame_candidate(
                     )
 
                 def reject(_):
+                    """Retain the depth after consuming an infeasible identity."""
+
                     return (
                         depth,
                         current_stack,
@@ -589,6 +620,8 @@ def _has_feasible_frame_candidate(
                 return lax.cond(child_satisfiable, descend, reject, operand=None)
 
             def backtrack(_):
+                """Pop one exhausted depth or mark the exhausted root done."""
+
                 exhausted = depth == 0
                 return (
                     jnp.maximum(depth - 1, 0),

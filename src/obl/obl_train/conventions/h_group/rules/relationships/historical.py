@@ -18,6 +18,7 @@ from ...replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.preparation import PreparedReplayBoundary
 from ...solver.capacities import license_contribution_count
 from .connections import current_obligation_candidate_card_ids
 from .state import MAX_CONNECTIONS, ObligationKind
@@ -343,7 +344,7 @@ def project_historical_connections_at_boundary(
 
 @partial(jit, static_argnames=("transition_capacity",))
 def project_historical_connections(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
     disabled_source_transitions: jnp.ndarray,
@@ -352,8 +353,9 @@ def project_historical_connections(
 ) -> HistoricalSemanticReplay:
     """Compile chronology and materialize the request's target boundary."""
 
+    archive = boundary.replay
     tape = compile_historical_semantic_tape(
-        archive,
+        boundary,
         request.target_boundary,
         disabled_source_transitions,
         transition_capacity=transition_capacity,

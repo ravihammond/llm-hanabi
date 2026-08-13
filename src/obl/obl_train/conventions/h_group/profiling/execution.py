@@ -243,19 +243,19 @@ def run_profile(
         )
 
     telemetry = target_metrics.hsm_profile_telemetry
-    identity_context = identity_context(profile_state, config, telemetry)
+    run_identity_context = identity_context(profile_state, config, telemetry)
     game_rows = compact_authority_game_rows(
         environment,
         profile_state,
         config,
         telemetry,
-        identity_context,
+        run_identity_context,
     )
     authority_hands = authority_hand_snapshot(
         environment,
         profile_state,
         config,
-        identity_context,
+        run_identity_context,
     )
     memory_analysis = inspection_executable.memory_analysis()
     xla_result_bytes = (
@@ -268,7 +268,7 @@ def run_profile(
         replay_device_dispatches=replay_device_dispatches,
         catalogue_device_dispatches=catalogue_device_dispatches,
         canonical_transitions=archive_transition_count,
-        identity_context=identity_context,
+        identity_context=run_identity_context,
         authority_hands=authority_hands,
         host_transfer_bytes=host_transfer_bytes,
         xla_result_bytes=xla_result_bytes,
@@ -277,7 +277,7 @@ def run_profile(
     rendering_started = clock_ns()
     report = format_production_success_report(
         config,
-        identity_context=identity_context,
+        identity_context=run_identity_context,
         timings=timings,
         telemetry=telemetry,
         game_rows=game_rows,

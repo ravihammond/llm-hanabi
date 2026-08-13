@@ -34,8 +34,7 @@ from ..clues.physical import (
 from ..evidence import ActionClassification
 from ..relationships.projection import (
     canonical_play_connection_projection,
-    effective_or_observer_identity_domains,
-    literal_owner_identity_domains,
+    apply_effective_identity_restrictions,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -240,11 +239,8 @@ def prepare_historical_clue_license_context(
     effective_identity_masks = historical_timeline.effective_identity_mask_before[
         transition
     ]
-    literal_by_player = archive.literal_identity_mask_before[transition]
-    prompt_identity_domains = literal_owner_identity_domains(
-        literal_by_player, archive.card_owner_seat[transition]
-    )
-    source_domains = effective_or_observer_identity_domains(
+    prompt_identity_domains = prepared_actor.literal_owner_identity_domains[transition]
+    source_domains = apply_effective_identity_restrictions(
         effective_identity_masks,
         actor_domains,
     )
@@ -267,7 +263,9 @@ def prepare_historical_clue_license_context(
         blocked_finesse_owner=blocked_finesse_owner,
     )
     waiting_play = exact_connections.waiting_play
-    literal_recipient_masks = literal_by_player[recipient]
+    literal_recipient_masks = archive.literal_identity_mask_before[
+        transition, recipient
+    ]
     known_trash = (
         (hand >= 0)
         & (literal_recipient_masks[safe_hand] != 0)
@@ -291,7 +289,7 @@ def prepare_historical_clue_license_context(
         recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
     )
     outer_observer = request.perspective_player.astype(jnp.int32)
-    outer_domains = effective_or_observer_identity_domains(
+    outer_domains = apply_effective_identity_restrictions(
         effective_identity_masks,
         prepared_actor.outer_identity_domains[transition],
     )

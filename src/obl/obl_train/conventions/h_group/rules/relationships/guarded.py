@@ -65,12 +65,12 @@ class GuardedSemanticRowReferences:
     """Canonical semantic guard aligned with one fixed-capacity row table.
 
     Attributes:
-        predicate_set_count: Owned predicate set count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        predicate_set_ids: Owned predicate set ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        predicate_set_expected: Owned predicate set expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        predicate_source_transition: Owned predicate source transition value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        formula_id: Owned formula id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        formula_expected: Owned formula expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        predicate_set_count: Valid physical-predicate reference count per row.
+        predicate_set_ids: Referenced predicate-set IDs in conjunction order.
+        predicate_set_expected: Required Boolean truth aligned with each set ID.
+        predicate_source_transition: Source transition grounding each set reference.
+        formula_id: Justification Formula ID per semantic row, or ``-1``.
+        formula_expected: Required truth value for the referenced formula.
     """
 
     predicate_set_count: jnp.ndarray
@@ -86,8 +86,8 @@ class GuardedResultSemanticReferences:
     """Canonical guards for compiler-augmented result relationships.
 
     Attributes:
-        connections: Owned connections value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligations: Owned obligations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        connections: Guard references aligned with result Play Connections.
+        obligations: Guard references aligned with result obligations.
     """
 
     connections: GuardedSemanticRowReferences
@@ -419,14 +419,14 @@ class ConditionalEffectiveGeometry:
     """Surviving guarded obligations that can alter later hand geometry.
 
     Attributes:
-        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligation_row: Owned obligation row value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_card_id: Owned candidate card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_identity_mask: Owned candidate identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        owner_player: Owned owner player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        predicate_set_id: Owned predicate set id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        source_transition: Owned source transition value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        within_capacity: Owned within capacity value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        valid: Packed rows that establish a conditional effective geometry.
+        obligation_row: Source obligation row retained by each packed condition.
+        candidate_card_id: Stable Card whose gotten state changes conditionally.
+        candidate_identity_mask: Identities supporting that conditional state.
+        owner_player: Seat blocked from satisfying a second Finesse response.
+        predicate_set_id: Physical condition guarding the obligation.
+        source_transition: Transition that introduced the guarded condition.
+        within_capacity: Scalar proof that no valid condition was truncated.
     """
 
     valid: jnp.ndarray

@@ -19,7 +19,8 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.preparation import PreparedReplayBoundary
+from ...replay.projection import HSMEvaluationRequest
 from ...solver.capacities import license_contribution_count
 from ..evidence import ActionClassification
 from ..meaning import NUM_CLASSIFIERS, FocusedMeaning
@@ -47,7 +48,7 @@ from .projection import HistoricalSemanticReplay, representative_identity
 
 
 def append_conditional_ready_focus_connections(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay | None,
     result: HSMResult,
@@ -67,6 +68,7 @@ def append_conditional_ready_focus_connections(
     Prompt or Finesse ownership.
     """
 
+    archive = boundary.replay
     if historical_replay is None:
         return result, references
 
@@ -339,7 +341,7 @@ def append_conditional_ready_focus_connections(
 
 
 def _conditional_clue_classifications(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay,
     result: HSMResult,
@@ -358,11 +360,15 @@ def _conditional_clue_classifications(
             jnp.ndarray,
         ],
     ) -> ActionClassification:
+        """Project clue classifications for one conditional gotten lane."""
+
         valid, obligation_row, candidate_card, candidate_mask, owner = condition
         safe_card = jnp.clip(candidate_card, 0, MAX_CARDS - 1)
         safe_owner = jnp.clip(owner, 0, MAX_PLAYERS - 1)
 
         def project(_: None) -> ActionClassification:
+            """Apply one valid condition to a private historical replay copy."""
+
             timeline = historical_replay.timeline
             gotten = timeline.already_gotten_before.at[
                 target_boundary,
@@ -402,7 +408,7 @@ def _conditional_clue_classifications(
                 ),
             )
             return compile_post_clue_projection(
-                archive,
+                boundary,
                 request,
                 result,
                 conditional_replay,
@@ -428,7 +434,7 @@ def _conditional_clue_classifications(
 
 def append_conditional_geometry_action_licenses(
     program: GuardedTemporalConstraintProgram,
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay | None,
     result: HSMResult,
@@ -447,6 +453,7 @@ def append_conditional_geometry_action_licenses(
     physical predicate set and owning Source as the relationship projection.
     """
 
+    archive = boundary.replay
     if historical_replay is None:
         alternative = jax.tree.map(
             lambda value: jnp.broadcast_to(
@@ -458,7 +465,7 @@ def append_conditional_geometry_action_licenses(
         return program, alternative, jnp.asarray(True, dtype=jnp.bool_)
 
     alternative = _conditional_clue_classifications(
-        archive,
+        boundary,
         request,
         historical_replay,
         result,

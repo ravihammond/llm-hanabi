@@ -1,4 +1,9 @@
-"""Matching ownership for exact H-Group solving."""
+"""Enforce exact physical-copy feasibility for Candidate Identity Masks.
+
+The bounded augmenting-path matcher assigns each represented card to a distinct
+standard-deck copy. It narrows unsupported identities while preserving every
+complete assignment and executes entirely through fixed-shape JAX control flow.
+"""
 
 from __future__ import annotations
 
@@ -40,6 +45,8 @@ def _augment_matching(
     found_slot = jnp.asarray(-1, dtype=jnp.int32)
 
     def expand(_, state):
+        """Expand one breadth-first layer of the alternating path search."""
+
         (
             current_frontier,
             current_seen_cards,
@@ -104,6 +111,8 @@ def _augment_matching(
     )
 
     def flip(_, state):
+        """Flip one reverse-link edge while walking back from the free slot."""
+
         # Walk those reverse links from the free slot and flip every alternating
         # edge. MAX_CARDS bounds the path length and keeps control flow static.
         matching, slot = state
@@ -151,9 +160,13 @@ def _complete_copy_assignment(
     satisfiable = jnp.asarray(True, dtype=jnp.bool_)
 
     def match_card(card, state):
+        """Augment the matching for one valid card while preserving failure."""
+
         current_matching, current_satisfiable = state
 
         def augment(value):
+            """Apply one augmenting path and combine its feasibility result."""
+
             next_matching, found = _augment_matching(compatible, value[0], card)
             return next_matching, value[1] & found
 

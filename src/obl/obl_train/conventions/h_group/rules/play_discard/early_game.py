@@ -9,7 +9,6 @@ from ...replay.hand_geometry import select_chop_slot
 from ...replay.limits import MAX_HAND_SIZE, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.state import ActionKind
-from ...solver.copy_matching import copy_supported_identity_membership
 
 
 def _known_trash(
@@ -38,6 +37,7 @@ def _known_trash(
 def is_early_game(
     boundary: PreparedReplayBoundary,
     target: jnp.ndarray,
+    exact_candidate_identity_masks: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return whether no prior non-Trash ordinary chop discard occurred.
 
@@ -49,6 +49,8 @@ def is_early_game(
     Args:
         boundary: Canonically prepared current and historical actor rows.
         target: Replay Boundary after the history being classified.
+        exact_candidate_identity_masks: Exact Knowledge Frame result for each
+            historical actor hand on the Replay Boundary axis.
 
     Returns:
         Whether the history remains in Early Game at ``target``.
@@ -86,14 +88,12 @@ def is_early_game(
             prepared = boundary.actors
             hands = prepared.hand_card_ids[index]
             valid = prepared.hand_valid[index]
-            candidate_masks = prepared.candidate_identity_masks[index]
+            candidate_masks = exact_candidate_identity_masks[index]
             identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
             identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-            candidate_membership = copy_supported_identity_membership(
-                (candidate_masks[:, None] & identity_bits[None, :]) != 0,
-                valid,
-                prepared.remaining_identity_counts[index],
-            )
+            candidate_membership = (
+                candidate_masks[:, None] & identity_bits[None, :]
+            ) != 0
             known_trash = _known_trash(
                 candidate_membership,
                 prepared.trash_identity_membership[index],

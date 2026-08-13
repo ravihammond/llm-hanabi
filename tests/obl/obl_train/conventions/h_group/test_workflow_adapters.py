@@ -92,8 +92,8 @@ def test_hand_compaction_preserves_chronology_through_wrapper_observations() -> 
 
 
 @pytest.mark.jax
-def test_terminal_transition_publishes_completed_replay_identity() -> None:
-    """The wrapper reports the completed archive before activating its reset."""
+def test_terminal_transition_preserves_the_selected_output_contract() -> None:
+    """Terminal reset adds no replay diagnostics to selected training output."""
 
     environment = HGroupRuntime().wrap_environment(jaxmarl.make("hanabi", num_agents=2))
     reset_key = keys_from_game_seed_range(6, 1)[0]
@@ -108,6 +108,8 @@ def test_terminal_transition_publishes_completed_replay_identity() -> None:
         )
 
     assert info["hsm_generation_was_reset"].tolist() == [True, True]
-    assert info["hsm_completed_transition_count"].tolist() == [3, 3]
-    assert info["hsm_completed_terminal"].tolist() == [True, True]
-    assert all(value != 0 for value in info["hsm_completed_generation_id"].tolist())
+    assert {
+        "hsm_completed_generation_id",
+        "hsm_completed_transition_count",
+        "hsm_completed_terminal",
+    }.isdisjoint(info)

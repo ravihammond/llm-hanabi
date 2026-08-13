@@ -1,4 +1,9 @@
-"""Decisions ownership for exact H-Group solving."""
+"""Select relevant Decisions and execute bounded exact decision search.
+
+Dependency closure removes choices that cannot affect requested outputs, then
+a fixed-shape depth-first search retains every relevant feasible leaf. Stack,
+domain, diagnostic, and aggregate state remain correlated under JAX tracing.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,8 @@ def _future_relevant_decisions(
     relevant = jnp.zeros_like(program.decisions.valid)
 
     def include(current, table, field: str):
+        """Mark every valid Decision referenced by one executable table field."""
+
         decision_ids = getattr(table, field)
         safe_ids = jnp.maximum(decision_ids, 0)
         return current.at[safe_ids].max(table.valid & (decision_ids >= 0), mode="drop")
@@ -94,6 +101,8 @@ def _scoped_relevant_decisions(
     provenance = jnp.zeros_like(program.provenance.valid)
 
     def include(current, references, active):
+        """Scatter active non-sentinel references into a dependency mask."""
+
         references = references.reshape((-1,))
         active = active.reshape((-1,))
         safe = jnp.maximum(references, 0)
@@ -204,6 +213,8 @@ def _scoped_relevant_decisions(
         decisions = include(decisions, getattr(table, field), active)
 
     def close_dependencies(_, dependency_state):
+        """Expand Source, evidence, provenance, and Guard dependencies once."""
+
         current_guards, current_sources, current_evidence, current_provenance = (
             dependency_state
         )
@@ -276,10 +287,14 @@ def _scoped_relevant_decisions(
     )
 
     def closure_condition(loop_state):
+        """Continue dependency closure while a bounded pass changes a mask."""
+
         _, _, _, _, changed, iteration = loop_state
         return changed & (iteration < safety_bound)
 
     def closure_body(loop_state):
+        """Advance transitive dependency closure by one monotone pass."""
+
         (
             current_guards,
             current_sources,
@@ -367,6 +382,8 @@ def _canonical_decision_keys(
     card = jnp.full((capacity,), sentinel, dtype=jnp.int32)
 
     def scatter_min(current, decision_ids, values, valid):
+        """Retain the smallest canonical coordinate for each Decision."""
+
         safe_ids = jnp.maximum(decision_ids, 0)
         contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
         return current.at[safe_ids].min(contributions, mode="drop")
@@ -409,6 +426,8 @@ def _canonical_decision_keys(
     )
 
     def include_card(table, decision_field: str, card_values):
+        """Include Stable Card coordinates owned directly by a decision field."""
+
         return scatter_min(
             card,
             getattr(table, decision_field),
@@ -433,6 +452,8 @@ def _canonical_decision_keys(
     guard_card = jnp.full_like(guards.decision_id, sentinel, dtype=jnp.int32)
 
     def include_guard_card(current, table, card_values):
+        """Include Stable Card coordinates inherited through referenced Guards."""
+
         guard_ids = table.guard_id
         safe_guards = jnp.maximum(guard_ids, 0)
         contributions = jnp.where(
@@ -475,6 +496,8 @@ def profile_decision_coordinates(
     root = jnp.full((capacity,), sentinel, dtype=jnp.int32)
 
     def scatter_min(current, decision_ids, values, valid):
+        """Retain the smallest profiler coordinate for each Decision."""
+
         safe_ids = jnp.maximum(decision_ids, 0)
         contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
         return current.at[safe_ids].min(contributions, mode="drop")
@@ -551,6 +574,8 @@ def profile_decision_coordinates(
     )
 
     def normalize(values: jnp.ndarray) -> jnp.ndarray:
+        """Convert absent coordinate sentinels to the public negative sentinel."""
+
         return jnp.where(values == sentinel, -1, values).astype(jnp.int16)
 
     return normalize(card), normalize(source), normalize(root), normalize(rule)
@@ -724,12 +749,16 @@ def _advance_sequential_search(
             def retain(
                 retained: tuple[DepthFirstSearchState, Any],
             ) -> tuple[DepthFirstSearchState, Any]:
+                """Fold one consistent leaf into the caller-owned aggregate."""
+
                 retained_search, retained_aggregate = retained
                 return (retained_search, retain_leaf(child, retained_aggregate))
 
             def descend(
                 pending: tuple[DepthFirstSearchState, Any],
             ) -> tuple[DepthFirstSearchState, Any]:
+                """Push the consistent child state onto the next search depth."""
+
                 pending_search, pending_aggregate = pending
                 child_depth = depth + 1
                 child_cursor = next_cursor.at[child_depth].set(0)
@@ -756,10 +785,14 @@ def _advance_sequential_search(
         def backtrack(
             exhausted: tuple[DepthFirstSearchState, Any],
         ) -> tuple[DepthFirstSearchState, Any]:
+            """Retire an exhausted root or restore the exact parent state."""
+
             exhausted_search, exhausted_aggregate = exhausted
             retire = depth == 0
 
             def finish(retired: DepthFirstSearchState) -> DepthFirstSearchState:
+                """Mark an exhausted root inactive and clear its private stack."""
+
                 return retired.replace(
                     active=jnp.asarray(False, dtype=jnp.bool_),
                     depth=jnp.asarray(0, dtype=jnp.int32),
@@ -773,6 +806,8 @@ def _advance_sequential_search(
             def restore_parent(
                 restored: DepthFirstSearchState,
             ) -> DepthFirstSearchState:
+                """Reconstruct the parent domains and resume its next choice."""
+
                 parent_depth = depth - 1
                 parent_decision = decision_ids[parent_depth]
                 parent_domain = trail_by_depth[parent_depth]
@@ -871,9 +906,13 @@ def _run_sequential_decision_search(
     )
 
     def search_condition(state: tuple[DepthFirstSearchState, Any]) -> jnp.ndarray:
+        """Continue the bounded search until the root has been exhausted."""
+
         return state[0].active
 
     def enumerate_sequential_search(value: Any) -> tuple[Any, SchedulerDiagnostics]:
+        """Enumerate all relevant leaves and project bounded search diagnostics."""
+
         final_search, result = lax.while_loop(
             search_condition,
             lambda carry: _advance_sequential_search(

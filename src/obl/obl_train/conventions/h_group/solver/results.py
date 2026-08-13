@@ -1,4 +1,9 @@
-"""Results ownership for exact H-Group solving."""
+"""Define immutable state and result records for exact H-Group solving.
+
+The records carry compiled programs, bounded search state, semantic aggregates,
+work counts, and completion diagnostics between solver-owned kernels. Array
+axes and validity fields remain aligned with their executable program version.
+"""
 
 from __future__ import annotations
 

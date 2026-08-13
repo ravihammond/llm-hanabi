@@ -52,8 +52,9 @@ class ProjectedBaseKnowledge:
     """Projected result paired with the replay facts used to derive it.
 
     Attributes:
-        result: Owned result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        historical_replay: Owned historical replay value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        result: Boundary-scoped semantic result after base knowledge projection.
+        historical_replay: Actor-relative historical facts used to derive
+            ``result`` and retained for subsequent rule projection.
     """
 
     result: HSMResult
@@ -512,6 +513,8 @@ def _effective_geometry_from_projection(
     )
 
     def selected_reference(values: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
+        """Return grouped lanes and the first supported lane per Source."""
+
         grouped = values
         gather_index = safe_first_selected_lane.reshape(
             (source_count, 1) + (1,) * (grouped.ndim - 2)

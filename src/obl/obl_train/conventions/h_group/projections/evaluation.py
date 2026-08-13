@@ -36,12 +36,12 @@ from .selected import FollowViolation
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.play_discard.current_actions import (
-    HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
 from ..rules.play_discard.early_game import is_early_game
 from ..solver.capacities import RuntimeShape, selected_action_license_count
+from ..solver.decisions import profile_decision_coordinates
 from ..solver.knowledge_plan import CompiledMultiRootSemantics
 from ..solver.vocabulary import KnowledgeFrameKind
 
@@ -139,7 +139,7 @@ def _solve_and_project_selected_action(
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         selected_context = project_compiled_knowledge(
-            boundary.replay,
+            boundary,
             request,
             compilation,
             multi_root,
@@ -151,6 +151,7 @@ def _solve_and_project_selected_action(
             request,
             selected_action_id,
             selected_context.semantics,
+            compilation.candidate_identity_masks,
             selected_context.qualifying_clue_remains,
             early_game,
         )
@@ -183,7 +184,7 @@ def _solve_and_project_profiled_catalogue(
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = project_profiled_catalogue_knowledge(
-            boundary.replay,
+            boundary,
             request,
             compilation,
             multi_root,
@@ -193,11 +194,12 @@ def _solve_and_project_profiled_catalogue(
             boundary,
             request,
             result,
+            compilation.candidate_identity_masks,
             early_game,
         )
-        result = result.replace(action_classification=catalogue.classification)
+        result = result.replace(action_classification=catalogue)
         result, modeled_self_beliefs = project_modeled_self_beliefs(
-            boundary.replay,
+            boundary,
             request,
             compilation,
             result,
@@ -214,7 +216,6 @@ def _solve_and_project_profiled_catalogue(
             modeled_self_beliefs,
             success_valid=success_valid,
             failure=failure,
-            hierarchy_work=catalogue.hierarchy_work,
             include_decisions=include_decisions,
         )
         return HSMProfiledCatalogueComputation(
@@ -234,7 +235,6 @@ def _profile_telemetry_from_result(
     *,
     success_valid: jnp.ndarray,
     failure: Any,
-    hierarchy_work: Any | None = None,
     include_decisions: bool,
 ) -> Any:
     """Project bounded telemetry from the already-computed HSM Result.
@@ -247,7 +247,6 @@ def _profile_telemetry_from_result(
         modeled_self_beliefs: Optional precomputed multi-hand belief projection.
         success_valid: Whether the semantic result completed successfully.
         failure: Failure value paired with the semantic result.
-        hierarchy_work: Optional same-solve hierarchy work counters.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
@@ -255,12 +254,6 @@ def _profile_telemetry_from_result(
     """
 
     telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
-    if hierarchy_work is None:
-        hierarchy_work = HierarchyWork(
-            training_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
-            profiler_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
-            local_propagation_steps=jnp.asarray(0, dtype=jnp.int32),
-        )
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
     program = multi_root.program
@@ -322,8 +315,6 @@ def _profile_telemetry_from_result(
     )
     ledger = telemetry.decisions
     if include_decisions:
-        from .solver.decisions import profile_decision_coordinates
-
         assert ledger is not None
         decision_capacity = min(
             program.decisions.valid.shape[0],
@@ -472,9 +463,6 @@ def _profile_telemetry_from_result(
             dtype=jnp.int16,
         ),
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
-        training_hierarchy_worlds_visited=hierarchy_work.training_worlds_visited,
-        profiler_hierarchy_worlds_visited=hierarchy_work.profiler_worlds_visited,
-        local_propagation_steps=hierarchy_work.local_propagation_steps,
         program=telemetry.program.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=jnp.sum(current_roots, dtype=jnp.int32),
@@ -524,12 +512,16 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
-        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
+        )
+        early_game = is_early_game(
+            boundary,
+            request.target_boundary,
+            compilation.roots.candidate_identity_masks,
         )
 
         multi_root = _compile_multi_root_semantics(
@@ -576,12 +568,16 @@ def _evaluate_selected_action_computation_jax(
     """
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
+        )
+        early_game = is_early_game(
+            boundary,
+            request.target_boundary,
+            compilation.roots.candidate_identity_masks,
         )
 
         multi_root = _compile_multi_root_semantics(

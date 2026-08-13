@@ -288,15 +288,6 @@ def profile_structured_result(
             "violation_count": sum(action["violates"] for action in actions),
         },
         "calculation": {
-            "hierarchy_work": {
-                "training_worlds_visited": int(
-                    telemetry.training_hierarchy_worlds_visited
-                ),
-                "profiler_worlds_visited": int(
-                    telemetry.profiler_hierarchy_worlds_visited
-                ),
-                "local_propagation_steps": int(telemetry.local_propagation_steps),
-            },
             "program": _json_dataclass_fields(telemetry.program),
             "search": _json_dataclass_fields(telemetry.search),
             "rates": profile_rate_records(telemetry),

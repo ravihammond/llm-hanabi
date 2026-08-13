@@ -215,6 +215,8 @@ def _completed_report_width(stream: Any) -> int:
 
 
 def _ansi(text: str, code: str) -> str:
+    """Wrap text in one ANSI style and restore terminal defaults afterward."""
+
     return f"\033[{code}m{text}{ANSI_RESET}"
 
 
@@ -358,12 +360,16 @@ def _render_completed_terminal_report(report: str, stream: Any) -> str:
     skip_rule = False
 
     def close_panel() -> None:
+        """Close the current terminal report panel and clear pending spacing."""
+
         nonlocal pending_blank_lines
         pending_blank_lines = 0
         if current_section is not None:
             rendered.append(_ansi("╰" + "─" * (width - 1), "34"))
 
     def flush_blank_lines() -> None:
+        """Render pending blank content rows inside the current panel."""
+
         nonlocal pending_blank_lines
         rendered.extend(_ansi("│", "34") for _ in range(pending_blank_lines))
         pending_blank_lines = 0

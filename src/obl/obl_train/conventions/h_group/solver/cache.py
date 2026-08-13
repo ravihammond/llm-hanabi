@@ -1,4 +1,9 @@
-"""Cache ownership for exact H-Group solving."""
+"""Provide bounded caches for repeated exact knowledge-solving states.
+
+The cache records key immutable solver inputs and fixed-shape results without
+changing semantic meaning. Lookup and insertion preserve explicit miss,
+collision, completion, and capacity behavior under JAX tracing.
+"""
 
 from __future__ import annotations
 
@@ -402,6 +407,8 @@ def knowledge_frame_cache_store(
     row = jnp.argmax(free).astype(jnp.int32)
 
     def store(value: KnowledgeFrameCache) -> KnowledgeFrameCache:
+        """Store the complete frame solution in the selected free row."""
+
         return value.replace(
             valid=value.valid.at[row].set(True),
             frame_hash=value.frame_hash.at[row].set(frame_hash),
@@ -553,6 +560,8 @@ def cardinality_cache_store(
     row = jnp.argmax(free).astype(jnp.int32)
 
     def store(value: CardinalityCache) -> CardinalityCache:
+        """Store one complete cardinality fixed point in the selected row."""
+
         return value.replace(
             valid=value.valid.at[row].set(True),
             cardinality_hash=value.cardinality_hash.at[row].set(cardinality_hash),
@@ -773,6 +782,8 @@ def query_cache_store(
     row = jnp.argmax(free).astype(jnp.int32)
 
     def store(value):
+        """Store one exact knowledge-query answer in the selected free row."""
+
         return value.replace(
             valid=value.valid.at[row].set(True),
             key_hash=value.key_hash.at[row].set(key_hash),

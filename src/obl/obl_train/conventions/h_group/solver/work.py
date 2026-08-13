@@ -1,4 +1,9 @@
-"""Work ownership for exact H-Group solving."""
+"""Accumulate bounded exact-solver work and capacity diagnostics.
+
+Counters saturate instead of wrapping, record overflow explicitly, and preserve
+stable profiler axes. The helpers combine knowledge, scheduler, and decision
+evidence without affecting semantic solver results.
+"""
 
 from __future__ import annotations
 

@@ -289,9 +289,13 @@ def build_observer_projection(
     )
 
     def mask_checkpoint_suffix(values: jnp.ndarray) -> jnp.ndarray:
+        """Hide checkpoint rows later than the observer evidence boundary."""
+
         return _mask_checkpoint_suffix(values, request.evidence_boundary)
 
     def mask_transition_suffix(values: jnp.ndarray) -> jnp.ndarray:
+        """Hide transition rows later than the observer evidence boundary."""
+
         return _mask_transition_suffix(values, request.evidence_boundary)
 
     born_by_evidence = (archive.card_birth_boundary >= 0) & (

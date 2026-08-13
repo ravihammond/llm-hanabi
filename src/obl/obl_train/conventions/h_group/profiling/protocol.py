@@ -144,6 +144,8 @@ class ProtocolWriter:
     """
 
     def __init__(self, stream: BinaryIO) -> None:
+        """Bind the writer to a caller-owned binary stream without closing it."""
+
         self._stream = stream
 
     def _write(

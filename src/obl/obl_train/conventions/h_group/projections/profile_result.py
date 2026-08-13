@@ -97,14 +97,14 @@ class HSMProfileProgramStatistics:
     """Fixed-shape semantic-program counts retained by the profiler.
 
     Attributes:
-        historical_roots: Owned historical roots value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_roots: Owned current roots value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        rule_candidates: Owned rule candidates value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        connections: Owned connections value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligations: Owned obligations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        represented_decisions: Owned represented decisions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        relevant_search_decisions: Owned relevant search decisions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        pruned_decisions: Owned pruned decisions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        historical_roots: Valid historical actor roots compiled for the boundary.
+        current_roots: Valid current-action roots compiled for inspection.
+        rule_candidates: Rule-owned candidate contributions before exact search.
+        connections: Compiled Play Connection rows.
+        obligations: Compiled response-obligation rows.
+        represented_decisions: Structurally valid Decisions in the full program.
+        relevant_search_decisions: Decisions retained for requested outputs.
+        pruned_decisions: Represented Decisions proven irrelevant to those outputs.
     """
 
     historical_roots: jnp.ndarray
@@ -122,25 +122,25 @@ class HSMProfileSearchStatistics:
     """Structured exact-search, feasibility, and reuse counts.
 
     Attributes:
-        exact_solver_invocations: Owned exact solver invocations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        mistaken_action_fixed_point_passes: Owned mistaken action fixed point passes value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        historical_multi_root_solver_invocations: Owned historical multi root solver invocations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        historical_roots_evaluated: Owned historical roots evaluated value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        decision_choice_attempts: Owned decision choice attempts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        immediately_inconsistent_choices: Owned immediately inconsistent choices value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        completed_residuals: Owned completed residuals value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        retained_interpretations: Owned retained interpretations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        semantic_cells_attempted: Owned semantic cells attempted value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        semantic_cells_verified: Owned semantic cells verified value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        knowledge_frame_solves: Owned knowledge frame solves value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cardinality_passes_executed: Owned cardinality passes executed value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cardinality_passes_avoided: Owned cardinality passes avoided value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        matching_requests: Owned matching requests value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        matching_traversals: Owned matching traversals value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        completed_state_reuses: Owned completed state reuses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cache_misses: Owned cache misses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cache_fallbacks: Owned cache fallbacks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        counter_overflow: Owned counter overflow value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        exact_solver_invocations: Complete exact program solves dispatched.
+        mistaken_action_fixed_point_passes: Historical trust-reduction passes run.
+        historical_multi_root_solver_invocations: Correlated multi-root solves run.
+        historical_roots_evaluated: Valid historical roots included in those solves.
+        decision_choice_attempts: Finite Decision values attempted by exact search.
+        immediately_inconsistent_choices: Choices rejected before deeper search.
+        completed_residuals: Fully assigned residual branches evaluated.
+        retained_interpretations: Feasible semantic interpretations folded.
+        semantic_cells_attempted: Physical semantic cells considered.
+        semantic_cells_verified: Cells surviving exact physical verification.
+        knowledge_frame_solves: Knowledge Frame solve requests executed.
+        cardinality_passes_executed: Monotone cardinality passes actually run.
+        cardinality_passes_avoided: Cached cardinality passes not rerun.
+        matching_requests: Exact copy-feasibility requests made.
+        matching_traversals: Augmenting matching traversals executed.
+        completed_state_reuses: Exact completed states reused from cache.
+        cache_misses: Solver cache lookups requiring fresh work.
+        cache_fallbacks: Requests computed without available cache capacity.
+        counter_overflow: Whether any bounded work counter saturated.
     """
 
     exact_solver_invocations: jnp.ndarray
@@ -169,21 +169,21 @@ class HSMProfileDecisionLedger:
     """Bounded per-decision coordinates and aggregate traversal work.
 
     Attributes:
-        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        decision_index: Owned decision index value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        kind: Owned kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        card_id: Owned card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        source_id: Owned source id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        root_boundary: Owned root boundary value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        rule_id: Owned rule id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        domain_width: Owned domain width value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        relevant: Owned relevant value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        choice_attempts: Owned choice attempts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        feasible_children: Owned feasible children value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        contradictory_children: Owned contradictory children value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        completed_residuals: Owned completed residuals value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        counter_overflow: Owned counter overflow value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        truncated: Owned truncated value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        valid: Ledger rows corresponding to represented Decisions.
+        decision_index: Stable executable-program Decision row.
+        kind: Decision kind describing the choice's semantic role.
+        card_id: Related Stable Card ID, or ``-1`` when not card-local.
+        source_id: Related chronological Source ID, or ``-1``.
+        root_boundary: Replay Boundary owning the related semantic root.
+        rule_id: Stable H-Group rule coordinate, or ``-1``.
+        domain_width: Number of values represented before search.
+        relevant: Whether the Decision affected the requested catalogue outputs.
+        choice_attempts: Values attempted for this Decision.
+        feasible_children: Attempted values retaining a consistent child.
+        contradictory_children: Attempted values rejected as inconsistent.
+        completed_residuals: Completed leaves beneath this Decision.
+        counter_overflow: Per-counter saturation flags aligned with ledger rows.
+        truncated: Whether valid Decision rows exceeded optional detail capacity.
     """
 
     valid: jnp.ndarray
@@ -208,15 +208,15 @@ class HSMProfileGameState:
     """Public Hanabi state accompanying profiler beliefs and explanations.
 
     Attributes:
-        first_player: Owned first player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_player: Owned current player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        information_tokens: Owned information tokens value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        life_tokens: Owned life tokens value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        fireworks: Owned fireworks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        discard_counts: Owned discard counts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cards_remaining: Owned cards remaining value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        final_turns_remaining: Owned final turns remaining value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        terminal: Owned terminal value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        first_player: Seat ID that took the generation's first turn.
+        current_player: Seat ID acting at the inspected Replay Boundary.
+        information_tokens: Public clue-token count at the boundary.
+        life_tokens: Public remaining-life count at the boundary.
+        fireworks: Public next playable rank indexed by color.
+        discard_counts: Public discarded-copy counts indexed by identity.
+        cards_remaining: Number of undealt cards in the authority deck.
+        final_turns_remaining: Turns left after the final card draw, or sentinel.
+        terminal: Whether the inspected boundary is terminal.
     """
 
     first_player: jnp.ndarray
@@ -247,12 +247,6 @@ class HSMProfileTelemetry:
         outer_observer_seat: Player whose observer-relative view was evaluated.
         historical_actor_frames: Historical actor knowledge frames evaluated.
         independent_outer_perspective_evaluations: Outer-observer evaluations.
-        training_hierarchy_worlds_visited: Semantic branches training would
-            visit across the legal catalogue before each pair became final.
-        profiler_hierarchy_worlds_visited: Semantic branches exhaustively
-            evaluated by the profiler across the legal catalogue.
-        local_propagation_steps: Incident cardinality constraints processed by
-            the current action-local exact solver.
         program: Bounded program-shape statistics from the same computation.
         search: Bounded aggregate search statistics from the same computation.
         decisions: Optional bounded per-decision work ledger.
@@ -272,9 +266,6 @@ class HSMProfileTelemetry:
     outer_observer_seat: jnp.ndarray
     historical_actor_frames: jnp.ndarray
     independent_outer_perspective_evaluations: jnp.ndarray
-    training_hierarchy_worlds_visited: jnp.ndarray
-    profiler_hierarchy_worlds_visited: jnp.ndarray
-    local_propagation_steps: jnp.ndarray
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger | None
@@ -351,10 +342,10 @@ class HSMProfiledCatalogueComputation:
     """Diagnosis-free all-action profiler result with same-run telemetry.
 
     Attributes:
-        success_valid: Owned success valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        failure_valid: Owned failure valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        failure: Owned failure value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        telemetry: Owned telemetry value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        success_valid: Scalar flag that catalogue computation completed.
+        failure_valid: Scalar flag selecting the typed failure projection.
+        failure: Typed failure evidence or canonical inactive padding.
+        telemetry: Same-run catalogue results, program statistics, and work detail.
     """
 
     success_valid: jnp.ndarray
@@ -457,9 +448,6 @@ def empty_hsm_profile_telemetry(
         outer_observer_seat=jnp.asarray(NULL_PLAYER_ID, dtype=jnp.int8),
         historical_actor_frames=jnp.asarray(0, dtype=jnp.int16),
         independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
-        training_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
-        profiler_hierarchy_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
-        local_propagation_steps=jnp.asarray(0, dtype=jnp.int32),
         program=HSMProfileProgramStatistics(
             historical_roots=scalar,
             current_roots=scalar,

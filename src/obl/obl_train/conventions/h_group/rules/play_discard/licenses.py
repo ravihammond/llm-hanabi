@@ -556,6 +556,7 @@ def compile_action_license_opportunities(
     two_save = context.two_save
     violation_domain = context.violation_domain
     waiting_play = context.waiting_play
+    safe_retained_action = jnp.asarray(0, dtype=jnp.int32)
     if retained_action_id is None:
         rule_follow = classification.rule_follow_mask
         rule_violation = classification.rule_violation_mask

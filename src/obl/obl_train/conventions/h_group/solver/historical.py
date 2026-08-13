@@ -1,4 +1,10 @@
-"""Historical ownership for exact H-Group solving."""
+"""Collect historical-root violations from the canonical exact traversal.
+
+Historical solving schedules the shared decision space once, scopes Action
+Licenses and Sources to each chronological root, and universally folds verified
+Semantic Cells into Mistaken Action evidence. It owns root selection and
+aggregation only; physical traversal and license activation are shared owners.
+"""
 
 from __future__ import annotations
 
@@ -10,34 +16,18 @@ from jax import lax
 
 from ..replay.limits import (
     MAX_ACTIONS,
-    MAX_CARDS,
     MAX_TRANSITIONS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..rules.meaning import NUM_CLASSIFIERS
-from .hierarchy import reduce_hierarchy
 from .executable import GuardedTemporalConstraintProgram
 from .license_schema import ActionLicenseTable
 from .predicate_schema import PhysicalPredicateSetTable
-from .vocabulary import (
-    KnowledgeFrameKind,
-    LicenseKind,
-)
+from .vocabulary import KnowledgeFrameKind
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 from .cache import DEFAULT_KNOWLEDGE_CACHE_CAPACITY
 
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
-
 from .cache import KnowledgeWorkCache, empty_knowledge_work_cache
+from .activation import interpretation_reducers
 from .decisions import (
     _canonical_decision_keys,
     _derived_knowledge_query_decisions,
@@ -45,18 +35,7 @@ from .decisions import (
     _scoped_relevant_decisions,
 )
 from .knowledge import (
-    _has_feasible_frame_candidate,
-    _solve_knowledge_frame_cached,
     _solve_knowledge_queries_cached,
-)
-from .predicates import (
-    _physical_predicate_conjunction_holds,
-    _physical_predicate_set_conjunction_truth,
-    _predicate_formula_gate_holds,
-    _required_sources_are_active,
-    _source_is_active,
-    physical_predicate_set_truth,
-    predicate_formula_truth,
 )
 from .results import (
     ExactSemanticProgram,
@@ -67,17 +46,15 @@ from .semantic_cells import (
     _compact_referenced_physical_predicate_sets,
     _formula_referenced_physical_predicate_sets,
     _physical_predicate_set_semantic_atoms,
-    _physical_semantic_partition,
     _referenced_physical_predicate_sets,
-    _semantic_cell_for_card,
+    stream_exact_semantic_cells,
 )
-from .state import GuardStatus, SolverState, initialize_solver_state
+from .state import SolverState, initialize_solver_state
 from .work import (
     _saturating_sum_counts,
     knowledge_work_counts,
     pad_profile_decision_axis,
     saturating_add_count,
-    saturating_add_with_overflow,
 )
 
 
@@ -210,6 +187,8 @@ def _root_license_ranges(
     """Resolve each packed root-tagged Action License slice once per solve."""
 
     def resolve(boundary):
+        """Locate the contiguous license range owned by one root boundary."""
+
         matching = licenses.valid & (licenses.root_boundary == boundary)
         count = jnp.sum(matching, dtype=jnp.int32)
         start = jnp.argmax(matching).astype(jnp.int32)
@@ -275,6 +254,8 @@ def _resolve_multi_root_frames(
     frames = program.knowledge_frames
 
     def resolve(boundary: jnp.ndarray):
+        """Locate the immutable outer observer's ONTIC frame."""
+
         matches = (
             frames.valid
             & (frames.kind == int(KnowledgeFrameKind.ONTIC))
@@ -294,7 +275,7 @@ def _resolve_multi_root_frames(
     return exact_root_valid, frame_id
 
 
-def _multi_root_rule_violation(
+def _collect_root_rule_violation(
     program: GuardedTemporalConstraintProgram,
     licenses: ActionLicenseTable,
     *,
@@ -308,158 +289,38 @@ def _multi_root_rule_violation(
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Reduce one exact semantic cell to its root-local rule violations."""
+    """Select one root's violations from the canonical activation kernel."""
 
-    empty = jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
-    end = jnp.minimum(license_start + license_count, licenses.valid.size)
+    license_axis = jnp.arange(licenses.valid.size, dtype=jnp.int32)
+    license_row_active = (
+        licenses.valid
+        & (license_axis >= license_start)
+        & (license_axis < license_start + license_count)
+        & (licenses.root_boundary == root_boundary)
+    )
     transition_count = source_transition_mask.shape[0]
-    predicate_set_truth = physical_predicate_set_truth(
-        program.physical_predicate_sets,
-        physical_identity_domains,
+    source_transition = program.sources.source_transition_index.astype(jnp.int32)
+    transition_in_range = (source_transition >= 0) & (
+        source_transition < transition_count
     )
-    formula_truth = predicate_formula_truth(
-        program,
-        frame_id,
-        state,
-        physical_identity_domains,
-        predicate_set_truth=predicate_set_truth,
-    )
-
-    def reduce_license(row_id, reducers):
-        """Fold one root-local violation license into asserted/retracted masks.
-
-        A row contributes only when every chronological Source, Decision,
-        Guard, physical predicate, and formula gate is active for the exact
-        semantic cell. Negative rows retract matching positive contributions
-        without changing Literal or Grounded Facts.
-        """
-
-        asserted, retracted = reducers
-        guard_id = licenses.guard_id[row_id]
-        safe_guard = jnp.maximum(guard_id, 0)
-        guard_active = (guard_id < 0) | (
-            program.guards.valid[safe_guard]
-            & (state.guard_status[safe_guard] == int(GuardStatus.TRUE))
-        )
-        decision_id = licenses.decision_id[row_id]
-        safe_decision = jnp.maximum(decision_id, 0)
-        decision_active = (decision_id < 0) | (
-            program.decisions.valid[safe_decision]
-            & (state.decision_domains[safe_decision] == jnp.uint32(2))
-        )
-        source_id = licenses.source_id[row_id]
-        safe_source = jnp.maximum(source_id, 0)
-        source_transition = program.sources.source_transition_index[safe_source].astype(
-            jnp.int32
-        )
-        transition_in_range = (source_transition >= 0) & (
-            source_transition < transition_count
-        )
-        safe_transition = jnp.clip(source_transition, 0, transition_count - 1)
-        chronological_source = (
+    safe_transition = jnp.clip(source_transition, 0, transition_count - 1)
+    source_row_active = program.sources.valid & (
+        program.sources.literal
+        | (
             transition_in_range
             & source_transition_mask[safe_transition]
             & ~disabled_source_transitions[safe_transition]
         )
-        source_active = (source_id < 0) | (
-            _source_is_active(program, state, source_id, frame_id)
-            & (program.sources.literal[safe_source] | chronological_source)
-        )
-        required_source_ids = licenses.required_source_ids[row_id]
-        required_source_count = licenses.required_source_count[row_id]
-        required_slot = (
-            jnp.arange(required_source_ids.shape[0], dtype=jnp.int32)
-            < required_source_count
-        )
-        safe_required_source = jnp.clip(
-            required_source_ids,
-            0,
-            program.sources.valid.shape[0] - 1,
-        )
-        required_transition = program.sources.source_transition_index[
-            safe_required_source
-        ].astype(jnp.int32)
-        required_transition_in_range = (required_transition >= 0) & (
-            required_transition < transition_count
-        )
-        safe_required_transition = jnp.clip(
-            required_transition,
-            0,
-            transition_count - 1,
-        )
-        required_chronological_source = program.sources.literal[
-            safe_required_source
-        ] | (
-            required_transition_in_range
-            & source_transition_mask[safe_required_transition]
-            & ~disabled_source_transitions[safe_required_transition]
-        )
-        required_sources_active = _required_sources_are_active(
-            program,
-            state,
-            required_source_ids,
-            required_source_count,
-            frame_id,
-        ) & jnp.all(~required_slot | required_chronological_source)
-        physical_active = _physical_predicate_conjunction_holds(
-            licenses.physical_predicate_count[row_id],
-            licenses.physical_card_ids[row_id],
-            licenses.physical_identity_masks[row_id],
-            physical_identity_domains,
-        )
-        predicate_sets_active = _physical_predicate_set_conjunction_truth(
-            program.physical_predicate_sets,
-            licenses.physical_predicate_set_count[row_id],
-            licenses.physical_predicate_set_ids[row_id],
-            licenses.physical_predicate_set_expected[row_id],
-            physical_identity_domains,
-            predicate_set_truth,
-        )[1]
-        formula_active = _predicate_formula_gate_holds(
-            formula_truth,
-            licenses.formula_id[row_id],
-            licenses.formula_expected[row_id],
-        )
-        action_id = licenses.action_id[row_id]
-        classifier_id = licenses.classifier_id[row_id]
-        safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
-        safe_classifier = jnp.clip(
-            classifier_id,
-            0,
-            NUM_CLASSIFIERS - 1,
-        )
-        active = (
-            licenses.valid[row_id]
-            & (licenses.root_boundary[row_id] == root_boundary)
-            & (action_id >= 0)
-            & (action_id < MAX_ACTIONS)
-            & legal_action_mask[safe_action]
-            & (classifier_id >= 0)
-            & (classifier_id < NUM_CLASSIFIERS)
-            & guard_active
-            & decision_active
-            & source_active
-            & required_sources_active
-            & physical_active
-            & predicate_sets_active
-            & formula_active
-            & (licenses.kind[row_id] == int(LicenseKind.VIOLATION))
-        )
-        asserted = asserted.at[safe_classifier, safe_action].max(
-            active & licenses.positive[row_id]
-        )
-        retracted = retracted.at[safe_classifier, safe_action].max(
-            active & ~licenses.positive[row_id]
-        )
-        return asserted, retracted
-
-    asserted, retracted = lax.fori_loop(
-        license_start,
-        end,
-        reduce_license,
-        (empty, empty),
     )
-    return jnp.any((asserted & ~retracted) & legal_action_mask[None, :], axis=1)
+    _, rule_violation, _, _, _ = interpretation_reducers(
+        program,
+        frame_id,
+        state,
+        physical_identity_domains,
+        license_row_active=license_row_active,
+        source_row_active=source_row_active,
+    )
+    return jnp.any(rule_violation & legal_action_mask[None, :], axis=1)
 
 
 def _stream_multi_root_symbolic_cells(
@@ -478,78 +339,16 @@ def _stream_multi_root_symbolic_cells(
     state: SolverState,
     aggregate: _MultiRootInterpretationAggregate,
     work: KnowledgeWorkCache,
-    knowledge_queries_enabled: bool,
 ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
     """Stream one root's exact symbolic physical cells into fused reducers."""
 
-    solution, work = _solve_knowledge_frame_cached(
-        program,
-        frame_id,
-        state,
-        work,
-    )
-    semantic_axis = jnp.arange(
-        semantic_program.physical_card_id.size,
-        dtype=jnp.int32,
-    )
-    semantic_row_valid = semantic_axis < semantic_program.count
-    safe_physical_cards = jnp.maximum(semantic_program.physical_card_id, 0)
-    semantic_card = (
-        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-        .at[safe_physical_cards]
-        .max(semantic_row_valid, mode="drop")
-        & solution.card_valid
-    )
-    cards = jnp.nonzero(semantic_card, size=MAX_CARDS, fill_value=0)[0]
-    card_count = jnp.sum(semantic_card, dtype=jnp.int32)
-    assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
-    physical_cursors = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+    def retain_verified(
+        physical_identity_domains: jnp.ndarray,
+        value: _MultiRootInterpretationAggregate,
+    ) -> _MultiRootInterpretationAggregate:
+        """Fold one verified cell into the historical-root collector."""
 
-    def retain_candidate(
-        candidate: jnp.ndarray,
-        current: tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache],
-    ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
-        current_aggregate, current_work = current
-        physical_identity_domains = _physical_semantic_partition(
-            semantic_program,
-            solution.identity_domains,
-            candidate,
-        )
-        constrained, current_work = _solve_knowledge_frame_cached(
-            program,
-            frame_id,
-            state,
-            current_work,
-            assumed_identity_domains=physical_identity_domains,
-        )
-        attempted, attempted_overflow = saturating_add_with_overflow(
-            current_work.semantic_cells_attempted,
-            jnp.int32(1),
-        )
-        verified = (
-            state.consistent
-            & constrained.satisfiable
-            & _has_feasible_frame_candidate(
-                program,
-                frame_id,
-                state,
-                constrained,
-            )
-        )
-        verified_count, verified_overflow = saturating_add_with_overflow(
-            current_work.semantic_cells_verified,
-            verified.astype(jnp.int32),
-        )
-        current_work = current_work.replace(
-            semantic_cells_attempted=attempted,
-            semantic_cells_verified=verified_count,
-            semantic_cell_counter_overflow=(
-                current_work.semantic_cell_counter_overflow
-                | attempted_overflow
-                | verified_overflow
-            ),
-        )
-        rule_violation = _multi_root_rule_violation(
+        rule_violation = _collect_root_rule_violation(
             program,
             licenses,
             frame_id=frame_id,
@@ -560,138 +359,39 @@ def _stream_multi_root_symbolic_cells(
             license_start=license_start,
             license_count=license_count,
             state=state,
-            physical_identity_domains=constrained.identity_domains,
+            physical_identity_domains=physical_identity_domains,
         )
-        final_violation = reduce_hierarchy(
-            jnp.zeros_like(rule_violation),
-            rule_violation,
-        ).violation
-
-        def retain(
-            value: _MultiRootInterpretationAggregate,
-        ) -> _MultiRootInterpretationAggregate:
-            first = value.count[root_id] == 0
-            return value.replace(
-                count=value.count.at[root_id].set(
-                    saturating_add_count(value.count[root_id], jnp.int32(1))
-                ),
-                universal_rule_violation=value.universal_rule_violation.at[root_id].set(
-                    jnp.where(
-                        first,
-                        rule_violation,
-                        value.universal_rule_violation[root_id] & rule_violation,
-                    )
-                ),
-                universal_final_violation=value.universal_final_violation.at[
-                    root_id
-                ].set(
-                    jnp.where(
-                        first,
-                        final_violation,
-                        value.universal_final_violation[root_id] & final_violation,
-                    )
-                ),
-            )
-
-        current_aggregate = lax.cond(
-            verified,
-            retain,
-            lambda value: value,
-            current_aggregate,
-        )
-        return current_aggregate, current_work
-
-    def physical_condition(search_state):
-        _, _, _, _, done = search_state
-        return ~done
-
-    def physical_body(search_state):
-        depth, current_assignment, current_cursors, current, _ = search_state
-
-        def empty_semantic_frame(_):
-            return (
-                depth,
-                current_assignment,
-                current_cursors,
-                retain_candidate(current_assignment, current),
-                jnp.asarray(True),
-            )
-
-        def search_semantic_cards(_):
-            card = cards[depth]
-            identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-            bits = jnp.left_shift(
-                jnp.uint32(1),
-                identities.astype(jnp.uint32),
-            )
-            remaining = current_cursors[depth]
-            eligible = (remaining & bits) != 0
-            has_value = jnp.any(eligible)
-            identity = jnp.argmax(eligible).astype(jnp.int8)
-            cell = _semantic_cell_for_card(
-                semantic_program,
-                card_id=card,
-                feasible_domain=solution.identity_domains[card],
-                representative_identity=identity,
-            )
-
-            def choose(_):
-                next_assignment = current_assignment.at[card].set(identity)
-                next_cursors = current_cursors.at[depth].set(remaining & ~cell)
-                leaf = depth + 1 == card_count
-                next_current = lax.cond(
-                    leaf,
-                    lambda value: retain_candidate(next_assignment, value),
-                    lambda value: value,
-                    current,
+        final_violation = jnp.any(rule_violation)
+        first = value.count[root_id] == 0
+        return value.replace(
+            count=value.count.at[root_id].set(
+                saturating_add_count(value.count[root_id], jnp.int32(1))
+            ),
+            universal_rule_violation=value.universal_rule_violation.at[root_id].set(
+                jnp.where(
+                    first,
+                    rule_violation,
+                    value.universal_rule_violation[root_id] & rule_violation,
                 )
-                next_depth = jnp.where(leaf, depth, depth + 1)
-                next_cursors = lax.cond(
-                    leaf,
-                    lambda value: value,
-                    lambda value: value.at[next_depth].set(
-                        solution.identity_domains[cards[next_depth]]
-                    ),
-                    next_cursors,
+            ),
+            universal_final_violation=value.universal_final_violation.at[root_id].set(
+                jnp.where(
+                    first,
+                    final_violation,
+                    value.universal_final_violation[root_id] & final_violation,
                 )
-                return (
-                    next_depth,
-                    next_assignment,
-                    next_cursors,
-                    next_current,
-                    jnp.asarray(False),
-                )
-
-            def backtrack(_):
-                return (
-                    jnp.maximum(depth - 1, 0),
-                    current_assignment.at[card].set(-1),
-                    current_cursors.at[depth].set(0),
-                    current,
-                    depth == 0,
-                )
-
-            return lax.cond(has_value, choose, backtrack, operand=None)
-
-        return lax.cond(
-            card_count == 0,
-            empty_semantic_frame,
-            search_semantic_cards,
-            operand=None,
+            ),
         )
 
-    _, _, _, retained, _ = lax.while_loop(
-        physical_condition,
-        physical_body,
-        (
-            jnp.asarray(0, dtype=jnp.int32),
-            assignment,
-            physical_cursors.at[0].set(solution.identity_domains[cards[0]]),
-            (aggregate, work),
-            ~solution.satisfiable,
-        ),
+    return stream_exact_semantic_cells(
+        program,
+        frame_id,
+        state,
+        semantic_program,
+        aggregate,
+        work,
+        retain_verified,
     )
-    return retained
 
 
 def _enumerate_multi_root_program(
@@ -846,6 +546,8 @@ def _enumerate_multi_root_program(
     sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
 
     def masked(key):
+        """Place irrelevant search keys after every relevant coordinate."""
+
         return jnp.where(search_mask, key, sentinel)
 
     width_key = jnp.where(
@@ -878,6 +580,8 @@ def _enumerate_multi_root_program(
         state: SolverState,
         value: tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache],
     ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
+        """Solve query decisions and collect every active historical root."""
+
         aggregate, work = value
         if knowledge_queries_enabled:
             solved, work = lax.cond(
@@ -897,6 +601,8 @@ def _enumerate_multi_root_program(
             root_id: jnp.ndarray,
             current: tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache],
         ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
+            """Collect one valid root through the shared Semantic Cell stream."""
+
             return lax.cond(
                 exact_root_valid[root_id] & solved.consistent,
                 lambda value: _stream_multi_root_symbolic_cells(
@@ -919,7 +625,6 @@ def _enumerate_multi_root_program(
                     state=solved,
                     aggregate=value[0],
                     work=value[1],
-                    knowledge_queries_enabled=knowledge_queries_enabled,
                 ),
                 lambda value: value,
                 current,

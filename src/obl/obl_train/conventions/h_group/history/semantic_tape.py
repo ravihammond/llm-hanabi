@@ -14,7 +14,6 @@ from ..rules.canonical import (
     canonical_gtp_payload,
     canonical_gtp_unary_duplicate_identity_masks,
 )
-from ..replay.copy_evidence import unreachable_identity_mask
 from ..replay.hand_geometry import select_focus_slot
 from ..replay.limits import (
     MAX_CARDS,
@@ -23,6 +22,7 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import ObserverReplayProjection
 from ..replay.state import ActionKind, CardZone
 from ..rules.relationships.state import ObligationKind
@@ -45,9 +45,8 @@ from ..rules.relationships.projection import (
     HistoricalSemanticTimeline,
     HistoricalSourceFacts,
     canonical_play_connection_projection,
-    effective_or_observer_identity_domains,
+    apply_effective_identity_restrictions,
     identity_lanes,
-    literal_owner_identity_domains,
 )
 from ..solver.knowledge_plan import build_clue_identity_mask
 from .source_projection import (
@@ -60,6 +59,7 @@ from .source_projection import (
 
 
 def _historical_source_facts(
+    boundary: PreparedReplayBoundary,
     archive: ObserverReplayProjection,
     literal_identity_masks: jnp.ndarray,
     past_clue: jnp.ndarray,
@@ -70,7 +70,7 @@ def _historical_source_facts(
     effective_identity_mask_by_card: jnp.ndarray,
     blocked_finesse_owner: jnp.ndarray,
 ) -> tuple[HistoricalSourceFacts, jnp.ndarray]:
-    """Compile the observer-legal semantic facts contributed by one clue."""
+    """Compile one clue from canonical prepared actor evidence."""
 
     target = jnp.clip(archive.transition_target_player[source], 0, MAX_PLAYERS - 1)
     target_hand = archive.hand_card_ids[source, target]
@@ -103,14 +103,14 @@ def _historical_source_facts(
         clue_mask,
         jnp.bitwise_xor(clue_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
     )
-    focus_domain = archive.card_identity_mask[safe_focus] & post_clue_masks[safe_focus]
+    prepared = boundary.actors
+    actor_domains = prepared.identity_domains[source]
+    focus_domain = actor_domains[safe_focus] & post_clue_masks[safe_focus]
     lane_valid, identities, identity_masks = identity_lanes(focus_domain)
-    prompt_identity_domains = literal_owner_identity_domains(
-        literal_identity_masks[source], owner
-    )
-    source_visible_domain = effective_or_observer_identity_domains(
+    prompt_identity_domains = prepared.literal_owner_identity_domains[source]
+    source_visible_domain = apply_effective_identity_restrictions(
         effective_identity_mask_by_card,
-        archive.observer_identity_mask_by_boundary[source, actor],
+        actor_domains,
     )
     clue_restriction = jnp.where(
         archive.touched_card_mask[source],
@@ -150,15 +150,21 @@ def _historical_source_facts(
     candidate_count = connection_projection.candidate_counts
     ready = prerequisite_count == 0
     waiting = connection_projection.waiting_play
-    trash_identity_mask = unreachable_identity_mask(
-        fireworks, archive.discard_counts[source]
+    identity_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    )
+    trash_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            prepared.trash_identity_membership[source],
+            identity_bits,
+            jnp.uint32(0),
+        )
     )
     newly_touched = archive.touched_card_mask[source] & ~touched_before
     post_clue_gotten = touched_before | newly_touched
-    outer_observer = archive.perspective_player
-    outer_domain = effective_or_observer_identity_domains(
+    outer_domain = apply_effective_identity_restrictions(
         effective_identity_mask_by_card,
-        archive.observer_identity_mask_by_boundary[source, outer_observer],
+        prepared.outer_identity_domains[source],
     )
     outer_post_clue_domain = outer_domain & jnp.where(
         recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
@@ -239,7 +245,7 @@ def _historical_source_facts(
 
 @partial(jit, static_argnames=("transition_capacity",))
 def compile_historical_semantic_tape(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     target_boundary: jnp.ndarray,
     disabled_source_transitions: jnp.ndarray,
     *,
@@ -248,7 +254,7 @@ def compile_historical_semantic_tape(
     """Compile root-independent historical semantics through one boundary.
 
     Args:
-        archive: Privacy-safe replay view for the outer evaluation coordinate.
+        boundary: Prepared replay and actor-relative physical evidence.
         target_boundary: Greatest Replay Boundary represented by the tape.
         disabled_source_transitions: Historical sources removed by universal
             violation proofs.
@@ -258,6 +264,7 @@ def compile_historical_semantic_tape(
     Returns:
         Canonical sources, boundary projections, and effective-clue timeline.
     """
+    archive = boundary.replay
     transition_slice = slice(0, transition_capacity)
     boundary_capacity = transition_capacity + 1
     transition_axis = jnp.arange(transition_capacity, dtype=jnp.int16)
@@ -284,7 +291,9 @@ def compile_historical_semantic_tape(
     empty_source_good_touch_domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
     literal_gotten_before = archive.literal_gotten_before[:boundary_capacity]
 
-    def compile_source(boundary, state):
+    def compile_source(source_boundary, state):
+        """Compile one chronological Source into the immutable tape state."""
+
         (
             sources,
             projections,
@@ -294,35 +303,42 @@ def compile_historical_semantic_tape(
             good_touch_domains_by_source_card,
         ) = state
         projection = _project_historical_sources_at_boundary(
-            archive, boundary, sources, literal_identity_masks, successful_play_before
+            archive,
+            source_boundary,
+            sources,
+            literal_identity_masks,
+            successful_play_before,
         )
         gotten, effective_identity, blocked_finesse_owner = (
             _effective_geometry_from_projection(
-                literal_gotten_before[boundary], sources, projection
+                literal_gotten_before[source_boundary], sources, projection
             )
         )
-        gotten_before = gotten_before.at[boundary].set(gotten)
-        effective_identity_before = effective_identity_before.at[boundary].set(
+        gotten_before = gotten_before.at[source_boundary].set(gotten)
+        effective_identity_before = effective_identity_before.at[source_boundary].set(
             effective_identity
         )
-        blocked_finesse_owner_before = blocked_finesse_owner_before.at[boundary].set(
-            blocked_finesse_owner
-        )
+        blocked_finesse_owner_before = blocked_finesse_owner_before.at[
+            source_boundary
+        ].set(blocked_finesse_owner)
         projections = jax.tree.map(
-            lambda values, value: values.at[boundary].set(value),
+            lambda values, value: values.at[source_boundary].set(value),
             projections,
             projection,
         )
-        active_source = past_clue[boundary] & ~disabled_source_transitions[boundary]
+        active_source = (
+            past_clue[source_boundary] & ~disabled_source_transitions[source_boundary]
+        )
         lanes, source_good_touch_domains = lax.cond(
             active_source,
             lambda _: _historical_source_facts(
+                boundary,
                 archive,
                 literal_identity_masks,
                 past_clue,
                 card_axis,
                 literal_gotten_before,
-                boundary,
+                source_boundary,
                 gotten,
                 effective_identity,
                 blocked_finesse_owner,
@@ -331,10 +347,10 @@ def compile_historical_semantic_tape(
             operand=None,
         )
         sources = jax.tree.map(
-            lambda values, value: values.at[boundary].set(value), sources, lanes
+            lambda values, value: values.at[source_boundary].set(value), sources, lanes
         )
         good_touch_domains_by_source_card = good_touch_domains_by_source_card.at[
-            boundary
+            source_boundary
         ].set(source_good_touch_domains)
         return (
             sources,

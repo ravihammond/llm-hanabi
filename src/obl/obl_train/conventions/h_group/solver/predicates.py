@@ -1,4 +1,9 @@
-"""Predicates ownership for exact H-Group solving."""
+"""Evaluate physical predicates and acyclic semantic formulas exactly.
+
+Predicate truth is gated by Replay Boundary, Source, Guard, and provenance
+availability. Formula evaluation preserves three-valued possible/proven truth
+and the canonical topological order encoded by the executable program.
+"""
 
 from __future__ import annotations
 
@@ -204,8 +209,8 @@ class PredicateFormulaTruth:
     """Three-valued truth for every shared Predicate Formula row.
 
     Attributes:
-        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        possible: Per-formula flag that at least one represented world satisfies it.
+        proven: Per-formula flag that every represented world satisfies it.
     """
 
     possible: jnp.ndarray
@@ -242,6 +247,8 @@ def predicate_formula_truth(
     )
 
     def evaluate(row_id: jnp.ndarray, truth):
+        """Evaluate one topologically ordered formula from prior row truth."""
+
         possible, proven = truth
         kind = formulas.kind[row_id].astype(jnp.int32)
         safe_set = jnp.clip(
@@ -407,6 +414,8 @@ def _provenance_activation(
     active = jnp.zeros_like(table.valid)
 
     def activate(index, current):
+        """Activate one provenance row after all earlier parents are known."""
+
         parents = table.parent_ids[index]
         parent_valid = parent_axis < table.parent_count[index]
         safe_parents = jnp.maximum(parents, 0)

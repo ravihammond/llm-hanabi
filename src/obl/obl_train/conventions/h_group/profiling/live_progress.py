@@ -49,12 +49,13 @@ class LivePipelineTask:
     """Mutable display state for one authoritative report timing row.
 
     Attributes:
-        key: Owned key value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        status: Owned status value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        elapsed_seconds: Owned elapsed seconds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        segment_started_seconds: Owned segment started seconds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        detail: Owned detail value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        visible: Owned visible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        key: Stable lifecycle-task key used to select its display label.
+        status: Display state: waiting, running, done, or failed.
+        elapsed_seconds: Completed segment time accumulated for this task.
+        segment_started_seconds: Monotonic run timestamp for an active segment,
+            or ``None`` while the task is paused.
+        detail: Optional bounded status detail shown beside the task label.
+        visible: Whether the task has entered the rendered progress grid.
     """
 
     key: str
@@ -69,6 +70,12 @@ class LivePipeline:
     """Parent-owned ANSI pipeline for one interactive HSM Profiler Run."""
 
     def __init__(self, stream: TextIO) -> None:
+        """Initialize parent-owned task state for an optional ANSI stream.
+
+        Interactive rendering is enabled only for a capable terminal outside
+        CI; protocol observation remains valid when rendering is disabled.
+        """
+
         self._stream = stream
         self.enabled = bool(
             hasattr(stream, "isatty")
@@ -197,6 +204,8 @@ class LivePipeline:
         self._render(elapsed_seconds)
 
     def _transition(self, key: str, elapsed_seconds: float) -> None:
+        """Complete the active task and activate its successor."""
+
         self._pause(elapsed_seconds, completed=True)
         self._activate(key, elapsed_seconds)
 
@@ -207,6 +216,8 @@ class LivePipeline:
         *,
         detail: str | None = None,
     ) -> None:
+        """Mark one task active and render its initial progress state."""
+
         task = self._tasks[key]
         task.status = "running"
         task.segment_started_seconds = elapsed_seconds
@@ -216,6 +227,8 @@ class LivePipeline:
         self._render(elapsed_seconds)
 
     def _pause(self, elapsed_seconds: float, *, completed: bool) -> None:
+        """Accumulate active time and leave the current task done or waiting."""
+
         if self._active_key is None:
             return
         task = self._tasks[self._active_key]
@@ -229,6 +242,8 @@ class LivePipeline:
         self._active_key = None
 
     def _render(self, elapsed_seconds: float) -> None:
+        """Redraw every visible task within the current terminal width."""
+
         visible = [task for task in self._tasks.values() if task.visible]
         if not visible:
             return
@@ -347,4 +362,6 @@ class LivePipeline:
 
     @staticmethod
     def _style(text: str, code: str) -> str:
+        """Wrap text in one ANSI style without changing visible width."""
+
         return f"\033[{code}m{text}\033[0m"

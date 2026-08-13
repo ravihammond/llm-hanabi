@@ -24,7 +24,14 @@ def test_zero_residue_inventory_uses_immutable_issue_fixed_point(
         "`.contract: FollowViolation` | import | `2f0c002a81a0` /"
     ) in report
     assert (
-        "| `src/obl/obl_train/conventions/h_group/__init__.py:0` "
-        "`src/obl/obl_train/conventions/h_group/__init__.py` | module | "
-        "`2f0c002a81a0` / `0cafe9789539` |"
+        "`JAXMARLHSMAdapter` | adapter | `2f0c002a81a0` /"
     ) in report
+    assert "retained real Game Authority adapter; sole owner" in report
+    assert (
+        "`src/obl/obl_train/conventions/h_group/solver/action_plan.py` | "
+        "module |"
+    ) in report
+    assert "deleted; no compatibility surface remains" in report
+    assert "## Semantic hard gates" in report
+    assert "normalization, replay preparation, exact semantic traversal" in report
+    assert "UNRESOLVED" not in report

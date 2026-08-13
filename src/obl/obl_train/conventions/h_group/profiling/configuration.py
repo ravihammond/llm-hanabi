@@ -16,6 +16,8 @@ from .supervision_models import (
 
 
 def _non_negative(value: str) -> int:
+    """Parse a command-line integer constrained to non-negative values."""
+
     parsed = int(value)
     if parsed < 0:
         raise argparse.ArgumentTypeError("value must be non-negative")
@@ -23,6 +25,8 @@ def _non_negative(value: str) -> int:
 
 
 def _positive_float(value: str) -> float:
+    """Parse a command-line finite float constrained to positive values."""
+
     parsed = float(value)
     if not math.isfinite(parsed) or parsed <= 0:
         raise argparse.ArgumentTypeError("value must be positive and finite")

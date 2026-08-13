@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
@@ -119,12 +119,13 @@ class ProfileRun:
     """Completed worker-facing profile result.
 
     Attributes:
-        success: Owned success value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        report: Owned report value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        failure_kind: Owned failure kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        timings: Owned timings value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        hsm_search_counters: Owned hsm search counters value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        structured_result: Owned structured result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        success: Whether the worker completed and published a result.
+        report: Complete human-readable report or privacy-safe failure text.
+        failure_kind: Typed worker failure category, or ``None`` on success.
+        timings: Named worker-phase durations in seconds; absent timings map to
+            ``None`` rather than a synthetic duration.
+        hsm_search_counters: Compact exact-search counters for supervision.
+        structured_result: Versioned machine-readable profiler envelope.
     """
 
     success: bool
@@ -146,10 +147,10 @@ class IdentityContext:
     """Host-side player identities indexed by physical HSM Seat ID.
 
     Attributes:
-        names_by_seat: Owned names by seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        roster_player_by_seat: Owned roster player by seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        observer_seat: Owned observer seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        acting_seat: Owned acting seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        names_by_seat: Display names in physical Seat ID order.
+        roster_player_by_seat: Stable roster indices in the same Seat ID order.
+        observer_seat: Seat ID whose observer-relative result is rendered.
+        acting_seat: Seat ID owning the inspected authority-legal actions.
     """
 
     names_by_seat: tuple[str, ...]
@@ -171,8 +172,8 @@ class AuthorityCardSnapshot:
     """Display-only Physical Truth Overlay for one HSM Hand Slot.
 
     Attributes:
-        slot: Owned slot value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_identity: Owned physical identity value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        slot: Canonical HSM Hand Slot displayed in the report.
+        physical_identity: Authority-known color-rank label for that slot.
     """
 
     slot: int
@@ -184,9 +185,9 @@ class AuthorityHandSnapshot:
     """Display-only Physical Truth Overlay for one named Seat ID.
 
     Attributes:
-        player_name: Owned player name value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        seat: Owned seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        cards: Owned cards value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        player_name: Display name associated with the physical seat.
+        seat: Physical Seat ID represented by this overlay.
+        cards: Valid hand cards ordered by canonical HSM Hand Slot.
     """
 
     player_name: str
@@ -198,9 +199,9 @@ class ReplayMetrics(NamedTuple):
     """Minimal raw-authority replay status for one preset action.
 
     Attributes:
-        step_executed: Owned step executed value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        authority_action_legal: Owned authority action legal value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        returned_episode: Owned returned episode value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        step_executed: Scalar JAX flag that the preset step was still active.
+        authority_action_legal: Scalar JAX flag from the pre-step legal mask.
+        returned_episode: Scalar JAX flag that the authority step terminated.
     """
 
     step_executed: jnp.ndarray
@@ -212,10 +213,11 @@ class BoundaryInspectionMetrics(NamedTuple):
     """Result status and telemetry for the sole semantic dispatch.
 
     Attributes:
-        hsm_evaluated: Owned hsm evaluated value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        hsm_failure_valid: Owned hsm failure valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        acting_roster_player: Owned acting roster player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        hsm_profile_telemetry: Owned hsm profile telemetry value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        hsm_evaluated: Scalar JAX flag that semantic dispatch completed.
+        hsm_failure_valid: Scalar JAX flag that the projected result failed.
+        acting_roster_player: Roster index corresponding to the acting seat.
+        hsm_profile_telemetry: Fixed-shape catalogue result from the sole
+            semantic dispatch.
     """
 
     hsm_evaluated: jnp.ndarray

@@ -142,10 +142,6 @@ REVIEWS = {
     ): "Owns the active-node branch inside the bounded sequential search. Choice, descend, backtrack, finish, and parent restore are named local phases over one stack frame; extracting them as modules would leak private stack choreography.",
     (
         "solver/historical.py",
-        "_stream_multi_root_symbolic_cells",
-    ): "Owns streaming semantic cells for historical roots without materializing worlds. Physical feasibility and cell verification are separate; the stream shares one root aggregate and work ledger, and another boundary would duplicate traversal state.",
-    (
-        "solver/historical.py",
         "_enumerate_multi_root_program",
     ): "Owns exact multi-root enumeration and retained historical summaries. License reduction, physical traversal, semantic search, and root retention are named phases; one bounded search state preserves correlation, so splitting would invite independent-root semantics.",
     (
@@ -161,17 +157,13 @@ REVIEWS = {
         "_apply_identity_relations",
     ): "Owns one fixed-point pass across identity restrictions, cardinalities, and package relations. Individual relation evaluators are local named phases; they share monotone domains and consistency, which must update as one solver-state boundary.",
     (
-        "solver/selected.py",
-        "_compute_selected_leaf_contribution",
-    ): "Owns semantic contribution of one feasible leaf for the width-one selected projection. Physical search and hierarchy are separate; leaf validity, formulas, and work counts are correlated and must be retained atomically.",
-    (
         "solver/source_formulas.py",
         "attach_source_linked_predicate_formulas",
     ): "Owns acyclic Justification Formula attachment from chronological Sources to predicates. Source projection and formula evaluation are separate; one formula allocator preserves canonical IDs and dependency order, which another seam would obscure.",
     (
-        "solver/world_fold.py",
-        "_fold_feasible_worlds",
-    ): "Owns exact folding of feasible worlds into three-valued semantic results and physical support. Enumeration and hierarchy are separate; all worlds update one correlated aggregate, and splitting semantic from physical folds would lose same-world evidence.",
+        "solver/knowledge.py",
+        "_solve_knowledge_frame_cached",
+    ): "Owns cache-aware exact Knowledge Frame solving, including assumptions, cardinality propagation, matching, and complete-state reuse. Relation application and cache schemas are separate owners; this function commits one correlated frame answer and work ledger, so splitting it would expose partially solved domains or duplicate cache authority.",
 }
 
 

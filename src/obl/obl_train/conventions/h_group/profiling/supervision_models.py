@@ -212,8 +212,8 @@ class ProcessCleanup:
     """The typed outcome and display evidence from owned-process cleanup.
 
     Attributes:
-        succeeded: Owned succeeded value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        actions: Owned actions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        succeeded: Whether every discovered owned process was terminated and reaped.
+        actions: Ordered privacy-safe descriptions of cleanup operations taken.
     """
 
     succeeded: bool
@@ -225,10 +225,10 @@ class BoundedStreamCapture:
     """Drain one worker stream while retaining only a fixed byte prefix.
 
     Attributes:
-        limit_bytes: Owned limit bytes value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        retained: Owned retained value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        total_bytes: Owned total bytes value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        exceeded: Owned exceeded value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        limit_bytes: Maximum prefix bytes retained in memory.
+        retained: Mutable retained prefix owned by the draining thread.
+        total_bytes: Count of all bytes observed, including discarded suffixes.
+        exceeded: Thread-safe signal that input exceeded ``limit_bytes``.
     """
 
     limit_bytes: int = DEFAULT_STREAM_CAPTURE_LIMIT_BYTES

@@ -1,4 +1,9 @@
-"""Cardinality ownership for exact H-Group solving."""
+"""Propagate bounded identity cardinalities through exact solver domains.
+
+Cardinality rows constrain how many referenced cards may match an identity
+mask. The fixed-point reducer narrows domains monotonically and reports both
+consistency and the number of passes executed under JAX control flow.
+"""
 
 from __future__ import annotations
 
@@ -34,9 +39,13 @@ def propagate_cardinalities(
     member_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
 
     def pass_once(propagation_state):
+        """Apply every active cardinality row once to the current domains."""
+
         start_domains, start_consistent, _ = propagation_state
 
         def apply_row(index, row_state):
+            """Narrow member domains when one cardinality bound becomes tight."""
+
             current_domains, current_consistent = row_state
             members = table.member_card_ids[index]
             member_valid = member_axis < table.member_count[index]
@@ -60,6 +69,8 @@ def propagate_cardinalities(
             force_in = applies & (possible_count == table.minimum_count[index])
 
             def update_member(member_index, domains):
+                """Apply the current row's forced inclusion or exclusion to one card."""
+
                 card = safe_members[member_index]
                 old = domains[card]
                 remove = force_out & possible[member_index] & ~definite[member_index]
@@ -89,10 +100,14 @@ def propagate_cardinalities(
         return next_domains, next_consistent, changed
 
     def condition(loop_state):
+        """Continue while propagation changed a consistent bounded state."""
+
         iteration, _, consistent, changed = loop_state
         return (iteration < MAX_CARDS * NUM_IDENTITIES) & consistent & changed
 
     def body(loop_state):
+        """Advance the monotone cardinality fixed point by one complete pass."""
+
         iteration, domains, consistent, _ = loop_state
         next_domains, next_consistent, changed = pass_once((domains, consistent, True))
         nonempty = jnp.all(domains != 0)

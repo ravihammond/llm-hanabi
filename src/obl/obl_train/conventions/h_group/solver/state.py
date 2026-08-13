@@ -1,4 +1,9 @@
-"""State ownership for exact H-Group solving."""
+"""Maintain exact Decision domains and derived Guard status during search.
+
+Solver states are immutable fixed-shape JAX values. Initialization, narrowing,
+and restoration recompute dependent Guards while preserving the parent state
+needed for deterministic depth-first backtracking.
+"""
 
 from __future__ import annotations
 

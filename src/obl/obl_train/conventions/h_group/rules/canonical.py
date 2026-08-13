@@ -69,9 +69,9 @@ class CanonicalFocusedSaveMeanings(NamedTuple):
     """Phase-independent focused Save meanings for one identity domain.
 
     Attributes:
-        five_save: Owned five save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        two_save: Owned two save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        critical_save: Owned critical save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        five_save: Whether the focused domain establishes a playable five Save.
+        two_save: Whether the focused domain establishes the canonical Two Save.
+        critical_save: Whether the focused domain establishes a critical-card Save.
     """
 
     five_save: jnp.ndarray
@@ -110,11 +110,11 @@ class CanonicalSignedDNF(NamedTuple):
     in the disjunction.
 
     Attributes:
-        clause_valid: Owned clause valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        atom_valid: Owned atom valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        atom_card_id: Owned atom card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        atom_identity_mask: Owned atom identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        atom_is_match: Owned atom is match value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clause_valid: Valid prefix mask on the disjunction's clause axis.
+        atom_valid: Per-clause mask selecting participating atom rows.
+        atom_card_id: Stable Card ID referenced by each valid atom.
+        atom_identity_mask: Candidate identities tested by each atom.
+        atom_is_match: Whether each atom requires membership rather than exclusion.
     """
 
     clause_valid: jnp.ndarray
@@ -128,10 +128,10 @@ class CanonicalSignedDNFTruth(NamedTuple):
     """Possible and proven truth of a signed DNF under observer domains.
 
     Attributes:
-        clause_possible: Owned clause possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        clause_proven: Owned clause proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clause_possible: Per-clause flag that some represented world satisfies it.
+        clause_proven: Per-clause flag that every represented world satisfies it.
+        possible: Whether at least one valid clause remains possible.
+        proven: Whether at least one valid clause is established in every world.
     """
 
     clause_possible: jnp.ndarray
@@ -144,10 +144,10 @@ class CanonicalFinesseUniquenessProjection(NamedTuple):
     """Signed uniqueness clauses and owner-relative outer-observer truth.
 
     Attributes:
-        clauses: Owned clauses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        eligible_owner_mask: Owned eligible owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        possible_owner_mask: Owned possible owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        proven_owner_mask: Owned proven owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clauses: Signed physical uniqueness conditions indexed by owner candidate.
+        eligible_owner_mask: Seats structurally eligible to own the Finesse response.
+        possible_owner_mask: Eligible seats supported in at least one outer world.
+        proven_owner_mask: Eligible seats supported in every outer world.
     """
 
     clauses: CanonicalSignedDNF
@@ -160,11 +160,11 @@ class CanonicalTwoSaveVisibleCopyProjection(NamedTuple):
     """Signed visible-copy clauses and their outer-observer truth.
 
     Attributes:
-        clauses: Owned clauses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        clause_possible: Owned clause possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        clause_proven: Owned clause proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clauses: Signed conditions excluding disqualifying visible card copies.
+        clause_possible: Per-clause possibility under outer-observer domains.
+        clause_proven: Per-clause proof under outer-observer domains.
+        possible: Whether some visible-copy clause remains possible.
+        proven: Whether some visible-copy clause is established in every world.
     """
 
     clauses: CanonicalSignedDNF

@@ -226,6 +226,8 @@ def action_calculation_rows(
     """Render the fixed Boolean meanings relevant to one legal action."""
 
     def glyph(established: Any) -> str:
+        """Render a truth-like scalar as the report's established marker."""
+
         return "✓" if bool(established) else "✗"
 
     classification = telemetry.action_classification
@@ -344,6 +346,8 @@ def _format_decision_ledger(
     )
 
     def ordinal_reference(value: int, label: str) -> str:
+        """Render a zero-based coordinate as a reader-facing ordinal label."""
+
         return "not applicable" if value < 0 else f"{label} {value + 1}"
 
     for row, valid in enumerate(ledger.valid):
@@ -588,10 +592,6 @@ def technical_telemetry_rows(
         ),
         f"Observer-belief calculations: {int(search.knowledge_frame_solves)}",
         f"Card-count constraint passes run: {int(search.cardinality_passes_executed)}",
-        (
-            "Incident card-count constraints processed: "
-            f"{int(telemetry.local_propagation_steps)}"
-        ),
         f"Card-count constraint passes avoided: {int(search.cardinality_passes_avoided)}",
         f"Card-matching questions asked: {int(search.matching_requests)}",
         f"Complete card-matching traversals: {int(search.matching_traversals)}",

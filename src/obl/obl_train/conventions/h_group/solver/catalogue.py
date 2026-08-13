@@ -1,4 +1,9 @@
-"""Catalogue ownership for exact H-Group solving."""
+"""Expose the retained exact-solving entry points for H-Group workflows.
+
+Selected-action, profiler-catalogue, and historical multi-root callers share
+the same compiled program and exact kernels. This module bounds only their
+collection and final result projection; it does not define rule semantics.
+"""
 
 from __future__ import annotations
 

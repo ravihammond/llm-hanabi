@@ -16,7 +16,8 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
 from ..solver.capacities import license_contribution_count
 from .semantic import HSMResult
 
@@ -54,7 +55,7 @@ from .relationship_rows import pack_projected_relationship_rows
 
 def aggregate_projected_action_semantics(
     compiled: CompiledMultiRootSemantics,
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
     historical_replay: HistoricalSemanticReplay | None,
@@ -76,6 +77,7 @@ def aggregate_projected_action_semantics(
     hypothetical clue combinations a second time.
     """
 
+    archive = boundary.replay
     (
         program,
         represented_decision_count,
@@ -108,7 +110,7 @@ def aggregate_projected_action_semantics(
         obligation_guard_ids,
     ) = prepare_action_semantic_context(
         compiled,
-        archive,
+        boundary,
         request,
         result,
         historical_replay,
@@ -172,7 +174,7 @@ def aggregate_projected_action_semantics(
 
     output_context = prepare_output_semantic_context(
         compiled,
-        archive,
+        boundary,
         request,
         result,
         historical_replay,

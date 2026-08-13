@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
@@ -18,16 +17,15 @@ from ..canonical import (
     canonical_visible_copy_matches,
 )
 from ...projections.semantic import HSMResult
-from ...replay.copy_evidence import unreachable_identity_mask
 from ...replay.hand_geometry import select_chop_slot, select_focus_slot
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from ...replay.preparation import PreparedReplayBoundary
+from ...replay.projection import HSMEvaluationRequest
 from ...replay.state import CardZone
 from ...solver.capacities import license_contribution_count
 from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
@@ -40,7 +38,6 @@ from ...solver.vocabulary import KnowledgeFrameKind
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
@@ -48,16 +45,15 @@ _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..relationships.projection import (
     HistoricalSemanticReplay,
     canonical_play_connection_projection,
-    effective_or_observer_identity_domains,
-    literal_owner_identity_domains,
+    apply_effective_identity_restrictions,
     pack_public_play_prerequisites,
-    representative_identity,
 )
 
 
-def _candidate_clue_geometry(archive, request):
-    """Decode canonical clue actions into observer-visible hand geometry."""
+def _candidate_clue_geometry(boundary, request):
+    """Decode clue actions using the prepared actor-relative domains."""
 
+    archive = boundary.replay
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     acting_player = archive.current_player[request.target_boundary]
     hand_size = archive.hand_size.astype(jnp.int32)
@@ -83,7 +79,11 @@ def _candidate_clue_geometry(archive, request):
     cards = archive.hand_card_ids[request.target_boundary, recipient]
     card_valid = cards >= 0
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    identities = representative_identity(archive, safe_cards)
+    domains = boundary.actors.identity_domains[request.target_boundary, safe_cards]
+    identity_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    )
+    identities = jnp.argmax((domains[..., None] & identity_bits) != 0, axis=-1)
     colors = identities // 5
     ranks = identities % 5
     attributes = jnp.where(is_color[:, None], colors, ranks)
@@ -305,45 +305,28 @@ def _project_clue_result(
     )
 
 
-def _historical_clue_context(
-    archive, request, result, historical_replay, include_history
-):
-    """Select the ordinary historical context or Boundary-zero empties."""
+def _historical_clue_context(request, historical_replay):
+    """Read the ordinary semantic history, including its empty prefix."""
 
-    if include_history:
-        assert historical_replay is not None
-        return (
-            historical_replay.timeline.already_gotten_before[request.target_boundary],
-            historical_replay.timeline.effective_identity_mask_before[
-                request.target_boundary
-            ],
-            archive.literal_identity_mask_before[request.target_boundary],
-            historical_replay.result.obligations,
-        )
     return (
-        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_),
-        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32),
-        jnp.full((MAX_PLAYERS, MAX_CARDS), _FULL_IDENTITY_MASK, dtype=jnp.uint32),
-        result.obligations,
+        historical_replay.timeline.already_gotten_before[request.target_boundary],
+        historical_replay.timeline.effective_identity_mask_before[
+            request.target_boundary
+        ],
+        historical_replay.result.obligations,
     )
 
 
-@partial(jit, static_argnames=("include_history",))
+@jit
 def compile_post_clue_projection(
-    archive: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     result: HSMResult,
-    historical_replay: HistoricalSemanticReplay | None,
-    *,
-    include_history: bool = True,
+    historical_replay: HistoricalSemanticReplay,
 ) -> HSMResult:
-    """Compile immutable counterfactual direct-clue facts at one boundary.
+    """Compile counterfactual clue facts from one prepared replay boundary."""
 
-    Args:
-        include_history: Whether historical touches and ready-Play sources may
-            contribute to current clue meaning. Boundary 0 passes `False` so
-            those unreachable operations are not staged.
-    """
+    archive = boundary.replay
     (
         action_axis,
         acting_player,
@@ -359,15 +342,12 @@ def compile_post_clue_projection(
         safe_cards,
         identities,
         touched,
-    ) = _candidate_clue_geometry(archive, request)
+    ) = _candidate_clue_geometry(boundary, request)
     (
         already_gotten_by_card,
         effective_identity_by_card,
-        literal_by_player,
         historical_obligations,
-    ) = _historical_clue_context(
-        archive, request, result, historical_replay, include_history
-    )
+    ) = _historical_clue_context(request, historical_replay)
     already_gotten = already_gotten_by_card[safe_cards] & card_valid
     newly_touched = touched & ~already_gotten
     slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
@@ -388,14 +368,13 @@ def compile_post_clue_projection(
     ready_play = fireworks[focus_color] == focus_rank
     card_in_hand = archive.card_zone[request.target_boundary] == int(CardZone.HAND)
     card_owner = archive.card_owner_seat[request.target_boundary]
-    prompt_identity_domains = literal_owner_identity_domains(
-        literal_by_player, card_owner
-    )
-    source_domains = effective_or_observer_identity_domains(
+    prepared_actors = boundary.actors
+    prompt_identity_domains = prepared_actors.literal_owner_identity_domains[
+        request.target_boundary
+    ]
+    source_domains = apply_effective_identity_restrictions(
         effective_identity_by_card,
-        archive.observer_identity_mask_by_boundary[
-            request.target_boundary, acting_player
-        ],
+        prepared_actors.identity_domains[request.target_boundary],
     )
     owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
     owner_has_unresolved_finesse = jnp.any(
@@ -428,19 +407,24 @@ def compile_post_clue_projection(
     prerequisite_card_ids = connection_projection.prerequisite_card_ids
     finesse_owner = connection_projection.finesse_owner
     waiting_play = connection_projection.waiting_play
-    trash_identity_mask = unreachable_identity_mask(
-        fireworks, archive.discard_counts[request.target_boundary]
+    trash_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            prepared_actors.trash_identity_membership[request.target_boundary],
+            jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)),
+            jnp.uint32(0),
+        )
     )
     focus_identity_bits = jnp.left_shift(
         jnp.uint32(1), focus_identity.astype(jnp.uint32)
     )
-    remaining_copies = _COPY_COUNTS[focus_identity] - archive.discard_counts[
+    remaining_copies = prepared_actors.unplayed_identity_counts[
         request.target_boundary, focus_identity
-    ].astype(jnp.uint8)
+    ]
     critical = remaining_copies == 1
     visible_hands = archive.hand_card_ids[request.target_boundary]
     visible_safe = jnp.clip(visible_hands, 0, MAX_CARDS - 1)
-    visible_domains = archive.card_identity_mask[visible_safe]
+    actor_domains = prepared_actors.identity_domains[request.target_boundary]
+    visible_domains = actor_domains[visible_safe]
     visible_to_actor = (visible_hands >= 0) & (
         jnp.arange(archive.hand_card_ids.shape[1], dtype=jnp.int8)[:, None]
         != acting_player
@@ -451,9 +435,7 @@ def compile_post_clue_projection(
         visible_card_ids=visible_hands[None, :, :],
         identity_bits=focus_identity_bits,
         focus_card_id=focus_card_id,
-        focus_can_be_identity=archive.card_identity_mask[
-            jnp.clip(focus_card_id, 0, MAX_CARDS - 1)
-        ]
+        focus_can_be_identity=actor_domains[jnp.clip(focus_card_id, 0, MAX_CARDS - 1)]
         & focus_identity_bits
         != 0,
     )
@@ -494,7 +476,7 @@ def compile_post_clue_projection(
     identity_ranks = identity_axis % 5
     identity_colors = identity_axis // 5
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
-    pre_clue_literal_mask = literal_by_player[recipient[:, None], safe_cards]
+    pre_clue_literal_mask = prompt_identity_domains[safe_cards]
     candidate_matches_identity = jnp.where(
         is_color[:, None],
         identity_colors[None, :] == clue_value[:, None],

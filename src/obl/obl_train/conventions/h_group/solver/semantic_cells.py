@@ -1,24 +1,23 @@
-"""Semantic Cells ownership for exact H-Group solving."""
+"""Compile and traverse exact physical Semantic Cells.
+
+This module partitions exact Knowledge Frame support only where a semantic
+predicate can change an observable result.  One depth-first traversal verifies
+those cells for selected and historical collectors, preserving exact copy and
+cardinality constraints without materializing physical worlds.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from ..rules.meaning import NUM_CLASSIFIERS
-from .hierarchy import reduce_hierarchy
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .executable import GuardedTemporalConstraintProgram
 from .predicate_schema import PhysicalPredicateSetTable
-from .vocabulary import (
-    LicenseKind,
-    PhysicalPredicatePolarity,
-    PredicateFormulaKind,
-)
+from .vocabulary import PhysicalPredicatePolarity, PredicateFormulaKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -30,17 +29,12 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .predicates import (
-    _license_required_sources_are_active,
-    _physical_predicate_conjunction_holds,
-    _physical_predicate_set_conjunction_truth,
-    _predicate_formula_gate_holds,
-    _source_is_active,
-    physical_predicate_set_truth,
-    predicate_formula_truth,
-)
 from .results import ExactSemanticProgram
-from .state import GuardStatus, SolverState
+from .knowledge import (
+    _has_feasible_frame_candidate,
+    _solve_knowledge_frame_cached,
+)
+from .work import saturating_add_with_overflow
 
 
 def _referenced_physical_predicate_sets(
@@ -82,6 +76,8 @@ def _formula_referenced_physical_predicate_sets(
         )
 
     def include_children(offset: jnp.ndarray, referenced: jnp.ndarray):
+        """Propagate a referenced formula row to its earlier children."""
+
         row_id = formulas.valid.size - offset - 1
         kind = formulas.kind[row_id].astype(jnp.int32)
         active = referenced[row_id] & formulas.valid[row_id] & (row_id < formulas.count)
@@ -254,6 +250,8 @@ def _compact_referenced_physical_predicate_sets(
     )
 
     def remap_ids(ids: jnp.ndarray) -> jnp.ndarray:
+        """Translate parent Source IDs into the compact child table."""
+
         in_range = (ids >= 0) & (ids < predicate_sets.valid.size)
         safe_ids = jnp.clip(ids, 0, predicate_sets.valid.size - 1)
         return jnp.where(
@@ -517,6 +515,8 @@ def _semantic_cell_for_card(
     full_mask = jnp.asarray(_FULL_IDENTITY_MASK, dtype=jnp.uint32)
 
     def refine(row_id: jnp.ndarray, domain: jnp.ndarray) -> jnp.ndarray:
+        """Restrict one card domain to its representative semantic cell."""
+
         predicate = semantic_program.identity_mask[row_id]
         applies = semantic_program.physical_card_id[row_id] == card_id
         predicate_cell = jnp.where(
@@ -550,6 +550,8 @@ def _physical_semantic_partition(
     full_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
 
     def refine(row_id: jnp.ndarray, domains: jnp.ndarray) -> jnp.ndarray:
+        """Intersect one card with its representative predicate partition."""
+
         card_id = semantic_program.physical_card_id[row_id]
         safe_card_id = jnp.maximum(card_id, 0)
         identity = identity_assignment[safe_card_id]
@@ -577,111 +579,193 @@ def _physical_semantic_partition(
     )
 
 
-def selected_interpretation_reducers(
+def stream_exact_semantic_cells(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
-    state: SolverState,
-    selected_action_id: jnp.ndarray,
-    physical_identity_domains: jnp.ndarray | None = None,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Evaluate only rule rows contributing to one selected action."""
+    state: Any,
+    semantic_program: ExactSemanticProgram,
+    aggregate: Any,
+    work: Any,
+    retain_verified: Any,
+) -> tuple[Any, Any]:
+    """Verify every distinct physical Semantic Cell through one traversal.
 
-    licenses = program.action_licenses
-    semantic_domains = (
-        jnp.full(
-            (MAX_CARDS,),
-            jnp.uint32(_FULL_IDENTITY_MASK),
-        )
-        if physical_identity_domains is None
-        else physical_identity_domains
-    )
-    predicate_set_truth = physical_predicate_set_truth(
-        program.physical_predicate_sets,
-        semantic_domains,
-    )
-    formula_truth = predicate_formula_truth(
+    Args:
+        program: Canonical guarded temporal program.
+        frame_id: Exact Knowledge Frame whose physical support is partitioned.
+        state: Propagated solver decision and guard state.
+        semantic_program: Predicates defining observationally distinct cells.
+        aggregate: Projection-specific immutable collector state.
+        work: Shared exact-knowledge cache and bounded work counters.
+        retain_verified: Collector callback receiving exact supported domains
+            and the current aggregate for each verified cell.
+
+    Returns:
+        The projection-specific aggregate and updated shared knowledge work.
+    """
+
+    solution, work = _solve_knowledge_frame_cached(
         program,
         frame_id,
         state,
-        semantic_domains,
-        predicate_set_truth=predicate_set_truth,
+        work,
     )
-    safe_guards = jnp.maximum(licenses.guard_id, 0)
-    guard_active = (licenses.guard_id < 0) | (
-        program.guards.valid[safe_guards]
-        & (state.guard_status[safe_guards] == int(GuardStatus.TRUE))
+    semantic_axis = jnp.arange(semantic_program.physical_card_id.size, dtype=jnp.int32)
+    semantic_row_valid = semantic_axis < semantic_program.count
+    safe_physical_cards = jnp.maximum(semantic_program.physical_card_id, 0)
+    semantic_card = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+        .at[safe_physical_cards]
+        .max(semantic_row_valid, mode="drop")
+        & solution.card_valid
     )
-    source_active = jax.vmap(
-        lambda source_id: _source_is_active(program, state, source_id, frame_id)
-    )(licenses.source_id)
-    required_sources_active = _license_required_sources_are_active(
-        program,
-        state,
-        licenses,
-        frame_id,
-    )
-    safe_decisions = jnp.maximum(licenses.decision_id, 0)
-    decision_active = (licenses.decision_id < 0) | (
-        state.decision_domains[safe_decisions] == jnp.uint32(2)
-    )
-    license_physical_active = (
-        licenses.physical_predicate_count == 0
-        if physical_identity_domains is None
-        else _physical_predicate_conjunction_holds(
-            licenses.physical_predicate_count,
-            licenses.physical_card_ids,
-            licenses.physical_identity_masks,
-            physical_identity_domains,
-        )
-    )
-    license_predicate_sets_active = (
-        licenses.physical_predicate_set_count == 0
-        if physical_identity_domains is None
-        else _physical_predicate_set_conjunction_truth(
-            program.physical_predicate_sets,
-            licenses.physical_predicate_set_count,
-            licenses.physical_predicate_set_ids,
-            licenses.physical_predicate_set_expected,
-            physical_identity_domains,
-            predicate_set_truth,
-        )[1]
-    )
-    license_formula_active = _predicate_formula_gate_holds(
-        formula_truth,
-        licenses.formula_id,
-        licenses.formula_expected,
-    )
-    active = (
-        licenses.valid
-        & (licenses.action_id == selected_action_id)
-        & guard_active
-        & source_active
-        & required_sources_active
-        & decision_active
-        & license_physical_active
-        & license_predicate_sets_active
-        & license_formula_active
-    )
-    safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
-    positive = active & licenses.positive
-    negative = active & ~licenses.positive
+    cards = jnp.nonzero(semantic_card, size=MAX_CARDS, fill_value=0)[0]
+    card_count = jnp.sum(semantic_card, dtype=jnp.int32)
+    assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
+    physical_cursors = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
 
-    def reduce_kind(kind: LicenseKind) -> jnp.ndarray:
-        selected = licenses.kind == int(kind)
-        asserted = (
-            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
-            .at[safe_classifiers]
-            .max(positive & selected, mode="drop")
-        )
-        retracted = (
-            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
-            .at[safe_classifiers]
-            .max(negative & selected, mode="drop")
-        )
-        return asserted & ~retracted
+    def retain_candidate(candidate: jnp.ndarray, current: tuple[Any, Any]):
+        """Verify one symbolic cell and pass exact support to the collector."""
 
-    hierarchy = reduce_hierarchy(
-        reduce_kind(LicenseKind.FOLLOW)[None],
-        reduce_kind(LicenseKind.VIOLATION)[None],
+        current_aggregate, current_work = current
+        physical_identity_domains = _physical_semantic_partition(
+            semantic_program,
+            solution.identity_domains,
+            candidate,
+        )
+        constrained, current_work = _solve_knowledge_frame_cached(
+            program,
+            frame_id,
+            state,
+            current_work,
+            assumed_identity_domains=physical_identity_domains,
+        )
+        attempted, attempted_overflow = saturating_add_with_overflow(
+            current_work.semantic_cells_attempted,
+            jnp.int32(1),
+        )
+        verified = (
+            state.consistent
+            & constrained.satisfiable
+            & _has_feasible_frame_candidate(program, frame_id, state, constrained)
+        )
+        verified_count, verified_overflow = saturating_add_with_overflow(
+            current_work.semantic_cells_verified,
+            verified.astype(jnp.int32),
+        )
+        current_work = current_work.replace(
+            semantic_cells_attempted=attempted,
+            semantic_cells_verified=verified_count,
+            semantic_cell_counter_overflow=(
+                current_work.semantic_cell_counter_overflow
+                | attempted_overflow
+                | verified_overflow
+            ),
+        )
+        current_aggregate = lax.cond(
+            verified,
+            lambda value: retain_verified(constrained.identity_domains, value),
+            lambda value: value,
+            current_aggregate,
+        )
+        return current_aggregate, current_work
+
+    def physical_condition(search_state: tuple[Any, ...]) -> jnp.ndarray:
+        """Continue until deterministic backtracking exhausts every cell."""
+
+        return ~search_state[4]
+
+    def physical_body(search_state: tuple[Any, ...]) -> tuple[Any, ...]:
+        """Advance or backtrack one depth-first symbolic-cell cursor."""
+
+        depth, current_assignment, current_cursors, current, _ = search_state
+
+        def empty_semantic_frame(_: None) -> tuple[Any, ...]:
+            """Retain the single cell when no predicate references a card."""
+
+            return (
+                depth,
+                current_assignment,
+                current_cursors,
+                retain_candidate(current_assignment, current),
+                jnp.asarray(True),
+            )
+
+        def search_semantic_cards(_: None) -> tuple[Any, ...]:
+            """Choose the next maximal predicate-equivalent identity cell."""
+
+            card = cards[depth]
+            identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+            bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+            remaining = current_cursors[depth]
+            eligible = (remaining & bits) != 0
+            has_value = jnp.any(eligible)
+            identity = jnp.argmax(eligible).astype(jnp.int8)
+            cell = _semantic_cell_for_card(
+                semantic_program,
+                card_id=card,
+                feasible_domain=solution.identity_domains[card],
+                representative_identity=identity,
+            )
+
+            def choose(_: None) -> tuple[Any, ...]:
+                """Descend through one selected semantic cell."""
+
+                next_assignment = current_assignment.at[card].set(identity)
+                next_cursors = current_cursors.at[depth].set(remaining & ~cell)
+                leaf = depth + 1 == card_count
+                next_current = lax.cond(
+                    leaf,
+                    lambda value: retain_candidate(next_assignment, value),
+                    lambda value: value,
+                    current,
+                )
+                next_depth = jnp.where(leaf, depth, depth + 1)
+                next_cursors = lax.cond(
+                    leaf,
+                    lambda value: value,
+                    lambda value: value.at[next_depth].set(
+                        solution.identity_domains[cards[next_depth]]
+                    ),
+                    next_cursors,
+                )
+                return (
+                    next_depth,
+                    next_assignment,
+                    next_cursors,
+                    next_current,
+                    jnp.asarray(False),
+                )
+
+            def backtrack(_: None) -> tuple[Any, ...]:
+                """Return to the preceding card after exhausting this cursor."""
+
+                return (
+                    jnp.maximum(depth - 1, 0),
+                    current_assignment.at[card].set(-1),
+                    current_cursors.at[depth].set(0),
+                    current,
+                    depth == 0,
+                )
+
+            return lax.cond(has_value, choose, backtrack, operand=None)
+
+        return lax.cond(
+            card_count == 0,
+            empty_semantic_frame,
+            search_semantic_cards,
+            operand=None,
+        )
+
+    _, _, _, retained, _ = lax.while_loop(
+        physical_condition,
+        physical_body,
+        (
+            jnp.asarray(0, dtype=jnp.int32),
+            assignment,
+            physical_cursors.at[0].set(solution.identity_domains[cards[0]]),
+            (aggregate, work),
+            ~solution.satisfiable,
+        ),
     )
-    return hierarchy.follow, hierarchy.violation
+    return retained

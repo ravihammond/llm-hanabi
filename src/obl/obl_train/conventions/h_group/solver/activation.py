@@ -1,4 +1,9 @@
-"""Activation ownership for exact H-Group solving."""
+"""Evaluate exact-solver gates and reduce active semantic contributions.
+
+This module combines Source, Guard, predicate, and Play Connection truth for one
+solver state. Its reducers operate on fixed-shape JAX tables and preserve the
+program's destination ordering while producing hierarchy-ready contributions.
+"""
 
 from __future__ import annotations
 
@@ -143,6 +148,8 @@ def _reduce_output_contributions(
     ordered_masks = contributed_identity_mask[order]
 
     def accumulate_destination(carry, row):
+        """Accumulate assertions for one contiguous output destination."""
+
         (
             previous_valid,
             previous_kind,
@@ -207,6 +214,8 @@ def _reduce_output_contributions(
     )
 
     def broadcast_destination(carry, row):
+        """Broadcast each destination's final reduction back across its rows."""
+
         (
             next_valid,
             next_kind,
@@ -268,6 +277,8 @@ def interpretation_reducers(
     physical_identity_domains: jnp.ndarray | None = None,
     *,
     static_plan: _ExactStaticPlan | None = None,
+    license_row_active: jnp.ndarray | None = None,
+    source_row_active: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Evaluate one verified interpretation's fixed-shape reducer inputs.
 
@@ -296,6 +307,12 @@ def interpretation_reducers(
         predicate_set_truth=predicate_set_truth,
     )
     licenses = program.action_licenses
+    license_row_active = (
+        licenses.valid if license_row_active is None else license_row_active
+    )
+    source_row_active = (
+        program.sources.valid if source_row_active is None else source_row_active
+    )
     safe_guards = jnp.maximum(licenses.guard_id, 0)
     guard_active = (licenses.guard_id < 0) | program.guards.valid[safe_guards] & (
         state.guard_status[safe_guards] == int(GuardStatus.TRUE)
@@ -303,8 +320,19 @@ def interpretation_reducers(
     source_active = jax.vmap(
         lambda source_id: _source_is_active(program, state, source_id, frame_id)
     )(licenses.source_id)
+    safe_source_ids = jnp.maximum(licenses.source_id, 0)
+    source_active &= (licenses.source_id < 0) | source_row_active[safe_source_ids]
     required_sources_active = _license_required_sources_are_active(
         program, state, licenses, frame_id
+    )
+    required_source_ids = licenses.required_source_ids
+    required_source_slots = (
+        jnp.arange(required_source_ids.shape[1], dtype=jnp.int32)[None, :]
+        < licenses.required_source_count[:, None]
+    )
+    safe_required_sources = jnp.maximum(required_source_ids, 0)
+    required_sources_active &= jnp.all(
+        ~required_source_slots | source_row_active[safe_required_sources], axis=1
     )
     safe_decisions = jnp.maximum(licenses.decision_id, 0)
     decision_active = (licenses.decision_id < 0) | (
@@ -337,6 +365,7 @@ def interpretation_reducers(
     )
     active = (
         licenses.valid
+        & license_row_active
         & guard_active
         & source_active
         & required_sources_active
@@ -351,6 +380,8 @@ def interpretation_reducers(
     negative = active & ~licenses.positive
 
     def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
+        """Project active licenses of one kind into classifier-action cells."""
+
         selected = licenses.kind == int(kind)
         asserted = (
             jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)

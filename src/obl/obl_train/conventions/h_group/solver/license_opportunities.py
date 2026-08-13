@@ -39,23 +39,23 @@ class ActionLicenseOpportunities:
     historical-root compilation both consume this exact carrier.
 
     Attributes:
-        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        positive: Owned positive value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        kind: Owned kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        decision_id: Owned decision id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        guard_id: Owned guard id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        source_transition_index: Owned source transition index value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        required_source_count: Owned required source count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        required_source_transition_indices: Owned required source transition indices value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_count: Owned physical predicate count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_card_ids: Owned physical card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_identity_masks: Owned physical identity masks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_count: Owned physical predicate set count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_handle: Owned physical predicate set handle value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_expected: Owned physical predicate set expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focused_meaning_valid: Owned focused meaning valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focused_meaning_physical_card_id: Owned focused meaning physical card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focused_meaning_identity_mask: Owned focused meaning identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        valid: Rows containing an emitted classifier contribution.
+        positive: Whether each row asserts rather than retracts its contribution.
+        kind: Follow or Violation license kind for each row.
+        decision_id: Optional exact-search Decision guarding each contribution.
+        guard_id: Optional semantic Guard reference before program compilation.
+        source_transition_index: Chronological Source transition for each row.
+        required_source_count: Valid prefix length on each required-Source axis.
+        required_source_transition_indices: Source transitions that must remain active.
+        physical_predicate_count: Valid direct physical atom count per row.
+        physical_card_ids: Stable Cards referenced by the direct physical atoms.
+        physical_identity_masks: Required identity masks aligned with those cards.
+        physical_predicate_set_count: Number of shared predicate sets per row.
+        physical_predicate_set_handle: Root-local handles of the shared sets.
+        physical_predicate_set_expected: Required truth aligned with each handle.
+        focused_meaning_valid: Whether the row carries a focused clue meaning.
+        focused_meaning_physical_card_id: Stable Card focused by that meaning.
+        focused_meaning_identity_mask: Candidate identities asserted for the focus.
     """
 
     valid: jnp.ndarray
@@ -87,17 +87,17 @@ class CluePhysicalSemanticOpportunities:
     physical predicate set and all downstream semantic rows reuse that set.
 
     Attributes:
-        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        set_opportunities: Owned set opportunities value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_valid: Owned finesse valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_owner: Owned finesse owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_card_id: Owned finesse card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_count: Owned finesse prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_card_ids: Owned finesse prerequisite card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_identity_masks: Owned finesse prerequisite identity masks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        two_save_valid: Owned two save valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        save_principle_valid: Owned save principle valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_identity_mask: Candidate identity represented by each clue branch.
+        set_opportunities: Signed physical clauses for every branch variant.
+        focus_card_id: Stable Card serving as each branch's clue focus.
+        finesse_valid: Whether an owner-specific branch establishes Finesse.
+        finesse_owner: Seat expected to provide the Finesse response.
+        finesse_card_id: Stable Card expected to satisfy that response.
+        finesse_prerequisite_count: Valid ordered prerequisite count per branch.
+        finesse_prerequisite_card_ids: Stable Cards required before the response.
+        finesse_prerequisite_identity_masks: Identities aligned with prerequisites.
+        two_save_valid: Whether the visible-copy branch establishes Two Save.
+        save_principle_valid: Whether the branch establishes Save Principle.
     """
 
     focus_identity_mask: jnp.ndarray
@@ -118,14 +118,14 @@ class GuardedClueLicenseOpportunities:
     """Sparse classifier contributions owned by guarded clue packages.
 
     Attributes:
-        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        positive: Owned positive value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        kind: Owned kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        action_id: Owned action id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        classifier_id: Owned classifier id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_count: Owned physical predicate set count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_handle: Owned physical predicate set handle value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        physical_predicate_set_expected: Owned physical predicate set expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        valid: Sparse rows containing a guarded clue contribution.
+        positive: Whether each row asserts rather than retracts a classifier.
+        kind: Follow or Violation license kind for the contribution.
+        action_id: Canonical Action ID classified by each row.
+        classifier_id: Stable H-Group classifier receiving the contribution.
+        physical_predicate_set_count: Number of branch predicates in the guard.
+        physical_predicate_set_handle: Root-local handles of those predicates.
+        physical_predicate_set_expected: Required truth aligned with each handle.
     """
 
     valid: jnp.ndarray
@@ -143,10 +143,10 @@ class CorrelatedGoodTouchDuplicateOpportunities:
     """Observer-relative two-card Good Touch Violation clauses.
 
     Attributes:
-        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        new_card_id: Owned new card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        gotten_card_id: Owned gotten card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        identity_mask: Owned identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        valid: Clauses grounded by both referenced cards.
+        new_card_id: Newly touched Stable Card in each duplicate clause.
+        gotten_card_id: Already-gotten Stable Card correlated with the new card.
+        identity_mask: Singleton identity that both cards may share.
     """
 
     valid: jnp.ndarray
@@ -160,10 +160,10 @@ class RootActionLicenseOpportunities:
     """Ordinary classifier rows plus sparse correlated Good Touch rows.
 
     Attributes:
-        ordinary: Owned ordinary value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        correlated_good_touch_duplicates: Owned correlated good touch duplicates value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        clue_physical_semantics: Owned clue physical semantics value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        guarded_clue_licenses: Owned guarded clue licenses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        ordinary: Dense unguarded classifier contributions for the root.
+        correlated_good_touch_duplicates: Two-card duplicate clauses for Good Touch.
+        clue_physical_semantics: Shared signed physical conditions for clue meanings.
+        guarded_clue_licenses: Sparse classifier rows guarded by those conditions.
     """
 
     ordinary: ActionLicenseOpportunities

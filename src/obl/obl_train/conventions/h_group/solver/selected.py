@@ -1,4 +1,11 @@
-"""Selected ownership for exact H-Group solving."""
+"""Collect one selected action from the canonical exact traversal.
+
+Selected solving narrows the shared guarded program to one authority-legal
+action, schedules relevant decision residuals, and folds verified Semantic
+Cells to a Follow/Violation pair. Physical traversal and activation remain in
+their canonical owners; this module retains only selected-width aggregation
+and completed-residual reuse.
+"""
 
 from __future__ import annotations
 
@@ -6,24 +13,16 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import (
+    MAX_ACTIONS,
+)
 from ..rules.meaning import NUM_CLASSIFIERS
 from .hierarchy import reduce_hierarchy
 from .executable import GuardedTemporalConstraintProgram
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 from .cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-)
-
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
 )
 
 from .activation import interpretation_reducers
@@ -39,8 +38,6 @@ from .decisions import (
     _selected_relevant_decisions,
 )
 from .knowledge import (
-    _has_feasible_frame_candidate,
-    _solve_knowledge_frame_cached,
     _solve_knowledge_queries_cached,
 )
 from .relations import compile_exact_static_plan
@@ -51,12 +48,10 @@ from .results import (
 )
 from .semantic_cells import (
     _compile_exact_semantic_program,
-    _physical_semantic_partition,
-    _semantic_cell_for_card,
-    selected_interpretation_reducers,
+    stream_exact_semantic_cells,
 )
 from .state import SolverState, _restore_solver_state
-from .work import saturating_add_count, saturating_add_with_overflow
+from .work import saturating_add_count
 
 
 def _compute_selected_leaf_contribution(
@@ -72,201 +67,79 @@ def _compute_selected_leaf_contribution(
     static_plan,
 ) -> tuple[_SelectedInterpretationAggregate, KnowledgeWorkCache]:
     """Solve one propagated residual into selected-action reducers."""
-    solution, work = _solve_knowledge_frame_cached(program, frame_id, state, work)
-    semantic_axis = jnp.arange(semantic_program.physical_card_id.size, dtype=jnp.int32)
-    semantic_row_valid = semantic_axis < semantic_program.count
-    safe_physical_cards = jnp.maximum(semantic_program.physical_card_id, 0)
-    semantic_card = (
-        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-        .at[safe_physical_cards]
-        .max(semantic_row_valid, mode="drop")
-        & solution.card_valid
-    )
-    cards = jnp.nonzero(semantic_card, size=MAX_CARDS, fill_value=0)[0]
-    card_count = jnp.sum(semantic_card, dtype=jnp.int32)
-    assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
-    physical_cursors = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+    safe_selected_action = jnp.clip(selected_action_id, 0, MAX_ACTIONS - 1)
 
-    def retain_candidate(candidate, current):
-        current_aggregate, current_work = current
-        physical_identity_domains = _physical_semantic_partition(
-            semantic_program, solution.identity_domains, candidate
-        )
-        constrained, current_work = _solve_knowledge_frame_cached(
+    def retain_verified(
+        physical_identity_domains: jnp.ndarray,
+        value: _SelectedInterpretationAggregate,
+    ) -> _SelectedInterpretationAggregate:
+        """Fold one verified cell into the selected-action collector."""
+
+        (
+            catalogue_rule_follow,
+            catalogue_rule_violation,
+            _,
+            retained_output_active,
+            retained_output_identity_mask,
+        ) = interpretation_reducers(
             program,
             frame_id,
             state,
-            current_work,
-            assumed_identity_domains=physical_identity_domains,
+            physical_identity_domains,
+            static_plan=static_plan,
         )
-        attempted, attempted_overflow = saturating_add_with_overflow(
-            current_work.semantic_cells_attempted, jnp.int32(1)
-        )
-        verified = (
-            state.consistent
-            & constrained.satisfiable
-            & _has_feasible_frame_candidate(program, frame_id, state, constrained)
-        )
-        verified_count, verified_overflow = saturating_add_with_overflow(
-            current_work.semantic_cells_verified, verified.astype(jnp.int32)
-        )
-        current_work = current_work.replace(
-            semantic_cells_attempted=attempted,
-            semantic_cells_verified=verified_count,
-            semantic_cell_counter_overflow=current_work.semantic_cell_counter_overflow
-            | attempted_overflow
-            | verified_overflow,
-        )
-        rule_follow, rule_violation = selected_interpretation_reducers(
-            program,
-            frame_id,
-            state,
-            selected_action_id,
-            constrained.identity_domains,
-        )
+        rule_follow = catalogue_rule_follow[:, safe_selected_action]
+        rule_violation = catalogue_rule_violation[:, safe_selected_action]
         if collect_outputs:
-            _, _, _, output_active, output_identity_mask = interpretation_reducers(
-                program,
-                frame_id,
-                state,
-                constrained.identity_domains,
-                static_plan=static_plan,
-            )
+            output_active = retained_output_active
+            output_identity_mask = retained_output_identity_mask
         else:
             output_active = jnp.zeros((0,), dtype=jnp.bool_)
             output_identity_mask = jnp.zeros((0,), dtype=jnp.uint32)
         hierarchy = reduce_hierarchy(rule_follow, rule_violation)
-
-        def retain(value):
-            first = value.count == 0
-            return value.replace(
-                count=saturating_add_count(value.count, jnp.int32(1)),
-                rule_follow=jnp.where(
-                    first, rule_follow, value.rule_follow & rule_follow
-                ),
-                rule_violation=value.rule_violation | rule_violation,
-                universal_rule_violation=jnp.where(
-                    first,
-                    rule_violation,
-                    value.universal_rule_violation & rule_violation,
-                ),
-                final_follow=jnp.where(
-                    first, hierarchy.follow, value.final_follow & hierarchy.follow
-                ),
-                final_violation=value.final_violation | hierarchy.violation,
-                universal_final_violation=jnp.where(
-                    first,
-                    hierarchy.violation,
-                    value.universal_final_violation & hierarchy.violation,
-                ),
-                output_active=jnp.where(
-                    first, output_active, value.output_active & output_active
-                ),
-                output_identity_mask=jnp.where(
-                    first,
-                    output_identity_mask,
-                    value.output_identity_mask | output_identity_mask,
-                ),
-                supported_output_active=jnp.where(
-                    first,
-                    output_active,
-                    value.supported_output_active | output_active,
-                ),
-            )
-
-        current_aggregate = lax.cond(
-            verified, retain, lambda value: value, current_aggregate
-        )
-        return (current_aggregate, current_work)
-
-    def physical_condition(search_state):
-        _, _, _, _, done = search_state
-        return ~done
-
-    def physical_body(search_state):
-        depth, current_assignment, current_cursors, current, _ = search_state
-
-        def empty_semantic_frame(_):
-            return (
-                depth,
-                current_assignment,
-                current_cursors,
-                retain_candidate(current_assignment, current),
-                jnp.asarray(True),
-            )
-
-        def search_semantic_cards(_):
-            card = cards[depth]
-            identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-            bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-            remaining = current_cursors[depth]
-            eligible = remaining & bits != 0
-            has_value = jnp.any(eligible)
-            identity = jnp.argmax(eligible).astype(jnp.int8)
-            cell = _semantic_cell_for_card(
-                semantic_program,
-                card_id=card,
-                feasible_domain=solution.identity_domains[card],
-                representative_identity=identity,
-            )
-
-            def choose(_):
-                next_assignment = current_assignment.at[card].set(identity)
-                next_cursors = current_cursors.at[depth].set(remaining & ~cell)
-                leaf = depth + 1 == card_count
-                next_current = lax.cond(
-                    leaf,
-                    lambda value: retain_candidate(next_assignment, value),
-                    lambda value: value,
-                    current,
-                )
-                next_depth = jnp.where(leaf, depth, depth + 1)
-                next_cursors = lax.cond(
-                    leaf,
-                    lambda value: value,
-                    lambda value: value.at[next_depth].set(
-                        solution.identity_domains[cards[next_depth]]
-                    ),
-                    next_cursors,
-                )
-                return (
-                    next_depth,
-                    next_assignment,
-                    next_cursors,
-                    next_current,
-                    jnp.asarray(False),
-                )
-
-            def backtrack(_):
-                return (
-                    jnp.maximum(depth - 1, 0),
-                    current_assignment.at[card].set(-1),
-                    current_cursors.at[depth].set(0),
-                    current,
-                    depth == 0,
-                )
-
-            return lax.cond(has_value, choose, backtrack, operand=None)
-
-        return lax.cond(
-            card_count == 0,
-            empty_semantic_frame,
-            search_semantic_cards,
-            operand=None,
+        first = value.count == 0
+        return value.replace(
+            count=saturating_add_count(value.count, jnp.int32(1)),
+            rule_follow=jnp.where(first, rule_follow, value.rule_follow & rule_follow),
+            rule_violation=value.rule_violation | rule_violation,
+            universal_rule_violation=jnp.where(
+                first,
+                rule_violation,
+                value.universal_rule_violation & rule_violation,
+            ),
+            final_follow=jnp.where(
+                first, hierarchy.follow, value.final_follow & hierarchy.follow
+            ),
+            final_violation=value.final_violation | hierarchy.violation,
+            universal_final_violation=jnp.where(
+                first,
+                hierarchy.violation,
+                value.universal_final_violation & hierarchy.violation,
+            ),
+            output_active=jnp.where(
+                first, output_active, value.output_active & output_active
+            ),
+            output_identity_mask=jnp.where(
+                first,
+                output_identity_mask,
+                value.output_identity_mask | output_identity_mask,
+            ),
+            supported_output_active=jnp.where(
+                first,
+                output_active,
+                value.supported_output_active | output_active,
+            ),
         )
 
-    _, _, _, retained, _ = lax.while_loop(
-        physical_condition,
-        physical_body,
-        (
-            jnp.asarray(0, dtype=jnp.int32),
-            assignment,
-            physical_cursors.at[0].set(solution.identity_domains[cards[0]]),
-            (aggregate, work),
-            ~solution.satisfiable,
-        ),
+    return stream_exact_semantic_cells(
+        program,
+        frame_id,
+        state,
+        semantic_program,
+        aggregate,
+        work,
+        retain_verified,
     )
-    return retained
 
 
 def _retain_selected_leaf(
@@ -318,6 +191,8 @@ def _retain_selected_leaf(
         state_id: jnp.ndarray,
         route_row: jnp.ndarray,
     ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+        """Solve and optionally cache one previously unseen residual."""
+
         current_aggregate, current_index = current
         contribution, knowledge_work = _compute_selected_leaf_contribution(
             solved,
@@ -343,6 +218,8 @@ def _retain_selected_leaf(
         def store(
             stored: SelectedCompletedStateIndex,
         ) -> SelectedCompletedStateIndex:
+            """Publish a complete residual contribution and its route key."""
+
             stored = _store_selected_contribution(stored, state_id, contribution)
             return stored.replace(
                 state_valid=stored.state_valid.at[state_id].set(True),
@@ -402,6 +279,8 @@ def _retain_selected_leaf(
     def skip_identical(
         current: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
     ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+        """Skip a route already represented by the selected aggregate."""
+
         current_aggregate, current_index = current
         return (
             current_aggregate,
@@ -415,6 +294,8 @@ def _retain_selected_leaf(
     def replay(
         current: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
     ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+        """Reuse a cached residual through a distinct guard route."""
+
         current_aggregate, current_index = current
         contribution = _selected_contribution_row(current_index, matched_state_id)
         return (
@@ -472,6 +353,8 @@ def _merge_selected_contribution(
     def merge(
         current: _SelectedInterpretationAggregate,
     ) -> _SelectedInterpretationAggregate:
+        """Combine one nonempty residual with the selected aggregate."""
+
         first = current.count == 0
         return current.replace(
             count=saturating_add_count(current.count, contribution.count),
@@ -624,6 +507,8 @@ def _enumerate_selected_program_with_work(
     sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
 
     def masked(key):
+        """Place irrelevant search keys after every relevant coordinate."""
+
         return jnp.where(search_mask, key, sentinel)
 
     width_key = jnp.where(

@@ -160,17 +160,18 @@ class CompiledCluePhysicalSemantics:
     """Packed predicate IDs and guarded clue-package metadata by root.
 
     Attributes:
-        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        predicate_set_id: Owned predicate set id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_valid: Owned finesse valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_owner: Owned finesse owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_card_id: Owned finesse card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_count: Owned finesse prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_card_ids: Owned finesse prerequisite card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_prerequisite_identity_masks: Owned finesse prerequisite identity masks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        two_save_valid: Owned two save valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        save_principle_valid: Owned save principle valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_identity_mask: Candidate Identity Mask for each root's clue focus.
+        predicate_set_id: Executable physical-predicate set for each root variant.
+        focus_card_id: Stable Card ID tested by each physical semantic variant.
+        finesse_valid: Whether the root supplies a Finesse package.
+        finesse_owner: Seat ID expected to take the Finesse response.
+        finesse_card_id: Stable Card ID expected to satisfy that response.
+        finesse_prerequisite_count: Valid prefix length on each prerequisite axis.
+        finesse_prerequisite_card_ids: Ordered Stable Card prerequisites per root.
+        finesse_prerequisite_identity_masks: Required identity masks aligned with
+            ``finesse_prerequisite_card_ids``.
+        two_save_valid: Whether each root establishes a Two Save meaning.
+        save_principle_valid: Whether each root establishes Save Principle.
     """
 
     focus_identity_mask: jnp.ndarray

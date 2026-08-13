@@ -25,8 +25,8 @@ class HGroupWrapperState:
     """Authority state and one generation-scoped HSM runtime lane.
 
     Attributes:
-        env_state: Owned env state value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        hsm_lane: Owned hsm lane value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        env_state: Wrapped authority state used for environment transitions.
+        hsm_lane: Generation-scoped canonical replay and compiled HSM state.
     """
 
     env_state: Any
@@ -120,6 +120,8 @@ class HGroupWrapper(JaxMARLWrapper):
             return reset_obs, reset_env_state
 
         def keep_authority(_: None) -> tuple[Any, Any]:
+            """Retain the stepped authority state for a nonterminal transition."""
+
             return stepped_obs, stepped_env_state
 
         generation_was_reset = done["__all__"]
@@ -146,7 +148,6 @@ class HGroupWrapper(JaxMARLWrapper):
             authority_reward=reward,
             constraint_info=constraint_info,
             generation_was_reset=generation_was_reset,
-            completed_lane=advance.completed_lane,
             agents=self.agents,
         )
         return (
@@ -171,7 +172,6 @@ def _h_group_step_info(
     authority_reward: dict[str, jnp.ndarray],
     constraint_info: dict[str, jnp.ndarray],
     generation_was_reset: jnp.ndarray,
-    completed_lane: HGroupLaneState,
     agents: list[str],
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward.
@@ -184,16 +184,11 @@ def _h_group_step_info(
             with one row per agent.
         generation_was_reset: Scalar sentinel indicating that the just-finished
             Archive Generation was terminal and the active lane was replaced.
-        completed_lane: Pre-reset lane retained for completed-generation
-            reporting. It is ignored when ``generation_was_reset`` is false.
         agents: Stable agent order used for every published leading axis.
 
     Returns:
         Authority information extended with environment reward, selected HSM
-        observations, and completed-generation sentinels. On reset,
-        ``hsm_completed_generation_id``, ``hsm_completed_transition_count``,
-        and ``hsm_completed_terminal`` describe the retained terminal archive;
-        otherwise their sentinel values are zero, zero, and false. Every added
+        observations, and the existing generation-reset sentinel. Every added
         field has shape ``[num_agents]`` and is detached from lane mutation.
     """
 
@@ -207,29 +202,6 @@ def _h_group_step_info(
             "hsm_follow": constraint_info["hsm_follow"],
             "hsm_violation": constraint_info["hsm_violation"],
             "hsm_generation_was_reset": jnp.full((num_agents,), generation_was_reset),
-            "hsm_completed_generation_id": jnp.full(
-                (num_agents,),
-                jnp.where(
-                    generation_was_reset,
-                    completed_lane.archive.generation_id,
-                    jnp.uint32(0),
-                ),
-            ),
-            "hsm_completed_transition_count": jnp.full(
-                (num_agents,),
-                jnp.where(
-                    generation_was_reset,
-                    completed_lane.archive.transition_count,
-                    jnp.int16(0),
-                ),
-            ),
-            "hsm_completed_terminal": jnp.full(
-                (num_agents,),
-                generation_was_reset
-                & completed_lane.archive.terminal[
-                    completed_lane.archive.transition_count
-                ],
-            ),
         }
     )
     return info

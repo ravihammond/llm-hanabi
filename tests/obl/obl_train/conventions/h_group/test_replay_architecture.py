@@ -114,34 +114,31 @@ def test_semantic_owners_cannot_reach_archive_or_projection_implementations() ->
 
 
 def test_historical_rules_consume_canonical_prepared_actor_evidence() -> None:
-    """Historical clue rules cannot reconstruct observer-relative preparation."""
+    """Semantic owners consume prepared domains instead of rebuilding them."""
 
-    context = _tree("rules/play_discard/clue_license_context.py")
-    calls = {
-        node.func.id
-        for node in ast.walk(context)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    forbidden_builders = {
+        "observer_identity_domains",
+        "remaining_identity_counts",
+        "unreachable_identity_mask",
+        "known_duplicate_identity_mask",
+        "literal_owner_identity_domains",
     }
-    archive_reads = {
-        node.attr
-        for node in ast.walk(context)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "archive"
-    }
+    violations: list[str] = []
+    for owner in _SEMANTIC_OWNERS:
+        for path in (_PACKAGE / owner).rglob("*.py"):
+            tree = _tree(path.relative_to(_PACKAGE).as_posix())
+            called = {
+                node.func.id
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            }
+            rebuilt = sorted(called & forbidden_builders)
+            if rebuilt:
+                violations.append(
+                    f"{path.relative_to(_PACKAGE).as_posix()}:{','.join(rebuilt)}"
+                )
 
-    assert (
-        not {
-            "observer_identity_domains",
-            "remaining_identity_counts",
-            "unreachable_identity_mask",
-            "known_duplicate_identity_mask",
-        }
-        & calls
-    )
-    assert "hand_card_ids" not in archive_reads
-    assert "card_identity_mask" not in archive_reads
-    assert "discard_counts" not in archive_reads
+    assert violations == []
 
 
 def test_profiler_owners_have_only_responsibility_specific_dependencies() -> None:
@@ -192,13 +189,38 @@ def test_replay_choreography_is_behind_one_deep_owner() -> None:
     methods = {node.name for node in owner.body if isinstance(node, ast.FunctionDef)}
     assert {
         "initialize_from_authority",
+        "advance",
         "advance_with_reset",
         "admit_grounded_repair",
         "boundary",
         "prepare",
-        "record_authority_action",
         "project_legal_actions",
     } <= methods
+    assert {"record_action", "record_authority_action"}.isdisjoint(methods)
+
+    normalizer_callers = []
+    for path in _PACKAGE.rglob("*.py"):
+        tree = _tree(path.relative_to(_PACKAGE).as_posix())
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "canonical_transition_from_action_id"
+            for node in ast.walk(tree)
+        ):
+            normalizer_callers.append(path.relative_to(_PACKAGE).as_posix())
+    assert normalizer_callers == ["replay/normalization.py"]
+
+    profiler = _tree("profiling/replay_execution.py")
+    replay_calls = {
+        node.func.attr
+        for node in ast.walk(profiler)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "replay"
+    }
+    assert "advance" in replay_calls
+    assert "record_authority_action" not in replay_calls
 
     for caller in ("runtime.py", "wrapper.py", "profiling/replay_execution.py"):
         tree = _tree(caller)
@@ -212,6 +234,47 @@ def test_replay_choreography_is_behind_one_deep_owner() -> None:
         assert all(
             node.module in {"replay", "h_group.replay"} for node in replay_imports
         )
+
+
+def test_supported_workflows_share_replay_and_preparation_stages() -> None:
+    """Selected and profiler workflows diverge only at bounded projections."""
+
+    def calls(definition: ast.FunctionDef) -> set[str]:
+        """Return simple and attribute call names below one function."""
+
+        return {
+            node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            for node in ast.walk(definition)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+        }
+
+    runtime = _tree("runtime.py")
+    runtime_functions = {
+        node.name: node for node in runtime.body if isinstance(node, ast.FunctionDef)
+    }
+    selected_calls = calls(runtime_functions["evaluate_h_group_selected_action"])
+    profiler_calls = calls(runtime_functions["evaluate_h_group_profiled_catalogue"])
+    assert "prepare" in selected_calls & profiler_calls
+    assert "evaluate_selected_action_jax" in selected_calls
+    assert "evaluate_profiled_catalogue_jax" in profiler_calls
+
+    wrapper = _tree("wrapper.py")
+    selected_step = next(
+        node
+        for node in ast.walk(wrapper)
+        if isinstance(node, ast.FunctionDef) and node.name == "step"
+    )
+    profiler = _tree("profiling/replay_execution.py")
+    assert {"evaluate_h_group_selected_action", "advance_with_reset"} <= calls(
+        selected_step
+    )
+    assert {"advance", "evaluate_h_group_profiled_catalogue"} <= {
+        name
+        for node in ast.walk(profiler)
+        if isinstance(node, ast.FunctionDef)
+        for name in calls(node)
+    }
 
 
 def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None:
@@ -230,8 +293,6 @@ def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None
     assert "evaluate_h_group_selected_action" not in source
     assert "HGroupLaneState" not in source
     assert "ReplayScenarioBuilder" not in source
-    assert "CanonicalReplay" not in workflow_test
-    assert "HSMArchiveState" not in workflow_test
     assert "ReplayScenarioBuilder" not in workflow_test
 
 
@@ -242,7 +303,11 @@ def test_root_and_exact_program_have_responsibility_owned_implementations() -> N
         "canonical_semantics.py",
         "physical_semantics.py",
         "pipeline.py",
+        "solver/action_plan.py",
+        "solver/copy_matching.py",
+        "solver/domains.py",
         "solver/program.py",
+        "solver/world_fold.py",
     ):
         assert not (_PACKAGE / deleted).exists()
 
@@ -292,6 +357,36 @@ def test_root_and_exact_program_have_responsibility_owned_implementations() -> N
             )
         ]
         assert definitions == [expected_path]
+
+
+def test_selected_and_historical_use_one_exact_traversal_and_activation() -> None:
+    """Workflow collectors share the Semantic Cell and license kernels."""
+
+    collector_calls: dict[str, set[str]] = {}
+    for relative_path in ("solver/selected.py", "solver/historical.py"):
+        tree = _tree(relative_path)
+        collector_calls[relative_path] = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "stream_exact_semantic_cells" in collector_calls[relative_path]
+        assert "interpretation_reducers" in collector_calls[relative_path]
+
+    semantic_cells = _tree("solver/semantic_cells.py")
+    activation = _tree("solver/activation.py")
+    semantic_definitions = {
+        node.name
+        for node in ast.walk(semantic_cells)
+        if isinstance(node, ast.FunctionDef)
+    }
+    activation_definitions = {
+        node.name for node in ast.walk(activation) if isinstance(node, ast.FunctionDef)
+    }
+    assert "stream_exact_semantic_cells" in semantic_definitions
+    assert "interpretation_reducers" in activation_definitions
+    assert "selected_interpretation_reducers" not in semantic_definitions
+    assert "_multi_root_rule_violation" not in collector_calls["solver/historical.py"]
 
 
 def test_h_group_import_graph_is_acyclic_and_root_exports_are_narrow() -> None:

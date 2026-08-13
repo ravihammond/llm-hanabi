@@ -137,6 +137,8 @@ def map_valid_prefix(
     )
 
     def store_row(row: jnp.ndarray, current: Any) -> Any:
+        """Store one mapped active-prefix row across an aligned pytree."""
+
         mapped = map_row(row)
         return jax.tree.map(
             lambda values, value: values.at[row].set(value),
@@ -172,32 +174,11 @@ def representative_identity(
     return jnp.argmax(possible, axis=-1).astype(jnp.int16)
 
 
-def literal_owner_identity_domains(
-    literal_identity_masks_by_player: jnp.ndarray,
-    card_owner: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return each card's literal domain from its current owner's perspective.
-
-    Args:
-        literal_identity_masks_by_player: Literal domains on player and Stable
-            Card axes at one Replay Boundary.
-        card_owner: Owner seat on the Stable Card axis. Non-hand sentinels are
-            clipped because callers mask them structurally.
-
-    Returns:
-        Literal identity masks on the Stable Card axis.
-    """
-
-    safe_owner = jnp.clip(card_owner, 0, MAX_PLAYERS - 1)
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    return literal_identity_masks_by_player[safe_owner, card_axis]
-
-
-def effective_or_observer_identity_domains(
+def apply_effective_identity_restrictions(
     effective_identity_domains: jnp.ndarray,
     observer_identity_domains: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Apply convention-derived domains without weakening observer privacy.
+    """Intersect semantic restrictions with prepared observer-legal domains.
 
     Args:
         effective_identity_domains: Convention-derived Candidate Identity Masks
@@ -206,13 +187,14 @@ def effective_or_observer_identity_domains(
             Replay Boundary and for the relevant observer.
 
     Returns:
-        Effective domains where present and observer-legal replay domains
-        otherwise. The fallback is never archive Physical Card Identity truth.
+        Prepared observer domains narrowed by a semantic restriction where one
+        exists. The result can never disclose identity support absent from the
+        replay-owned prepared boundary.
     """
 
     return jnp.where(
         effective_identity_domains != 0,
-        effective_identity_domains,
+        effective_identity_domains & observer_identity_domains,
         observer_identity_domains,
     )
 
@@ -482,19 +464,19 @@ class CanonicalPlayConnectionProjection:
     """Phase-independent Prompt/Finesse connector facts for focused identities.
 
     Attributes:
-        prerequisite_count: Owned prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_identities: Owned prerequisite identities value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_counts: Owned candidate counts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_card_ids: Owned prerequisite card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prompt_owner_count: Owned prompt owner count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prompt_owner: Owned prompt owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_card_by_owner: Owned finesse card by owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_owner: Owned finesse owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_found: Owned finesse found value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        waiting_play: Owned waiting play value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prompt_connection: Owned prompt connection value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        finesse_connection: Owned finesse connection value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_count: Ordered prerequisite count per focused identity.
+        prerequisite_identities: Required identity at each prerequisite position.
+        candidate_card_ids: Stable response cards per prerequisite and seat.
+        candidate_counts: Valid candidate count for each prerequisite and seat.
+        prerequisite_card_ids: Stable Cards already bound to prerequisites.
+        prompt_owner_count: Seats with a unique direct Prompt candidate.
+        prompt_owner: Unique Prompt response seat, or the invalid sentinel.
+        finesse_card_by_owner: Finesse response card indexed by candidate seat.
+        finesse_owner: Unique seat supporting the Finesse chain.
+        finesse_found: Whether a complete Finesse response chain exists.
+        waiting_play: Whether a prerequisite play is not yet ready.
+        prompt_connection: Whether canonical Prompt geometry is established.
+        finesse_connection: Whether canonical Finesse geometry is established.
     """
 
     prerequisite_count: jnp.ndarray
@@ -517,11 +499,15 @@ class HistoricalSemanticTimeline:
     """Canonical historical focus and effective-clue geometry.
 
     Attributes:
-        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        good_touch_identity_mask_by_source_card: Owned good touch identity mask by source card value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        already_gotten_before: Owned already gotten before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        effective_identity_mask_before: Owned effective identity mask before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        blocked_finesse_owner_before: Owned blocked finesse owner before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_card_id: Stable focus card indexed by source transition.
+        good_touch_identity_mask_by_source_card: Good Touch support indexed by
+            source transition and Stable Card.
+        already_gotten_before: Whether each Stable Card was effectively gotten
+            before each Replay Boundary.
+        effective_identity_mask_before: Effective gotten identities by boundary
+            and Stable Card.
+        blocked_finesse_owner_before: Seats already consumed by a Finesse before
+            each boundary.
     """
 
     focus_card_id: jnp.ndarray
@@ -536,17 +522,17 @@ class HistoricalSourceFacts:
     """Source-boundary semantics for every historical clue transition.
 
     Attributes:
-        active: Owned active value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        play_established: Owned play established value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        good_touch_accepted: Owned good touch accepted value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_count: Owned prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_identities: Owned prerequisite identities value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_kinds: Owned prerequisite kinds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        prerequisite_owners: Owned prerequisite owners value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_counts: Owned candidate counts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        active: Sources still trusted at the projected boundary.
+        play_established: Sources establishing a direct Play meaning.
+        good_touch_accepted: Sources whose Good Touch meaning remains accepted.
+        focus_card_id: Stable Card focused by each active clue Source.
+        focus_identity_mask: Effective focus identities established by the Source.
+        prerequisite_count: Ordered Play Connection prerequisite count.
+        prerequisite_identities: Required identity at each prerequisite position.
+        prerequisite_kinds: Prompt/Finesse role at each prerequisite position.
+        prerequisite_owners: Response seat at each prerequisite position.
+        candidate_card_ids: Stable response candidates by prerequisite and seat.
+        candidate_counts: Valid candidate prefix lengths on those card axes.
     """
 
     active: jnp.ndarray
@@ -567,17 +553,18 @@ class HistoricalBoundaryProjection:
     """Surviving historical meanings projected at one Replay Boundary.
 
     Attributes:
-        connection_supported: Owned connection supported value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_prerequisite: Owned current prerequisite value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligation_valid: Owned obligation valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligation_kind: Owned obligation kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        obligation_owner: Owned obligation owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        candidate_count: Owned candidate count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_candidate_index: Owned current candidate index value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_candidate_card_id: Owned current candidate card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        current_candidate_card_ids_by_prerequisite: Owned current candidate card ids by prerequisite value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        connection_supported: Source and identity lanes with a surviving connection.
+        focus_identity_mask: Surviving focus identities per Source lane.
+        current_prerequisite: Next unsatisfied prerequisite position per lane.
+        obligation_valid: Lanes establishing a current response obligation.
+        obligation_kind: Prompt or Finesse role of each current obligation.
+        obligation_owner: Seat expected to satisfy each obligation.
+        candidate_card_ids: Stable candidates for each obligation lane.
+        candidate_count: Valid prefix length on each candidate-card axis.
+        current_candidate_index: Selected response candidate position per lane.
+        current_candidate_card_id: Selected Stable response card per lane.
+        current_candidate_card_ids_by_prerequisite: Selected response cards for
+            every prerequisite position.
     """
 
     connection_supported: jnp.ndarray
@@ -598,10 +585,10 @@ class HistoricalSemanticTape:
     """Root-independent historical chronology compiled through one boundary.
 
     Attributes:
-        built_through_boundary: Owned built through boundary value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        sources: Owned sources value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        boundary_projections: Owned boundary projections value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        timeline: Owned timeline value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        built_through_boundary: Last Replay Boundary represented by the tape.
+        sources: Source facts indexed by historical clue transition.
+        boundary_projections: Surviving relationships indexed by Replay Boundary.
+        timeline: Effective gotten and focus geometry through the built prefix.
     """
 
     built_through_boundary: jnp.ndarray
@@ -615,11 +602,11 @@ class HistoricalSemanticReplay:
     """One boundary view shared by every historical semantic consumer.
 
     Attributes:
-        result: Owned result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        sources: Owned sources value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        target: Owned target value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        timeline: Owned timeline value; array axes, padding, and validity align with this record's documented fixed-shape contract.
-        ready_play_source_by_card: Owned ready play source by card value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        result: Semantic result carrying the projected relationships.
+        sources: Historical Source facts available at the target boundary.
+        target: Relationship projection for exactly the target boundary.
+        timeline: Effective historical geometry through that boundary.
+        ready_play_source_by_card: Establishing Source indexed by ready Stable Card.
     """
 
     result: HSMResult

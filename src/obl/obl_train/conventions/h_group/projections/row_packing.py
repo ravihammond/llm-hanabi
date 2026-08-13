@@ -38,6 +38,8 @@ def append_valid_rows(prefix: Any, suffix: Any) -> Any:
         prefix_value: jnp.ndarray,
         suffix_value: jnp.ndarray,
     ) -> jnp.ndarray:
+        """Pack one pair of aligned leaf arrays into canonical valid-row order."""
+
         trailing_singletons = (1,) * (prefix_value.ndim - 1)
         prefix_mask = use_prefix.reshape((use_prefix.size,) + trailing_singletons)
         suffix_mask = use_suffix.reshape((use_suffix.size,) + trailing_singletons)

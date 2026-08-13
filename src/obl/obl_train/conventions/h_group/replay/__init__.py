@@ -25,7 +25,6 @@ from .archive import ArchiveReplay
 from .normalization import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
-    canonical_transition_from_action_id,
 )
 from .limits import MAX_ACTIONS
 from .preparation import PreparedReplayBoundary, prepare_observer_boundary
@@ -130,19 +129,11 @@ class CanonicalReplay:
     ) -> HGroupLaneState:
         """Normalize and append one accepted authority-legal action."""
 
-        archive = self.record_action(lane.archive, action_id=selected_action_id)
+        archive = self._authority.record_action_archive(
+            lane.archive,
+            selected_action_id,
+        )
         return jax.lax.stop_gradient(lane.replace(archive=archive))
-
-    def record_action(
-        self,
-        archive: HSMArchiveState,
-        *,
-        action_id: jnp.ndarray,
-    ) -> HSMArchiveState:
-        """Normalize and append one accepted action to an archive value."""
-
-        transition = canonical_transition_from_action_id(archive, action_id)
-        return self._archive.record_transition(archive, transition)
 
     def advance_with_reset(
         self,
@@ -360,15 +351,6 @@ class CanonicalReplay:
         return tuple(
             int(action_id) for action_id in archive.transition_action_id[:count]
         )
-
-    def record_authority_action(
-        self,
-        archive: HSMArchiveState,
-        action_id: jnp.ndarray,
-    ) -> HSMArchiveState:
-        """Append one profiler preset action through canonical normalization."""
-
-        return self._authority.record_action_archive(archive, action_id)
 
     def project_legal_actions(
         self,

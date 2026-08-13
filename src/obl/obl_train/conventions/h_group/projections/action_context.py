@@ -61,7 +61,7 @@ from .work import merge_knowledge_work_diagnostics, scheduler_knowledge_work_cou
 
 def prepare_action_semantic_context(
     compiled,
-    archive,
+    boundary,
     request,
     result,
     historical_replay,
@@ -72,6 +72,7 @@ def prepare_action_semantic_context(
 ):
     """Prepare boundary-scoped roots, sources, guards, and focused meanings."""
 
+    archive = boundary.replay
     program = compiled.program
     represented_decision_count = program.decisions.count.astype(jnp.int32)
     represented_query_count = program.knowledge_queries.count
@@ -114,7 +115,7 @@ def prepare_action_semantic_context(
         archive, request, result, guarded_result_references, disabled_source_transitions
     )
     result, guarded_result_references = append_conditional_ready_focus_connections(
-        archive,
+        boundary,
         request,
         historical_replay,
         result,
@@ -180,7 +181,7 @@ def prepare_action_semantic_context(
     program, conditional_classification, conditional_geometry_licenses_fit = (
         append_conditional_geometry_action_licenses(
             program,
-            archive,
+            boundary,
             request,
             historical_replay,
             result,

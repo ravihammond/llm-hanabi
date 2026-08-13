@@ -166,6 +166,8 @@ def _compile_chronological_knowledge(
         root_valid, root_boundary, root_actor = coordinate
 
         def project_valid(_: None) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+            """Project one valid root from current or historical knowledge."""
+
             root_hand_card_ids = boundary.actors.hand_card_ids[root_boundary]
             root_hand_valid = boundary.actors.hand_valid[root_boundary]
             same_as_current = (root_boundary == request.target_boundary) & (
@@ -175,11 +177,15 @@ def _compile_chronological_knowledge(
             def reuse_current(
                 _: None,
             ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                """Reuse the already solved target actor's hand projection."""
+
                 return hand_valid, hand_card_ids, candidate_masks
 
             def solve_historical(
                 _: None,
             ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                """Solve one historical actor frame without reading hidden truth."""
+
                 root_frame_id = knowledge_frame_id(
                     root_boundary,
                     root_actor,
@@ -213,6 +219,8 @@ def _compile_chronological_knowledge(
         def project_invalid(
             _: None,
         ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+            """Return canonical hand padding for an invalid root row."""
+
             return (
                 jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_),
                 jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int8),
@@ -370,13 +378,15 @@ def _compile_multi_root_semantics(
     )
     disabled_none = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
     historical_semantic_tape = compile_historical_semantic_tape(
-        projection,
+        boundary,
         request.target_boundary,
         disabled_none,
         transition_capacity=source_transition_count,
     )
 
     def compile_root(root_id: jnp.ndarray) -> RootActionLicenseOpportunities:
+        """Compile Action License opportunities for one valid semantic root."""
+
         root_boundary = roots.root_boundary[root_id]
         root_actor = roots.historical_actor[root_id]
         root_valid = (
@@ -387,6 +397,8 @@ def _compile_multi_root_semantics(
         )
 
         def compile_valid(_: None) -> RootActionLicenseOpportunities:
+            """Compile one root from its prepared actor-relative hand evidence."""
+
             root_request = request.replace(
                 target_boundary=root_boundary,
                 legal_action_mask=root_legal_action_mask[root_id],
@@ -406,7 +418,7 @@ def _compile_multi_root_semantics(
                 else None
             )
             base = project_base_knowledge(
-                projection,
+                boundary,
                 root_request,
                 root_compilation,
                 disabled_none,
