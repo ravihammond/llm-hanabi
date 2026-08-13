@@ -1,16 +1,21 @@
-"""Compiler-internal packing for canonical physical semantic predicates."""
+"""Own bounded packing of canonical physical predicate opportunities.
+
+The module converts rule-owned signed-DNF opportunities into the solver's
+valid-prefix physical predicate relation. It owns compaction order, overflow
+atomicity, padding, and the opportunity-to-row identity mapping.
+"""
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 from flax import struct
 
-from .canonical_semantics import CanonicalSignedDNF
-from .solver.limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .solver.program import (
+from ..rules.canonical import CanonicalSignedDNF
+from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
+from .predicate_schema import PhysicalPredicateSetTable
+from .vocabulary import (
     NULL_ROW_ID,
     PhysicalPredicatePolarity,
-    PhysicalPredicateSetTable,
 )
 
 

@@ -8,8 +8,6 @@ from flax import struct
 from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity

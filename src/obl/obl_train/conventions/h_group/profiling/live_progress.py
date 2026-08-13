@@ -11,11 +11,6 @@ from .protocol import ProfileWorkerPhase
 if TYPE_CHECKING:
     pass
 
-DEFAULT_TIMEOUT_SECONDS = 120.0
-DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
-DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
-DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
-DEFAULT_STREAM_CAPTURE_LIMIT_BYTES = 256 * 1024
 _SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
 _OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
 
@@ -51,7 +46,16 @@ _LIVE_PHASE_LABELS = {
 
 @dataclass
 class LivePipelineTask:
-    """Mutable display state for one authoritative report timing row."""
+    """Mutable display state for one authoritative report timing row.
+
+    Attributes:
+        key: Owned key value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        status: Owned status value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        elapsed_seconds: Owned elapsed seconds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        segment_started_seconds: Owned segment started seconds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        detail: Owned detail value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        visible: Owned visible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     key: str
     status: str = "wait"

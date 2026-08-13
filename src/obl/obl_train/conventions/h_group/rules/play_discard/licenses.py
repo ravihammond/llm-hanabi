@@ -1,4 +1,4 @@
-"""Licenses ownership moved from the mature compiler."""
+"""Compile physical and relationship-based Play/Discard Action Licenses."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from jax import lax
 
-from ...canonical_semantics import canonical_save_principle
+from ..canonical import canonical_save_principle
 from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_ACTIONS,
@@ -24,7 +24,10 @@ from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import KnowledgeFrameKind, LicenseKind
+from ...solver.vocabulary import (
+    KnowledgeFrameKind,
+    LicenseKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

@@ -1,4 +1,4 @@
-"""Conditional ownership moved from the mature compiler."""
+"""Expand conditionally ready Play Connections under symbolic guards."""
 
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ from ..meaning import NUM_CLASSIFIERS, FocusedMeaning
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import (
-    GuardedTemporalConstraintProgram,
+from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.vocabulary import (
     KnowledgeFrameKind,
     LicenseKind,
 )

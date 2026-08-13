@@ -6,11 +6,9 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .program import GuardedTemporalConstraintProgram
+from .executable import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity

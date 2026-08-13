@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .program import ActionLicenseTable
+from .license_schema import ActionLicenseTable
 
 
 def compact_action_licenses(

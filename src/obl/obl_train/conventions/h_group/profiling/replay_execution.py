@@ -11,10 +11,7 @@ import jaxmarl
 from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_game_seed
 
 from ..projections.profile_result import empty_hsm_profile_telemetry
-from ..replay.archive import ArchiveReplay
-from ..replay.lane import HGroupLaneState, initialize_h_group_lane
-from ..replay.normalization import JAXMARLHSMAdapter, boundary_zero_from_jaxmarl_state
-from ..replay.state import generation_id_from_game_seed_key
+from ..replay import CanonicalReplay, HGroupLaneState
 from ..runtime import evaluate_h_group_profiled_catalogue
 from .model import (
     BoundaryInspectionMetrics,
@@ -24,7 +21,15 @@ from .model import (
 
 
 class ProfileStepState(NamedTuple):
-    """Raw authority and canonical archive state during preset replay."""
+    """Raw authority and canonical archive state during preset replay.
+
+    Attributes:
+        authority_state: Owned authority state value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        hsm_lane: Owned hsm lane value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        rng: Owned rng value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        active: Owned active value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        replay_valid: Owned replay valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     authority_state: Any
     hsm_lane: HGroupLaneState
@@ -35,17 +40,16 @@ class ProfileStepState(NamedTuple):
 
 def initialize_profile_environment(
     config: ProfileConfig,
-) -> tuple[Any, ArchiveReplay, ProfileStepState]:
+) -> tuple[Any, CanonicalReplay, ProfileStepState]:
     """Initialize one raw Hanabi authority and canonical archive lane."""
 
     authority = jaxmarl.make("hanabi", num_agents=config.num_players)
-    hsm = ArchiveReplay()
+    hsm = CanonicalReplay()
     reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
     _, authority_state = authority.reset(reset_key)
-    hsm_lane = initialize_h_group_lane(
-        hsm,
-        generation_id=generation_id_from_game_seed_key(reset_key),
-        boundary_zero_game=boundary_zero_from_jaxmarl_state(authority_state),
+    hsm_lane = hsm.initialize_from_authority(
+        generation_id=hsm.generation_id(reset_key),
+        authority_state=authority_state,
     )
     state = ProfileStepState(
         authority_state=authority_state,
@@ -79,7 +83,7 @@ def acting_legal_actions(
 
 def make_replay_scan(
     environment: Any,
-    replay: ArchiveReplay,
+    replay: CanonicalReplay,
 ) -> Callable[[ProfileStepState, jnp.ndarray], tuple[ProfileStepState, Any]]:
     """Build the canonical raw-authority preset replay scan.
 
@@ -88,8 +92,6 @@ def make_replay_scan(
     An illegal action or an action after a terminal boundary makes the remaining
     scan elements inert so no rejected suffix can enter the archive.
     """
-
-    adapter = JAXMARLHSMAdapter(replay)
 
     def replay_one(
         state: ProfileStepState,
@@ -123,7 +125,7 @@ def make_replay_scan(
                 current.authority_state,
                 actions,
             )
-            next_archive = adapter.record_action_archive(
+            next_archive = replay.record_authority_action(
                 current.hsm_lane.archive,
                 action_id,
             )
@@ -179,7 +181,7 @@ def make_replay_scan(
 
 def make_boundary_inspection(
     environment: Any,
-    replay: ArchiveReplay,
+    replay: CanonicalReplay,
     *,
     num_players: int,
     include_decisions: bool,
@@ -201,8 +203,6 @@ def make_boundary_inspection(
         A pure read-only boundary-inspection operation.
     """
 
-    adapter = JAXMARLHSMAdapter(replay)
-
     def evaluate_boundary(
         state: ProfileStepState,
     ) -> tuple[ProfileStepState, BoundaryInspectionMetrics]:
@@ -213,7 +213,7 @@ def make_boundary_inspection(
             environment,
             state.authority_state,
         )
-        fixed_legal = adapter.project_legal_actions_archive(
+        fixed_legal = replay.project_legal_actions(
             archive,
             acting_legal,
         )

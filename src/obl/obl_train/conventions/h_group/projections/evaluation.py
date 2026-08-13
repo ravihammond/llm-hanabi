@@ -1,4 +1,10 @@
-"""Pure selected-action and profiler composition."""
+"""Compose the two workflow projections over one prepared exact evaluation.
+
+Selected training and profiler catalogue evaluation share chronology,
+multi-root compilation, exact solving, and hierarchy. They diverge only at
+their static collectors and final workflow-owned projections; this owner never
+normalizes or mutates replay state.
+"""
 
 from __future__ import annotations
 
@@ -8,36 +14,36 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from .history.knowledge import (
+from ..history.knowledge import (
     ChronologicalKnowledgeCompilation,
     compile_chronological_knowledge,
     compile_multi_root_semantics,
 )
-from .outcomes import profiled_catalogue_status
-from .projections.knowledge import (
+from ..outcomes import profiled_catalogue_status
+from .knowledge import (
     project_compiled_knowledge,
     project_modeled_self_beliefs,
     project_profiled_catalogue_knowledge,
 )
-from .projections.profile_result import (
+from .profile_result import (
     HSM_PROFILE_COUNTER_COUNT,
     MAX_HSM_PROFILE_DECISIONS,
     HSMProfileCounter,
     HSMProfiledCatalogueComputation,
     empty_hsm_profile_telemetry,
 )
-from .projections.selected import FollowViolation
-from .replay.preparation import PreparedReplayBoundary
-from .replay.projection import HSMEvaluationRequest
-from .rules.play_discard.current_actions import (
+from .selected import FollowViolation
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import HSMEvaluationRequest
+from ..rules.play_discard.current_actions import (
     HierarchyWork,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
-from .rules.play_discard.early_game import is_early_game
-from .solver.capacities import RuntimeShape, selected_action_license_count
-from .solver.knowledge_plan import CompiledMultiRootSemantics
-from .solver.program import KnowledgeFrameKind
+from ..rules.play_discard.early_game import is_early_game
+from ..solver.capacities import RuntimeShape, selected_action_license_count
+from ..solver.knowledge_plan import CompiledMultiRootSemantics
+from ..solver.vocabulary import KnowledgeFrameKind
 
 
 class HSMNamedRegion(str, Enum):

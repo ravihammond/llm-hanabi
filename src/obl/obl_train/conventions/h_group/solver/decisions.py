@@ -8,11 +8,9 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .program import GuardedTemporalConstraintProgram
+from .executable import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity
@@ -613,6 +611,23 @@ def _advance_sequential_search(
         def choose(
             chosen: tuple[DepthFirstSearchState, Any],
         ) -> tuple[DepthFirstSearchState, Any]:
+            """Advance one exact depth-first branch for the selected value.
+
+            Args:
+                chosen: Current bounded search stack and leaf aggregate.
+
+            Returns:
+                Search and aggregate after exactly one choice attempt. The
+                operation either retains a consistent leaf, descends one
+                decision depth, or records an inconsistent child; every work
+                counter saturates with its overflow bit in the same update.
+
+            Notes:
+                The finite 32-bit value domain and bounded decision depth make
+                termination explicit: exhausted domains restore their parent,
+                and the root marks the search finished.
+            """
+
             chosen_search, chosen_aggregate = chosen
             next_cursor = cursor_by_depth.at[depth].set(cursor + 1)
             next_trail = trail_by_depth.at[depth].set(domain)

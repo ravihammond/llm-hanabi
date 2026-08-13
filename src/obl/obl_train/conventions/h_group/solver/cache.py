@@ -9,7 +9,7 @@ from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from ..rules.meaning import NUM_CLASSIFIERS
-from .program import GuardedTemporalConstraintProgram
+from .executable import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8

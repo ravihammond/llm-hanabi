@@ -1,4 +1,4 @@
-"""Guarded ownership moved from the mature compiler."""
+"""Compile guarded Finesse relationships and their semantic references."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .state import ObligationKind
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import KnowledgeFrameKind
+from ...solver.vocabulary import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -62,7 +62,16 @@ def mask_invalid_projected_rows(tree, padding, row_valid):
 
 @struct.dataclass
 class GuardedSemanticRowReferences:
-    """Canonical semantic guard aligned with one fixed-capacity row table."""
+    """Canonical semantic guard aligned with one fixed-capacity row table.
+
+    Attributes:
+        predicate_set_count: Owned predicate set count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        predicate_set_ids: Owned predicate set ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        predicate_set_expected: Owned predicate set expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        predicate_source_transition: Owned predicate source transition value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        formula_id: Owned formula id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        formula_expected: Owned formula expected value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     predicate_set_count: jnp.ndarray
     predicate_set_ids: jnp.ndarray
@@ -74,7 +83,12 @@ class GuardedSemanticRowReferences:
 
 @struct.dataclass
 class GuardedResultSemanticReferences:
-    """Canonical guards for compiler-augmented result relationships."""
+    """Canonical guards for compiler-augmented result relationships.
+
+    Attributes:
+        connections: Owned connections value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligations: Owned obligations value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     connections: GuardedSemanticRowReferences
     obligations: GuardedSemanticRowReferences
@@ -402,7 +416,18 @@ def append_guarded_finesse_relationships(
 
 @struct.dataclass
 class ConditionalEffectiveGeometry:
-    """Surviving guarded obligations that can alter later hand geometry."""
+    """Surviving guarded obligations that can alter later hand geometry.
+
+    Attributes:
+        valid: Owned valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_row: Owned obligation row value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_card_id: Owned candidate card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_identity_mask: Owned candidate identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        owner_player: Owned owner player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        predicate_set_id: Owned predicate set id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        source_transition: Owned source transition value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        within_capacity: Owned within capacity value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     valid: jnp.ndarray
     obligation_row: jnp.ndarray

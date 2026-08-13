@@ -18,10 +18,11 @@ from ..replay.limits import MAX_TRANSITIONS
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.catalogue import solve_exact_multi_root
-from ..solver.program import GuardedTemporalConstraintProgram, LicenseKind
+from ..solver.executable import GuardedTemporalConstraintProgram
+from ..solver.vocabulary import LicenseKind
 from ..solver.results import KnowledgeWorkCounts, MultiRootExactSummary
+from ..solver.cache import DEFAULT_KNOWLEDGE_CACHE_CAPACITY
 from ..solver.work import (
-    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
 )

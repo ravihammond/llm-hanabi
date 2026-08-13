@@ -25,7 +25,7 @@ REVIEWS = {
         "_project_historical_sources_at_boundary",
     ): "Owns chronological Source projection for one Replay Boundary. Actor selection, source validity, and selected-reference reduction are already isolated phases; all remaining updates share one source accumulator, so another seam would leak ordering-sensitive intermediate rows.",
     (
-        "pipeline.py",
+        "projections/evaluation.py",
         "_profile_telemetry_from_result",
     ): "Owns the profiler-only projection from one exact solve result to bounded counters and decisions. Counter grouping and decision metadata are already owner-local projections; the input/output boundary is one immutable result-to-telemetry conversion, and splitting it would create forwarding DTO fragments.",
     (

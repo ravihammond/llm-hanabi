@@ -1,4 +1,4 @@
-"""Knowledge ownership moved from the mature compiler."""
+"""Project exact chronological knowledge into workflow-owned semantic rows."""
 
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ if TYPE_CHECKING:
 
 from ..rules.play_discard.current_actions import select_action_semantics
 from ..solver.knowledge import solve_knowledge_frame
-from ..solver.program import KnowledgeFrameKind
-from ..solver.work import (
+from ..solver.vocabulary import KnowledgeFrameKind
+from ..solver.cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+)
+from ..solver.work import (
     empty_knowledge_work_counts,
 )
 

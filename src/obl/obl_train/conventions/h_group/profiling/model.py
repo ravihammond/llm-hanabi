@@ -116,7 +116,16 @@ class ProfileConfig:
 
 @dataclass(frozen=True)
 class ProfileRun:
-    """Completed worker-facing profile result."""
+    """Completed worker-facing profile result.
+
+    Attributes:
+        success: Owned success value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        report: Owned report value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        failure_kind: Owned failure kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        timings: Owned timings value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        hsm_search_counters: Owned hsm search counters value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        structured_result: Owned structured result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     success: bool
     report: str
@@ -134,7 +143,14 @@ class ProfileRun:
 
 @dataclass(frozen=True)
 class IdentityContext:
-    """Host-side player identities indexed by physical HSM Seat ID."""
+    """Host-side player identities indexed by physical HSM Seat ID.
+
+    Attributes:
+        names_by_seat: Owned names by seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        roster_player_by_seat: Owned roster player by seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        observer_seat: Owned observer seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        acting_seat: Owned acting seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     names_by_seat: tuple[str, ...]
     roster_player_by_seat: tuple[int, ...]
@@ -152,7 +168,12 @@ class IdentityContext:
 
 @dataclass(frozen=True)
 class AuthorityCardSnapshot:
-    """Display-only Physical Truth Overlay for one HSM Hand Slot."""
+    """Display-only Physical Truth Overlay for one HSM Hand Slot.
+
+    Attributes:
+        slot: Owned slot value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        physical_identity: Owned physical identity value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     slot: int
     physical_identity: str
@@ -160,7 +181,13 @@ class AuthorityCardSnapshot:
 
 @dataclass(frozen=True)
 class AuthorityHandSnapshot:
-    """Display-only Physical Truth Overlay for one named Seat ID."""
+    """Display-only Physical Truth Overlay for one named Seat ID.
+
+    Attributes:
+        player_name: Owned player name value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        seat: Owned seat value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        cards: Owned cards value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     player_name: str
     seat: int
@@ -168,7 +195,13 @@ class AuthorityHandSnapshot:
 
 
 class ReplayMetrics(NamedTuple):
-    """Minimal raw-authority replay status for one preset action."""
+    """Minimal raw-authority replay status for one preset action.
+
+    Attributes:
+        step_executed: Owned step executed value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        authority_action_legal: Owned authority action legal value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        returned_episode: Owned returned episode value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     step_executed: jnp.ndarray
     authority_action_legal: jnp.ndarray
@@ -176,7 +209,14 @@ class ReplayMetrics(NamedTuple):
 
 
 class BoundaryInspectionMetrics(NamedTuple):
-    """Result status and telemetry for the sole semantic dispatch."""
+    """Result status and telemetry for the sole semantic dispatch.
+
+    Attributes:
+        hsm_evaluated: Owned hsm evaluated value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        hsm_failure_valid: Owned hsm failure valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        acting_roster_player: Owned acting roster player value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        hsm_profile_telemetry: Owned hsm profile telemetry value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     hsm_evaluated: jnp.ndarray
     hsm_failure_valid: jnp.ndarray

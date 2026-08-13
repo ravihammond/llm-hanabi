@@ -1,4 +1,10 @@
-"""Canonical, phase-independent H-Group semantic predicates."""
+"""Own phase-independent Level-1 H-Group semantic predicates.
+
+These pure predicates define Good Touch, focused Saves, Finesse uniqueness,
+copy evidence, and Save Principle meaning independently of replay storage and
+solver traversal. Inputs are observer-relative masks and fixed-shape rule
+facts; no function reads archive truth or mutates solver state.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +12,12 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from .replay.hand_geometry import select_chop_slot
-from .replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
-from .solver.limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
+from ..replay.hand_geometry import select_chop_slot
+from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
+from ..solver.limits import (
+    MAX_PHYSICAL_PREDICATE_ATOMS,
+    MAX_PHYSICAL_PREDICATE_CLAUSES,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 
@@ -57,7 +66,13 @@ def canonical_gtp_identity_domain(
 
 
 class CanonicalFocusedSaveMeanings(NamedTuple):
-    """Phase-independent focused Save meanings for one identity domain."""
+    """Phase-independent focused Save meanings for one identity domain.
+
+    Attributes:
+        five_save: Owned five save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        two_save: Owned two save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        critical_save: Owned critical save value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     five_save: jnp.ndarray
     two_save: jnp.ndarray
@@ -93,6 +108,13 @@ class CanonicalSignedDNF(NamedTuple):
     the card must have an identity outside that mask. Invalid atoms are padding
     and do not participate in their clause; invalid clauses do not participate
     in the disjunction.
+
+    Attributes:
+        clause_valid: Owned clause valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        atom_valid: Owned atom valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        atom_card_id: Owned atom card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        atom_identity_mask: Owned atom identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        atom_is_match: Owned atom is match value; array axes, padding, and validity align with this record's documented fixed-shape contract.
     """
 
     clause_valid: jnp.ndarray
@@ -103,7 +125,14 @@ class CanonicalSignedDNF(NamedTuple):
 
 
 class CanonicalSignedDNFTruth(NamedTuple):
-    """Possible and proven truth of a signed DNF under observer domains."""
+    """Possible and proven truth of a signed DNF under observer domains.
+
+    Attributes:
+        clause_possible: Owned clause possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clause_proven: Owned clause proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     clause_possible: jnp.ndarray
     clause_proven: jnp.ndarray
@@ -112,7 +141,14 @@ class CanonicalSignedDNFTruth(NamedTuple):
 
 
 class CanonicalFinesseUniquenessProjection(NamedTuple):
-    """Signed uniqueness clauses and owner-relative outer-observer truth."""
+    """Signed uniqueness clauses and owner-relative outer-observer truth.
+
+    Attributes:
+        clauses: Owned clauses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        eligible_owner_mask: Owned eligible owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        possible_owner_mask: Owned possible owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        proven_owner_mask: Owned proven owner mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     clauses: CanonicalSignedDNF
     eligible_owner_mask: jnp.ndarray
@@ -121,7 +157,15 @@ class CanonicalFinesseUniquenessProjection(NamedTuple):
 
 
 class CanonicalTwoSaveVisibleCopyProjection(NamedTuple):
-    """Signed visible-copy clauses and their outer-observer truth."""
+    """Signed visible-copy clauses and their outer-observer truth.
+
+    Attributes:
+        clauses: Owned clauses value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clause_possible: Owned clause possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        clause_proven: Owned clause proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     clauses: CanonicalSignedDNF
     clause_possible: jnp.ndarray

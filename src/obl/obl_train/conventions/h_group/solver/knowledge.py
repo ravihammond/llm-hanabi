@@ -6,11 +6,10 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .program import GuardedTemporalConstraintProgram, KnowledgeQueryKind
+from .executable import GuardedTemporalConstraintProgram
+from .vocabulary import KnowledgeQueryKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity
@@ -163,6 +162,22 @@ def _solve_knowledge_frame_cached(
     )
 
     def compute(current: KnowledgeWorkCache):
+        """Solve and cache one exact Knowledge Frame on a cache miss.
+
+        Args:
+            current: Immutable work/cache state before this frame solve.
+
+        Returns:
+            A ``FrameSolution`` and updated work state. Identity domains retain
+            the fixed Stable-Card axis; consistency is false when literal,
+            grounded, decision, cardinality, or exact-copy constraints conflict.
+
+        Notes:
+            Cardinality propagation reaches its bounded fixed point before
+            matching. Cache publication is atomic and occurs only for the
+            complete frame result.
+        """
+
         input_domains, card_valid, nonempty = prepare_knowledge_frame_domains(
             program,
             frame_id,
@@ -329,6 +344,16 @@ def _solve_knowledge_queries_cached(
             )
 
             def compute(work_value: KnowledgeWorkCache):
+                """Compute one guarded query result and complete cache update.
+
+                Args:
+                    work_value: Current bounded knowledge-work caches.
+
+                Returns:
+                    Boolean query result, consistency bit, and updated caches.
+                    All card domains retain the solver's fixed Stable-Card axis.
+                """
+
                 subsolve, work_value = _solve_knowledge_frame_cached(
                     program,
                     queries.frame_id[index],

@@ -20,7 +20,7 @@ from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import (
+from ..solver.vocabulary import (
     DecisionKind,
     KnowledgeFrameKind,
     ProgressState,

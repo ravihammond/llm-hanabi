@@ -7,20 +7,16 @@ from dataclasses import dataclass, replace
 
 import jax.numpy as jnp
 
-from obl.obl_train.conventions.h_group.replay.limits import (
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-)
-from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
-from obl.obl_train.conventions.h_group.replay.normalization import (
-    canonical_transition_from_action_id,
-)
-from obl.obl_train.conventions.h_group.replay.state import (
+from obl.obl_train.conventions.h_group.replay import (
     BoundaryZeroGame,
+    CanonicalReplay,
     GroundedRepair,
     HSMArchiveState,
 )
+
+MAX_CARDS = 50
+MAX_HAND_SIZE = 5
+MAX_PLAYERS = 5
 
 
 @dataclass(frozen=True)
@@ -46,7 +42,7 @@ class ReplayScenarioBuilder:
         _replay: Canonical reducer retained by reference for all scenarios.
     """
 
-    def __init__(self, replay: ArchiveReplay | None = None) -> None:
+    def __init__(self, replay: CanonicalReplay | None = None) -> None:
         """Initialize a scenario builder with one replay owner.
 
         Args:
@@ -54,7 +50,7 @@ class ReplayScenarioBuilder:
                 created when omitted.
         """
 
-        self._replay = replay or ArchiveReplay()
+        self._replay = replay or CanonicalReplay()
 
     def initialize_history(
         self,
@@ -115,9 +111,10 @@ class ReplayScenarioBuilder:
             draw_pile_identity=draw_identity,
         )
         return ReplayHistory(
-            archive=self._replay.initialize_archive(
-                jnp.asarray(generation_id, dtype=jnp.uint32), game
-            )
+            archive=self._replay.initialize(
+                generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
+                boundary_zero_game=game,
+            ).archive
         )
 
     def record_action(
@@ -139,10 +136,12 @@ class ReplayScenarioBuilder:
             ValueError: If normalization or replay rejects the action.
         """
 
-        transition = canonical_transition_from_action_id(history.archive, action_id)
         return replace(
             history,
-            archive=self._replay.record_transition(history.archive, transition),
+            archive=self._replay.record_action(
+                history.archive,
+                action_id=jnp.asarray(action_id, dtype=jnp.int8),
+            ),
         )
 
     def admit_grounded_repair(

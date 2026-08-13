@@ -12,17 +12,15 @@ from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_CO
 from ..rules.meaning import NUM_CLASSIFIERS
 from .hierarchy import reduce_hierarchy
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .program import (
-    GuardedTemporalConstraintProgram,
+from .executable import GuardedTemporalConstraintProgram
+from .predicate_schema import PhysicalPredicateSetTable
+from .vocabulary import (
     LicenseKind,
     PhysicalPredicatePolarity,
-    PhysicalPredicateSetTable,
     PredicateFormulaKind,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity

@@ -1,4 +1,9 @@
-"""Knowledge ownership moved from the mature compiler."""
+"""Compile observer-relative chronological knowledge into exact solver input.
+
+This owner binds prepared actor hands, historical Sources, knowledge frames,
+physical predicates, and multi-root semantic programs while preserving Stable
+Card IDs and target/evidence Replay Boundary separation.
+"""
 
 from __future__ import annotations
 
@@ -26,12 +31,12 @@ from .chronology import HistoricalSourceDependencies
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
 
-from ..physical_semantics import (
+from ..solver.physical_predicates import (
     PhysicalPredicateSetOpportunities,
     pack_physical_predicate_sets,
 )
 from ..solver.knowledge import solve_knowledge_frame, solve_knowledge_queries
-from ..solver.program import KnowledgeFrameKind
+from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.state import initialize_solver_state
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -141,6 +146,23 @@ def _compile_chronological_knowledge(
     def project_root_hand(
         coordinate: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Project one root actor's hand and exact Candidate Identity Masks.
+
+        Args:
+            coordinate: Tuple of root validity, scalar Replay Boundary, and
+                scalar actor Seat ID. Invalid roots are structural padding.
+
+        Returns:
+            Hand validity, Stable Card IDs, and Candidate Identity Masks, each
+            on the fixed ``MAX_HAND_SIZE`` HSM-Hand-Slot axis. Invalid slots
+            carry false, ``-1``, and zero respectively.
+
+        Notes:
+            The current root reuses the already solved current Knowledge Frame.
+            Historical roots solve their actor-relative frame independently;
+            neither path reads Physical Card Identity from archive truth.
+        """
+
         root_valid, root_boundary, root_actor = coordinate
 
         def project_valid(_: None) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:

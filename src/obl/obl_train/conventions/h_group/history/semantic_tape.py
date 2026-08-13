@@ -1,4 +1,4 @@
-"""Semantic Tape ownership moved from the mature compiler."""
+"""Build the immutable chronological tape of literal and semantic Sources."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from ..canonical_semantics import (
+from ..rules.canonical import (
     canonical_gtp,
     canonical_gtp_payload,
     canonical_gtp_unary_duplicate_identity_masks,
@@ -30,7 +30,7 @@ from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import KnowledgeFrameKind
+from ..solver.vocabulary import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

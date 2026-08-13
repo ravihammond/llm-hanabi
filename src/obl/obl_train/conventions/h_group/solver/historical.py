@@ -17,17 +17,17 @@ from ..replay.limits import (
 )
 from ..rules.meaning import NUM_CLASSIFIERS
 from .hierarchy import reduce_hierarchy
-from .program import (
-    ActionLicenseTable,
-    GuardedTemporalConstraintProgram,
+from .executable import GuardedTemporalConstraintProgram
+from .license_schema import ActionLicenseTable
+from .predicate_schema import PhysicalPredicateSetTable
+from .vocabulary import (
     KnowledgeFrameKind,
     LicenseKind,
-    PhysicalPredicateSetTable,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
+from .cache import DEFAULT_KNOWLEDGE_CACHE_CAPACITY
+
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity

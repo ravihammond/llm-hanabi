@@ -26,11 +26,6 @@ from .protocol import (
 if TYPE_CHECKING:
     from .model import ProfileConfig
 
-DEFAULT_TIMEOUT_SECONDS = 120.0
-DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
-DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
-DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
-DEFAULT_STREAM_CAPTURE_LIMIT_BYTES = 256 * 1024
 _SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
 _OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
 
@@ -50,6 +45,11 @@ _PHASE_DISPLAY_NAMES = {
 from .live_progress import LIVE_ANIMATION_INTERVAL_SECONDS, LivePipeline
 from .process_cleanup import cleanup_owned_process_group, terminate_process_group
 from .supervision_models import (
+    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    DEFAULT_SAMPLE_INTERVAL_SECONDS,
+    DEFAULT_STREAM_CAPTURE_LIMIT_BYTES,
+    DEFAULT_TERMINATION_GRACE_SECONDS,
+    DEFAULT_TIMEOUT_SECONDS,
     BoundedStreamCapture,
     PhaseObservation,
     ProfileSupervisorEvidence,

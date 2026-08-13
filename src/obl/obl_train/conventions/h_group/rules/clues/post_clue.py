@@ -1,4 +1,4 @@
-"""Post Clue ownership moved from the mature compiler."""
+"""Project Good Touch, Save, Tempo, and focused post-clue meanings."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from jax import jit
 
-from ...canonical_semantics import (
+from ..canonical import (
     canonical_focused_save_meanings,
     canonical_gtp,
     canonical_gtp_payload,
@@ -35,7 +35,7 @@ from ..relationships.state import ObligationKind
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import KnowledgeFrameKind
+from ...solver.vocabulary import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

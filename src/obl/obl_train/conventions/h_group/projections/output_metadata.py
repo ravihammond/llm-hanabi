@@ -10,7 +10,7 @@ from ..rules.meaning import (
     HSMApplicationSubjectKind,
 )
 from ..solver.license_opportunities import ROOT_PHYSICAL_SEMANTIC_SET_COUNT
-from ..solver.program import OutputKind
+from ..solver.vocabulary import OutputKind
 
 
 def _output_subject_kinds(

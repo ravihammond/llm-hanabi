@@ -9,17 +9,15 @@ from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .program import (
-    ActionLicenseTable,
-    GuardedTemporalConstraintProgram,
+from .executable import GuardedTemporalConstraintProgram
+from .license_schema import ActionLicenseTable
+from .predicate_schema import PhysicalPredicateSetTable
+from .vocabulary import (
     PhysicalPredicatePolarity,
-    PhysicalPredicateSetTable,
     PredicateFormulaKind,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-DEFAULT_COMPLETED_STATE_CAPACITY = 8
-DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity
@@ -203,7 +201,12 @@ def physical_predicate_set_truth(
 
 @struct.dataclass
 class PredicateFormulaTruth:
-    """Three-valued truth for every shared Predicate Formula row."""
+    """Three-valued truth for every shared Predicate Formula row.
+
+    Attributes:
+        possible: Owned possible value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        proven: Owned proven value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     possible: jnp.ndarray
     proven: jnp.ndarray

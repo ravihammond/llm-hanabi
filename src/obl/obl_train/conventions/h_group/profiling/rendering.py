@@ -11,7 +11,7 @@ from ..projections.profile_result import (
     HSMProfileTelemetry,
 )
 from ..rules.meaning import Classifier, EvidenceFlag, FocusedMeaning
-from ..solver.program import DecisionKind
+from ..solver.vocabulary import DecisionKind
 from .model import AuthorityHandSnapshot, IdentityContext, ProfileConfig
 
 

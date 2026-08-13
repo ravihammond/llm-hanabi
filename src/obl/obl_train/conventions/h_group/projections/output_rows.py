@@ -24,7 +24,10 @@ from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import KnowledgeFrameKind, OutputKind
+from ..solver.vocabulary import (
+    KnowledgeFrameKind,
+    OutputKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -44,7 +47,49 @@ from ..solver.license_opportunities import (
 
 
 class PreparedOutputSemanticContext(NamedTuple):
-    """Prepared chronological coordinates for output-row projection."""
+    """Prepared chronological coordinates for output-row projection.
+
+    Attributes:
+        result: Owned result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_masks: Owned note masks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_fields: Owned note fields value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_slots: Owned note slots value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_output_valid: Owned note output valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_source_transition: Owned side contribution source transition value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_valid: Owned side contribution valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_masks: Owned side contribution masks value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_note_slots: Owned side note slots value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_cards: Owned side contribution cards value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_source_ids: Owned side contribution source ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        side_contribution_provenance_ids: Owned side contribution provenance ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_source_transitions: Owned note source transitions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_source_ids: Owned note source ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_provenance_ids: Owned note provenance ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_physical_cards: Owned note physical cards value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        note_slot_by_card: Owned note slot by card value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focused_meaning_note_field: Owned focused meaning note field value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        connection_rows: Owned connection rows value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_rows: Owned prerequisite rows value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        connection_focus_valid: Owned connection focus valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_output_valid: Owned prerequisite output valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_rows: Owned obligation rows value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_rows: Owned candidate rows value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_focus_valid: Owned obligation focus valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_output_valid: Owned candidate output valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focused_actions: Owned focused actions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focused_fields: Owned focused fields value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        evidence_actions: Owned evidence actions value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        evidence_fields: Owned evidence fields value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        target_guarded_semantics: Owned target guarded semantics value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_valid: Owned guarded output valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_action_id: Owned guarded action id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_is_meaning: Owned guarded output is meaning value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_kind: Owned guarded output kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_auxiliary: Owned guarded output auxiliary value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_identity_mask: Owned guarded output identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_set_id: Owned guarded output set id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        guarded_output_connection_id: Owned guarded output connection id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     result: Any
     note_masks: Any

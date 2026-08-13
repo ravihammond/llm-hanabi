@@ -1,4 +1,4 @@
-"""Projection ownership moved from the mature compiler."""
+"""Own immutable current and historical Play Connection projections."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from .connections import (
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import KnowledgeFrameKind
+from ...solver.vocabulary import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -479,7 +479,23 @@ def historical_side_good_touch_identity_masks(
 
 @struct.dataclass
 class CanonicalPlayConnectionProjection:
-    """Phase-independent Prompt/Finesse connector facts for focused identities."""
+    """Phase-independent Prompt/Finesse connector facts for focused identities.
+
+    Attributes:
+        prerequisite_count: Owned prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_identities: Owned prerequisite identities value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_counts: Owned candidate counts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_card_ids: Owned prerequisite card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prompt_owner_count: Owned prompt owner count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prompt_owner: Owned prompt owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        finesse_card_by_owner: Owned finesse card by owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        finesse_owner: Owned finesse owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        finesse_found: Owned finesse found value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        waiting_play: Owned waiting play value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prompt_connection: Owned prompt connection value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        finesse_connection: Owned finesse connection value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     prerequisite_count: jnp.ndarray
     prerequisite_identities: jnp.ndarray
@@ -498,7 +514,15 @@ class CanonicalPlayConnectionProjection:
 
 @struct.dataclass
 class HistoricalSemanticTimeline:
-    """Canonical historical focus and effective-clue geometry."""
+    """Canonical historical focus and effective-clue geometry.
+
+    Attributes:
+        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        good_touch_identity_mask_by_source_card: Owned good touch identity mask by source card value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        already_gotten_before: Owned already gotten before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        effective_identity_mask_before: Owned effective identity mask before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        blocked_finesse_owner_before: Owned blocked finesse owner before value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     focus_card_id: jnp.ndarray
     good_touch_identity_mask_by_source_card: jnp.ndarray
@@ -509,7 +533,21 @@ class HistoricalSemanticTimeline:
 
 @struct.dataclass
 class HistoricalSourceFacts:
-    """Source-boundary semantics for every historical clue transition."""
+    """Source-boundary semantics for every historical clue transition.
+
+    Attributes:
+        active: Owned active value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        play_established: Owned play established value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        good_touch_accepted: Owned good touch accepted value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_card_id: Owned focus card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_count: Owned prerequisite count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_identities: Owned prerequisite identities value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_kinds: Owned prerequisite kinds value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        prerequisite_owners: Owned prerequisite owners value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_counts: Owned candidate counts value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     active: jnp.ndarray
     play_established: jnp.ndarray
@@ -526,7 +564,21 @@ class HistoricalSourceFacts:
 
 @struct.dataclass
 class HistoricalBoundaryProjection:
-    """Surviving historical meanings projected at one Replay Boundary."""
+    """Surviving historical meanings projected at one Replay Boundary.
+
+    Attributes:
+        connection_supported: Owned connection supported value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        focus_identity_mask: Owned focus identity mask value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        current_prerequisite: Owned current prerequisite value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_valid: Owned obligation valid value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_kind: Owned obligation kind value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        obligation_owner: Owned obligation owner value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_card_ids: Owned candidate card ids value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        candidate_count: Owned candidate count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        current_candidate_index: Owned current candidate index value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        current_candidate_card_id: Owned current candidate card id value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        current_candidate_card_ids_by_prerequisite: Owned current candidate card ids by prerequisite value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     connection_supported: jnp.ndarray
     focus_identity_mask: jnp.ndarray
@@ -543,7 +595,14 @@ class HistoricalBoundaryProjection:
 
 @struct.dataclass
 class HistoricalSemanticTape:
-    """Root-independent historical chronology compiled through one boundary."""
+    """Root-independent historical chronology compiled through one boundary.
+
+    Attributes:
+        built_through_boundary: Owned built through boundary value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        sources: Owned sources value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        boundary_projections: Owned boundary projections value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        timeline: Owned timeline value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     built_through_boundary: jnp.ndarray
     sources: HistoricalSourceFacts
@@ -553,7 +612,15 @@ class HistoricalSemanticTape:
 
 @struct.dataclass
 class HistoricalSemanticReplay:
-    """One boundary view shared by every historical semantic consumer."""
+    """One boundary view shared by every historical semantic consumer.
+
+    Attributes:
+        result: Owned result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        sources: Owned sources value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        target: Owned target value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        timeline: Owned timeline value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        ready_play_source_by_card: Owned ready play source by card value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     result: HSMResult
     sources: HistoricalSourceFacts

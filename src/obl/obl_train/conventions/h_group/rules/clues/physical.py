@@ -1,4 +1,4 @@
-"""Physical ownership moved from the mature compiler."""
+"""Compile clue-owned physical predicates from observer-legal evidence."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 
-from ...canonical_semantics import (
+from ..canonical import (
     CanonicalSignedDNF,
     canonical_hidden_source_finesse_uniqueness,
     canonical_two_save_visible_copy_dnf,
@@ -28,8 +28,11 @@ from ..meaning import Classifier
 
 if TYPE_CHECKING:
     pass
-from ...physical_semantics import PhysicalPredicateSetOpportunities
-from ...solver.program import KnowledgeFrameKind, LicenseKind
+from ...solver.physical_predicates import PhysicalPredicateSetOpportunities
+from ...solver.vocabulary import (
+    KnowledgeFrameKind,
+    LicenseKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

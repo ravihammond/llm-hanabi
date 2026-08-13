@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ...canonical_semantics import (
+from ..canonical import (
     canonical_clue_identity_bits,
     canonical_focused_save_meanings,
     canonical_gtp_duplicate_projection,

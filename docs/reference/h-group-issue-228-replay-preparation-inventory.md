@@ -10,18 +10,16 @@ compiler, solver, replay, and lane objects are implementation details.
 ```text
 h_group/
   __init__.py
-  canonical_semantics.py
   config.py
   history/__init__.py
   history/card_notes.py
   history/chronology.py
   history/knowledge.py
   history/mistaken.py
+  history/program_schema.py
   history/semantic_tape.py
   history/source_projection.py
   outcomes.py
-  physical_semantics.py
-  pipeline.py
   profiling/__init__.py
   profiling/command.py
   profiling/configuration.py
@@ -41,10 +39,12 @@ h_group/
   projections/__init__.py
   projections/action_context.py
   projections/action_semantics.py
+  projections/evaluation.py
   projections/knowledge.py
   projections/output_metadata.py
   projections/output_rows.py
   projections/profile_result.py
+  projections/program_schema.py
   projections/relationship_rows.py
   projections/row_packing.py
   projections/selected.py
@@ -54,13 +54,13 @@ h_group/
   replay/archive.py
   replay/copy_evidence.py
   replay/hand_geometry.py
-  replay/lane.py
   replay/limits.py
   replay/normalization.py
   replay/preparation.py
   replay/projection.py
   replay/state.py
   rules/__init__.py
+  rules/canonical.py
   rules/clues/__init__.py
   rules/clues/physical.py
   rules/clues/post_clue.py
@@ -78,6 +78,7 @@ h_group/
   rules/relationships/historical.py
   rules/relationships/license_packing.py
   rules/relationships/licenses.py
+  rules/relationships/program_schema.py
   rules/relationships/projection.py
   rules/relationships/state.py
   runtime.py
@@ -90,18 +91,23 @@ h_group/
   solver/cardinality.py
   solver/catalogue.py
   solver/copy_matching.py
+  solver/decision_schema.py
   solver/decisions.py
   solver/diagnostics.py
   solver/domains.py
+  solver/executable.py
   solver/hierarchy.py
   solver/historical.py
   solver/knowledge.py
   solver/knowledge_plan.py
+  solver/knowledge_schema.py
   solver/license_opportunities.py
+  solver/license_schema.py
   solver/limits.py
   solver/matching.py
+  solver/physical_predicates.py
+  solver/predicate_schema.py
   solver/predicates.py
-  solver/program.py
   solver/program_initialization.py
   solver/relations.py
   solver/results.py
@@ -109,13 +115,16 @@ h_group/
   solver/semantic_cells.py
   solver/source_formulas.py
   solver/state.py
+  solver/vocabulary.py
   solver/work.py
   solver/world_fold.py
   training.py
   wrapper.py
 ```
 
-The displaced root `compiler.py`, `contract.py`, and `solver.py` are deleted.
+The displaced root `compiler.py`, `contract.py`, `solver.py`,
+`canonical_semantics.py`, `physical_semantics.py`, and `pipeline.py` are
+deleted. Their final owners appear in the tree above.
 The non-normative `solving/` directory is deleted. Package `__init__.py` files
 are identity-only; they do not forward or re-export implementations.
 
@@ -129,11 +138,10 @@ highlights the end-to-end durable boundaries.
 
 | Responsibility | Final owner and interface |
 |---|---|
-| Real authority Boundary zero and Canonical Action normalization | `replay.normalization.JAXMARLHSMAdapter`, `canonical_transition_from_action_id` |
-| Accepted chronology and Stable Card identity | `replay.archive.ArchiveReplay` |
-| Lane-local advancement and terminal/reset replacement | `replay.lane` |
-| Evidence suffix masking and observer projection | `replay.projection.build_observer_projection` |
-| Current and historical actor preparation | `replay.preparation.prepare_observer_boundary` and `PreparedActorBoundaries` |
+| Canonical replay boundary | `replay.CanonicalReplay`: authority normalization, accepted chronology, Stable Card identity, terminal/reset ordering, Grounded Repair admission, generation-scoped inspection, and observer preparation |
+| Private accepted-transition reduction | `replay.archive.ArchiveReplay`, reachable by runtime composition only through `CanonicalReplay` |
+| Evidence suffix masking and observer projection | private `replay.projection.build_observer_projection`, invoked by `CanonicalReplay.prepare` |
+| Current and historical actor preparation | private `replay.preparation.prepare_observer_boundary`, invoked by `CanonicalReplay.prepare` |
 | Grounded physical domains | `replay.copy_evidence` and `solver.domains` |
 | Chronological Sources and mistaken actions | `history.chronology`, `history.source_projection`, `history.semantic_tape` |
 | Clue, Play/Discard, and relationship meaning | modules beneath `rules/` |
@@ -141,8 +149,8 @@ highlights the end-to-end durable boundaries.
 | Exact copy/world/Knowledge solving | modules beneath `solver/` |
 | Semantic output metadata and references | `projections.output_metadata`, `projections.output_rows` |
 | Width-one selected projection | `rules.play_discard.current_actions.select_action_semantics` |
-| Selected runtime composition | `pipeline.evaluate_selected_action_jax` |
-| Catalogue runtime composition | `pipeline.evaluate_profiled_catalogue_jax` |
+| Selected runtime composition | `projections.evaluation.evaluate_selected_action_jax` |
+| Catalogue runtime composition | `projections.evaluation.evaluate_profiled_catalogue_jax` |
 | Supported selected-training seam | public `training.HGroupRuntime.wrap_environment` |
 | Supported diagnostic seam | installed `hsm-profiler` command |
 
@@ -162,7 +170,7 @@ replay schemas/limits
   → chronological history and rule-family projections
   → exact domains, relations, decisions, and world folds
   → selected/catalogue result projections
-  → pipeline composition
+  → workflow projection composition
   → root semantic composition
   → supported wrapper or installed profiler
 ```
@@ -171,9 +179,10 @@ Schema and capacity modules are imported by their behavioral consumers. The
 selected completed-state schema now lives with `solver.cache`, so the solver
 result/cache edge is directional. Profiler command composition supplies its
 worker command to supervision, removing the former lazy command/supervision
-cycle. The complete runtime import graph has zero cycles. The
-root pipeline composes named operations but owns no replay, rule, contract, or
-exact-solver state machine. In particular, `history/chronology.py` imports
+cycle. The complete runtime import graph has zero cycles. The root contains no
+pipeline implementation. `projections/evaluation.py` composes named operations
+but owns no replay, rule, contract, or exact-solver state machine. In
+particular, `history/chronology.py` imports
 solver-owned result/work interfaces and catalogue solving directly; it does not
 reach through a root solver facade. Static import analysis reports no cycle in
 the affected module graph. The separately retained profiler process modules are
@@ -183,8 +192,9 @@ The final import cleanup removed 352 unused imports reported by
 `uv run flake8 src/obl/obl_train/conventions/h_group --select F401`; the same
 command now reports zero. Profiler configuration and reporting have no replay,
 runtime, rule, or solver edge; rendering has only rule/output-schema
-dependencies; and `profiling/replay_execution.py` is the sole profiler owner
-that imports authority normalization and archive replay. `ProtocolState` and
+dependencies; and `profiling/replay_execution.py` is the sole profiler
+composition owner that uses `CanonicalReplay`. It imports no normalization or
+archive implementation. `ProtocolState` and
 `TreeSample` are documented transport/resource contracts owned by
 `profiling.supervision_models`.
 
@@ -207,26 +217,26 @@ remains.
 | `_shared_core/physical.py` | Moved to `solver/copy_matching.py`; transitional route deleted |
 | `_shared_core/plan.py` | Moved to `solver/action_plan.py`; transitional route deleted |
 | `_shared_core/solver.py` | Moved to `solver/world_fold.py`; transitional solver deleted |
-| `canonical_semantics.py` | Retained as sole pure semantic-formula owner; detached capacities/imports removed |
+| `canonical_semantics.py` | Moved to `rules/canonical.py`; root implementation and import deleted |
 | `compiler.py` | Deleted; history, rule, projection, knowledge-plan, and formula responsibilities moved to named owners |
 | `config.py` | Retained solely for static H-Group configuration |
 | `contract.py` | Deleted; every schema/enum/capacity family is itemized below |
 | `focused_clues.py` | Moved to `replay/hand_geometry.py`; old import deleted |
 | `outcomes.py` | Retained as privacy-safe outcome projection only |
-| `physical_semantics.py` | Retained as canonical physical-predicate packing only |
-| `pipeline.py` | Retained as composition; owns no replay, rule table, solver state, or generic DTO |
+| `physical_semantics.py` | Moved to `solver/physical_predicates.py`; root implementation and import deleted |
+| `pipeline.py` | Moved to `projections/evaluation.py`; root implementation and import deleted |
 | `profile.py` | Deleted; configuration, replay, models, reporting, rendering, execution, progress, and command moved under `profiling/` |
 | `profile_protocol.py` | Moved to `profiling/protocol.py`; root import deleted |
 | `profile_supervisor.py` | Deleted; validation, supervision, cleanup, reports, and models moved to named owners |
 | `profile_worker.py` | Moved to `profiling/worker.py`; root import deleted |
-| `program.py` | Moved to `solver/program.py`; initialization extracted to `solver/program_initialization.py` |
-| `replay/__init__.py` | Identity-only marker; no re-exports |
+| `program.py` | Decomposed into owner-local decision, knowledge, relationship, history, output, license, and predicate schemas; `solver/executable.py` composes the final record and the old module is deleted |
+| `replay/__init__.py` | Retained as the implemented `CanonicalReplay` durable interface, not a forwarding facade |
 | `replay/archive.py` | Retained sole transition reducer and Stable Card Registry owner |
 | `replay/normalization.py` | Narrowed to retained real authority adapter/conversion; obsolete adapters below deleted |
 | `replay/preparation.py` | Retained sole current/historical/boundary-zero prepared-boundary owner |
 | `replay/projection.py` | Retained sole Observer Replay Projection/privacy-suffix owner |
 | `replay/state.py` | Retained replay-owned states/enums only; semantic/profiler schemas removed |
-| `runtime.py` | Retained semantic evaluation composition only; lane advancement, Grounded Repair admission, and terminal/reset orchestration moved to `replay/lane.py` |
+| `runtime.py` | Retained semantic evaluation composition only; all replay choreography is behind `CanonicalReplay` |
 | `solver.py` | Deleted; exact responsibilities moved to cohesive `solver/` owners |
 | `training.py` | Retained narrow `HGroupRuntime.wrap_environment` entry point |
 | `wrapper.py` | Retained selected-action authority wrapper publishing only durable observations |
@@ -268,12 +278,16 @@ remains.
 | Relationship/profile-decision capacities | Colocated with relationship/profiler projection owners |
 | Empty program allocator | `solver/program_initialization.py`; no allocator facade |
 | Selected/historical caches and completed indexes | `solver/cache.py`; no detached cache schema |
-| Stable Card Registry state (`hand_card_ids`, `card_zone`, `card_slot`, transition/draw card IDs) | Observed offline through generation-scoped `ArchiveReplay.replay_boundary`; semantic tests do not depend on these tables |
+| Stable Card Registry private arrays | Retained only inside replay ownership; tests observe `CanonicalReplay.hand`, `card_location`, and `accepted_action_ids` instead of array layouts |
 | Deleted-root and `_shared_core` imports | Zero matches; no forwarding or lazy compatibility route |
 
-The module table enumerates every baseline production container. The second and
-third tables enumerate every replay-owned adapter/normalization surface and
-each schema/capacity/import/private-compatibility family required by #228.
+The generated
+[`h-group-issue-228-zero-residue.md`](h-group-issue-228-zero-residue.md)
+individually disposes all 306 baseline production definitions/constants, all
+270 baseline production imports, and all 115 baseline H-Group test surfaces by
+Git object identity. It explicitly tags retained real authority adapters and
+distinguishes the independent physical oracle and reproduction verifier from
+canonical runtime code.
 
 ## Observer privacy provenance
 
@@ -319,11 +333,13 @@ eager/JIT wrapper normalization, hand-compaction chronology, and completed
 Archive Generation identity through published wrapper information. It imports
 no replay/state implementation and asserts no private replay table layout.
 
-`test_replay_boundary.py` exercises the durable replay interface offline. It
-observes one Stable Card Registry through two hand compactions and Hand/Discard
-zones, checks literal action/card/draw chronology, and executes two interleaved
-Archive Generations against an isolated control. This is replay behavior
-evidence, not a semantic compiler/solver layout assertion.
+`test_replay_boundary.py` imports only the public replay package. It observes
+one Stable Card Registry through two hand compactions and Hand/Discard zones,
+checks accepted Canonical Action chronology, and executes two interleaved
+Archive Generations against an isolated control. It also proves valid Grounded
+Repair admission, wrong-generation rejection, out-of-prefix rejection,
+physical-inconsistency rejection, boundary scoping, and an observer-domain
+effect isolated to the repaired Stable Card.
 
 The restored wrapper corpus additionally covers all supported 2–5 player
 topologies, dead suits, duplicate Trash, Early Game, static MCVP, Prompt
@@ -336,14 +352,15 @@ These tests assert chronology, privacy, identity, terminal behavior, and
 supported observations. They do not preserve private table layout, helper
 ordering, compiler choreography, or lane state.
 
-Targeted Sandcastle validation passed the offline replay privacy, Stable Card
-Registry, exact chronology, lane-independence, dependency, and physical-oracle
-proofs. JAX 0.4.33 was verified. A wrapper-compaction node crossed the short-JAX
-window during lowering and was stopped as required; the dead-suit/duplicate and
-remaining restored long-history JAX nodes likewise require a suitable external
-host. PRD #227 explicitly omits long-running JAX from acceptance in favor of
-static/offline proofs and short targeted nodes; this is the exact residual
-host-validation gap, not an unexecuted replay-lane proof.
+Targeted Sandcastle validation passed eight offline architecture proofs, seven
+offline replay/privacy/repair behaviors, three non-JAX physical-oracle proofs,
+thirteen capacity proofs, the profiler configuration round trip, the short
+selected-training Boundary-zero behavior, and terminal completed-generation
+publication. JAX 0.4.33 was verified. The wrapped
+JIT normalization assertion reached its passing test assertion but its pytest
+cleanup exceeded the short Sandcastle window and was interrupted; no result was
+used from that interrupted process. PRD #227 explicitly omits long-running JAX
+from acceptance in favor of static/offline proofs and short targeted nodes.
 
 ## Reproducible absence and residue checks
 

@@ -29,7 +29,11 @@ from ..solver.catalogue import (
     solve_exact_catalogue_program,
     solve_exact_selected_program,
 )
-from ..solver.program import DecisionKind, KnowledgeFrameKind, OutputKind
+from ..solver.vocabulary import (
+    DecisionKind,
+    KnowledgeFrameKind,
+    OutputKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))

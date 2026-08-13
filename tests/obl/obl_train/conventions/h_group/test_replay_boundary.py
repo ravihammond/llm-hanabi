@@ -7,18 +7,10 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 
-from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
-from obl.obl_train.conventions.h_group.replay.limits import MAX_ACTIONS
-from obl.obl_train.conventions.h_group.replay.normalization import (
-    boundary_zero_from_jaxmarl_state,
-)
-from obl.obl_train.conventions.h_group.replay.preparation import (
-    PreparedReplayBoundary,
-    prepare_observer_boundary,
-)
-from obl.obl_train.conventions.h_group.replay.projection import HSMEvaluationRequest
-from obl.obl_train.conventions.h_group.replay.state import (
-    CardZone,
+from obl.obl_train.conventions.h_group.replay import (
+    CanonicalReplay,
+    GroundedRepair,
+    HSMEvaluationRequest,
     ReplayBoundaryRef,
 )
 from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
@@ -48,15 +40,12 @@ def _history(generation_id: int) -> ReplayHistory:
     )
 
 
-def _snapshot(history: ReplayHistory, boundary: int):
+def _reference(history: ReplayHistory, boundary: int) -> ReplayBoundaryRef:
     """Read one generation-scoped Replay Boundary from the durable owner."""
 
-    return ArchiveReplay().replay_boundary(
-        history.archive,
-        ReplayBoundaryRef(
-            generation_id=history.archive.generation_id,
-            boundary=jnp.asarray(boundary, dtype=jnp.int16),
-        ),
+    return ReplayBoundaryRef(
+        generation_id=history.archive.generation_id,
+        boundary=jnp.asarray(boundary, dtype=jnp.int16),
     )
 
 
@@ -73,20 +62,42 @@ def test_stable_card_registry_preserves_ids_across_slots_and_zones() -> None:
     """Stable Card IDs retain chronology while hands compact and cards leave."""
 
     history = _advance_compaction(_history(301))
-    boundary_zero = _snapshot(history, 0)
-    after_first_discard = _snapshot(history, 1)
-    after_second_discard = _snapshot(history, 3)
+    replay = CanonicalReplay()
 
-    assert boundary_zero.hand_card_ids[0].tolist() == [0, 1, 2, 3, 4]
-    assert after_first_discard.hand_card_ids[0].tolist() == [1, 2, 3, 4, 10]
-    assert after_second_discard.hand_card_ids[0].tolist() == [2, 3, 4, 10, 11]
-    assert int(after_first_discard.card_zone[0]) == int(CardZone.DISCARD)
-    assert int(after_second_discard.card_zone[1]) == int(CardZone.DISCARD)
-    assert int(after_second_discard.card_zone[2]) == int(CardZone.HAND)
-    assert int(after_second_discard.card_slot[2]) == 0
-    assert history.archive.transition_action_id[:3].tolist() == [0, 10, 0]
-    assert history.archive.transition_card_id[:3].tolist() == [0, -1, 1]
-    assert history.archive.drawn_card_id[:3].tolist() == [10, -1, 11]
+    assert replay.hand(history.archive, _reference(history, 0), player=0) == (
+        0,
+        1,
+        2,
+        3,
+        4,
+    )
+    assert replay.hand(history.archive, _reference(history, 1), player=0) == (
+        1,
+        2,
+        3,
+        4,
+        10,
+    )
+    assert replay.hand(history.archive, _reference(history, 3), player=0) == (
+        2,
+        3,
+        4,
+        10,
+        11,
+    )
+    assert (
+        replay.card_location(history.archive, _reference(history, 1), card_id=0).zone
+        == "discard"
+    )
+    second_location = replay.card_location(
+        history.archive, _reference(history, 3), card_id=2
+    )
+    assert (second_location.zone, second_location.player, second_location.slot) == (
+        "hand",
+        0,
+        0,
+    )
+    assert replay.accepted_action_ids(history.archive) == (0, 10, 0)
 
 
 def test_replay_lanes_remain_independent_when_interleaved() -> None:
@@ -101,8 +112,9 @@ def test_replay_lanes_remain_independent_when_interleaved() -> None:
     second = builder.record_action(second, action_id=5)
     first = builder.record_action(first, action_id=10)
 
-    observed = _snapshot(second, 1)
-    isolated = _snapshot(isolated_second, 1)
+    replay = CanonicalReplay()
+    observed = replay.boundary(second.archive, _reference(second, 1))
+    isolated = replay.boundary(isolated_second.archive, _reference(isolated_second, 1))
     assert jax.tree_util.tree_all(
         jax.tree_util.tree_map(jnp.array_equal, observed, isolated)
     )
@@ -149,14 +161,14 @@ def _authority_state(
     )
 
 
-def _prepare(state: SimpleNamespace) -> PreparedReplayBoundary:
+def _prepare(state: SimpleNamespace):
     """Normalize authority state and prepare its observer-relative boundary."""
 
-    archive = ArchiveReplay().initialize_archive(
-        jnp.asarray(501, dtype=jnp.uint32),
-        boundary_zero_from_jaxmarl_state(state),
+    replay = CanonicalReplay()
+    lane = replay.initialize_from_authority(
+        generation_id=jnp.asarray(501, dtype=jnp.uint32), authority_state=state
     )
-    return prepare_observer_boundary(archive, _boundary_zero_request())
+    return replay.prepare(lane.archive, _boundary_zero_request())
 
 
 def _boundary_zero_request() -> HSMEvaluationRequest:
@@ -168,15 +180,12 @@ def _boundary_zero_request() -> HSMEvaluationRequest:
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True),
+        legal_action_mask=jnp.zeros((51,), dtype=jnp.bool_).at[15].set(True),
         mcvp_enabled=False,
     )
 
 
-def _prepared_equal(
-    first: PreparedReplayBoundary,
-    second: PreparedReplayBoundary,
-) -> bool:
+def _prepared_equal(first, second) -> bool:
     """Return whether every prepared observer-relative input is identical."""
 
     return bool(
@@ -209,13 +218,100 @@ def test_unavailable_later_transition_evidence_is_masked_before_preparation() ->
     boundary_zero = _history(601)
     later_clue = builder.record_action(boundary_zero, action_id=10)
 
-    before = prepare_observer_boundary(
-        boundary_zero.archive,
-        _boundary_zero_request(),
-    )
-    after = prepare_observer_boundary(
-        later_clue.archive,
-        _boundary_zero_request(),
-    )
+    replay = CanonicalReplay()
+    before = replay.prepare(boundary_zero.archive, _boundary_zero_request())
+    after = replay.prepare(later_clue.archive, _boundary_zero_request())
 
     assert _prepared_equal(before, after)
+
+
+def _repair(
+    history: ReplayHistory,
+    *,
+    boundary: int,
+    card_id: int,
+    allowed: int,
+    excluded: int = 0,
+    generation_id: int | None = None,
+) -> GroundedRepair:
+    """Build one generation- and boundary-scoped Grounded Repair."""
+
+    return GroundedRepair(
+        generation_id=jnp.asarray(
+            (
+                int(history.archive.generation_id)
+                if generation_id is None
+                else generation_id
+            ),
+            dtype=jnp.uint32,
+        ),
+        available_from_boundary=jnp.asarray(boundary, dtype=jnp.int16),
+        card_id=jnp.asarray(card_id, dtype=jnp.int8),
+        allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+        excluded_identity_mask=jnp.asarray(excluded, dtype=jnp.uint32),
+    )
+
+
+def test_grounded_repair_is_admitted_only_from_its_declared_boundary() -> None:
+    """A valid repair restricts later Grounded Facts without rewriting history."""
+
+    builder = ReplayScenarioBuilder()
+    history = builder.record_action(_history(701), action_id=10)
+    replay = CanonicalReplay()
+    repaired = replay.admit_grounded_repair(
+        history.archive,
+        _repair(history, boundary=1, card_id=5, allowed=(1 << 2) | (1 << 3)),
+    )
+
+    assert (
+        replay.grounded_identity_domain(repaired, _reference(history, 0), card_id=5)
+        == (1 << 25) - 1
+    )
+    assert replay.grounded_identity_domain(
+        repaired, _reference(history, 1), card_id=5
+    ) == (1 << 2) | (1 << 3)
+
+
+def test_grounded_repair_rejects_wrong_generation_boundary_and_truth() -> None:
+    """Invalid scope and physically inconsistent repairs leave no ambiguity."""
+
+    history = ReplayScenarioBuilder().record_action(_history(702), action_id=10)
+    replay = CanonicalReplay()
+
+    for repair in (
+        _repair(history, boundary=1, card_id=5, allowed=1 << 2, generation_id=703),
+        _repair(history, boundary=2, card_id=5, allowed=1 << 2),
+        _repair(history, boundary=1, card_id=5, allowed=1 << 3),
+    ):
+        try:
+            replay.admit_grounded_repair(history.archive, repair)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid Grounded Repair was admitted")
+
+
+def test_grounded_repair_changes_only_the_eligible_observer_domain() -> None:
+    """Prepared Grounded Facts affect their card only at an eligible boundary."""
+
+    builder = ReplayScenarioBuilder()
+    history = builder.record_action(_history(704), action_id=10)
+    replay = CanonicalReplay()
+    request = _boundary_zero_request().replace(
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+    )
+    baseline = replay.observer_identity_domain(history.archive, request, card_id=5)
+    repaired = replay.admit_grounded_repair(
+        history.archive,
+        _repair(history, boundary=1, card_id=5, allowed=(1 << 2) | (1 << 3)),
+    )
+
+    assert replay.observer_identity_domain(repaired, request, card_id=5) == (
+        (1 << 2) | (1 << 3)
+    )
+    assert replay.observer_identity_domain(repaired, request, card_id=6) == (
+        replay.observer_identity_domain(history.archive, request, card_id=6)
+    )
+    assert baseline != replay.observer_identity_domain(repaired, request, card_id=5)

@@ -12,29 +12,39 @@ import jax.numpy as jnp
 from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE
 from .capacities import ProgramTable, RuntimeShape
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .program import (
-    NULL_ROW_ID,
-    ActionLicenseTable,
-    CardinalityTable,
-    DecisionTable,
+from ..history.program_schema import (
     EvidenceAvailabilityTable,
+    ProvenanceTable,
+    SourceTable,
+)
+from ..projections.program_schema import OutputContributionTable
+from ..rules.relationships.program_schema import (
     FocusedInterpretationTable,
-    GuardedTemporalConstraintProgram,
+    ObligationTable,
+    PlayConnectionTable,
+    PlayPrerequisiteTable,
+    ProgressTable,
+    WitnessTable,
+)
+from .decision_schema import (
+    DecisionTable,
     GuardTable,
+)
+from .executable import GuardedTemporalConstraintProgram
+from .knowledge_schema import (
+    CardinalityTable,
     IdentityRestrictionTable,
     KnowledgeFrameTable,
     KnowledgeQueryTable,
-    ObligationTable,
-    OutputContributionTable,
-    PhysicalPredicatePolarity,
+)
+from .license_schema import ActionLicenseTable
+from .predicate_schema import (
     PhysicalPredicateSetTable,
-    PlayConnectionTable,
-    PlayPrerequisiteTable,
     PredicateFormulaTable,
-    ProgressTable,
-    ProvenanceTable,
-    SourceTable,
-    WitnessTable,
+)
+from .vocabulary import (
+    NULL_ROW_ID,
+    PhysicalPredicatePolarity,
 )
 
 

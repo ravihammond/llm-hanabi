@@ -5,18 +5,19 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from .pipeline import evaluate_profiled_catalogue_jax, evaluate_selected_action_jax
+from .projections.evaluation import (
+    evaluate_profiled_catalogue_jax,
+    evaluate_selected_action_jax,
+)
 from .projections.profile_result import (
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
 )
 from .projections.selected import FollowViolation
-from .replay.limits import MAX_ACTIONS
-from .replay.lane import HGroupLaneState
-from .replay.preparation import prepare_observer_boundary
-from .replay.projection import HSMEvaluationRequest
-from .replay.state import HSMArchiveState
+from .replay import CanonicalReplay, HGroupLaneState
 from .solver.capacities import RetainedProjection, retained_runtime_shape
+
+_REPLAY = CanonicalReplay()
 
 
 def evaluate_h_group_selected_action(
@@ -39,20 +40,15 @@ def evaluate_h_group_selected_action(
     """
 
     boundary_index = lane.archive.transition_count.astype(jnp.int16)
-    request = _evaluation_request(
+    request = _REPLAY.selected_evaluation_request(
         lane.archive,
-        target_boundary=boundary_index,
-        evidence_boundary=boundary_index,
+        boundary=boundary_index,
         perspective_player=lane.archive.current_player[boundary_index].astype(jnp.int8),
-        legal_action_mask=(
-            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-            .at[selected_action_id.astype(jnp.int32)]
-            .set(True)
-        ),
+        selected_action_id=selected_action_id,
         mcvp_enabled=mcvp_enabled,
     )
     with jax.named_scope("observer_replay_projection"):
-        prepared_boundary = prepare_observer_boundary(lane.archive, request)
+        prepared_boundary = _REPLAY.prepare(lane.archive, request)
     result = evaluate_selected_action_jax(
         prepared_boundary,
         request,
@@ -87,16 +83,14 @@ def evaluate_h_group_profiled_catalogue(
     """
 
     boundary_index = lane.archive.transition_count.astype(jnp.int16)
-    request = _evaluation_request(
+    request = _REPLAY.profile_evaluation_request(
         lane.archive,
-        target_boundary=boundary_index,
-        evidence_boundary=boundary_index,
+        boundary=boundary_index,
         perspective_player=perspective_player,
         legal_action_mask=legal_action_mask,
-        mcvp_enabled=False,
     )
     with jax.named_scope("observer_replay_projection"):
-        prepared_boundary = prepare_observer_boundary(lane.archive, request)
+        prepared_boundary = _REPLAY.prepare(lane.archive, request)
     computation: HSMProfiledCatalogueComputation = evaluate_profiled_catalogue_jax(
         prepared_boundary,
         request,
@@ -169,41 +163,4 @@ def h_group_constraint_info(
             "hsm_follow": hsm_follow,
             "hsm_violation": hsm_violation,
         }
-    )
-
-
-def _evaluation_request(
-    archive: HSMArchiveState,
-    *,
-    target_boundary: jnp.ndarray,
-    evidence_boundary: jnp.ndarray,
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
-    mcvp_enabled: bool,
-) -> HSMEvaluationRequest:
-    """Build fixed-dtype evaluation coordinates from trusted archive topology.
-
-    Args:
-        archive: HSM Archive State that determines canonical action geometry.
-        target_boundary: Replay Boundary whose meaning is interpreted.
-        evidence_boundary: Boundary supplying grounded evidence.
-        perspective_player: Observer whose replay projection is evaluated.
-        legal_action_mask: Authority-legal actions on the fixed HSM axis.
-        mcvp_enabled: Static Minimum Clue Value Principle option.
-
-    Returns:
-        Evaluation coordinates with topology-derived action and NOOP IDs.
-    """
-
-    hand_size = archive.hand_size.astype(jnp.int8)
-    num_players = archive.num_players.astype(jnp.int8)
-    action_count = 2 * hand_size + 10 * (num_players - 1) + 1
-    return HSMEvaluationRequest(
-        target_boundary=target_boundary,
-        evidence_boundary=evidence_boundary,
-        perspective_player=perspective_player,
-        action_count=action_count.astype(jnp.int8),
-        noop_action_id=(action_count - 1).astype(jnp.int8),
-        legal_action_mask=legal_action_mask,
-        mcvp_enabled=mcvp_enabled,
     )

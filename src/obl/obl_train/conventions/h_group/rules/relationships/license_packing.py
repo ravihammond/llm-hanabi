@@ -1,4 +1,4 @@
-"""License Packing ownership moved from the mature compiler."""
+"""Pack relationship obligations into stable bounded Action License rows."""
 
 from __future__ import annotations
 
@@ -19,7 +19,11 @@ from ..meaning import NUM_CLASSIFIERS, Classifier
 
 if TYPE_CHECKING:
     pass
-from ...solver.program import ActionLicenseTable, KnowledgeFrameKind, LicenseKind
+from ...solver.license_schema import ActionLicenseTable
+from ...solver.vocabulary import (
+    KnowledgeFrameKind,
+    LicenseKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -38,7 +42,13 @@ from ...solver.license_opportunities import (
 
 @struct.dataclass
 class PackedActionLicenses:
-    """Canonical action-license table and its root-local prefix slices."""
+    """Canonical action-license table and its root-local prefix slices.
+
+    Attributes:
+        table: Owned table value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        root_start: Owned root start value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        root_count: Owned root count value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     table: ActionLicenseTable
     root_start: jnp.ndarray

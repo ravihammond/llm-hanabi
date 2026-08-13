@@ -1,4 +1,4 @@
-"""Source Formulas ownership moved from the mature compiler."""
+"""Attach acyclic Source-linked Justification Formulas to solver predicates."""
 
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ from .capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from .program import (
-    GuardedTemporalConstraintProgram,
+from .executable import GuardedTemporalConstraintProgram
+from .vocabulary import (
     KnowledgeFrameKind,
     PredicateFormulaKind,
 )

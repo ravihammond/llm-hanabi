@@ -1,4 +1,4 @@
-"""Source Projection ownership moved from the mature compiler."""
+"""Project accepted chronology into boundary-scoped Source facts."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import KnowledgeFrameKind
+from ..solver.vocabulary import KnowledgeFrameKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -49,7 +49,12 @@ from ..rules.relationships.projection import (
 
 @struct.dataclass
 class ProjectedBaseKnowledge:
-    """Projected result paired with the replay facts used to derive it."""
+    """Projected result paired with the replay facts used to derive it.
+
+    Attributes:
+        result: Owned result value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+        historical_replay: Owned historical replay value; array axes, padding, and validity align with this record's documented fixed-shape contract.
+    """
 
     result: HSMResult
     historical_replay: HistoricalSemanticReplay

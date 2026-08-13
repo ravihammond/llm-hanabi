@@ -141,11 +141,19 @@ def main() -> None:
             "- Import-cycle audit: enforced by `test_replay_architecture.py`; zero cycles.",
             "- Root public exports: " + ", ".join(f"`{name}`" for name in root_exports),
             "- Forwarding/generic catch-all audit: package markers are identity-only; "
-            "deleted root `compiler.py`, `contract.py`, `solver.py`, `profile.py`, and "
-            "`profile_supervisor.py` have no forwarding replacement.",
-            "- Distributed-monolith audit: cross-domain dependencies use the named "
-            "interfaces listed above; private choreography is confined within each "
-            "owning domain, and replay mutation is wholly under `replay/`.",
+            "deleted root `compiler.py`, `contract.py`, `solver.py`, `program.py`, "
+            "`canonical_semantics.py`, `physical_semantics.py`, `pipeline.py`, "
+            "`profile.py`, and `profile_supervisor.py` have no forwarding replacement.",
+            "- Interface-depth audit: wrapper, selected runtime, and profiler replay "
+            "import only `replay.CanonicalReplay`; the owner performs normalization, "
+            "accepted-transition/reset ordering, repair admission, inspection, and "
+            "preparation. Exact-program consumers import decision, knowledge, "
+            "relationship, history, output, license, and predicate schemas from their "
+            "behavioral owners; `solver.executable` only composes those relations.",
+            "- Distributed-monolith audit: default cache capacities have one definition "
+            "in `solver.cache`, supervision limits have one definition in "
+            "`profiling.supervision_models`, and the architecture test rejects duplicate "
+            "owners and every removed catch-all path.",
         ]
     )
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")

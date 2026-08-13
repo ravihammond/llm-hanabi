@@ -1,4 +1,4 @@
-"""Knowledge ownership moved from the mature compiler."""
+"""Project exact knowledge-solving work into bounded workflow diagnostics."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .semantic import HSMResult
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import KnowledgeFrameKind
+from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.results import KnowledgeWorkCounts, SchedulerDiagnostics
 from ..solver.work import add_knowledge_work_counts, empty_knowledge_work_counts
 

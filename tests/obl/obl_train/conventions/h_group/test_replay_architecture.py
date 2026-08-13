@@ -131,8 +131,8 @@ def test_profiler_owners_have_only_responsibility_specific_dependencies() -> Non
     assert violations == []
 
 
-def test_replay_advancement_and_reset_are_owned_inside_replay() -> None:
-    """Root composition cannot own accepted-transition or reset mutation."""
+def test_replay_choreography_is_behind_one_deep_owner() -> None:
+    """Runtime composition cannot coordinate replay implementation modules."""
 
     runtime = _tree("runtime.py")
     root_definitions = {
@@ -152,20 +152,35 @@ def test_replay_advancement_and_reset_are_owned_inside_replay() -> None:
         }
         & root_definitions
     )
-    lane = _tree("replay/lane.py")
-    lane_definitions = {
-        node.name
-        for node in lane.body
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef))
-    }
+    replay_interface = _tree("replay/__init__.py")
+    owner = next(
+        node
+        for node in replay_interface.body
+        if isinstance(node, ast.ClassDef) and node.name == "CanonicalReplay"
+    )
+    methods = {node.name for node in owner.body if isinstance(node, ast.FunctionDef)}
     assert {
-        "HGroupLaneState",
-        "HGroupAdvanceResult",
-        "initialize_h_group_lane",
-        "advance_h_group_lane",
-        "advance_h_group_lane_with_reset",
-        "admit_h_group_repair",
-    } <= lane_definitions
+        "initialize_from_authority",
+        "advance_with_reset",
+        "admit_grounded_repair",
+        "boundary",
+        "prepare",
+        "record_authority_action",
+        "project_legal_actions",
+    } <= methods
+
+    for caller in ("runtime.py", "wrapper.py", "profiling/replay_execution.py"):
+        tree = _tree(caller)
+        replay_imports = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module
+            and "replay" in node.module
+        ]
+        assert all(
+            node.module in {"replay", "h_group.replay"} for node in replay_imports
+        )
 
 
 def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None:
@@ -176,10 +191,80 @@ def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None
         / "tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py"
     )
     source = oracle_test.read_text(encoding="utf-8")
+    replay_test = (
+        _PACKAGE.parents[4]
+        / "tests/obl/obl_train/conventions/h_group/test_replay_boundary.py"
+    ).read_text(encoding="utf-8")
 
     assert "evaluate_h_group_selected_action" not in source
     assert "HGroupLaneState" not in source
     assert "ReplayScenarioBuilder" not in source
+    assert ".replay." not in replay_test
+    assert "hand_card_ids" not in replay_test
+    assert "card_zone" not in replay_test
+    assert "card_slot" not in replay_test
+    assert "transition_action_id" not in replay_test
+    assert "transition_card_id" not in replay_test
+    assert "drawn_card_id" not in replay_test
+
+
+def test_root_and_exact_program_have_responsibility_owned_implementations() -> None:
+    """Former catch-alls cannot survive as root files or an omnibus schema."""
+
+    for deleted in (
+        "canonical_semantics.py",
+        "physical_semantics.py",
+        "pipeline.py",
+        "solver/program.py",
+    ):
+        assert not (_PACKAGE / deleted).exists()
+
+    expected_owners = {
+        "rules/canonical.py": "canonical_gtp",
+        "solver/physical_predicates.py": "pack_physical_predicate_sets",
+        "projections/evaluation.py": "evaluate_selected_action_jax",
+        "solver/decision_schema.py": "DecisionTable",
+        "solver/knowledge_schema.py": "KnowledgeFrameTable",
+        "rules/relationships/program_schema.py": "PlayConnectionTable",
+        "history/program_schema.py": "SourceTable",
+        "projections/program_schema.py": "OutputContributionTable",
+        "solver/predicate_schema.py": "PhysicalPredicateSetTable",
+        "solver/executable.py": "GuardedTemporalConstraintProgram",
+    }
+    for path, definition in expected_owners.items():
+        tree = _tree(path)
+        assert any(
+            isinstance(node, (ast.ClassDef, ast.FunctionDef))
+            and node.name == definition
+            for node in tree.body
+        )
+
+    production = list(_PACKAGE.rglob("*.py"))
+    capacity_owners = {
+        "DEFAULT_COMPLETED_STATE_CAPACITY": "solver/cache.py",
+        "DEFAULT_KNOWLEDGE_CACHE_CAPACITY": "solver/cache.py",
+        "DEFAULT_TIMEOUT_SECONDS": "profiling/supervision_models.py",
+        "DEFAULT_STREAM_CAPTURE_LIMIT_BYTES": "profiling/supervision_models.py",
+    }
+    for constant, expected_path in capacity_owners.items():
+        definitions = [
+            path.relative_to(_PACKAGE).as_posix()
+            for path in production
+            if any(
+                isinstance(node, (ast.Assign, ast.AnnAssign))
+                and (
+                    any(
+                        isinstance(target, ast.Name) and target.id == constant
+                        for target in node.targets
+                    )
+                    if isinstance(node, ast.Assign)
+                    else isinstance(node.target, ast.Name)
+                    and node.target.id == constant
+                )
+                for node in _tree(path.relative_to(_PACKAGE).as_posix()).body
+            )
+        ]
+        assert definitions == [expected_path]
 
 
 def test_h_group_import_graph_is_acyclic_and_root_exports_are_narrow() -> None:

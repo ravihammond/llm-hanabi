@@ -22,8 +22,8 @@ from .semantic import HSMResult
 
 if TYPE_CHECKING:
     pass
-from ..solver.program import KnowledgeFrameKind
-from ..solver.work import (
+from ..solver.vocabulary import KnowledgeFrameKind
+from ..solver.cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 )
