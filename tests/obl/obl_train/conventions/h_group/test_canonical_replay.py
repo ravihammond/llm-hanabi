@@ -17,7 +17,7 @@ from obl.obl_train.conventions.h_group.replay import (
 )
 
 _FULL_IDENTITY_MASK = (1 << 25) - 1
-_MAX_ACTIONS = 51
+_MAX_ACTIONS = 49
 _MAX_CARDS = 50
 _MAX_HAND_SIZE = 5
 _MAX_PLAYERS = 5

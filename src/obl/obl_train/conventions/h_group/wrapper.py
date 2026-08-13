@@ -10,24 +10,20 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .replay import (
-    CanonicalReplay,
-    HGroupLaneState,
-)
 from .runtime import (
+    HGroupLaneState,
+    advance_h_group_lane,
     evaluate_h_group_selected_action,
+    h_group_generation_id,
     h_group_constraint_info,
+    initialize_h_group_lane_from_authority,
+    project_h_group_legal_actions,
 )
 
 
 @struct.dataclass
 class HGroupWrapperState:
-    """Authority state and one generation-scoped HSM runtime lane.
-
-    Attributes:
-        env_state: Wrapped authority state used for environment transitions.
-        hsm_lane: Generation-scoped canonical replay and compiled HSM state.
-    """
+    """Authority state and one generation-scoped HSM runtime lane."""
 
     env_state: Any
     hsm_lane: HGroupLaneState
@@ -57,15 +53,14 @@ class HGroupWrapper(JaxMARLWrapper):
         """
 
         super().__init__(env)
-        self._replay = CanonicalReplay()
         self._mcvp_enabled = mcvp_enabled
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
         """Reset authority and initialize exactly one HSM Archive Generation."""
 
         obs, env_state = self._env.reset(key, **kwargs)
-        lane = self._replay.initialize_from_authority(
-            generation_id=self._replay.generation_id(key),
+        lane = initialize_h_group_lane_from_authority(
+            generation_id=h_group_generation_id(key),
             authority_state=env_state,
         )
         return obs, HGroupWrapperState(env_state=env_state, hsm_lane=lane)
@@ -100,43 +95,54 @@ class HGroupWrapper(JaxMARLWrapper):
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
+        legal_by_agent = jnp.stack(
+            [
+                self._env.get_legal_moves(state.env_state)[agent_id]
+                for agent_id in self.agents
+            ]
+        )
+        authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
+        canonical_legal = project_h_group_legal_actions(
+            state.hsm_lane,
+            authority_legal,
+        )
         classification = evaluate_h_group_selected_action(
             state.hsm_lane,
             selected_action_id=selected_action,
             num_players=self.num_agents,
             mcvp_enabled=self._mcvp_enabled,
+            authority_legal_action_mask=canonical_legal,
         )
 
         step_key, reset_key = jax.random.split(key)
         stepped_obs, stepped_env_state, reward, done, authority_info = (
             self._env.step_env(step_key, state.env_state, action)
         )
-        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
-
-        def reset_authority(_: None) -> tuple[Any, Any]:
-            """Construct replacement authority state after terminal."""
-
-            reset_obs, reset_env_state = self._env.reset(reset_key)
-            return reset_obs, reset_env_state
-
-        def keep_authority(_: None) -> tuple[Any, Any]:
-            """Retain the stepped authority state for a nonterminal transition."""
-
-            return stepped_obs, stepped_env_state
-
-        generation_was_reset = done["__all__"]
-        obs, next_env_state = jax.lax.cond(
-            generation_was_reset,
-            reset_authority,
-            keep_authority,
-            operand=None,
-        )
-        advance = self._replay.advance_with_reset(
+        advanced_lane = advance_h_group_lane(
             state.hsm_lane,
             selected_action_id=selected_action,
-            reset_requested=generation_was_reset,
-            reset_generation_id=next_generation_id,
-            reset_authority_state=next_env_state,
+        )
+        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
+
+        def reset_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
+            """Construct replacement authority and archive state after terminal."""
+
+            reset_obs, reset_env_state = self._env.reset(reset_key)
+            reset_lane = initialize_h_group_lane_from_authority(
+                generation_id=next_generation_id,
+                authority_state=reset_env_state,
+            )
+            return reset_obs, reset_env_state, reset_lane
+
+        def keep_generation(_: None) -> tuple[Any, Any, HGroupLaneState]:
+            return stepped_obs, stepped_env_state, advanced_lane
+
+        generation_was_reset = done["__all__"]
+        obs, next_env_state, lane = jax.lax.cond(
+            generation_was_reset,
+            reset_generation,
+            keep_generation,
+            operand=None,
         )
         constraint_info = h_group_constraint_info(
             classification,
@@ -152,7 +158,7 @@ class HGroupWrapper(JaxMARLWrapper):
         )
         return (
             obs,
-            HGroupWrapperState(env_state=next_env_state, hsm_lane=advance.active_lane),
+            HGroupWrapperState(env_state=next_env_state, hsm_lane=lane),
             reward,
             done,
             info,
@@ -174,23 +180,7 @@ def _h_group_step_info(
     generation_was_reset: jnp.ndarray,
     agents: list[str],
 ) -> dict[str, Any]:
-    """Publish detached canonical HSM observations and authority reward.
-
-    Args:
-        authority_info: Per-step Game Authority information copied before HSM
-            fields are attached.
-        authority_reward: Authority reward keyed by agent name.
-        constraint_info: Current selected-action Follow/Violation observations
-            with one row per agent.
-        generation_was_reset: Scalar sentinel indicating that the just-finished
-            Archive Generation was terminal and the active lane was replaced.
-        agents: Stable agent order used for every published leading axis.
-
-    Returns:
-        Authority information extended with environment reward, selected HSM
-        observations, and the existing generation-reset sentinel. Every added
-        field has shape ``[num_agents]`` and is detached from lane mutation.
-    """
+    """Publish detached canonical HSM observations and authority reward."""
 
     num_agents = len(agents)
     env_reward = jnp.asarray([authority_reward[agent] for agent in agents])

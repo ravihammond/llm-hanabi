@@ -29,25 +29,6 @@ def select_chop_slot(
     )
 
 
-def select_finesse_position_slot(
-    card_valid: jnp.ndarray,
-    already_gotten: jnp.ndarray,
-) -> jnp.ndarray:
-    """Select the newest valid card that has not already been gotten.
-
-    Args:
-        card_valid: Whether each corresponding hand slot contains a card.
-        already_gotten: Whether each card has a literal clue or a surviving
-            Prompt/Finesse obligation.
-
-    Returns:
-        The finesse-position slot, or ``-1`` when no eligible card remains.
-    """
-
-    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    return jnp.max(jnp.where(card_valid & ~already_gotten, slot_axis, -1), axis=-1)
-
-
 def select_focus_slot(
     touched: jnp.ndarray,
     already_gotten: jnp.ndarray,

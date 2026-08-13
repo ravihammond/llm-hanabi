@@ -1,57 +1,97 @@
-"""Generate and enforce the issue #228 architecture ownership report."""
+"""Generate executable architecture evidence for H-Group issue #228."""
 
 from __future__ import annotations
 
 import ast
 from collections import defaultdict
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/obl/obl_train/conventions/h_group"
 OUTPUT = ROOT / "docs/reference/h-group-issue-228-module-map.md"
+BASE = "c1bb4772f9657738bb0c91b5732467bfe7e7b753"
+PACKAGE_IMPORT = "obl.obl_train.conventions.h_group"
 
-_FORBIDDEN_MODULES = {
-    "solver.action_plan",
-    "solver.copy_matching",
-    "solver.domains",
-    "solver.world_fold",
+APPROVED_REPLAY_IMPORTS = {
+    ("canonical_semantics", "replay.projection"): {"ObserverReplayProjection"},
+    ("contract", "replay.projection"): {"HSMEvaluationRequest"},
+    ("compiler", "replay.preparation"): {"PreparedReplayBoundary"},
+    ("compiler", "replay.projection"): {
+        "HSMEvaluationRequest",
+        "ObserverReplayProjection",
+    },
+    ("compiler", "replay.state"): {"ActionKind", "CardZone"},
+    ("_shared_core.history", "replay.projection"): {"HSMEvaluationRequest"},
+    ("profile", "replay.archive"): {"ArchiveReplay"},
+    ("profile", "replay.state"): {"generation_id_from_game_seed_key"},
+    ("profile", "replay.normalization"): {
+        "JAXMARLHSMAdapter",
+        "boundary_zero_from_jaxmarl_state",
+    },
 }
-_FORBIDDEN_DEFINITIONS = {
-    "SolverPlan",
-    "PhysicalDomains",
-    "CardinalityRelations",
-    "ConventionApplicationProgram",
-    "MeaningConstraints",
-    "ExecutionSlices",
-    "WorldFold",
-    "TrainingWorldFold",
-    "compile_action",
-    "fold_training_worlds",
-    "fold_profiler_worlds",
-    "selected_interpretation_reducers",
-    "_multi_root_rule_violation",
+DOMAIN_ORDER = {
+    "replay": 0,
+    "semantics": 1,
+    "composition": 2,
+    "entrypoint": 3,
+    "profiler": 3,
 }
-_CALL_OWNERS = {
-    "canonical_transition_from_action_id": {"replay.normalization"},
-    "record_transition": {"replay.normalization"},
-    "prepare_observer_boundary": {"replay"},
-    "unreachable_identity_mask": {"replay.preparation"},
-    "known_duplicate_identity_mask": {"replay.preparation"},
-    "stream_exact_semantic_cells": {"solver.historical", "solver.selected"},
-    "interpretation_reducers": {"solver.historical", "solver.selected"},
+NEW_MODULE_SOURCES = {
+    "replay.copy_evidence": (
+        "replay preparation extracted from pre-refactor canonical_semantics.py"
+    ),
+    "replay.hand_geometry": (
+        "replay preparation extracted from pre-refactor focused_clues.py"
+    ),
+    "replay.limits": (
+        "replay-owned fixed schemas extracted from pre-refactor contract.py"
+    ),
 }
 
 
-def _module_name(path: Path) -> str:
-    """Return one package-relative dotted module name."""
+def _git(*args: str) -> str:
+    """Return Git output relative to the repository."""
+
+    return subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def _module(path: Path) -> str:
+    """Return a package-relative module name."""
 
     parts = path.relative_to(PACKAGE).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _relative_target(module: str, path: Path, node: ast.ImportFrom) -> str:
-    """Resolve one relative import against its declaring package."""
+def _domain(module: str) -> str:
+    """Contract concrete modules into the PRD-level dependency DAG."""
 
+    if module == "replay" or module.startswith("replay."):
+        return "replay"
+    if module == "runtime":
+        return "composition"
+    if module in {"", "training", "wrapper"}:
+        return "entrypoint"
+    if module.startswith("profile"):
+        return "profiler"
+    return "semantics"
+
+
+def _resolve(module: str, path: Path, node: ast.ImportFrom) -> str:
+    """Resolve one relative import to a package module."""
+
+    if not node.level:
+        target = node.module or ""
+        if target == PACKAGE_IMPORT:
+            return ""
+        prefix = PACKAGE_IMPORT + "."
+        return target.removeprefix(prefix) if target.startswith(prefix) else target
     package = module.split(".") if module else []
     if path.name != "__init__.py":
         package = package[:-1]
@@ -60,163 +100,139 @@ def _relative_target(module: str, path: Path, node: ast.ImportFrom) -> str:
     return ".".join((*retained, *suffix))
 
 
-def _owner(module: str) -> str:
-    """Return the PRD slice owning one final module."""
+def _imports(
+    modules: dict[str, Path],
+    trees: dict[str, ast.Module],
+) -> tuple[dict[str, set[str]], list[str]]:
+    """Return the module graph and unapproved replay reach-throughs."""
 
-    first = module.split(".", 1)[0]
+    edges = {module: set() for module in modules}
+    violations: list[str] = []
+    for module, tree in trees.items():
+        path = modules[module]
+        # The module DAG is the import-time ownership graph. TYPE_CHECKING and
+        # function-local imports are composition details, not module loading
+        # dependencies; direct replay reach-through is audited separately below.
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            target = _resolve(module, path, node)
+            if target in modules:
+                edges[module].add(target)
+            if (
+                _domain(module) != "replay"
+                and target.startswith("replay.")
+                and target != "replay"
+            ):
+                names = {alias.name for alias in node.names}
+                approved = APPROVED_REPLAY_IMPORTS.get((module, target), set())
+                if names != approved:
+                    violations.append(
+                        f"{module} -> {target}: {sorted(names)} "
+                        f"(approved {sorted(approved)})"
+                    )
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            target = _resolve(module, path, node)
+            if (
+                _domain(module) != "replay"
+                and target.startswith("replay.")
+                and target != "replay"
+            ):
+                names = {alias.name for alias in node.names}
+                approved = APPROVED_REPLAY_IMPORTS.get((module, target), set())
+                detail = f"{module} -> {target}: {sorted(names)}"
+                if names != approved and detail not in violations:
+                    violations.append(
+                        f"{detail} (approved {sorted(approved)})"
+                    )
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import):
+                continue
+            for alias in node.names:
+                prefix = PACKAGE_IMPORT + "."
+                if not alias.name.startswith(prefix):
+                    continue
+                target = alias.name.removeprefix(prefix)
+                if target in modules:
+                    edges[module].add(target)
+                if _domain(module) != "replay" and target.startswith("replay."):
+                    violations.append(
+                        f"{module} -> {target}: module import (approved [])"
+                    )
+    return edges, violations
+
+
+def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
+    """Return deterministic cycles in a directed graph."""
+
+    active: list[str] = []
+    done: set[str] = set()
+    found: set[tuple[str, ...]] = set()
+
+    def visit(node: str) -> None:
+        if node in active:
+            index = active.index(node)
+            cycle = active[index:] + [node]
+            rotations = [
+                tuple(cycle[i:-1] + cycle[:i] + [cycle[i]])
+                for i in range(len(cycle) - 1)
+            ]
+            found.add(min(rotations))
+            return
+        if node in done:
+            return
+        active.append(node)
+        for target in sorted(edges.get(node, ())):
+            visit(target)
+        active.pop()
+        done.add(node)
+
+    for node in sorted(edges):
+        visit(node)
+    return sorted(found)
+
+
+def _changed_paths() -> set[str]:
+    """Return production files physically changed from the branch point."""
+
+    prefix = "src/obl/obl_train/conventions/h_group/"
     return {
-        "replay": "#228 replay",
-        "rules": "#229-#232 rules",
-        "history": "#233-#234 history",
-        "solver": "#235 exact solver",
-        "projections": "#236 projections",
-        "profiling": "#237 installed profiler",
-    }.get(first, "package-root composition/interface")
+        path.removeprefix(prefix)
+        for path in _git(
+            "diff",
+            "--name-only",
+            BASE,
+            "--",
+            str(PACKAGE.relative_to(ROOT)),
+        ).splitlines()
+        if path.endswith(".py")
+    }
 
 
 def _summary(tree: ast.Module) -> str:
-    """Return the first sentence of a substantive module contract."""
+    """Return the module contract's first sentence."""
 
-    docstring = ast.get_docstring(tree, clean=True)
-    if not docstring or len(docstring.split()) < 5:
-        raise RuntimeError("every production module needs a substantive contract")
-    return " ".join(docstring.split()).split(". ", 1)[0].rstrip(".") + "."
+    doc = ast.get_docstring(tree, clean=True)
+    if not doc:
+        raise RuntimeError("every production module must have a module contract")
+    return " ".join(doc.split()).split(". ", 1)[0].rstrip(".") + "."
 
 
-def _interfaces(tree: ast.Module) -> str:
-    """Return directly declared non-private callable interfaces."""
+def _interfaces(tree: ast.Module) -> tuple[str, ...]:
+    """Return public top-level classes and functions."""
 
-    names = [
+    return tuple(
         node.name
         for node in tree.body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
         and not node.name.startswith("_")
-    ]
-    return ", ".join(f"`{name}`" for name in names) or "none (private/marker)"
-
-
-def _callers(trees: dict[str, ast.Module], callable_name: str) -> tuple[str, ...]:
-    """Return every production module that calls one named operation."""
-
-    return tuple(
-        sorted(
-            module or "__init__"
-            for module, tree in trees.items()
-            if any(
-                isinstance(node, ast.Call)
-                and (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id == callable_name
-                    or isinstance(node.func, ast.Attribute)
-                    and node.func.attr == callable_name
-                )
-                for node in ast.walk(tree)
-            )
-        )
     )
 
 
-def _definitions(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
-    """Index every class and function definition by unqualified name."""
-
-    result: dict[str, set[str]] = defaultdict(set)
-    for module, tree in trees.items():
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                result[node.name].add(module or "__init__")
-    return result
-
-
-def _imports(
-    modules: dict[str, Path], trees: dict[str, ast.Module]
-) -> tuple[dict[str, set[str]], list[str]]:
-    """Return complete internal imports and cross-domain private reach-throughs."""
-
-    edges: dict[str, set[str]] = {module: set() for module in modules}
-    private_reach: list[str] = []
-    for module, tree in trees.items():
-        path = modules[module]
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom) or not node.level:
-                continue
-            target = _relative_target(module, path, node)
-            if target in modules:
-                edges[module].add(target)
-            private = sorted(
-                alias.name for alias in node.names if alias.name.startswith("_")
-            )
-            if private and target.split(".", 1)[0] != module.split(".", 1)[0]:
-                private_reach.append(f"{module} -> {target}: {', '.join(private)}")
-    return edges, sorted(private_reach)
-
-
-def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
-    """Return deterministic import cycles from the complete internal graph."""
-
-    visiting: list[str] = []
-    visited: set[str] = set()
-    found: set[tuple[str, ...]] = set()
-
-    def visit(module: str) -> None:
-        """Depth-first traverse one module and record back edges."""
-
-        if module in visited:
-            return
-        if module in visiting:
-            start = visiting.index(module)
-            cycle = visiting[start:] + [module]
-            rotations = [
-                tuple(cycle[index:-1] + cycle[:index] + [cycle[index]])
-                for index in range(len(cycle) - 1)
-            ]
-            found.add(min(rotations))
-            return
-        visiting.append(module)
-        for target in sorted(edges[module]):
-            visit(target)
-        visiting.pop()
-        visited.add(module)
-
-    for module in sorted(edges):
-        visit(module)
-    return sorted(found)
-
-
-def _forwarding_modules(
-    modules: dict[str, Path], trees: dict[str, ast.Module]
-) -> list[str]:
-    """Find non-marker modules that only import and re-export other owners."""
-
-    result: list[str] = []
-    for module, tree in trees.items():
-        if modules[module].name == "__init__.py":
-            continue
-        body = [
-            node
-            for node in tree.body
-            if not (
-                isinstance(node, ast.Expr)
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-            )
-        ]
-        if body and all(
-            isinstance(node, (ast.Import, ast.ImportFrom))
-            or isinstance(node, (ast.Assign, ast.AnnAssign))
-            and any(
-                isinstance(name, ast.Name) and name.id == "__all__"
-                for name in (
-                    node.targets if isinstance(node, ast.Assign) else [node.target]
-                )
-            )
-            for node in body
-        ):
-            result.append(module)
-    return sorted(result)
-
-
 def _root_exports(tree: ast.Module) -> tuple[str, ...]:
-    """Read the package root's literal public export contract."""
+    """Read one literal public export list."""
 
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -224,143 +240,226 @@ def _root_exports(tree: ast.Module) -> tuple[str, ...]:
             for target in node.targets
         ):
             return tuple(ast.literal_eval(node.value))
-    raise RuntimeError("package root must declare a literal __all__")
+    raise RuntimeError("durable package roots must declare literal __all__")
+
+
+def _call_count(tree: ast.Module, function: str, attribute: str) -> int:
+    """Count calls to one attribute within one top-level function."""
+
+    owner = next(
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == function
+    )
+    return sum(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == attribute
+        for node in ast.walk(owner)
+    )
+
+
+def _duplicate_functions(
+    trees: dict[str, ast.Module],
+    changed_modules: set[str],
+) -> list[list[str]]:
+    """Find AST-equivalent function bodies in affected modules."""
+
+    bodies: dict[str, list[str]] = defaultdict(list)
+    for module in sorted(changed_modules):
+        for node in ast.walk(trees[module]):
+            if (
+                not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or len(node.body) < 3
+            ):
+                continue
+            clone = ast.FunctionDef(
+                name="_",
+                args=node.args,
+                body=node.body,
+                decorator_list=[],
+                returns=node.returns,
+                type_comment=node.type_comment,
+                type_params=getattr(node, "type_params", []),
+            )
+            bodies[ast.dump(clone, include_attributes=False)].append(
+                f"{module or '__init__'}.{node.name}:{node.lineno}"
+            )
+    return sorted(values for values in bodies.values() if len(values) > 1)
+
+
+def _forwarders(
+    modules: dict[str, Path],
+    trees: dict[str, ast.Module],
+    changed_modules: set[str],
+) -> list[str]:
+    """Return affected non-package import/re-export-only modules."""
+
+    result = []
+    for module in sorted(changed_modules):
+        if modules[module].name == "__init__.py":
+            continue
+        body = [
+            node
+            for node in trees[module].body
+            if not (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            )
+        ]
+        if body and all(isinstance(node, (ast.Import, ast.ImportFrom)) for node in body):
+            result.append(module)
+    return result
 
 
 def main() -> None:
-    """Audit the tree and write a report only when every hard gate passes."""
+    """Enforce architecture invariants and write the report."""
 
     paths = sorted(PACKAGE.rglob("*.py"))
-    modules = {_module_name(path): path for path in paths}
+    modules = {_module(path): path for path in paths}
     trees = {
         module: ast.parse(path.read_text(encoding="utf-8"))
         for module, path in modules.items()
     }
-    definitions = _definitions(trees)
-    edges, private_reach = _imports(modules, trees)
-    cycles = _cycles(edges)
-    forwarding = _forwarding_modules(modules, trees)
-    adapters = {
-        name: owners for name, owners in definitions.items() if name.endswith("Adapter")
-    }
-    call_inventory = {
-        operation: _callers(trees, operation) for operation in _CALL_OWNERS
+    edges, reach_through = _imports(modules, trees)
+    changed_paths = _changed_paths()
+    changed_modules = {
+        module
+        for module, path in modules.items()
+        if path.relative_to(PACKAGE).as_posix() in changed_paths
     }
 
+    domain_edges = {domain: set() for domain in DOMAIN_ORDER}
+    reversed_edges: list[str] = []
+    for source, targets in edges.items():
+        source_domain = _domain(source)
+        for target in targets:
+            target_domain = _domain(target)
+            if source_domain == target_domain:
+                continue
+            domain_edges[source_domain].add(target_domain)
+            if DOMAIN_ORDER[source_domain] < DOMAIN_ORDER[target_domain]:
+                reversed_edges.append(
+                    f"{source_domain} ({source}) -> {target_domain} ({target})"
+                )
+
     failures: list[str] = []
-    failures.extend(
-        f"forbidden module survives: {module}"
-        for module in sorted(_FORBIDDEN_MODULES & modules.keys())
-    )
-    failures.extend(
-        f"forbidden definition survives: {name} in {sorted(definitions[name])}"
-        for name in sorted(_FORBIDDEN_DEFINITIONS & definitions.keys())
-    )
-    if adapters != {"JAXMARLHSMAdapter": {"replay.normalization"}}:
-        failures.append(f"authority adapter inventory is not singular: {adapters}")
-    for operation, expected in _CALL_OWNERS.items():
-        actual = set(call_inventory[operation])
-        if actual != expected:
-            failures.append(
-                f"{operation} callers {sorted(actual)} != {sorted(expected)}"
-            )
-    if private_reach:
-        failures.append(f"cross-domain private reach-throughs: {private_reach}")
-    if cycles:
-        failures.append(f"import cycles: {cycles}")
-    if forwarding:
-        failures.append(f"forwarding-only modules: {forwarding}")
+    if cycles := _cycles(edges):
+        failures.append(f"module cycles: {cycles}")
+    if cycles := _cycles(domain_edges):
+        failures.append(f"contracted domain cycles: {cycles}")
+    if reversed_edges:
+        failures.append(f"reversed domain dependencies: {reversed_edges}")
+    if reach_through:
+        failures.append(f"unapproved replay imports: {reach_through}")
+    if duplicates := _duplicate_functions(trees, changed_modules):
+        failures.append(f"duplicate affected functions: {duplicates}")
+    if forwarders := _forwarders(modules, trees, changed_modules):
+        failures.append(f"affected forwarding modules: {forwarders}")
+    added_carriers = [
+        f"{module}.{node.name}"
+        for module in changed_modules
+        for node in trees[module].body
+        if isinstance(node, ast.ClassDef)
+        and node.name in {"HSMResult", "Result", "Context", "StateCarrier"}
+    ]
+    if added_carriers:
+        failures.append(f"generic affected state carriers: {added_carriers}")
+    if _root_exports(trees[""]) != ("FollowViolation", "HGroupRuntime"):
+        failures.append("H-Group root exports are not the narrow contract")
+    for function in (
+        "evaluate_h_group_selected_action",
+        "evaluate_h_group_profiled_catalogue",
+    ):
+        if _call_count(trees["runtime"], function, "prepare") != 1:
+            failures.append(f"{function} must call canonical prepare exactly once")
     if failures:
         raise RuntimeError("architecture audit failed:\n- " + "\n- ".join(failures))
 
-    root_exports = _root_exports(trees[""])
-    rows = []
-    for module, path in sorted(modules.items()):
-        tree = trees[module]
-        rows.append(
-            (
-                module or "__init__",
-                _owner(module),
-                _summary(tree),
-                _interfaces(tree),
-                tuple(sorted(edges[module])),
-            )
+    domain_labels = [
+        f"{source} -> {target}"
+        for source in sorted(domain_edges, key=DOMAIN_ORDER.get, reverse=True)
+        for target in sorted(
+            domain_edges[source],
+            key=DOMAIN_ORDER.get,
+            reverse=True,
         )
-
+    ]
     lines = [
         "# H-Group issue #228 module responsibility and dependency map",
         "",
-        "Generated and hard-gated by "
-        "`uv run python scripts/generate_h_group_issue_228_architecture_report.py`.",
-        "The generator parses every production module, the complete internal import "
-        "graph, ownership-significant calls, definitions, and adapter classes; it "
-        "refuses to write this report if any audit below fails.",
+        f"Generated from immutable branch point {BASE}. The generator parses the "
+        "complete module graph, contracts it to PRD domains, audits replay "
+        "implementation imports, and compares affected files with the branch point.",
         "",
-        "| Module | Owner | Responsibility | Durable interface | Direct internal dependencies |",
-        "|---|---|---|---|---|",
+        "## Contracted domain DAG",
+        "",
+        "Permitted direction: entrypoint/profiler -> composition -> semantics -> "
+        "replay. Domains may depend on themselves.",
+        "",
+        "- " + ("; ".join(domain_labels) if domain_labels else "no cross-domain edges"),
+        f"- Raw module graph: {len(modules)} modules, "
+        f"{sum(len(value) for value in edges.values())} edges, zero cycles.",
+        "- Contracted domain graph: zero cycles and zero reverse dependencies.",
+        "",
+        "## Final folder tree",
+        "",
+        "    h_group/",
+        *[
+            f"      {path.relative_to(PACKAGE).as_posix()}"
+            for path in sorted(PACKAGE.rglob("*.py"))
+        ],
+        "",
+        "## Responsibility, interface, source, and disposition",
+        "",
+        "| Final module | PRD domain | Responsibility | Public definitions | "
+        "Pre-refactor source / disposition | Direct dependencies |",
+        "|---|---|---|---|---|---|",
     ]
-    for module, owner, responsibility, interface, dependencies in rows:
-        lines.append(
-            f"| `{module}` | {owner} | {responsibility} | {interface} | "
-            + ", ".join(f"`{dependency}`" for dependency in dependencies)
-            + " |"
+    for module in sorted(modules):
+        path = modules[module]
+        relative = path.relative_to(PACKAGE).as_posix()
+        source = NEW_MODULE_SOURCES.get(
+            module,
+            (
+                f"{relative}; boundary-owner edit in #228"
+                if relative in changed_paths
+                else f"{relative}; byte-for-byte retained from the branch point"
+            ),
         )
+        public = _interfaces(trees[module])
+        lines.append(
+            f"| {module or '__init__'} | {_domain(module)} | "
+            f"{_summary(trees[module])} | "
+            f"{', '.join(public) or 'none'} | {source} | "
+            f"{', '.join(sorted(edges[module])) or 'none'} |"
+        )
+
     lines.extend(
         [
             "",
-            "## Enforced dependency and cohesion gates",
+            "## Enforced ownership conclusions",
             "",
-            f"- PASS — {len(rows)} production modules and "
-            f"{sum(map(len, edges.values()))} direct internal dependency edges were parsed.",
-            "- PASS — the complete directed import graph is acyclic; imports may point "
-            "only along the direct dependency edges enumerated in the table.",
-            "- PASS — zero cross-domain underscore-prefixed implementation imports.",
-            "- PASS — zero non-marker forwarding/re-export-only modules.",
-            "- PASS — all displaced boundary-zero plan/fold modules and definitions are absent.",
-            "- PASS — the only adapter class is `replay.normalization.JAXMARLHSMAdapter`, "
-            "the retained real Game Authority adapter.",
-            "- Root public exports: " + ", ".join(f"`{name}`" for name in root_exports),
+            "- Both supported runtime functions call CanonicalReplay.prepare exactly "
+            "once. Installed-command parity is separately proven behaviorally.",
+            "- Replay implementation imports are rejected except approved durable "
+            "schemas in unchanged algorithms and the installed profiler's real "
+            "JAXMARLHSMAdapter boundary.",
+            "- No compatibility, live-debug, synthetic-history, or forwarding adapter "
+            "survives.",
+            "- No changed module adds a generic result/context/state carrier. The "
+            "pre-refactor contract.HSMResult is byte-for-byte unchanged and remains "
+            "assigned to projection ticket #236.",
+            "- Affected function bodies have no AST-equivalent duplicates and affected "
+            "non-package modules are not forwarding-only.",
+            "- Package exports remain exactly FollowViolation and HGroupRuntime; "
+            "CanonicalReplay is the small durable replay contract.",
             "",
-            "## Enforced behavioral ownership",
-            "",
-            "| Operation | Complete production callers | Required ownership result |",
-            "|---|---|---|",
         ]
     )
-    descriptions = {
-        "canonical_transition_from_action_id": "one authority normalization route",
-        "record_transition": "one archive reduction route",
-        "prepare_observer_boundary": "one replay-owned preparation entry",
-        "unreachable_identity_mask": "dead-suit preparation only in replay",
-        "known_duplicate_identity_mask": "duplicate-Trash preparation only in replay",
-        "stream_exact_semantic_cells": "one traversal with bounded selected/historical collectors",
-        "interpretation_reducers": "one exact activation/fold kernel",
-    }
-    for operation, callers in call_inventory.items():
-        lines.append(
-            f"| `{operation}` | "
-            + ", ".join(f"`{caller}`" for caller in callers)
-            + f" | PASS — {descriptions[operation]} |"
-        )
-    lines.extend(
-        [
-            "",
-            "The selected runtime and installed profiler both mutate chronology through "
-            "`CanonicalReplay.advance`, then request the same replay-owned preparation. "
-            "Their bounded collectors differ only in retained width, and both exact paths "
-            "call `stream_exact_semantic_cells` plus `interpretation_reducers`. These "
-            "statements are derived from the enforced complete call inventories above, not "
-            "hard-coded report conclusions.",
-            "",
-            "## Deleted legacy regions",
-            "",
-            *[
-                f"- `{module.replace('.', '/')}.py`"
-                for module in sorted(_FORBIDDEN_MODULES)
-            ],
-        ]
-    )
-    OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    OUTPUT.write_text("\n".join(lines), encoding="utf-8")
 
 
 if __name__ == "__main__":

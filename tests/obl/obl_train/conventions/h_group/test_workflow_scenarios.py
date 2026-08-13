@@ -1,4 +1,4 @@
-"""Acceptance scenarios observed only through the two durable H-Group seams."""
+"""Reusable H-Group scenarios through the two retained workflows."""
 
 from __future__ import annotations
 
@@ -12,26 +12,36 @@ import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
-from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
-from obl.obl_train.conventions.h_group.replay import CanonicalReplay
-from obl.obl_train.conventions.h_group.runtime import (
-    evaluate_h_group_selected_action,
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.contract import (
+    FollowViolation,
+    MAX_ACTIONS,
+)
+from obl.obl_train.conventions.h_group.replay import (
+    BoundaryZeroGame,
+    GroundedRepair,
+    HGroupLaneState,
+)
+from obl.obl_train.conventions.h_group.replay.normalization import (
+    boundary_zero_from_jaxmarl_state,
 )
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
-    KnowledgeQuery,
     PhysicalCSPCase,
     SignedRestriction,
     enumerate_feasible_assignments,
     evaluate_query,
+    KnowledgeQuery,
     supported_identities,
 )
 
 _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
     name="boundary-zero-duplicate-rank-five",
+    # Oracle identity 0 maps to physical red rank five; identity 1 maps to
+    # physical red rank one in the workflow input below.
     identity_copy_counts=(1, 3),
     cell_domains=((0, 1), (0, 1)),
     expected_assignments=(),
@@ -43,6 +53,9 @@ _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
 
 _MATCHING_KNOWLEDGE_CASE = PhysicalCSPCase(
     name="boundary-zero-matching-known-playable",
+    # Oracle identity 0 maps to red rank one; identity 1 maps to red rank five.
+    # The loose base multiplicity keeps the named exact-cardinality relation
+    # independently observable in this test-owned exhaustive model.
     identity_copy_counts=(3, 2),
     cell_domains=((0, 1), (1,)),
     cardinalities=(
@@ -62,169 +75,147 @@ _MATCHING_KNOWLEDGE_CASE = PhysicalCSPCase(
 )
 
 
-class _CurrentActorHiddenTruthAuthority(JaxMARLWrapper):
-    """Vary only current-actor hidden truth at the real authority seam."""
+def _standard_deck() -> list[tuple[int, int]]:
+    """Return a complete standard Deck Order for Boundary 0."""
 
-    def __init__(self, env: Any, *, swap_hidden_slots: bool) -> None:
-        super().__init__(env)
-        self._swap_hidden_slots = swap_hidden_slots
-
-    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
-        """Reset JAXMARL and optionally exchange two actor-hidden cards."""
-
-        observations, state = self._env.reset(key, **kwargs)
-        if self._swap_hidden_slots:
-            actor = jnp.argmax(state.cur_player_idx)
-            hand = state.player_hands[actor]
-            swapped = hand.at[0].set(hand[3]).at[3].set(hand[0])
-            state = state.replace(
-                player_hands=state.player_hands.at[actor].set(swapped)
-            )
-        return observations, state
+    return [
+        (color, rank)
+        for color in range(5)
+        for rank, copies in enumerate((3, 2, 2, 2, 1))
+        for _ in range(copies)
+    ]
 
 
-class _PresetDeckAuthority(JaxMARLWrapper):
-    """Expose one physically valid Deck Order through the real authority seam."""
-
-    def __init__(
-        self,
-        env: Any,
-        *,
-        deck_order: tuple[int, ...],
-        first_player: int = 0,
-    ) -> None:
-        super().__init__(env)
-        self._deck_order = deck_order
-        self._first_player = first_player
-
-    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
-        """Reset authority with the supplied standard physical Deck Order."""
-
-        observations, state = self._env.reset(key, **kwargs)
-        cards = jnp.stack(
-            [
-                jnp.outer(
-                    jax.nn.one_hot(identity // 5, 5),
-                    jax.nn.one_hot(identity % 5, 5),
-                )
-                for identity in self._deck_order
-            ]
-        )
-        dealt = state.player_hands.shape[0] * state.player_hands.shape[1]
-        hands = cards[:dealt].reshape(state.player_hands.shape)
-        deck = jnp.zeros_like(state.deck).at[dealt:].set(cards[dealt:])
-        current_player = jax.nn.one_hot(
-            self._first_player,
-            state.player_hands.shape[0],
-        )
-        state = state.replace(
-            player_hands=hands,
-            deck=deck,
-            cur_player_idx=current_player,
-            seat_order=jnp.arange(state.player_hands.shape[0], dtype=jnp.int32),
-        )
-        return observations, state
-
-
-def _standard_identity_deck() -> tuple[int, ...]:
-    """Return the complete standard Deck Order as physical identity indices."""
-
-    return tuple(
-        identity for identity in range(25) for _ in range((3, 2, 2, 2, 1)[identity % 5])
-    )
-
-
-def _deck_with_prefix(identities: tuple[int, ...]) -> tuple[int, ...]:
+def _deck_with_prefix(identities: tuple[int, ...]) -> list[tuple[int, int]]:
     """Return a standard Deck Order beginning with exact physical identities."""
 
-    deck = list(_standard_identity_deck())
+    deck = [
+        identity
+        for identity in range(25)
+        for _ in range((3, 2, 2, 2, 1)[identity % 5])
+    ]
     for destination, identity in enumerate(identities):
         source = deck.index(identity, destination)
         deck[destination], deck[source] = deck[source], deck[destination]
-    return tuple(deck)
+    return [(identity // 5, identity % 5) for identity in deck]
 
 
-def _step_selected_training(
+def _initialize_lane(
     *,
-    game_seed: int,
+    generation_id: int,
+    deck_order: list[tuple[int, int]],
     num_players: int,
-    action_ids: tuple[int, ...],
-    authority: Any | None = None,
-    mcvp_enabled: bool = False,
-) -> dict[str, Any]:
-    """Run accepted actions through the selected-training environment seam."""
+    source_id: str,
+    first_player: int = 0,
+) -> HGroupLaneState:
+    """Initialize the durable replay seam from an explicit standard deck."""
 
-    environment = HGroupRuntime(mcvp_enabled=mcvp_enabled).wrap_environment(
-        authority or jaxmarl.make("hanabi", num_agents=num_players)
+    del source_id
+    hand_size = 5 if num_players <= 3 else 4
+    identities = jnp.asarray(
+        [color * 5 + rank for color, rank in deck_order],
+        dtype=jnp.uint8,
     )
-    reset_key = keys_from_game_seed_range(game_seed, 1)[0]
-    _, state = environment.reset(reset_key)
-    info: dict[str, Any] = {}
-    for index, action_id in enumerate(action_ids):
-        actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
-        acting_agent = int(state.env_state.seat_order[actor_seat])
-        hand_size = 5 if num_players <= 3 else 4
-        noop_action_id = 2 * hand_size + 10 * (num_players - 1)
-        actions = {
-            agent: jnp.asarray(
-                action_id if agent_index == acting_agent else noop_action_id,
-                dtype=jnp.int32,
-            )
-            for agent_index, agent in enumerate(environment.agents)
-        }
-        _, state, _, _, info = environment.step(
-            jax.random.fold_in(reset_key, index),
-            state,
-            actions,
-        )
-    return info
-
-
-def _selected_pair(info: dict[str, Any]) -> tuple[bool, bool]:
-    """Return the acting row's published Follow and Violation pair."""
-
-    acting_agent = int(jnp.argmax(info["is_acting_player"]))
-    return (
-        bool(info["hsm_follow"][acting_agent]),
-        bool(info["hsm_violation"][acting_agent]),
+    dealt = num_players * hand_size
+    hand_valid = (
+        jnp.arange(5, dtype=jnp.int8)[:, None] < num_players
+    ) & (jnp.arange(5, dtype=jnp.int8)[None, :] < hand_size)
+    hand_identity = jnp.zeros((5, 5), dtype=jnp.uint8)
+    hand_identity = hand_identity.at[:num_players, :hand_size].set(
+        identities[:dealt].reshape(num_players, hand_size)
+    )
+    draw_count = 50 - dealt
+    draw_valid = jnp.arange(50, dtype=jnp.int16) < draw_count
+    draw_identity = jnp.zeros((50,), dtype=jnp.uint8)
+    draw_identity = draw_identity.at[:draw_count].set(identities[dealt:])
+    return h_group_runtime.initialize_h_group_lane(
+        generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
+        boundary_zero_game=BoundaryZeroGame(
+            num_players=jnp.asarray(num_players, dtype=jnp.int8),
+            hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
+            first_player=jnp.asarray(first_player, dtype=jnp.int8),
+            initial_hand_valid=hand_valid,
+            initial_hand_identity=hand_identity,
+            draw_pile_valid=draw_valid,
+            draw_pile_identity=draw_identity,
+        ),
     )
 
 
-def _selected_after_canonical_replay(
+def _record_action(
+    lane: HGroupLaneState,
     *,
-    game_seed: int,
-    num_players: int,
-    accepted_action_ids: tuple[int, ...],
-    candidate_action_id: int,
-) -> tuple[bool, bool]:
-    """Replay accepted history and classify one selected runtime candidate."""
+    action_id: int,
+) -> HGroupLaneState:
+    """Append one accepted action through the durable runtime seam."""
 
-    reset_key = keys_from_game_seed_range(game_seed, 1)[0]
-    authority = jaxmarl.make("hanabi", num_agents=num_players)
-    _, authority_state = authority.reset(reset_key)
-    replay = CanonicalReplay()
-    lane = replay.initialize_from_authority(
-        generation_id=replay.generation_id(reset_key),
-        authority_state=authority_state,
-    )
-    for action_id in accepted_action_ids:
-        lane = replay.advance(
-            lane,
-            selected_action_id=jnp.asarray(action_id, dtype=jnp.int32),
-        )
-    result = evaluate_h_group_selected_action(
+    return h_group_runtime.advance_h_group_lane(
         lane,
-        selected_action_id=jnp.asarray(candidate_action_id, dtype=jnp.int32),
-        num_players=num_players,
+        selected_action_id=jnp.asarray(action_id, dtype=jnp.int8),
     )
-    return bool(result.follows), bool(result.violates)
+
+
+def _admit_grounded_repair(
+    lane: HGroupLaneState,
+    repair: GroundedRepair,
+) -> HGroupLaneState:
+    """Admit one Grounded Repair through the durable runtime seam."""
+
+    return h_group_runtime.admit_h_group_repair(lane, repair)
+
+
+def _seed_deck(
+    game_seed: int,
+    num_players: int,
+) -> tuple[list[tuple[int, int]], int]:
+    """Return one profiler Game Seed's Deck Order and first seat."""
+
+    authority = jaxmarl.make("hanabi", num_agents=num_players)
+    _, state = authority.reset(keys_from_game_seed_range(game_seed, 1)[0])
+    game = boundary_zero_from_jaxmarl_state(state)
+    identities = [
+        int(identity)
+        for identity, valid in zip(
+            game.initial_hand_identity.reshape(-1).tolist(),
+            game.initial_hand_valid.reshape(-1).tolist(),
+            strict=True,
+        )
+        if valid
+    ]
+    identities.extend(
+        int(identity)
+        for identity, valid in zip(
+            game.draw_pile_identity.tolist(),
+            game.draw_pile_valid.tolist(),
+            strict=True,
+        )
+        if valid
+    )
+    return (
+        [(identity // 5, identity % 5) for identity in identities],
+        int(game.first_player),
+    )
+
+
+def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
+    """Return the profiler's two-player Game Seed 0 Deck Order and first seat."""
+
+    return _seed_deck(0, 2)
 
 
 def _run_installed_profiler(
     json_output: Path,
     *arguments: str,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-    """Run the installed profiler and read its versioned structured output."""
+    """Run the installed profiler and return its process and structured report.
+
+    Args:
+        json_output: Temporary path that receives the command-owned JSON report.
+        *arguments: Profiler arguments preceding output and timeout options.
+
+    Returns:
+        The completed process and parsed structured report.
+    """
 
     completed = subprocess.run(
         (
@@ -246,312 +237,197 @@ def _run_installed_profiler(
     return completed, json.loads(json_output.read_text(encoding="utf-8"))
 
 
-def _profiled_actions(structured: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return durable action classifications from the profiler report."""
+def _profile_actions(structured: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project the command report to its durable behavioral action rows."""
 
     return [
         {
-            "action_id": action["action_id"],
-            "follows": action["follows"],
-            "violates": action["violates"],
+            "action_id": int(action["action_id"]),
+            "follows": bool(action["follows"]),
+            "violates": bool(action["violates"]),
         }
         for action in structured["outcome"]["classifications"]
     ]
 
 
-@pytest.mark.jax
-def test_boundary_zero_blind_play_violates_through_selected_training() -> None:
-    """Boundary zero uses the ordinary wrapped selected-action pathway."""
+def _profile_hierarchy_work(structured: dict[str, Any]) -> dict[str, int]:
+    """Return the command's rule-owned hierarchy work counters."""
 
-    info = _step_selected_training(game_seed=0, num_players=2, action_ids=(5,))
-
-    assert _selected_pair(info) == (False, True)
+    return structured["outcome"]["calculation"]["hierarchy_work"]
 
 
-@pytest.mark.jax
-def test_recorded_action_chronology_reaches_selected_training() -> None:
-    """A second action observes chronology recorded by the wrapped authority."""
-
-    info = _step_selected_training(
-        game_seed=0,
-        num_players=2,
-        action_ids=(5, 5),
-    )
-
-    assert _selected_pair(info) == (False, True)
-
-
-@pytest.mark.jax
-def test_selected_training_ignores_current_actor_hidden_truth_through_wrapped_authority() -> (
-    None
-):
-    """Observer-equivalent actor hands publish the same selected classification."""
-
-    def observe(swap_hidden_slots: bool) -> tuple[bool, bool]:
-        info = _step_selected_training(
-            game_seed=0,
-            num_players=2,
-            action_ids=(5,),
-            authority=_CurrentActorHiddenTruthAuthority(
-                jaxmarl.make("hanabi", num_agents=2),
-                swap_hidden_slots=swap_hidden_slots,
-            ),
-        )
-        return _selected_pair(info)
-
-    assert observe(False) == observe(True) == (False, True)
-
-
-def _classify_direct_clue(
-    actor_hand: tuple[int, ...],
+def _evaluate_selected_action(
+    history: HGroupLaneState,
     *,
-    recipient_hand: tuple[int, ...] = (1, 2, 5, 3, 4),
-    future_swap: bool = False,
-    response: bool = False,
-) -> tuple[bool, bool]:
-    """Classify one identity-sensitive direct clue through selected training."""
-
-    deck = list(_deck_with_prefix(actor_hand + recipient_hand))
-    if future_swap:
-        deck[10], deck[11] = deck[11], deck[10]
-    info = _step_selected_training(
-        game_seed=0,
-        num_players=2,
-        action_ids=(15, 7) if response else (15,),
-        authority=_PresetDeckAuthority(
-            jaxmarl.make("hanabi", num_agents=2),
-            deck_order=tuple(deck),
-        ),
-    )
-    return _selected_pair(info)
-
-
-def _classify_preset_history(
-    dealt_prefix: tuple[int, ...],
-    action_ids: tuple[int, ...],
-    *,
-    num_players: int = 2,
+    target_boundary: int,
+    evidence_boundary: int,
+    perspective_player: int,
+    legal_action_mask: jnp.ndarray,
+    selected_action_id: int,
     mcvp_enabled: bool = False,
-) -> tuple[bool, bool]:
-    """Classify the final action of one physical supported-workflow history."""
+) -> FollowViolation:
+    """Classify one explicitly coordinated scenario through training.
 
-    info = _step_selected_training(
-        game_seed=0,
-        num_players=num_players,
-        action_ids=action_ids,
-        authority=_PresetDeckAuthority(
-            jaxmarl.make("hanabi", num_agents=num_players),
-            deck_order=_deck_with_prefix(dealt_prefix),
-        ),
+    The retained training seam trusts its authority-owned inputs, so this
+    test helper asserts that the scenario names the archive's current Replay
+    Boundary, acting player, and an authority-legal selected action before it
+    invokes that seam.
+
+    Args:
+        history: Authority-normalized history at the classification boundary.
+        target_boundary: Replay Boundary the scenario asks to classify.
+        evidence_boundary: Latest boundary whose evidence the scenario permits.
+        perspective_player: Acting player whose selected action is classified.
+        legal_action_mask: Authority-legal actions at the Replay Boundary.
+        selected_action_id: Authority-selected Canonical Action ID.
+        mcvp_enabled: Whether the static, default-off MCVP rule is enabled.
+
+    Returns:
+        The selected action's Follow and Violation classification.
+
+    Raises:
+        AssertionError: If the scenario coordinates do not describe the current
+            trusted selected-action training input.
+    """
+
+    boundary = int(history.archive.transition_count)
+    assert target_boundary == evidence_boundary == boundary
+    assert perspective_player == int(history.archive.current_player[boundary])
+    assert bool(legal_action_mask[selected_action_id])
+    return h_group_runtime.evaluate_h_group_selected_action(
+        h_group_runtime.HGroupLaneState(archive=history.archive),
+        selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
+        num_players=int(history.archive.num_players),
         mcvp_enabled=mcvp_enabled,
-    )
-    return _selected_pair(info)
-
-
-@pytest.mark.jax
-def test_current_actor_hidden_truth_cannot_affect_observer_preparation() -> None:
-    """Vary hidden truth while retaining a discriminating visible-clue control."""
-
-    first_hidden_hand = (5, 6, 7, 8, 9)
-    second_hidden_hand = (10, 11, 12, 13, 14)
-    assert _classify_direct_clue(
-        first_hidden_hand,
-        recipient_hand=(5, 5, 6, 7, 8),
-    ) == (False, True)
-    assert _classify_direct_clue(first_hidden_hand) == (True, False)
-    assert _classify_direct_clue(first_hidden_hand) == _classify_direct_clue(
-        second_hidden_hand
+        authority_legal_action_mask=legal_action_mask[:49],
     )
 
 
-@pytest.mark.jax
-@pytest.mark.parametrize("num_players", (2, 3, 4, 5))
-def test_boundary_zero_replay_supports_every_player_topology(num_players: int) -> None:
-    """The ordinary wrapper path classifies all supported 2-5 player shapes."""
-
-    hand_size = 5 if num_players <= 3 else 4
-    info = _step_selected_training(
-        game_seed=num_players,
-        num_players=num_players,
-        action_ids=(hand_size,),
-    )
-
-    assert _selected_pair(info) == (False, True)
-
-
-@pytest.mark.jax
-@pytest.mark.parametrize(
-    ("dealt_prefix", "action_ids"),
-    (
-        (
-            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7),
-            (10, 0, 18, 4, 17, 15, 0, 0),
-        ),
-        ((3, 5, 6, 7, 8, 3, 10, 11, 12, 13), (18, 18, 10, 10, 0)),
-    ),
-    ids=("dead-suit", "duplicate-trash"),
-)
-def test_trash_evidence_preserves_selected_workflows(
-    dealt_prefix: tuple[int, ...], action_ids: tuple[int, ...]
+def _assert_selected_profiler_parity(
+    history: HGroupLaneState,
+    *,
+    boundary: int,
+    structured: dict[str, Any],
 ) -> None:
-    """Dead-suit and duplicate-copy evidence outrank ordinary chop geometry."""
+    """Require selected-action parity for every profiler-legal action.
 
-    assert _classify_preset_history(dealt_prefix, action_ids) == (True, False)
+    Args:
+        history: Training history reconstructed from the profiler preset.
+        boundary: Replay Boundary inspected by both workflows.
+        structured: Installed-profiler structured report for that boundary.
 
+    """
 
-@pytest.mark.jax
-@pytest.mark.parametrize(
-    ("dealt_prefix", "action_ids", "mcvp_enabled", "expected"),
-    (
-        (
-            (5, 6, 7, 8, 9, 0, 11, 12, 13, 14),
-            (0,),
-            False,
-            (False, True),
-        ),
-        (
-            (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
-            (15, 15, 15),
-            False,
-            (True, False),
-        ),
-        (
-            (10, 11, 12, 13, 14, 0, 1, 2, 3, 4),
-            (15, 15, 15),
-            True,
-            (False, True),
-        ),
-    ),
-    ids=("early-game", "tempo-default", "tempo-mcvp"),
-)
-def test_early_game_and_mcvp_preserve_selected_workflows(
-    dealt_prefix: tuple[int, ...],
-    action_ids: tuple[int, ...],
-    mcvp_enabled: bool,
-    expected: tuple[bool, bool],
-) -> None:
-    """Early Game and optional MCVP retain their distinct clue/discard rules."""
-
-    assert (
-        _classify_preset_history(dealt_prefix, action_ids, mcvp_enabled=mcvp_enabled)
-        == expected
-    )
+    profiled_actions = _profile_actions(structured)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in profiled_actions],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    perspective_player = int(history.archive.current_player[boundary])
+    for profiled in profiled_actions:
+        action_id = int(profiled["action_id"])
+        training = _evaluate_selected_action(
+            history,
+            target_boundary=boundary,
+            evidence_boundary=boundary,
+            perspective_player=perspective_player,
+            legal_action_mask=legal,
+            mcvp_enabled=False,
+            selected_action_id=action_id,
+        )
+        assert {
+            "action_id": action_id,
+            "follows": bool(training.follows),
+            "violates": bool(training.violates),
+        } == profiled
 
 
 @pytest.mark.jax
-def test_prompt_meaning_constraint_and_response_connection_are_preserved() -> None:
-    """Prompt ownership and its ordered response survive canonical replay."""
+def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
+    """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
 
-    unique_owner = _step_selected_training(
-        game_seed=7,
-        num_players=3,
-        action_ids=(20, 13, 26),
-    )
-    split_owner = _step_selected_training(
-        game_seed=7,
-        num_players=3,
-        action_ids=(20, 25, 26),
-    )
-    response = _step_selected_training(
-        game_seed=7,
-        num_players=3,
-        action_ids=(20, 13, 26, 18, 7),
-    )
-
-    assert _selected_pair(unique_owner) == (True, False)
-    assert _selected_pair(split_owner) == (False, True)
-    assert _selected_pair(response) == (True, False)
-
-
-@pytest.mark.jax
-def test_finesse_source_justification_and_retraction_are_preserved() -> None:
-    """Historical Sources license a Finesse response until its source retracts."""
-
-    response = _classify_preset_history(
-        (3, 15, 0, 10, 1, 10, 0, 1, 7, 15, 7, 23, 13, 16, 23),
-        (18, 9),
-        num_players=3,
-    )
-    failed_prerequisite = _classify_preset_history(
-        (5, 4, 0, 2, 3, 6, 7, 10, 11, 12),
-        (16, 19, 5, 19, 17),
-    )
-
-    assert response == (True, False)
-    assert failed_prerequisite == (False, True)
-
-
-@pytest.mark.jax
-def test_unavailable_later_evidence_cannot_affect_observer_preparation() -> None:
-    """Exchange future draw identities without changing the current clue result."""
-
-    hidden_hand = (5, 6, 7, 8, 9)
-    assert _classify_direct_clue(hidden_hand) == _classify_direct_clue(
-        hidden_hand,
-        future_swap=True,
-    )
-
-
-@pytest.mark.jax
-def test_historical_actor_preparation_does_not_gain_hidden_truth() -> None:
-    """Interpret a prior clue at its actor boundary without hindsight truth."""
-
-    assert _classify_direct_clue((5, 6, 7, 8, 9), response=True) == (
-        _classify_direct_clue((10, 11, 12, 13, 14), response=True)
-    )
-
-
-@pytest.mark.jax
-def test_wrapped_selected_training_keeps_multiple_games_independent() -> None:
-    """Interleaving one wrapped environment cannot leak chronology across lanes."""
-
-    environment = HGroupRuntime().wrap_environment(jaxmarl.make("hanabi", num_agents=2))
-    first_key, second_key = keys_from_game_seed_range(20, 2)
-    _, first_state = environment.reset(first_key)
-    _, second_state = environment.reset(second_key)
-
-    def step(
-        state: Any, key: jnp.ndarray, action_id: int
-    ) -> tuple[Any, dict[str, Any]]:
-        actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
-        acting_agent = int(state.env_state.seat_order[actor_seat])
-        actions = {
-            agent: jnp.asarray(
-                action_id if index == acting_agent else 20,
-                dtype=jnp.int32,
-            )
-            for index, agent in enumerate(environment.agents)
-        }
-        _, next_state, _, _, info = environment.step(key, state, actions)
-        return next_state, info
-
-    _, isolated_second = step(second_state, second_key, 5)
-    advanced_first, first_info = step(first_state, first_key, 10)
-    _, first_info = step(advanced_first, jax.random.fold_in(first_key, 1), 5)
-    _, interleaved_second = step(second_state, second_key, 5)
-
-    assert _selected_pair(isolated_second) == _selected_pair(interleaved_second)
-    assert isolated_second["hsm_generation_was_reset"].tolist() == [False, False]
-    assert interleaved_second["hsm_generation_was_reset"].tolist() == [False, False]
-    assert _selected_pair(first_info) == (False, True)
-
-
-@pytest.mark.jax
-def test_selected_runtime_keeps_terminal_replay_diagnostics_private() -> None:
-    """Terminal reset preserves the Follow/Violation-only selected contract."""
-
-    info = _step_selected_training(
-        game_seed=0,
+    history = _initialize_lane(
+        generation_id=195,
+        deck_order=_standard_deck(),
         num_players=2,
-        action_ids=(5, 5, 5),
+        source_id="shared-core-tracer",
+    )
+    outcome = h_group_runtime.evaluate_h_group_selected_action(
+        h_group_runtime.HGroupLaneState(archive=history.archive),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        num_players=2,
     )
 
-    assert info["hsm_generation_was_reset"].tolist() == [True, True]
-    assert {
-        "hsm_completed_generation_id",
-        "hsm_completed_transition_count",
-        "hsm_completed_terminal",
-    }.isdisjoint(info)
+    assert len(jax.tree.leaves(outcome)) == 2
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_recorded_action_chronology_reaches_selected_action_training() -> None:
+    """Preserve recorded Canonical Action chronology through selected training."""
+
+    history = _initialize_lane(
+        generation_id=229,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="canonical-action-chronology",
+    )
+    history = _record_action(history, action_id=5)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=legal,
+        selected_action_id=5,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> None:
+    """Reduce a FALSE playable application without losing feasibility."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    history = _initialize_lane(
+        generation_id=195,
+        deck_order=deck,
+        num_players=2,
+        source_id="shared-core-grounded-tracer",
+    )
+    history = _admit_grounded_repair(
+        history,
+        GroundedRepair(
+            generation_id=jnp.asarray(195, dtype=jnp.uint32),
+            available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+            card_id=jnp.asarray(0, dtype=jnp.int8),
+            allowed_identity_mask=jnp.asarray(1 << 4, dtype=jnp.uint32),
+            excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=5,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
 
 
 def test_boundary_zero_duplicate_copy_case_is_oracle_infeasible() -> None:
@@ -575,11 +451,941 @@ def test_boundary_zero_matching_case_is_known_playable_in_oracle() -> None:
 
 
 @pytest.mark.jax
-def test_post_opening_chop_discard_matches_installed_profiler(tmp_path: Path) -> None:
-    """Publish one chronological classification from both durable seams."""
+def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
+    """Reduce a TRUE playable application from exact matching support."""
 
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[1], deck[rank_five_index] = deck[rank_five_index], deck[1]
+    history = _initialize_lane(
+        generation_id=198,
+        deck_order=deck,
+        num_players=2,
+        source_id="shared-core-matching-knowledge",
+    )
+    for card_id, allowed in ((0, (1 << 0) | (1 << 4)), (1, 1 << 4)):
+        history = _admit_grounded_repair(
+            history,
+            GroundedRepair(
+                generation_id=jnp.asarray(198, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=5,
+    )
+
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_selected_action_training_keeps_multiple_games_independent() -> None:
+    """Verify that outer ``vmap`` preserves per-game training observations."""
+
+    runtime = HGroupRuntime()
+    environment = runtime.wrap_environment(jaxmarl.make("hanabi", num_agents=2))
+    reset_keys = keys_from_game_seed_range(0, 2)
+    _, states = jax.vmap(environment.reset)(reset_keys)
+    actor_seats = jnp.argmax(states.env_state.cur_player_idx, axis=1)
+    acting_agents = jnp.take_along_axis(
+        states.env_state.seat_order,
+        actor_seats[:, None],
+        axis=1,
+    ).squeeze(axis=1)
+    actions = {
+        agent: jnp.where(acting_agents == agent_index, 5, 20)
+        for agent_index, agent in enumerate(environment.agents)
+    }
+
+    _, next_states, _, _, info = jax.vmap(environment.step)(
+        jax.random.split(jax.random.PRNGKey(215), 2),
+        states,
+        actions,
+    )
+
+    expected_owners = jnp.arange(2)[None, :] == acting_agents[:, None]
+    assert info["is_acting_player"].tolist() == expected_owners.tolist()
+    assert info["hsm_follow"].tolist() == jnp.zeros((2, 2)).tolist()
+    assert info["hsm_violation"].tolist() == expected_owners.astype(
+        jnp.float32
+    ).tolist()
+    assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
+
+
+@pytest.mark.jax
+def test_false_application_and_physical_witness_reach_training() -> None:
+    """Keep the FALSE application physically feasible in training."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
+    history = _initialize_lane(
+        generation_id=199,
+        deck_order=deck,
+        num_players=2,
+        source_id="semantic-physical-correlation",
+    )
+    restrictions = (
+        (0, (1 << 0) | (1 << 4)),
+        (1, 1 << 0),
+        (2, 1 << 0),
+        (3, 1 << 0),
+    )
+    for card_id, allowed in restrictions:
+        history = _admit_grounded_repair(
+            history,
+            GroundedRepair(
+                generation_id=jnp.asarray(199, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    selected = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=5,
+    )
+    assert not bool(selected.follows)
+    assert bool(selected.violates)
+
+
+@pytest.mark.jax
+def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
+    """Reject jointly impossible domains despite nonempty local masks."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    history = _initialize_lane(
+        generation_id=197,
+        deck_order=deck,
+        num_players=2,
+        source_id="shared-core-duplicate-copy",
+    )
+    restrictions = (
+        (0, 1 << 4, 0),
+        (1, (1 << 4) | (1 << 0), 1 << 0),
+    )
+    for card_id, allowed, excluded in restrictions:
+        history = _admit_grounded_repair(
+            history,
+            GroundedRepair(
+                generation_id=jnp.asarray(197, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(excluded, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=5,
+    )
+
+    assert not bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> None:
+    """Stable IDs survive a draw and hidden self truth cannot change meaning."""
+
+    left_deck, first_player = _seed_zero_deck()
+    right_deck = left_deck.copy()
+    current_actor = (first_player + 1) % 2
+    hidden_start = current_actor * 5
+    right_deck[hidden_start], right_deck[hidden_start + 3] = (
+        right_deck[hidden_start + 3],
+        right_deck[hidden_start],
+    )
+
+    def classify(deck: list[tuple[int, int]]) -> tuple[bool, bool]:
+        """Classify the same post-compaction action for one hidden Deck Order."""
+
+        history = _initialize_lane(
+            generation_id=196,
+            deck_order=deck,
+            num_players=2,
+            source_id="boundary-plan-chronology-privacy",
+            first_player=first_player,
+        )
+        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+        accepted = _evaluate_selected_action(
+            history,
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=first_player,
+            legal_action_mask=legal,
+            mcvp_enabled=False,
+            selected_action_id=5,
+        )
+        assert not bool(accepted.follows)
+        assert bool(accepted.violates)
+
+        history = _record_action(history, action_id=5)
+        first_card = first_player * 5
+        assert history.archive.hand_card_ids[1, first_player].tolist() == [
+            first_card + offset for offset in (1, 2, 3, 4)
+        ] + [10]
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=current_actor,
+            legal_action_mask=legal,
+            mcvp_enabled=False,
+            selected_action_id=5,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(left_deck) == (False, True)
+    assert classify(right_deck) == (False, True)
+
+
+@pytest.mark.jax
+def test_post_opening_chop_discard_follows_in_selected_action_training() -> None:
+    """Classify the compacted oldest untouched card after Early Game ends."""
+
+    deck, first_player = _seed_zero_deck()
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=deck,
+        num_players=2,
+        source_id="current-discard-migration",
+        first_player=first_player,
+    )
+    for action_id in (10, 1, 10):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[1]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=1,
+    )
+
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> None:
+    """Classify a known Red 4 as Trash after every Red 1 is discarded."""
+
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=_deck_with_prefix(
+            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)
+        ),
+        num_players=2,
+        source_id="current-dead-suit-migration",
+    )
+    for action_id in (10, 0, 18, 4, 17, 15, 0):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=7,
+        evidence_boundary=7,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=0,
+    )
+
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> None:
+    """Classify an exact duplicate only after two copies are literally gotten."""
+
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=_deck_with_prefix((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
+        num_players=2,
+        source_id="current-duplicate-trash-migration",
+    )
+    for action_id in (18, 18, 10, 10):
+        history = _record_action(history, action_id=action_id)
+
+    def classify(action_id: int) -> tuple[bool, bool]:
+        """Return selected-action classification for one legal discard."""
+
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=4,
+            evidence_boundary=4,
+            perspective_player=0,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[action_id]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=action_id,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(0) == (True, False)
+    assert classify(1) == (False, True)
+
+
+@pytest.mark.jax
+def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() -> None:
+    """Keep a ready Play response invariant across observer-equivalent decks."""
+
+
+    def classify(hidden_focus: int) -> tuple[bool, bool]:
+        """Classify the same color-clued focus for one hidden identity."""
+
+        history = _initialize_lane(
+            generation_id=202,
+            deck_order=_deck_with_prefix(
+                (10, 11, 12, 13, 14, hidden_focus, 5, 6, 7, 8)
+            ),
+            num_players=2,
+            source_id="current-ready-play-migration",
+        )
+        history = _record_action(history, action_id=10)
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=1,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[5]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=5,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(0) == (True, False)
+    assert classify(2) == (True, False)
+
+
+@pytest.mark.jax
+def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
+    """Resolve an opening chop discard as Violation-only while a clue remains."""
+
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=_deck_with_prefix((5, 6, 7, 8, 9, 0, 11, 12, 13, 14)),
+        num_players=2,
+        source_id="current-early-game-migration",
+    )
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True)
+        .at[10]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=0,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_direct_clue_rules_share_selected_action_projection() -> None:
+    """Classify direct Play, side Bad Touch, and focused Save through training."""
+
+
+    def classify(
+        dealt_identities: tuple[int, ...],
+        action_id: int,
+    ) -> tuple[bool, bool]:
+        """Classify one worked authority-legal direct clue."""
+
+        history = _initialize_lane(
+            generation_id=203,
+            deck_order=_deck_with_prefix(dealt_identities),
+            num_players=2,
+            source_id="direct-clue-migration",
+        )
+        archive_before = history.archive
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=0,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[action_id]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=action_id,
+        )
+
+        assert history.archive is archive_before
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    # The giver's hidden hand differs while the recipient-visible clue facts do
+    # not; observer-equivalent hidden truth cannot change the direct Play clue.
+    assert classify((5, 6, 7, 8, 9, 1, 2, 5, 3, 4), 15) == (True, False)
+    assert classify((10, 11, 12, 13, 14, 1, 2, 5, 3, 4), 15) == (True, False)
+    # Two newly touched copies make Good Touch independently violating even
+    # though the focus retains a direct Play meaning.
+    assert classify((10, 11, 12, 13, 14, 5, 5, 6, 7, 8), 15) == (False, True)
+    # An unplayable chop 5 is protected by its exact focused rank clue.
+    assert classify((5, 6, 7, 8, 9, 4, 5, 6, 7, 8), 19) == (True, False)
+
+
+@pytest.mark.jax
+def test_two_save_and_critical_save_share_selected_action_projection() -> None:
+    """Preserve ordinary 2 Save and exhausted-copy Critical Save meaning."""
+
+    ordinary = _initialize_lane(
+        generation_id=207,
+        deck_order=_deck_with_prefix((5, 6, 7, 8, 9, 1, 10, 11, 12, 13)),
+        num_players=2,
+        source_id="focused-two-save",
+    )
+    ordinary_outcome = _evaluate_selected_action(
+        ordinary,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True),
+        selected_action_id=16,
+    )
+
+    critical = _initialize_lane(
+        generation_id=208,
+        deck_order=_deck_with_prefix((0, 2, 3, 4, 5, 1, 1, 10, 6, 7)),
+        num_players=2,
+        source_id="focused-critical-save",
+    )
+    for action_id in (12, 0):
+        critical = _record_action(critical, action_id=action_id)
+    critical_outcome = _evaluate_selected_action(
+        critical,
+        target_boundary=2,
+        evidence_boundary=2,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True),
+        selected_action_id=16,
+    )
+
+    assert (bool(ordinary_outcome.follows), bool(ordinary_outcome.violates)) == (
+        True,
+        False,
+    )
+    assert (bool(critical_outcome.follows), bool(critical_outcome.violates)) == (
+        True,
+        False,
+    )
+
+
+@pytest.mark.jax
+def test_save_principle_preserves_independent_bad_touch_at_selected_seam() -> None:
+    """An urgent 5 Save cannot erase an independent side-card Bad Touch."""
+
+    history = _initialize_lane(
+        generation_id=209,
+        deck_order=_deck_with_prefix((0, 1, 2, 3, 5, 6, 6, 4, 9, 10)),
+        num_players=2,
+        source_id="save-principle-independent-bad-touch",
+    )
+    for action_id in (12, 0, 12, 0):
+        history = _record_action(history, action_id=action_id)
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[19].set(True),
+        selected_action_id=19,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_prompt_requires_one_owner_in_selected_action_training() -> None:
+    """Accept one Prompt owner and reject the same candidates when split."""
+
+    deck, first_player = _seed_deck(7, 3)
+
+    def classify(prefix: tuple[int, int]) -> tuple[bool, bool]:
+        """Classify the same rank-2 clue after one worked clue prefix."""
+
+        history = _initialize_lane(
+            generation_id=204,
+            deck_order=deck,
+            num_players=3,
+            source_id="prompt-owner-migration",
+            first_player=first_player,
+        )
+        for action_id in prefix:
+            history = _record_action(history, action_id=action_id)
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=2,
+            evidence_boundary=2,
+            perspective_player=2,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[26]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=26,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    # Rank 1 to player 1 establishes two left-to-right candidates owned by
+    # that player. A harmless color clue to player 2 preserves unique ownership.
+    assert classify((20, 13)) == (True, False)
+    # Giving player 0 rank 1 instead makes both players possible owners; the
+    # current rank-2 clue cannot choose one with a hidden-truth tie-breaker.
+    assert classify((20, 25)) == (False, True)
+
+
+@pytest.mark.jax
+def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
+    """License only the unique owner's leftmost Prompt candidate."""
+
+    deck, first_player = _seed_deck(7, 3)
+    history = _initialize_lane(
+        generation_id=204,
+        deck_order=deck,
+        num_players=3,
+        source_id="prompt-response-migration",
+        first_player=first_player,
+    )
+    for action_id in (20, 13, 26, 18):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[7]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=7,
+    )
+
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
+    """Keep Prompt classification equal across observer-equivalent histories."""
+
+
+    def classify(hidden_rank_one: int) -> tuple[bool, bool]:
+        """Classify a waiting rank-2 clue for one giver-hidden color."""
+
+        history = _initialize_lane(
+            generation_id=204,
+            deck_order=_deck_with_prefix(
+                (hidden_rank_one, 1, 2, 3, 4, 6, 9, 10, 11, 12)
+            ),
+            num_players=2,
+            source_id="prompt-hidden-truth-migration",
+        )
+        for action_id in (19, 15):
+            history = _record_action(history, action_id=action_id)
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=2,
+            evidence_boundary=2,
+            perspective_player=0,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[16]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=16,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(5) == classify(0)
+
+
+@pytest.mark.jax
+def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
+    """Keep deferred effective-gotten evidence out of Prompt ownership."""
+
+    history = _initialize_lane(
+        generation_id=204,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 5, 1, 6, 7, 8)
+        ),
+        num_players=3,
+        source_id="prompt-effective-gotten-boundary",
+    )
+    # The first clue creates an unresolved Finesse on Stable Card 9. That
+    # obligation-derived invisible clue affects focus/chop geometry but cannot
+    # establish literal Prompt ownership for the final red clue.
+    for action_id in (15, 11, 12):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[15]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=15,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> None:
+    """Exclude an observer-legal Finesse candidate from ordinary chop."""
+
+    history = _initialize_lane(
+        generation_id=205,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 0, 20, 21, 22, 23, 1, 5, 6, 7, 8)
+        ),
+        num_players=3,
+        source_id="response-effective-gotten-migration",
+    )
+    # Blue to Bob gets slots 1-4. After two harmless Alice clues, Red to Cathy
+    # establishes a Finesse on Bob's only still-unclued card in slot 0. That
+    # invisible clue removes the card from ordinary chop geometry.
+    for action_id in (14, 17, 20, 15):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=0,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_successful_nonmatching_prompt_play_advances_selected_response() -> None:
+    """Advance to the next ordered Prompt candidate after an off-color play."""
+
+    history = _initialize_lane(
+        generation_id=205,
+        deck_order=_deck_with_prefix(
+            (10, 11, 12, 13, 14, 5, 0, 6, 2, 3, 20, 21, 22, 23, 24)
+        ),
+        num_players=3,
+        source_id="response-candidate-advancement-migration",
+    )
+    for action_id in (20, 24, 26, 29, 6, 24, 29):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=7,
+        evidence_boundary=7,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[5]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=5,
+    )
+
+    assert bool(outcome.follows)
+    assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_removed_finesse_candidate_retracts_selected_response() -> None:
+    """Do not transfer a discarded Finesse to the replacement draw."""
+
+    deck, first_player = _seed_deck(10, 3)
+    history = _initialize_lane(
+        generation_id=205,
+        deck_order=deck,
+        num_players=3,
+        source_id="response-candidate-retraction-migration",
+        first_player=first_player,
+    )
+    for action_id in (18, 4, 10, 10):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[9]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=9,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
+    """Keep a Finesse response stable across observer-equivalent owner hands."""
+
+
+    def classify(unrelated_hidden_identity: int) -> tuple[bool, bool]:
+        """Classify the same Finesse while varying an unrelated owner card."""
+
+        history = _initialize_lane(
+            generation_id=205,
+            deck_order=_deck_with_prefix(
+                (
+                    3,
+                    15,
+                    0,
+                    10,
+                    1,
+                    unrelated_hidden_identity,
+                    0,
+                    1,
+                    7,
+                    15,
+                    7,
+                    23,
+                    13,
+                    16,
+                    23,
+                )
+            ),
+            num_players=3,
+            source_id="finesse-hidden-truth-stability",
+        )
+        history = _record_action(history, action_id=18)
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=1,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[9]
+            .set(True),
+            mcvp_enabled=False,
+            selected_action_id=9,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(10) == classify(11) == (True, False)
+
+
+@pytest.mark.jax
+def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> None:
+    """Do not create a waiting Play when one ordered prerequisite is absent."""
+
+    history = _initialize_lane(
+        generation_id=204,
+        deck_order=_deck_with_prefix((5, 4, 0, 2, 3, 6, 7, 10, 11, 12)),
+        num_players=2,
+        source_id="prompt-prerequisite-migration",
+    )
+    # Color 1 gets the lower candidate before ranks 1 and 2 are clued. That
+    # makes identity 12 the unique focus while its rank-0 prerequisite remains
+    # neither played nor gotten, so no Prompt connection can be grounded.
+    for action_id in (11, 19, 16, 19):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=4,
+        evidence_boundary=4,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[17]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=17,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
+    """Keep Tempo legal by default and let only static MCVP reject it."""
+
+    history = _initialize_lane(
+        generation_id=203,
+        deck_order=_deck_with_prefix((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
+        num_players=2,
+        source_id="direct-clue-static-mcvp",
+    )
+    history = _record_action(history, action_id=15)
+    history = _record_action(history, action_id=15)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
+
+    def classify(mcvp_enabled: bool) -> tuple[bool, bool]:
+        """Classify the same Tempo clue under one static MCVP option."""
+
+        outcome = _evaluate_selected_action(
+            history,
+            target_boundary=2,
+            evidence_boundary=2,
+            perspective_player=0,
+            legal_action_mask=legal,
+            mcvp_enabled=mcvp_enabled,
+            selected_action_id=15,
+        )
+        return (
+            bool(outcome.follows),
+            bool(outcome.violates),
+        )
+
+    assert classify(False) == (True, False)
+    assert classify(True) == (False, True)
+
+
+@pytest.mark.jax
+def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
+    """Keep Early Game after exact support identifies an untouched Trash card."""
+
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=_deck_with_prefix(
+            (
+                0,
+                0,
+                10,
+                20,
+                1,
+                5,
+                15,
+                2,
+                7,
+                12,
+                6,
+                17,
+                2,
+                22,
+                3,
+                8,
+                4,
+                13,
+                5,
+                18,
+                11,
+            )
+        ),
+        num_players=2,
+        source_id="current-correlated-early-game-migration",
+    )
+    # Negative rank evidence and exact copy support identify player 0's
+    # untouched slot 0 as Trash. Discarding it must not end Early Game.
+    for action_id in (6, 5, 6, 5, 6, 16, 6, 17, 6, 18, 6, 19, 0):
+        history = _record_action(history, action_id=action_id)
+
+    outcome = _evaluate_selected_action(
+        history,
+        target_boundary=13,
+        evidence_boundary=13,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True)
+        .at[19]
+        .set(True),
+        mcvp_enabled=False,
+        selected_action_id=0,
+    )
+
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_post_opening_chop_discard_matches_installed_profiler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Share canonical preparation for one installed/profiled candidate.
+
+    The neighboring selected-action node proves the candidate's width-one
+    semantic result. This parity node keeps its second workflow check focused
+    on replay/preparation ownership so Sandcastle does not lower another large
+    JAX semantic executable after the real installed command has completed.
+    """
+
+    json_output = tmp_path / "current-discard-migration.json"
     completed, structured = _run_installed_profiler(
-        tmp_path / "current-discard.json",
+        json_output,
         "--seed",
         "0",
         "--turn",
@@ -589,29 +1395,375 @@ def test_post_opening_chop_discard_matches_installed_profiler(tmp_path: Path) ->
         "--num-players",
         "2",
     )
-    profiled = next(
-        action for action in _profiled_actions(structured) if action["action_id"] == 1
+
+    assert re.search(
+        r"^Discard card 1 \(1\).*FOLLOWS$",
+        completed.stdout,
+        re.MULTILINE,
     )
-    selected = _selected_after_canonical_replay(
-        game_seed=0,
+    profiled_actions = _profile_actions(structured)
+    selected = next(
+        action for action in profiled_actions if action["action_id"] == 1
+    )
+    assert selected == {"action_id": 1, "follows": True, "violates": False}
+
+    deck, first_player = _seed_zero_deck()
+    history = _initialize_lane(
+        generation_id=202,
+        deck_order=deck,
         num_players=2,
-        accepted_action_ids=(10, 1, 10),
-        candidate_action_id=1,
+        source_id="current-profiler-parity-migration",
+        first_player=first_player,
+    )
+    for action_id in (10, 1, 10):
+        history = _record_action(history, action_id=action_id)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in profiled_actions],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    captured: dict[str, Any] = {}
+
+    def capture_selected_boundary(
+        prepared: Any,
+        request: Any,
+        selected_action_id: jnp.ndarray,
+        *,
+        runtime_shape: Any,
+    ) -> FollowViolation:
+        """Capture the production-selected boundary after canonical prepare."""
+
+        del runtime_shape
+        captured["prepared"] = prepared
+        captured["request"] = request
+        captured["selected_action_id"] = selected_action_id
+        return FollowViolation(
+            follows=jnp.asarray(True, dtype=jnp.bool_),
+            violates=jnp.asarray(False, dtype=jnp.bool_),
+        )
+
+    monkeypatch.setattr(
+        h_group_runtime,
+        "evaluate_selected_action_jax",
+        capture_selected_boundary,
+    )
+    training = _evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=1,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=1,
+    )
+    assert {
+        "action_id": 1,
+        "follows": bool(training.follows),
+        "violates": bool(training.violates),
+    } == selected
+    prepared = captured["prepared"]
+    request = captured["request"]
+    game_state = structured["outcome"]["authority"]["game_state"]
+    assert int(captured["selected_action_id"]) == 1
+    assert bool(request.legal_action_mask[1])
+    assert int(prepared.replay.target_boundary) == 3
+    assert int(prepared.actor) == structured["outcome"]["coordinates"][
+        "current_player"
+    ]
+    assert int(prepared.replay.information_tokens[3]) == game_state[
+        "information_tokens"
+    ]
+    assert int(prepared.replay.life_tokens[3]) == game_state["life_tokens"]
+    assert prepared.replay.fireworks[3].tolist() == game_state["fireworks"]
+    assert prepared.replay.discard_counts[3].tolist() == game_state[
+        "discard_counts"
+    ]
+
+
+@pytest.mark.jax
+def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
+    """Publish the same direct Play clue from both durable workflow seams."""
+
+    json_output = tmp_path / "direct-clue-migration.json"
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "10",
+        "--num-players",
+        "2",
     )
 
-    assert re.search(r"^Discard card 1 \(1\).*FOLLOWS$", completed.stdout, re.MULTILINE)
-    assert profiled == {"action_id": 1, "follows": True, "violates": False}
-    assert selected == (profiled["follows"], profiled["violates"])
+    profiled = next(
+        action for action in _profile_actions(structured) if action["action_id"] == 15
+    )
+    assert profiled == {"action_id": 15, "follows": True, "violates": False}
+
+    deck, first_player = _seed_zero_deck()
+    history = _initialize_lane(
+        generation_id=203,
+        deck_order=deck,
+        num_players=2,
+        source_id="direct-clue-profiler-parity",
+        first_player=first_player,
+    )
+    history = _record_action(history, action_id=10)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(
+            [action["action_id"] for action in _profile_actions(structured)],
+            dtype=jnp.int32,
+        )
+    ].set(True)
+    training = _evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=legal,
+        mcvp_enabled=False,
+        selected_action_id=15,
+    )
+
+    assert {
+        "action_id": 15,
+        "follows": bool(training.follows),
+        "violates": bool(training.violates),
+    } == profiled
+
+
+@pytest.mark.jax
+def test_profiler_training_work_excludes_skipped_known_play_branch(
+    tmp_path: Path,
+) -> None:
+    """Count only physical branches the training projection would evaluate."""
+
+    json_output = tmp_path / "known-play-training-work.json"
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "15",
+        "--num-players",
+        "2",
+    )
+
+    hierarchy_work = _profile_hierarchy_work(structured)
+    assert (
+        hierarchy_work["training_worlds_visited"]
+        <= hierarchy_work["profiler_worlds_visited"]
+    )
+
+
+@pytest.mark.jax
+def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> None:
+    """Publish unique and ambiguous Prompt outcomes from the command seam."""
+
+    deck, first_player = _seed_deck(7, 3)
+    for name, turn, prefix, action_id, expected in (
+        ("unique", "2", "20,13", 26, (True, False)),
+        ("ambiguous", "2", "20,25", 26, (False, True)),
+        ("response", "4", "20,13,26,18", 7, (True, False)),
+        (
+            "advanced-response",
+            "7",
+            "20,13,26,18,7,10,10",
+            5,
+            (True, False),
+        ),
+    ):
+        json_output = tmp_path / f"prompt-owner-{name}.json"
+        completed, structured = _run_installed_profiler(
+            json_output,
+            "--seed",
+            "7",
+            "--turn",
+            turn,
+            "--preset-actions",
+            prefix,
+            "--num-players",
+            "3",
+        )
+        if name == "response":
+            # The worked owner sequence is Stable Card IDs [7, 5]. Only card
+            # 7 is the current Prompt response; card 5 remains later in order.
+            assert re.search(
+                r"^Play card 2 \(7\).*FOLLOWS\n"
+                r"  Responses: Play [✓✗], Prompt ✓, Finesse ✗$",
+                completed.stdout,
+                re.MULTILINE,
+            )
+            assert re.search(
+                r"^Play card 0 \(5\).*\n"
+                r"  Responses: Play [✓✗], Prompt ✗, Finesse ✗$",
+                completed.stdout,
+                re.MULTILINE,
+            )
+        profiled = next(
+            action
+            for action in _profile_actions(structured)
+            if action["action_id"] == action_id
+        )
+        assert (profiled["follows"], profiled["violates"]) == expected
+
+        history = _initialize_lane(
+            generation_id=204,
+            deck_order=deck,
+            num_players=3,
+            source_id=f"prompt-profiler-parity-{name}",
+            first_player=first_player,
+        )
+        for prefix_action_id in (int(value) for value in prefix.split(",")):
+            history = _record_action(
+                history,
+                action_id=prefix_action_id,
+            )
+        _assert_selected_profiler_parity(
+            history,
+            boundary=int(turn),
+            structured=structured,
+        )
+
+
+@pytest.mark.jax
+def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
+    """Publish one exact next-player Finesse response through both seams."""
+
+    json_output = tmp_path / "finesse-response-migration.json"
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "10",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "18",
+        "--num-players",
+        "3",
+    )
+    assert re.search(
+        r"^Play card 4 \(9\).*FOLLOWS\n"
+        r"  Responses: Play [✓✗], Prompt ✗, Finesse ✓$",
+        completed.stdout,
+        re.MULTILINE,
+    )
+    profiled = next(
+        action for action in _profile_actions(structured) if action["action_id"] == 9
+    )
+    assert profiled == {"action_id": 9, "follows": True, "violates": False}
+
+    deck, first_player = _seed_deck(10, 3)
+    history = _initialize_lane(
+        generation_id=205,
+        deck_order=deck,
+        num_players=3,
+        source_id="finesse-profiler-parity-migration",
+        first_player=first_player,
+    )
+    history = _record_action(history, action_id=18)
+    _assert_selected_profiler_parity(
+        history,
+        boundary=1,
+        structured=structured,
+    )
+
+    retracted_output = tmp_path / "finesse-response-retracted.json"
+    _, retracted_report = _run_installed_profiler(
+        retracted_output,
+        "--seed",
+        "10",
+        "--turn",
+        "4",
+        "--preset-actions",
+        "18,4,10,10",
+        "--num-players",
+        "3",
+    )
+    retracted = next(
+        action
+        for action in _profile_actions(retracted_report)
+        if action["action_id"] == 9
+    )
+    assert retracted == {"action_id": 9, "follows": False, "violates": True}
+    assert retracted_report["replay"] == {
+        "device_dispatches": 1,
+        "canonical_transitions": 4,
+        "convention_evaluations": 0,
+    }
+
+    # Reconstruct the exact accepted history through the training adapter. The
+    # removed candidate and every dependent application must reach the same
+    # fixed point before either workflow classifies the current catalogue.
+    retracted_history = _initialize_lane(
+        generation_id=206,
+        deck_order=deck,
+        num_players=3,
+        source_id="historical-fixed-point-profiler-parity",
+        first_player=first_player,
+    )
+    for action_id in (18, 4, 10, 10):
+        retracted_history = _record_action(
+            retracted_history,
+            action_id=action_id,
+        )
+    _assert_selected_profiler_parity(
+        retracted_history,
+        boundary=4,
+        structured=retracted_report,
+    )
+
+
+@pytest.mark.jax
+def test_two_player_clue_has_no_finesse_response_in_both_seams(
+    tmp_path: Path,
+) -> None:
+    """Do not invent an intervening Finesse owner in a two-player game."""
+
+    json_output = tmp_path / "two-player-finesse-absence.json"
+    completed, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "10",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "11",
+        "--num-players",
+        "2",
+    )
+    assert "Finesse ✓" not in completed.stdout
+
+    deck, first_player = _seed_deck(10, 2)
+    history = _initialize_lane(
+        generation_id=205,
+        deck_order=deck,
+        num_players=2,
+        source_id="two-player-finesse-absence",
+        first_player=first_player,
+    )
+    history = _record_action(history, action_id=11)
+    _assert_selected_profiler_parity(
+        history,
+        boundary=1,
+        structured=structured,
+    )
 
 
 @pytest.mark.jax
 def test_compaction_chronology_blind_play_violates_in_installed_profiler(
     tmp_path: Path,
 ) -> None:
-    """The installed command reports the post-compaction blind Play."""
+    """Report the same post-compaction classification from the profiler."""
 
+    json_output = tmp_path / "shared-core-tracer.json"
     completed, structured = _run_installed_profiler(
-        tmp_path / "compaction.json",
+        json_output,
         "--seed",
         "0",
         "--turn",
@@ -624,10 +1776,10 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
 
     assert re.search(r"^Play card 0 \(5\).*VIOLATES$", completed.stdout, re.MULTILINE)
     selected = next(
-        action for action in _profiled_actions(structured) if action["action_id"] == 5
+        action for action in _profile_actions(structured) if action["action_id"] == 5
     )
     assert selected == {"action_id": 5, "follows": False, "violates": True}
     assert all(
         not (action["follows"] and action["violates"])
-        for action in _profiled_actions(structured)
+        for action in _profile_actions(structured)
     )

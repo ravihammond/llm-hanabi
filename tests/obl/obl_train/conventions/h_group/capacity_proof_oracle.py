@@ -240,6 +240,14 @@ _SELECTED_INACTIVE_TABLES = {
     "output_contributions",
 }
 
+# Both retained runtime compositions compile chronological and exact work with
+# ``knowledge_queries_enabled=False``. These former profiler-only tables own no
+# emission site; one invalid sentinel row remains for fixed-schema indexing.
+_RETAINED_INACTIVE_TABLES = {
+    "knowledge_queries",
+    "evidence_availability",
+}
+
 
 def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
     """Return the width-one projection of one complete-catalogue proof term."""
@@ -339,6 +347,8 @@ def compiler_row_minima(players: int, *, selected: bool) -> tuple[int, ...]:
     )
     rows = {table: 0 for table in _TABLES}
     for term in terms:
+        if term.table in _RETAINED_INACTIVE_TABLES:
+            continue
         rows[term.table] += term.rows_per_iteration * prod(
             sizes[domain] for domain in term.domains
         )

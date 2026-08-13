@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from obl.obl_train.conventions.h_group.solver.capacities import (
+from obl.obl_train.conventions.h_group._runtime_shapes import (
     ProgramTable,
     RetainedProjection,
     retained_runtime_shape,

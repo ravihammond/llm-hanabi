@@ -22,14 +22,16 @@ import jax.numpy as jnp
 from flax import struct
 
 from .archive import ArchiveReplay
+from .hand_geometry import select_chop_slot, select_focus_slot
 from .normalization import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
 )
 from .limits import MAX_ACTIONS
 from .preparation import PreparedReplayBoundary, prepare_observer_boundary
-from .projection import HSMEvaluationRequest
+from .projection import HSMEvaluationRequest, ObserverReplayProjection
 from .state import (
+    ActionKind,
     BoundaryZeroGame,
     CardZone,
     GroundedRepair,
@@ -208,13 +210,19 @@ class CanonicalReplay:
         perspective_player: jnp.ndarray,
         selected_action_id: jnp.ndarray,
         mcvp_enabled: bool,
+        authority_legal_action_mask: jnp.ndarray | None = None,
     ) -> HSMEvaluationRequest:
-        """Build width-one selected-training coordinates from replay topology."""
+        """Build selected-training coordinates from replay and authority facts."""
 
-        legal = (
+        selected_only = (
             jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[selected_action_id.astype(jnp.int32)]
             .set(True)
+        )
+        legal = (
+            selected_only
+            if authority_legal_action_mask is None
+            else authority_legal_action_mask | selected_only
         )
         return self._evaluation_request(
             archive,
@@ -371,13 +379,19 @@ class CanonicalReplay:
 
 
 __all__ = [
+    "ActionKind",
     "BoundaryZeroGame",
+    "CardZone",
     "CanonicalReplay",
     "GroundedRepair",
     "HGroupAdvanceResult",
     "HGroupLaneState",
     "HSMArchiveState",
     "HSMEvaluationRequest",
+    "ObserverReplayProjection",
+    "PreparedReplayBoundary",
     "ReplayBoundaryRef",
+    "select_chop_slot",
+    "select_focus_slot",
     "StableCardLocation",
 ]

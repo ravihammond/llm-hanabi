@@ -90,7 +90,17 @@ class ArchiveReplay:
         # Eager calls fail synchronously with actionable input errors. Compiled
         # callers validate at their authority boundary and execute only the
         # fixed-shape reducer below.
-        if not isinstance(generation_id, jax.core.Tracer):
+        eager_values = (
+            generation_id,
+            num_players,
+            hand_size,
+            first_player,
+            hand_valid,
+            hand_identity,
+            draw_valid,
+            draw_identity,
+        )
+        if not any(isinstance(value, jax.core.Tracer) for value in eager_values):
             generation = int(generation_id)
             concrete_num_players = int(num_players)
             concrete_hand_size = int(hand_size)

@@ -1,9 +1,4 @@
-"""Evaluate one authority-legal action for selected-action training.
-
-This workflow projects the replay-owned prepared boundary through the shared
-exact semantic engine and returns only Follow/Violation. It owns neither
-authority normalization nor profiler catalogue retention.
-"""
+"""Minimal selected-action training ownership."""
 
 from __future__ import annotations
 
