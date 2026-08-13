@@ -11,14 +11,16 @@ from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from .replay.archive import ArchiveReplay
+from .replay.lane import (
+    HGroupLaneState,
+    advance_h_group_lane_with_reset,
+    initialize_h_group_lane,
+)
 from .replay.normalization import boundary_zero_from_jaxmarl_state
 from .replay.state import generation_id_from_game_seed_key
 from .runtime import (
-    HGroupLaneState,
-    advance_h_group_lane_with_reset,
     evaluate_h_group_selected_action,
     h_group_constraint_info,
-    initialize_h_group_lane,
 )
 
 

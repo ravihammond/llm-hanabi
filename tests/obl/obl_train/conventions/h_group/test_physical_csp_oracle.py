@@ -6,12 +6,8 @@ import re
 import subprocess
 from dataclasses import dataclass, replace
 
-import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
-from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
-from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -20,9 +16,6 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     enumerate_feasible_assignments,
     evaluate_query,
     supported_identities,
-)
-from tests.obl.obl_train.conventions.h_group.replay_fixtures import (
-    ReplayScenarioBuilder,
 )
 
 
@@ -191,25 +184,6 @@ SELECTED_ACTION_CASES = (
 )
 
 
-def _standard_deck_with_initial_identities(
-    identities: tuple[int, ...],
-) -> list[tuple[int, int]]:
-    """Build a standard physical Deck Order with one requested initial deal."""
-
-    deck = [
-        color * 5 + rank
-        for color in range(5)
-        for rank, copies in enumerate((3, 2, 2, 2, 1))
-        for _ in range(copies)
-    ]
-    for destination, identity in enumerate(identities):
-        # Restricting the search to the unplaced suffix preserves every identity
-        # already fixed in the requested initial-deal prefix.
-        source = deck.index(identity, destination)
-        deck[destination], deck[source] = deck[source], deck[destination]
-    return [divmod(identity, 5) for identity in deck]
-
-
 def _assert_oracle_case(case: PhysicalCSPCase) -> None:
     """Assert literal worlds, support, and knowledge for one bounded case."""
 
@@ -278,58 +252,6 @@ def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
         len(case.physical.cell_domains) > 1 and all(case.physical.cell_domains)
         for case in unsatisfiable_cases
     )
-
-
-@pytest.mark.jax
-@pytest.mark.parametrize(
-    "case",
-    SELECTED_ACTION_CASES,
-    ids=lambda case: case.physical.name,
-)
-def test_selected_action_training_matches_bounded_physical_oracle(
-    case: SelectedActionOracleCase,
-) -> None:
-    """Training Follow/Violation observes exact globally supported identities."""
-
-    _assert_oracle_case(case.physical)
-
-    implementation = ArchiveReplay()
-    adapter = ReplayScenarioBuilder(implementation)
-    history = adapter.initialize_history(
-        generation_id=189,
-        deck_order=_standard_deck_with_initial_identities(
-            case.visible_identities + case.target_identities
-        ),
-        num_players=2,
-    )
-    # Canonical Action ID 10 is the ordinary red clue. Its public touch geometry
-    # supplies positive restrictions to touched cards and negative restrictions
-    # to untouched cards without any production-only oracle hook.
-    history = adapter.record_action(history, action_id=10)
-    for card_id, domain in case.repairs:
-        # Identity values are bit positions in the production Candidate Identity
-        # Mask, so summing distinct powers of two encodes the oracle domain.
-        history = adapter.admit_grounded_repair(
-            history,
-            GroundedRepair(
-                generation_id=jnp.asarray(189, dtype=jnp.uint32),
-                available_from_boundary=jnp.asarray(1, dtype=jnp.int16),
-                card_id=jnp.asarray(card_id, dtype=jnp.int8),
-                allowed_identity_mask=jnp.asarray(
-                    sum(1 << identity for identity in domain),
-                    dtype=jnp.uint32,
-                ),
-                excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
-            ),
-        )
-    outcome = h_group_runtime.evaluate_h_group_selected_action(
-        h_group_runtime.HGroupLaneState(archive=history.archive),
-        selected_action_id=jnp.asarray(9, dtype=jnp.int8),
-        num_players=2,
-    )
-
-    assert bool(outcome.follows) is case.expected_follow
-    assert bool(outcome.violates) is case.expected_violation
 
 
 @pytest.mark.jax

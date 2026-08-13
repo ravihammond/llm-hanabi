@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import jax
 import numpy as np
@@ -18,7 +18,6 @@ from .model import (
     IdentityContext,
     ProfileConfig,
     ProfileRun,
-    ProfileStepState,
     seconds,
 )
 from .protocol import ProfileWorkerFailureKind
@@ -33,6 +32,9 @@ from .rendering import (
     profile_rate_records,
     render_seconds,
 )
+
+if TYPE_CHECKING:
+    from .replay_execution import ProfileStepState
 
 
 def compact_authority_game_rows(

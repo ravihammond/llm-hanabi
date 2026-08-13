@@ -576,6 +576,15 @@ def _advance_sequential_search(
     def advance_active(
         value: tuple[DepthFirstSearchState, Any],
     ) -> tuple[DepthFirstSearchState, Any]:
+        """Advance the active depth-first cursor by one bounded search event.
+
+        One event either chooses the next eligible value, retains a completed
+        leaf, descends to a consistent child, or restores the parent after a
+        domain is exhausted. Saturating work counters are updated atomically
+        with the state transition so profiler telemetry describes this exact
+        search rather than a second traversal.
+        """
+
         current_search, active_aggregate = value
         depth = current_search.depth
         state = SolverState(

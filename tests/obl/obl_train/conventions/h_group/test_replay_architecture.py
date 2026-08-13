@@ -131,6 +131,57 @@ def test_profiler_owners_have_only_responsibility_specific_dependencies() -> Non
     assert violations == []
 
 
+def test_replay_advancement_and_reset_are_owned_inside_replay() -> None:
+    """Root composition cannot own accepted-transition or reset mutation."""
+
+    runtime = _tree("runtime.py")
+    root_definitions = {
+        node.name
+        for node in runtime.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef))
+    }
+
+    assert (
+        not {
+            "HGroupLaneState",
+            "HGroupAdvanceResult",
+            "initialize_h_group_lane",
+            "advance_h_group_lane",
+            "advance_h_group_lane_with_reset",
+            "admit_h_group_repair",
+        }
+        & root_definitions
+    )
+    lane = _tree("replay/lane.py")
+    lane_definitions = {
+        node.name
+        for node in lane.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef))
+    }
+    assert {
+        "HGroupLaneState",
+        "HGroupAdvanceResult",
+        "initialize_h_group_lane",
+        "advance_h_group_lane",
+        "advance_h_group_lane_with_reset",
+        "admit_h_group_repair",
+    } <= lane_definitions
+
+
+def test_canonical_behavior_tests_use_durable_workflow_or_replay_seams() -> None:
+    """Physical-oracle behavior cannot call the private runtime evaluator."""
+
+    oracle_test = (
+        _PACKAGE.parents[4]
+        / "tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py"
+    )
+    source = oracle_test.read_text(encoding="utf-8")
+
+    assert "evaluate_h_group_selected_action" not in source
+    assert "HGroupLaneState" not in source
+    assert "ReplayScenarioBuilder" not in source
+
+
 def test_h_group_import_graph_is_acyclic_and_root_exports_are_narrow() -> None:
     """Every internal import follows an acyclic graph behind two root exports."""
 

@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import jax.numpy as jnp
 
 from llm_hanabi.game_seed import game_seed_from_run_coordinates
 
 from ..projections.profile_result import HSMProfileTelemetry
-from ..runtime import HGroupLaneState
 from ..solver.capacities import standard_topology_shape
 from .protocol import ProfileWorkerFailureKind
 from .supervision_models import (
@@ -168,16 +167,6 @@ class AuthorityHandSnapshot:
     cards: tuple[AuthorityCardSnapshot, ...]
 
 
-class ProfileStepState(NamedTuple):
-    """Raw authority and canonical archive state during preset replay."""
-
-    authority_state: Any
-    hsm_lane: HGroupLaneState
-    rng: jnp.ndarray
-    active: jnp.ndarray
-    replay_valid: jnp.ndarray
-
-
 class ReplayMetrics(NamedTuple):
     """Minimal raw-authority replay status for one preset action."""
 
@@ -196,4 +185,6 @@ class BoundaryInspectionMetrics(NamedTuple):
 
 
 def seconds(start_ns: int, end_ns: int) -> float:
+    """Return an elapsed nanosecond interval in fractional seconds."""
+
     return (end_ns - start_ns) / 1_000_000_000

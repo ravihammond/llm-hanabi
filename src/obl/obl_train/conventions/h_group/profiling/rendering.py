@@ -16,6 +16,8 @@ from .model import AuthorityHandSnapshot, IdentityContext, ProfileConfig
 
 
 def render_seconds(value: float | None) -> str:
+    """Render an optional duration using the report's seconds notation."""
+
     return "n/a" if value is None else f"{value:.3f} s"
 
 

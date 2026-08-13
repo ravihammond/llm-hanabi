@@ -326,6 +326,14 @@ def _multi_root_rule_violation(
     )
 
     def reduce_license(row_id, reducers):
+        """Fold one root-local violation license into asserted/retracted masks.
+
+        A row contributes only when every chronological Source, Decision,
+        Guard, physical predicate, and formula gate is active for the exact
+        semantic cell. Negative rows retract matching positive contributions
+        without changing Literal or Grounded Facts.
+        """
+
         asserted, retracted = reducers
         guard_id = licenses.guard_id[row_id]
         safe_guard = jnp.maximum(guard_id, 0)

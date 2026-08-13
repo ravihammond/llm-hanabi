@@ -26,12 +26,12 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `profiling/configuration.py` | 170 | `parse_profile_args` | 126 |
 | `profiling/execution.py` | 311 | `run_profile` | 280 |
 | `profiling/live_progress.py` | 346 | `_format_task` | 43 |
-| `profiling/model.py` | 199 | `__post_init__` | 54 |
-| `profiling/process_cleanup.py` | 260 | `terminate_process_group` | 117 |
+| `profiling/model.py` | 190 | `__post_init__` | 54 |
+| `profiling/process_cleanup.py` | 262 | `terminate_process_group` | 117 |
 | `profiling/protocol.py` | 178 | `encode_frame` | 27 |
-| `profiling/rendering.py` | 867 | `format_production_failure_report` | 124 |
-| `profiling/replay_execution.py` | 251 | `make_replay_scan` | 98 |
-| `profiling/reporting.py` | 438 | `profile_structured_result` | 181 |
+| `profiling/rendering.py` | 869 | `format_production_failure_report` | 124 |
+| `profiling/replay_execution.py` | 261 | `make_replay_scan` | 98 |
+| `profiling/reporting.py` | 440 | `profile_structured_result` | 181 |
 | `profiling/supervision.py` | 654 | `supervise_profile_worker` | 299 |
 | `profiling/supervision_models.py` | 338 | `public_phase_observations` | 16 |
 | `profiling/supervision_protocol.py` | 281 | `apply_message` | 71 |
@@ -53,6 +53,7 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `replay/archive.py` | 906 | `initialize_archive` | 223 |
 | `replay/copy_evidence.py` | 107 | `known_duplicate_identity_mask` | 46 |
 | `replay/hand_geometry.py` | 91 | `select_focus_slot` | 41 |
+| `replay/lane.py` | 163 | `advance_h_group_lane_with_reset` | 60 |
 | `replay/limits.py` | 17 | — | 0 |
 | `replay/normalization.py` | 276 | `boundary_zero_from_jaxmarl_state` | 66 |
 | `replay/preparation.py` | 309 | `_prepare_projected_boundary` | 141 |
@@ -78,7 +79,7 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `rules/relationships/licenses.py` | 102 | `response_license_source_values` | 91 |
 | `rules/relationships/projection.py` | 562 | `canonical_play_connection_projection` | 146 |
 | `rules/relationships/state.py` | 81 | — | 0 |
-| `runtime.py` | 361 | `advance_h_group_lane_with_reset` | 61 |
+| `runtime.py` | 209 | `h_group_constraint_info` | 52 |
 | `solver/__init__.py` | 3 | — | 0 |
 | `solver/action_licenses.py` | 102 | `compact_action_licenses` | 93 |
 | `solver/action_plan.py` | 173 | `compile_action` | 73 |
@@ -86,13 +87,13 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `solver/cache.py` | 800 | `knowledge_frame_cache_store` | 79 |
 | `solver/capacities.py` | 470 | `retained_runtime_shape` | 32 |
 | `solver/cardinality.py` | 113 | `propagate_cardinalities` | 87 |
-| `solver/catalogue.py` | 447 | `solve_exact_catalogue_program` | 221 |
+| `solver/catalogue.py` | 456 | `solve_exact_catalogue_program` | 230 |
 | `solver/copy_matching.py` | 216 | `_matching_reachability` | 75 |
-| `solver/decisions.py` | 952 | `_scoped_relevant_decisions` | 254 |
+| `solver/decisions.py` | 961 | `_scoped_relevant_decisions` | 254 |
 | `solver/diagnostics.py` | 120 | — | 0 |
 | `solver/domains.py` | 93 | `physical_domains_from_boundary` | 38 |
 | `solver/hierarchy.py` | 68 | `project_action_hierarchy` | 23 |
-| `solver/historical.py` | 982 | `_enumerate_multi_root_program` | 294 |
+| `solver/historical.py` | 990 | `_enumerate_multi_root_program` | 294 |
 | `solver/knowledge.py` | 595 | `_solve_knowledge_frame_cached` | 184 |
 | `solver/knowledge_plan.py` | 676 | `compile_guarded_program` | 287 |
 | `solver/license_opportunities.py` | 115 | — | 0 |
@@ -110,7 +111,7 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `solver/work.py` | 343 | `_add_scheduler_diagnostics` | 77 |
 | `solver/world_fold.py` | 549 | `_fold_feasible_worlds` | 248 |
 | `training.py` | 34 | `wrap_environment` | 6 |
-| `wrapper.py` | 234 | `step` | 87 |
+| `wrapper.py` | 236 | `step` | 87 |
 
 ## Explicit cohesion review for callables over 200 lines
 
@@ -144,12 +145,12 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `rules/relationships/historical.py:46` `project_historical_connections_at_boundary` | 296 | Owns historical connection projection for exactly one actor boundary. Current relationship compilation and Source projection are separate; the function deliberately binds actor evidence, boundary chronology, and connection IDs atomically. |
 | `rules/relationships/license_packing.py:217` `pack_action_license_opportunities` | 255 | Owns conversion of relationship obligations into bounded action licenses. Relationship semantics and solver compaction are separate; stable opportunity IDs and overflow status share one allocator boundary that should not be fragmented. |
 | `solver/activation.py:49` `_reduce_output_contributions` | 214 | Owns reduction of verified semantic cells into one output contribution table. Cell traversal and hierarchy are separate; the remaining scatter/reduce phases share output IDs and validity, and splitting would publish partial reductions. |
-| `solver/catalogue.py:50` `solve_exact_catalogue_program` | 221 | Owns independent exact solving of every authority-legal profiler candidate. Single-action solving and catalogue projection are separate; one catalogue loop enforces lane independence and same-solve detail, so extraction could reintroduce duplicate solve routes. |
+| `solver/catalogue.py:50` `solve_exact_catalogue_program` | 230 | Owns independent exact solving of every authority-legal profiler candidate. Single-action solving and catalogue projection are separate; one catalogue loop enforces lane independence and same-solve detail, so extraction could reintroduce duplicate solve routes. |
 | `solver/decisions.py:79` `_scoped_relevant_decisions` | 254 | Owns transitive closure of Decisions relevant to requested outputs. Dependency collection and sequential search are separate; the closure frontier is one monotone bitset, and splitting would expose internal traversal ordering. |
-| `solver/decisions.py:561` `_advance_sequential_search` | 223 | Owns one bounded depth-first search advancement from current node to next retained leaf. Relevance analysis and leaf reduction are separate; stack, domains, diagnostics, and aggregate must advance atomically to keep backtracking exact. |
-| `solver/decisions.py:576` `advance_active` | 201 | Owns the active-node branch inside the bounded sequential search. Choice, descend, backtrack, finish, and parent restore are named local phases over one stack frame; extracting them as modules would leak private stack choreography. |
-| `solver/historical.py:457` `_stream_multi_root_symbolic_cells` | 230 | Owns streaming semantic cells for historical roots without materializing worlds. Physical feasibility and cell verification are separate; the stream shares one root aggregate and work ledger, and another boundary would duplicate traversal state. |
-| `solver/historical.py:689` `_enumerate_multi_root_program` | 294 | Owns exact multi-root enumeration and retained historical summaries. License reduction, physical traversal, semantic search, and root retention are named phases; one bounded search state preserves correlation, so splitting would invite independent-root semantics. |
+| `solver/decisions.py:561` `_advance_sequential_search` | 232 | Owns one bounded depth-first search advancement from current node to next retained leaf. Relevance analysis and leaf reduction are separate; stack, domains, diagnostics, and aggregate must advance atomically to keep backtracking exact. |
+| `solver/decisions.py:576` `advance_active` | 210 | Owns the active-node branch inside the bounded sequential search. Choice, descend, backtrack, finish, and parent restore are named local phases over one stack frame; extracting them as modules would leak private stack choreography. |
+| `solver/historical.py:465` `_stream_multi_root_symbolic_cells` | 230 | Owns streaming semantic cells for historical roots without materializing worlds. Physical feasibility and cell verification are separate; the stream shares one root aggregate and work ledger, and another boundary would duplicate traversal state. |
+| `solver/historical.py:697` `_enumerate_multi_root_program` | 294 | Owns exact multi-root enumeration and retained historical summaries. License reduction, physical traversal, semantic search, and root retention are named phases; one bounded search state preserves correlation, so splitting would invite independent-root semantics. |
 | `solver/knowledge_plan.py:390` `compile_guarded_program` | 287 | Owns compilation of prepared evidence, Sources, Guards, constraints, and formulas into one executable program. Rule-family row construction is separate; all IDs target one program allocator, and further decomposition would expose unresolved cross-table references. |
 | `solver/program_initialization.py:53` `_empty_tables` | 298 | Owns allocation of every empty table in one versioned Guarded Temporal Constraint Program. Capacity derivation is separate; atomic construction guarantees aligned capacities and sentinels, while table-by-table modules would be arbitrary schema shards. |
 | `solver/relations.py:301` `_apply_identity_relations` | 231 | Owns one fixed-point pass across identity restrictions, cardinalities, and package relations. Individual relation evaluators are local named phases; they share monotone domains and consistency, which must update as one solver-state boundary. |
@@ -258,17 +259,17 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `profiling/live_progress.py` | 323 | `_format_duration` | 10 |
 | `profiling/live_progress.py` | 334 | `_terminal_columns` | 9 |
 | `profiling/live_progress.py` | 345 | `_style` | 2 |
-| `profiling/model.py` | 56 | `__post_init__` | 54 |
-| `profiling/model.py` | 112 | `game_seed` | 4 |
-| `profiling/model.py` | 130 | `json_result` | 4 |
-| `profiling/model.py` | 145 | `label` | 7 |
-| `profiling/model.py` | 198 | `seconds` | 2 |
+| `profiling/model.py` | 55 | `__post_init__` | 54 |
+| `profiling/model.py` | 111 | `game_seed` | 4 |
+| `profiling/model.py` | 129 | `json_result` | 4 |
+| `profiling/model.py` | 144 | `label` | 7 |
+| `profiling/model.py` | 187 | `seconds` | 4 |
 | `profiling/process_cleanup.py` | 42 | `process_group_exists` | 10 |
 | `profiling/process_cleanup.py` | 54 | `_discover_owned_processes` | 24 |
 | `profiling/process_cleanup.py` | 80 | `terminate_process_group` | 117 |
 | `profiling/process_cleanup.py` | 199 | `cleanup_owned_process_group` | 27 |
-| `profiling/process_cleanup.py` | 228 | `exit_state` | 4 |
-| `profiling/process_cleanup.py` | 234 | `plain_termination_actions` | 27 |
+| `profiling/process_cleanup.py` | 228 | `exit_state` | 6 |
+| `profiling/process_cleanup.py` | 236 | `plain_termination_actions` | 27 |
 | `profiling/protocol.py` | 57 | `encode_frame` | 27 |
 | `profiling/protocol.py` | 86 | `decode_header` | 27 |
 | `profiling/protocol.py` | 115 | `decode_payload` | 21 |
@@ -277,44 +278,44 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `profiling/protocol.py` | 159 | `phase` | 4 |
 | `profiling/protocol.py` | 164 | `success` | 7 |
 | `profiling/protocol.py` | 172 | `failure` | 7 |
-| `profiling/rendering.py` | 18 | `render_seconds` | 2 |
-| `profiling/rendering.py` | 87 | `_identity_possibilities` | 9 |
-| `profiling/rendering.py` | 98 | `action_description` | 41 |
-| `profiling/rendering.py` | 141 | `action_catalogue_rows` | 46 |
-| `profiling/rendering.py` | 189 | `canonical_action_ids` | 24 |
-| `profiling/rendering.py` | 215 | `action_calculation_rows` | 104 |
-| `profiling/rendering.py` | 226 | `glyph` | 2 |
-| `profiling/rendering.py` | 321 | `_format_decision_ledger` | 99 |
-| `profiling/rendering.py` | 344 | `ordinal_reference` | 2 |
-| `profiling/rendering.py` | 422 | `card_belief_rows` | 46 |
-| `profiling/rendering.py` | 470 | `_rate_record` | 8 |
-| `profiling/rendering.py` | 480 | `profile_rate_records` | 26 |
-| `profiling/rendering.py` | 508 | `_format_rate` | 8 |
-| `profiling/rendering.py` | 518 | `technical_telemetry_rows` | 101 |
-| `profiling/rendering.py` | 621 | `format_production_success_report` | 121 |
-| `profiling/rendering.py` | 744 | `format_production_failure_report` | 124 |
-| `profiling/replay_execution.py` | 26 | `initialize_profile_environment` | 22 |
-| `profiling/replay_execution.py` | 50 | `acting_legal_actions` | 18 |
-| `profiling/replay_execution.py` | 70 | `make_replay_scan` | 98 |
-| `profiling/replay_execution.py` | 84 | `replay_one` | 74 |
-| `profiling/replay_execution.py` | 102 | `advance` | 31 |
-| `profiling/replay_execution.py` | 134 | `skip` | 17 |
-| `profiling/replay_execution.py` | 159 | `replay_scan` | 7 |
-| `profiling/replay_execution.py` | 170 | `make_boundary_inspection` | 82 |
-| `profiling/replay_execution.py` | 196 | `evaluate_boundary` | 28 |
-| `profiling/replay_execution.py` | 225 | `reject_boundary` | 13 |
-| `profiling/replay_execution.py` | 239 | `inspect_boundary` | 11 |
-| `profiling/reporting.py` | 38 | `compact_authority_game_rows` | 21 |
-| `profiling/reporting.py` | 61 | `authority_hand_snapshot` | 27 |
-| `profiling/reporting.py` | 90 | `identity_context` | 21 |
-| `profiling/reporting.py` | 113 | `_json_value` | 5 |
-| `profiling/reporting.py` | 120 | `_json_dataclass_fields` | 7 |
-| `profiling/reporting.py` | 129 | `report_timings` | 6 |
-| `profiling/reporting.py` | 137 | `host_snapshot_bytes` | 4 |
-| `profiling/reporting.py` | 143 | `profile_structured_result` | 181 |
-| `profiling/reporting.py` | 326 | `base_timings` | 28 |
-| `profiling/reporting.py` | 356 | `failure_structured_result` | 34 |
-| `profiling/reporting.py` | 392 | `finish_failure` | 47 |
+| `profiling/rendering.py` | 18 | `render_seconds` | 4 |
+| `profiling/rendering.py` | 89 | `_identity_possibilities` | 9 |
+| `profiling/rendering.py` | 100 | `action_description` | 41 |
+| `profiling/rendering.py` | 143 | `action_catalogue_rows` | 46 |
+| `profiling/rendering.py` | 191 | `canonical_action_ids` | 24 |
+| `profiling/rendering.py` | 217 | `action_calculation_rows` | 104 |
+| `profiling/rendering.py` | 228 | `glyph` | 2 |
+| `profiling/rendering.py` | 323 | `_format_decision_ledger` | 99 |
+| `profiling/rendering.py` | 346 | `ordinal_reference` | 2 |
+| `profiling/rendering.py` | 424 | `card_belief_rows` | 46 |
+| `profiling/rendering.py` | 472 | `_rate_record` | 8 |
+| `profiling/rendering.py` | 482 | `profile_rate_records` | 26 |
+| `profiling/rendering.py` | 510 | `_format_rate` | 8 |
+| `profiling/rendering.py` | 520 | `technical_telemetry_rows` | 101 |
+| `profiling/rendering.py` | 623 | `format_production_success_report` | 121 |
+| `profiling/rendering.py` | 746 | `format_production_failure_report` | 124 |
+| `profiling/replay_execution.py` | 36 | `initialize_profile_environment` | 22 |
+| `profiling/replay_execution.py` | 60 | `acting_legal_actions` | 18 |
+| `profiling/replay_execution.py` | 80 | `make_replay_scan` | 98 |
+| `profiling/replay_execution.py` | 94 | `replay_one` | 74 |
+| `profiling/replay_execution.py` | 112 | `advance` | 31 |
+| `profiling/replay_execution.py` | 144 | `skip` | 17 |
+| `profiling/replay_execution.py` | 169 | `replay_scan` | 7 |
+| `profiling/replay_execution.py` | 180 | `make_boundary_inspection` | 82 |
+| `profiling/replay_execution.py` | 206 | `evaluate_boundary` | 28 |
+| `profiling/replay_execution.py` | 235 | `reject_boundary` | 13 |
+| `profiling/replay_execution.py` | 249 | `inspect_boundary` | 11 |
+| `profiling/reporting.py` | 40 | `compact_authority_game_rows` | 21 |
+| `profiling/reporting.py` | 63 | `authority_hand_snapshot` | 27 |
+| `profiling/reporting.py` | 92 | `identity_context` | 21 |
+| `profiling/reporting.py` | 115 | `_json_value` | 5 |
+| `profiling/reporting.py` | 122 | `_json_dataclass_fields` | 7 |
+| `profiling/reporting.py` | 131 | `report_timings` | 6 |
+| `profiling/reporting.py` | 139 | `host_snapshot_bytes` | 4 |
+| `profiling/reporting.py` | 145 | `profile_structured_result` | 181 |
+| `profiling/reporting.py` | 328 | `base_timings` | 28 |
+| `profiling/reporting.py` | 358 | `failure_structured_result` | 34 |
+| `profiling/reporting.py` | 394 | `finish_failure` | 47 |
 | `profiling/supervision.py` | 79 | `_project_supervised_outcome` | 211 |
 | `profiling/supervision.py` | 292 | `_drain_protocol_messages` | 62 |
 | `profiling/supervision.py` | 356 | `supervise_profile_worker` | 299 |
@@ -386,6 +387,11 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `replay/hand_geometry.py` | 10 | `select_chop_slot` | 20 |
 | `replay/hand_geometry.py` | 32 | `select_finesse_position_slot` | 17 |
 | `replay/hand_geometry.py` | 51 | `select_focus_slot` | 41 |
+| `replay/lane.py` | 47 | `initialize_h_group_lane` | 19 |
+| `replay/lane.py` | 68 | `advance_h_group_lane` | 23 |
+| `replay/lane.py` | 93 | `advance_h_group_lane_with_reset` | 60 |
+| `replay/lane.py` | 125 | `initialize_reset_lane` | 8 |
+| `replay/lane.py` | 155 | `admit_h_group_repair` | 9 |
 | `replay/normalization.py` | 21 | `boundary_zero_from_jaxmarl_state` | 66 |
 | `replay/normalization.py` | 99 | `__init__` | 8 |
 | `replay/normalization.py` | 108 | `record_action_archive` | 31 |
@@ -466,16 +472,10 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `rules/relationships/projection.py` | 368 | `identity_lanes` | 39 |
 | `rules/relationships/projection.py` | 409 | `_historical_new_side_card_source_mask` | 35 |
 | `rules/relationships/projection.py` | 446 | `historical_side_good_touch_identity_masks` | 32 |
-| `runtime.py` | 51 | `initialize_h_group_lane` | 19 |
-| `runtime.py` | 72 | `evaluate_h_group_selected_action` | 44 |
-| `runtime.py` | 118 | `evaluate_h_group_profiled_catalogue` | 51 |
-| `runtime.py` | 171 | `advance_h_group_lane` | 26 |
-| `runtime.py` | 188 | `advance` | 6 |
-| `runtime.py` | 199 | `advance_h_group_lane_with_reset` | 61 |
-| `runtime.py` | 232 | `initialize_reset_lane` | 8 |
-| `runtime.py` | 262 | `h_group_constraint_info` | 52 |
-| `runtime.py` | 316 | `admit_h_group_repair` | 9 |
-| `runtime.py` | 327 | `_evaluation_request` | 35 |
+| `runtime.py` | 22 | `evaluate_h_group_selected_action` | 44 |
+| `runtime.py` | 68 | `evaluate_h_group_profiled_catalogue` | 51 |
+| `runtime.py` | 121 | `h_group_constraint_info` | 52 |
+| `runtime.py` | 175 | `_evaluation_request` | 35 |
 | `solver/action_licenses.py` | 10 | `compact_action_licenses` | 93 |
 | `solver/action_plan.py` | 101 | `compile_action` | 73 |
 | `solver/activation.py` | 49 | `_reduce_output_contributions` | 214 |
@@ -513,11 +513,11 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `solver/cardinality.py` | 64 | `update_member` | 13 |
 | `solver/cardinality.py` | 93 | `condition` | 3 |
 | `solver/cardinality.py` | 97 | `body` | 5 |
-| `solver/catalogue.py` | 50 | `solve_exact_catalogue_program` | 221 |
-| `solver/catalogue.py` | 129 | `solve_action` | 104 |
-| `solver/catalogue.py` | 133 | `solve` | 98 |
-| `solver/catalogue.py` | 281 | `solve_exact_selected_program` | 51 |
-| `solver/catalogue.py` | 344 | `solve_exact_multi_root` | 104 |
+| `solver/catalogue.py` | 50 | `solve_exact_catalogue_program` | 230 |
+| `solver/catalogue.py` | 129 | `solve_action` | 113 |
+| `solver/catalogue.py` | 140 | `solve` | 100 |
+| `solver/catalogue.py` | 290 | `solve_exact_selected_program` | 51 |
+| `solver/catalogue.py` | 353 | `solve_exact_multi_root` | 104 |
 | `solver/copy_matching.py` | 15 | `_matching_reachability` | 75 |
 | `solver/copy_matching.py` | 59 | `assign_identity` | 18 |
 | `solver/copy_matching.py` | 92 | `matching_feasible` | 22 |
@@ -543,17 +543,17 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `solver/decisions.py` | 464 | `profile_decision_coordinates` | 95 |
 | `solver/decisions.py` | 479 | `scatter_min` | 4 |
 | `solver/decisions.py` | 555 | `normalize` | 2 |
-| `solver/decisions.py` | 561 | `_advance_sequential_search` | 223 |
-| `solver/decisions.py` | 576 | `advance_active` | 201 |
-| `solver/decisions.py` | 604 | `choose` | 127 |
-| `solver/decisions.py` | 700 | `retain` | 5 |
-| `solver/decisions.py` | 706 | `descend` | 16 |
-| `solver/decisions.py` | 732 | `backtrack` | 40 |
-| `solver/decisions.py` | 738 | `finish` | 10 |
-| `solver/decisions.py` | 749 | `restore_parent` | 18 |
-| `solver/decisions.py` | 786 | `_run_sequential_decision_search` | 167 |
-| `solver/decisions.py` | 849 | `search_condition` | 2 |
-| `solver/decisions.py` | 852 | `enumerate_sequential_search` | 50 |
+| `solver/decisions.py` | 561 | `_advance_sequential_search` | 232 |
+| `solver/decisions.py` | 576 | `advance_active` | 210 |
+| `solver/decisions.py` | 613 | `choose` | 127 |
+| `solver/decisions.py` | 709 | `retain` | 5 |
+| `solver/decisions.py` | 715 | `descend` | 16 |
+| `solver/decisions.py` | 741 | `backtrack` | 40 |
+| `solver/decisions.py` | 747 | `finish` | 10 |
+| `solver/decisions.py` | 758 | `restore_parent` | 18 |
+| `solver/decisions.py` | 795 | `_run_sequential_decision_search` | 167 |
+| `solver/decisions.py` | 858 | `search_condition` | 2 |
+| `solver/decisions.py` | 861 | `enumerate_sequential_search` | 50 |
 | `solver/domains.py` | 56 | `physical_domains_from_boundary` | 38 |
 | `solver/hierarchy.py` | 24 | `reduce_hierarchy` | 20 |
 | `solver/hierarchy.py` | 46 | `project_action_hierarchy` | 23 |
@@ -565,21 +565,21 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `solver/historical.py` | 246 | `_program_without_disabled_sources` | 16 |
 | `solver/historical.py` | 264 | `_resolve_multi_root_frames` | 31 |
 | `solver/historical.py` | 277 | `resolve` | 8 |
-| `solver/historical.py` | 297 | `_multi_root_rule_violation` | 158 |
-| `solver/historical.py` | 328 | `reduce_license` | 119 |
-| `solver/historical.py` | 457 | `_stream_multi_root_symbolic_cells` | 230 |
-| `solver/historical.py` | 500 | `retain_candidate` | 95 |
-| `solver/historical.py` | 562 | `retain` | 25 |
-| `solver/historical.py` | 596 | `physical_condition` | 3 |
-| `solver/historical.py` | 600 | `physical_body` | 74 |
-| `solver/historical.py` | 603 | `empty_semantic_frame` | 8 |
-| `solver/historical.py` | 612 | `search_semantic_cards` | 55 |
-| `solver/historical.py` | 630 | `choose` | 26 |
-| `solver/historical.py` | 657 | `backtrack` | 8 |
-| `solver/historical.py` | 689 | `_enumerate_multi_root_program` | 294 |
-| `solver/historical.py` | 840 | `masked` | 2 |
-| `solver/historical.py` | 869 | `retain_leaf` | 57 |
-| `solver/historical.py` | 888 | `retain_root` | 31 |
+| `solver/historical.py` | 297 | `_multi_root_rule_violation` | 166 |
+| `solver/historical.py` | 328 | `reduce_license` | 127 |
+| `solver/historical.py` | 465 | `_stream_multi_root_symbolic_cells` | 230 |
+| `solver/historical.py` | 508 | `retain_candidate` | 95 |
+| `solver/historical.py` | 570 | `retain` | 25 |
+| `solver/historical.py` | 604 | `physical_condition` | 3 |
+| `solver/historical.py` | 608 | `physical_body` | 74 |
+| `solver/historical.py` | 611 | `empty_semantic_frame` | 8 |
+| `solver/historical.py` | 620 | `search_semantic_cards` | 55 |
+| `solver/historical.py` | 638 | `choose` | 26 |
+| `solver/historical.py` | 665 | `backtrack` | 8 |
+| `solver/historical.py` | 697 | `_enumerate_multi_root_program` | 294 |
+| `solver/historical.py` | 848 | `masked` | 2 |
+| `solver/historical.py` | 877 | `retain_leaf` | 57 |
+| `solver/historical.py` | 896 | `retain_root` | 31 |
 | `solver/knowledge.py` | 43 | `solve_knowledge_frame` | 52 |
 | `solver/knowledge.py` | 97 | `_solve_knowledge_frame_cached` | 184 |
 | `solver/knowledge.py` | 165 | `compute` | 114 |
@@ -711,10 +711,10 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `solver/world_fold.py` | 526 | `fold_training_worlds` | 11 |
 | `solver/world_fold.py` | 539 | `fold_profiler_worlds` | 11 |
 | `training.py` | 29 | `wrap_environment` | 6 |
-| `wrapper.py` | 42 | `__init__` | 17 |
-| `wrapper.py` | 60 | `reset` | 10 |
-| `wrapper.py` | 71 | `step` | 87 |
-| `wrapper.py` | 114 | `reset_authority` | 5 |
-| `wrapper.py` | 120 | `keep_authority` | 2 |
-| `wrapper.py` | 160 | `_next_generation_id` | 5 |
-| `wrapper.py` | 167 | `_h_group_step_info` | 68 |
+| `wrapper.py` | 44 | `__init__` | 17 |
+| `wrapper.py` | 62 | `reset` | 10 |
+| `wrapper.py` | 73 | `step` | 87 |
+| `wrapper.py` | 116 | `reset_authority` | 5 |
+| `wrapper.py` | 122 | `keep_authority` | 2 |
+| `wrapper.py` | 162 | `_next_generation_id` | 5 |
+| `wrapper.py` | 169 | `_h_group_step_info` | 68 |

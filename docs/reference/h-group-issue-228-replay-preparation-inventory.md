@@ -54,6 +54,7 @@ h_group/
   replay/archive.py
   replay/copy_evidence.py
   replay/hand_geometry.py
+  replay/lane.py
   replay/limits.py
   replay/normalization.py
   replay/preparation.py
@@ -120,10 +121,17 @@ are identity-only; they do not forward or re-export implementations.
 
 ## Responsibility and durable interface map
 
+The generated
+[`h-group-issue-228-module-map.md`](h-group-issue-228-module-map.md) records the
+primary responsibility, declared interface, owning PRD slice, and every direct
+internal dependency for every final production module. The compact table below
+highlights the end-to-end durable boundaries.
+
 | Responsibility | Final owner and interface |
 |---|---|
 | Real authority Boundary zero and Canonical Action normalization | `replay.normalization.JAXMARLHSMAdapter`, `canonical_transition_from_action_id` |
 | Accepted chronology and Stable Card identity | `replay.archive.ArchiveReplay` |
+| Lane-local advancement and terminal/reset replacement | `replay.lane` |
 | Evidence suffix masking and observer projection | `replay.projection.build_observer_projection` |
 | Current and historical actor preparation | `replay.preparation.prepare_observer_boundary` and `PreparedActorBoundaries` |
 | Grounded physical domains | `replay.copy_evidence` and `solver.domains` |
@@ -155,7 +163,7 @@ replay schemas/limits
   → exact domains, relations, decisions, and world folds
   → selected/catalogue result projections
   → pipeline composition
-  → private runtime lane
+  → root semantic composition
   → supported wrapper or installed profiler
 ```
 
@@ -163,7 +171,7 @@ Schema and capacity modules are imported by their behavioral consumers. The
 selected completed-state schema now lives with `solver.cache`, so the solver
 result/cache edge is directional. Profiler command composition supplies its
 worker command to supervision, removing the former lazy command/supervision
-cycle. The complete 103-module runtime import graph has zero cycles. The
+cycle. The complete runtime import graph has zero cycles. The
 root pipeline composes named operations but owns no replay, rule, contract, or
 exact-solver state machine. In particular, `history/chronology.py` imports
 solver-owned result/work interfaces and catalogue solving directly; it does not
@@ -218,7 +226,7 @@ remains.
 | `replay/preparation.py` | Retained sole current/historical/boundary-zero prepared-boundary owner |
 | `replay/projection.py` | Retained sole Observer Replay Projection/privacy-suffix owner |
 | `replay/state.py` | Retained replay-owned states/enums only; semantic/profiler schemas removed |
-| `runtime.py` | Retained private lane composition; compatibility evaluators/public DTOs deleted |
+| `runtime.py` | Retained semantic evaluation composition only; lane advancement, Grounded Repair admission, and terminal/reset orchestration moved to `replay/lane.py` |
 | `solver.py` | Deleted; exact responsibilities moved to cohesive `solver/` owners |
 | `training.py` | Retained narrow `HGroupRuntime.wrap_environment` entry point |
 | `wrapper.py` | Retained selected-action authority wrapper publishing only durable observations |
@@ -260,7 +268,7 @@ remains.
 | Relationship/profile-decision capacities | Colocated with relationship/profiler projection owners |
 | Empty program allocator | `solver/program_initialization.py`; no allocator facade |
 | Selected/historical caches and completed indexes | `solver/cache.py`; no detached cache schema |
-| Private replay-layout acceptance fields (`hand_card_ids`, `card_zone`, `card_valid`, `transition_card_id`) | Assertions deleted; wrapper-visible chronology/terminal evidence replaces them |
+| Stable Card Registry state (`hand_card_ids`, `card_zone`, `card_slot`, transition/draw card IDs) | Observed offline through generation-scoped `ArchiveReplay.replay_boundary`; semantic tests do not depend on these tables |
 | Deleted-root and `_shared_core` imports | Zero matches; no forwarding or lazy compatibility route |
 
 The module table enumerates every baseline production container. The second and
@@ -278,13 +286,14 @@ literal observer knowledge, while cards visible to that actor are bounded by
 the selected outer observer's evidence.
 
 Supported-seam privacy scenarios vary the current actor's hidden identities,
-future draw order, historical-actor hidden truth, and forbidden authority-side
-decoys for assumed compliance, convention-derived assumptions, and Physical
-Truth Overlay. They observe only wrapper-published Follow/Violation values.
-The discriminating visible-clue control changes classification, proving the
-test is sensitive to legal visible evidence while the forbidden coordinates
-remain inert. These tests do not import archive, projection, preparation, or
-solver internals.
+future draw order, and historical-actor hidden truth while observing only
+wrapper-published Follow/Violation values. The offline replay-boundary scenario
+injects hidden Physical Card Identities, later-evidence metadata, assumed
+convention compliance, convention-derived assumptions, and Physical Truth
+Overlay before authority normalization and preparation, then compares every
+prepared observer-relative leaf. A visible-hand control changes the prepared
+boundary, proving the comparison is sensitive to legal evidence while every
+forbidden coordinate remains inert.
 
 Physical Truth Overlay remains a profiler presentation constructed after the
 solve. Grounded Facts and Repairs enter through replay-owned, generation- and
@@ -298,8 +307,8 @@ or physically empty repairs are rejected.
 - Boundary-zero blind Play classification through the selected wrapper;
 - recorded-action chronology through repeated wrapper steps;
 - current-actor hidden-truth invariance through a test-owned authority adapter;
-- future-evidence, historical-actor, semantic-assumption, and truth-overlay
-  invariance through a physically valid preset-deck authority;
+- future-evidence and historical-actor invariance through a physically valid
+  preset-deck authority;
 - independent chronology when two wrapped game lanes are interleaved;
 - terminal generation identity before automatic reset through wrapper info;
 - independent duplicate-copy physical oracle outcomes; and
@@ -309,6 +318,12 @@ or physically empty repairs are rejected.
 eager/JIT wrapper normalization, hand-compaction chronology, and completed
 Archive Generation identity through published wrapper information. It imports
 no replay/state implementation and asserts no private replay table layout.
+
+`test_replay_boundary.py` exercises the durable replay interface offline. It
+observes one Stable Card Registry through two hand compactions and Hand/Discard
+zones, checks literal action/card/draw chronology, and executes two interleaved
+Archive Generations against an isolated control. This is replay behavior
+evidence, not a semantic compiler/solver layout assertion.
 
 The restored wrapper corpus additionally covers all supported 2–5 player
 topologies, dead suits, duplicate Trash, Early Game, static MCVP, Prompt
@@ -321,17 +336,20 @@ These tests assert chronology, privacy, identity, terminal behavior, and
 supported observations. They do not preserve private table layout, helper
 ordering, compiler choreography, or lane state.
 
-Targeted Sandcastle validation passed the five-node offline replay privacy and
-dependency proof, short wrapper-compaction node, and 2–5-player Boundary-zero
-topology node on JAX 0.4.33. The dead-suit/duplicate long-history node crossed
-the short-JAX window and was stopped as required. The explicitly named
-multi-lane node and remaining restored long-history JAX nodes require a
-suitable external host; this is the exact residual validation gap.
+Targeted Sandcastle validation passed the offline replay privacy, Stable Card
+Registry, exact chronology, lane-independence, dependency, and physical-oracle
+proofs. JAX 0.4.33 was verified. A wrapper-compaction node crossed the short-JAX
+window during lowering and was stopped as required; the dead-suit/duplicate and
+remaining restored long-history JAX nodes likewise require a suitable external
+host. PRD #227 explicitly omits long-running JAX from acceptance in favor of
+static/offline proofs and short targeted nodes; this is the exact residual
+host-validation gap, not an unexecuted replay-lane proof.
 
 ## Reproducible absence and residue checks
 
 ```bash
 uv run pytest tests/obl/obl_train/conventions/h_group/test_replay_architecture.py -q
+uv run pytest tests/obl/obl_train/conventions/h_group/test_replay_boundary.py -q
 uv run flake8 src/obl/obl_train/conventions/h_group --select F401
 uv run python scripts/generate_h_group_issue_228_line_report.py
 rg -n 'h_group\.(compiler|contract|profile_(supervisor|protocol|worker))|_runtime_shapes|_shared_core' src tests

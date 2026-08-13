@@ -130,9 +130,18 @@ def solve_exact_catalogue_program(
         action_id: jnp.ndarray,
         current: tuple[ExactSolveResult, KnowledgeWorkCache],
     ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+        """Solve and retain one authority-legal independent action lane.
+
+        Invalid catalogue positions preserve the aggregate. A legal position
+        contributes classification, supported output evidence, and same-solve
+        telemetry while sharing only correctness-neutral Knowledge work.
+        """
+
         def solve(
             active_state: tuple[ExactSolveResult, KnowledgeWorkCache],
         ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+            """Fold one exact action result into the catalogue aggregate."""
+
             active, knowledge_work = active_state
             (
                 selected_with_outputs,

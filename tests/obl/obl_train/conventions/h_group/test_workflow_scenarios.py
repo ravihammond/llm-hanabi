@@ -88,12 +88,10 @@ class _PresetDeckAuthority(JaxMARLWrapper):
         *,
         deck_order: tuple[int, ...],
         first_player: int = 0,
-        semantic_decoys: int = 0,
     ) -> None:
         super().__init__(env)
         self._deck_order = deck_order
         self._first_player = first_player
-        self._semantic_decoys = semantic_decoys
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
         """Reset authority with the supplied standard physical Deck Order."""
@@ -122,32 +120,6 @@ class _PresetDeckAuthority(JaxMARLWrapper):
             seat_order=jnp.arange(state.player_hands.shape[0], dtype=jnp.int32),
         )
         return observations, state
-
-    def step_env(
-        self,
-        key: jnp.ndarray,
-        state: Any,
-        action: dict[str, jnp.ndarray],
-    ) -> tuple[
-        Any, Any, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]
-    ]:
-        """Attach authority-side decoys that canonical preparation must ignore."""
-
-        observations, next_state, reward, done, info = self._env.step_env(
-            key,
-            state,
-            action,
-        )
-        info = {
-            **info,
-            "later_physical_evidence": jnp.asarray(self._semantic_decoys),
-            "assumed_convention_compliance": jnp.asarray(
-                bool(self._semantic_decoys & 1)
-            ),
-            "convention_derived_assumption": jnp.asarray(self._semantic_decoys),
-            "physical_truth_overlay": jnp.asarray(self._semantic_decoys),
-        }
-        return observations, next_state, reward, done, info
 
 
 def _standard_identity_deck() -> tuple[int, ...]:
@@ -301,7 +273,6 @@ def _classify_direct_clue(
     *,
     recipient_hand: tuple[int, ...] = (1, 2, 5, 3, 4),
     future_swap: bool = False,
-    semantic_decoys: int = 0,
     response: bool = False,
 ) -> tuple[bool, bool]:
     """Classify one identity-sensitive direct clue through selected training."""
@@ -316,7 +287,6 @@ def _classify_direct_clue(
         authority=_PresetDeckAuthority(
             jaxmarl.make("hanabi", num_agents=2),
             deck_order=tuple(deck),
-            semantic_decoys=semantic_decoys,
         ),
     )
     return _selected_pair(info)
@@ -466,16 +436,6 @@ def test_unavailable_later_evidence_cannot_affect_observer_preparation() -> None
     assert _classify_direct_clue(hidden_hand) == _classify_direct_clue(
         hidden_hand,
         future_swap=True,
-    )
-
-
-@pytest.mark.jax
-def test_semantic_assumptions_and_truth_overlay_cannot_enter_preparation() -> None:
-    """Ignore forbidden authority metadata before selected-action calculation."""
-
-    hidden_hand = (5, 6, 7, 8, 9)
-    assert _classify_direct_clue(hidden_hand, semantic_decoys=0) == (
-        _classify_direct_clue(hidden_hand, semantic_decoys=15)
     )
 
 

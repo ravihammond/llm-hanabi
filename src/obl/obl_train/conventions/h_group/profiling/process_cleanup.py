@@ -226,6 +226,8 @@ def cleanup_owned_process_group(
 
 
 def exit_state(exit_code: int) -> str:
+    """Describe a worker exit status without exposing command internals."""
+
     if exit_code < 0:
         return f"stopped by the operating system (signal {-exit_code})"
     return f"finished with status {exit_code}"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -12,15 +12,25 @@ from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_gam
 
 from ..projections.profile_result import empty_hsm_profile_telemetry
 from ..replay.archive import ArchiveReplay
+from ..replay.lane import HGroupLaneState, initialize_h_group_lane
 from ..replay.normalization import JAXMARLHSMAdapter, boundary_zero_from_jaxmarl_state
 from ..replay.state import generation_id_from_game_seed_key
-from ..runtime import evaluate_h_group_profiled_catalogue, initialize_h_group_lane
+from ..runtime import evaluate_h_group_profiled_catalogue
 from .model import (
     BoundaryInspectionMetrics,
     ProfileConfig,
-    ProfileStepState,
     ReplayMetrics,
 )
+
+
+class ProfileStepState(NamedTuple):
+    """Raw authority and canonical archive state during preset replay."""
+
+    authority_state: Any
+    hsm_lane: HGroupLaneState
+    rng: jnp.ndarray
+    active: jnp.ndarray
+    replay_valid: jnp.ndarray
 
 
 def initialize_profile_environment(
