@@ -145,7 +145,7 @@ highlights the end-to-end durable boundaries.
 | Grounded physical domains | `replay.copy_evidence` and `solver.domains` |
 | Chronological Sources and mistaken actions | `history.chronology`, `history.source_projection`, `history.semantic_tape` |
 | Clue, Play/Discard, and relationship meaning | modules beneath `rules/` |
-| Historical clue-license physical context | `rules.play_discard.clue_license_context` |
+| Historical clue-license rule context | `rules.play_discard.clue_license_context.HistoricalClueLicenseContext`; consumes actor hands, Candidate Identity Masks, copy multiplicity, and Trash from `PreparedActorBoundaries` and owns only clue-rule interpretation |
 | Exact copy/world/Knowledge solving | modules beneath `solver/` |
 | Semantic output metadata and references | `projections.output_metadata`, `projections.output_rows` |
 | Width-one selected projection | `rules.play_discard.current_actions.select_action_semantics` |
@@ -283,11 +283,13 @@ remains.
 
 The generated
 [`h-group-issue-228-zero-residue.md`](h-group-issue-228-zero-residue.md)
-individually disposes all 306 baseline production definitions/constants, all
-270 baseline production imports, and all 115 baseline H-Group test surfaces by
-Git object identity. It explicitly tags retained real authority adapters and
-distinguishes the independent physical oracle and reproduction verifier from
-canonical runtime code.
+individually disposes 7,118 committed module, definition, method, local helper,
+schema field, private definition, assignment, capacity, adapter, import, and
+test identities by Git object identity. This includes 990 underscore-prefixed
+identities and 4,515 surfaces first introduced in intermediate branch commits.
+It explicitly tags the
+retained real authority adapter and distinguishes the independent physical
+oracle and reproduction verifier from canonical runtime code.
 
 ## Observer privacy provenance
 
@@ -333,13 +335,13 @@ eager/JIT wrapper normalization, hand-compaction chronology, and completed
 Archive Generation identity through published wrapper information. It imports
 no replay/state implementation and asserts no private replay table layout.
 
-`test_replay_boundary.py` imports only the public replay package. It observes
-one Stable Card Registry through two hand compactions and Hand/Discard zones,
-checks accepted Canonical Action chronology, and executes two interleaved
-Archive Generations against an isolated control. It also proves valid Grounded
-Repair admission, wrong-generation rejection, out-of-prefix rejection,
-physical-inconsistency rejection, boundary scoping, and an observer-domain
-effect isolated to the repaired Stable Card.
+The former `test_replay_boundary.py` and `replay_fixtures.py` are deleted. They
+constructed private archive carriers and inspected replay choreography already
+covered through supported workflows. Stable Card compaction chronology, lane
+independence, terminal generation identity, and privacy are observed through
+the selected wrapper and installed profiler. Grounded Repair admission remains
+owned and validated by `CanonicalReplay.admit_grounded_repair`; no test-only
+archive carrier or compatibility route remains.
 
 The restored wrapper corpus additionally covers all supported 2–5 player
 topologies, dead suits, duplicate Trash, Early Game, static MCVP, Prompt
@@ -352,21 +354,34 @@ These tests assert chronology, privacy, identity, terminal behavior, and
 supported observations. They do not preserve private table layout, helper
 ordering, compiler choreography, or lane state.
 
-Targeted Sandcastle validation passed eight offline architecture proofs, seven
-offline replay/privacy/repair behaviors, three non-JAX physical-oracle proofs,
-thirteen capacity proofs, the profiler configuration round trip, the short
-selected-training Boundary-zero behavior, and terminal completed-generation
-publication. JAX 0.4.33 was verified. The wrapped
-JIT normalization assertion reached its passing test assertion but its pytest
-cleanup exceeded the short Sandcastle window and was interrupted; no result was
-used from that interrupted process. PRD #227 explicitly omits long-running JAX
-from acceptance in favor of static/offline proofs and short targeted nodes.
+### Exact repair validation results
+
+Every command below ran as its own pytest process under the one-file/one-process
+H-Group guardrail. Only completed processes are counted as passing evidence.
+
+| Command | Exact result |
+|---|---|
+| `uv run python -c "import jax; print('JAX:', jax.__version__)"` | `JAX: 0.4.33` |
+| `uv run pytest tests/obl/obl_train/conventions/h_group/test_replay_architecture.py -q` | `9 passed` |
+| `uv run pytest tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_historical_actor_preparation_does_not_gain_hidden_truth -q` | `1 passed` |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false uv run pytest 'tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_early_game_and_mcvp_preserve_selected_workflows[tempo-mcvp]' -q` | `1 passed` |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false uv run pytest tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_unavailable_later_evidence_cannot_affect_observer_preparation -q` | `1 passed` |
+| `uv run pytest tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_boundary_zero_duplicate_copy_case_is_oracle_infeasible -q` | `1 passed` |
+
+The dead-suit/duplicate-Trash combined node and the Prompt corpus node exceeded
+the Sandcastle short-test resource window and exited 137 without assertion
+output. The split dead-suit case likewise exited 137. They are exact validation
+gaps, not passing evidence. Finesse and installed-profiler parity were not rerun
+after these nodes demonstrated that their compilation class is not short in
+this environment. PRD #227 explicitly directs long-running JAX validation to
+be reported as a gap rather than run in Sandcastle. Existing committed
+supported-seam expectations remain unchanged for dead suit, duplicate Trash,
+Prompt, Finesse, later evidence, and profiler parity.
 
 ## Reproducible absence and residue checks
 
 ```bash
 uv run pytest tests/obl/obl_train/conventions/h_group/test_replay_architecture.py -q
-uv run pytest tests/obl/obl_train/conventions/h_group/test_replay_boundary.py -q
 uv run flake8 src/obl/obl_train/conventions/h_group --select F401
 uv run python scripts/generate_h_group_issue_228_line_report.py
 rg -n 'h_group\.(compiler|contract|profile_(supervisor|protocol|worker))|_runtime_shapes|_shared_core' src tests

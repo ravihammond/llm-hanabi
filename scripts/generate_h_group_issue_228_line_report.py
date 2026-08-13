@@ -91,7 +91,7 @@ REVIEWS = {
     (
         "rules/play_discard/clue_license_context.py",
         "prepare_historical_clue_license_context",
-    ): "Owns observer-legal historical context used by Play/Discard license rules. Replay preparation and chronological Sources are separate; all rows derive from one evidence boundary, and splitting would risk mixing target- and evidence-boundary state.",
+    ): "Owns clue-rule interpretation over one PreparedReplayBoundary and returns the documented HistoricalClueLicenseContext value. Replay owns actor hands, Candidate Identity Masks, copy multiplicity, and Trash; physical clue predicates and chronological Sources have separate owners. The remaining reduction binds one clue focus to its direct meanings, Good Touch evidence, and connection guards, which share identity lanes and cannot be split without duplicating focus coordination.",
     (
         "rules/play_discard/licenses.py",
         "_compile_physical_license_rows",

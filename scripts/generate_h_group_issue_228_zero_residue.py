@@ -1,4 +1,4 @@
-"""Generate item-level zero-residue evidence for PRD #227 slice #228."""
+"""Generate complete private and transitional residue evidence for issue #228."""
 
 from __future__ import annotations
 
@@ -16,250 +16,239 @@ BASE = "hgroup-ravi"
 
 @dataclass(frozen=True)
 class SourceItem:
-    """One auditable module-level definition or import.
+    """One committed module, definition, assignment, import, or test surface.
 
     Attributes:
-        path: Repository-relative owner path at the fixed point.
-        line: One-based source line.
-        kind: Definition, capacity, adapter, or import category.
-        name: Stable human-readable item identity.
+        path: Repository-relative path containing the surface.
+        line: One-based source line, or zero for a module identity.
+        kind: Audited surface category.
+        name: Definition, assignment, import, test, or module identity.
+        first_commit: First fixed-point/branch commit containing this identity.
+        last_commit: Last fixed-point/branch commit containing this identity.
     """
 
     path: str
     line: int
     kind: str
     name: str
+    first_commit: str
+    last_commit: str
 
 
 def _git(*args: str) -> str:
-    """Return UTF-8 Git object data without consulting the working tree."""
+    """Return UTF-8 Git object data without consulting ignored files."""
 
     return subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
+        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout
 
 
-def _base_paths(folder: Path) -> list[str]:
-    """List Python files owned by one folder at the fixed base commit."""
+def _commits() -> list[str]:
+    """Return the baseline and every branch commit in chronological order."""
+
+    branch = _git("rev-list", "--reverse", f"{BASE}..HEAD").splitlines()
+    return [_git("rev-parse", BASE).strip(), *branch]
+
+
+def _paths(commit: str, folder: Path) -> list[str]:
+    """List committed Python paths below one ownership folder."""
 
     prefix = folder.as_posix() + "/"
     return sorted(
         path
-        for path in _git("ls-tree", "-r", "--name-only", BASE, str(folder)).splitlines()
+        for path in _git(
+            "ls-tree", "-r", "--name-only", commit, str(folder)
+        ).splitlines()
         if path.startswith(prefix) and path.endswith(".py")
     )
 
 
-def _base_source(path: str) -> str:
-    """Read one baseline source file by Git object identity."""
+def _source(commit: str, path: str) -> str:
+    """Read one source blob from an exact commit."""
 
-    return _git("show", f"{BASE}:{path}")
+    return _git("show", f"{commit}:{path}")
 
 
-def _definitions(path: str, source: str) -> list[SourceItem]:
-    """Return every public top-level symbol with capacity/adapter tagging."""
+def _assignment_names(node: ast.Assign | ast.AnnAssign) -> tuple[str, ...]:
+    """Return simple top-level assignment names, including private names."""
+
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return tuple(target.id for target in targets if isinstance(target, ast.Name))
+
+
+def _surfaces(path: str, source: str, *, tests: bool) -> list[tuple[int, str, str]]:
+    """Extract every definition/schema surface and every import edge."""
 
     tree = ast.parse(source)
-    items: list[SourceItem] = []
-    for node in tree.body:
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name.startswith("_"):
-                continue
-            kind = "definition"
-            if "Adapter" in node.name or "Normalization" in node.name:
-                kind = "adapter"
-            elif "Capacity" in node.name or node.name.endswith("Shape"):
-                kind = "capacity/schema"
-            items.append(SourceItem(path, node.lineno, kind, node.name))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if not isinstance(target, ast.Name) or target.id.startswith("_"):
-                    continue
-                if target.id.isupper() or "CAPACITY" in target.id:
-                    items.append(
-                        SourceItem(path, node.lineno, "capacity/constant", target.id)
+    surfaces: list[tuple[int, str, str]] = [(0, "module", path)]
+
+    def visit_definitions(nodes: list[ast.stmt], scope: tuple[str, ...]) -> None:
+        """Record private/public definitions, methods, locals, and schema fields."""
+
+        for node in nodes:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                qualified = ".".join((*scope, node.name))
+                kind = (
+                    "test"
+                    if tests and not scope and node.name.startswith("test_")
+                    else "definition"
+                )
+                if "Adapter" in node.name or "Normalization" in node.name:
+                    kind = "adapter"
+                elif "Capacity" in node.name or node.name.endswith("Shape"):
+                    kind = "capacity/schema"
+                surfaces.append((node.lineno, kind, qualified))
+                child_scope = (*scope, node.name)
+                if isinstance(node, ast.ClassDef):
+                    for child in node.body:
+                        if isinstance(child, ast.AnnAssign):
+                            for name in _assignment_names(child):
+                                surfaces.append(
+                                    (
+                                        child.lineno,
+                                        "schema-field",
+                                        ".".join((*child_scope, name)),
+                                    )
+                                )
+                visit_definitions(node.body, child_scope)
+            elif not scope and isinstance(node, (ast.Assign, ast.AnnAssign)):
+                for name in _assignment_names(node):
+                    kind = (
+                        "capacity/constant"
+                        if name.isupper() or "CAPACITY" in name
+                        else "assignment"
                     )
-    return items
+                    surfaces.append((node.lineno, kind, name))
 
-
-def _imports(path: str, source: str) -> list[SourceItem]:
-    """Return every baseline import statement as an individual audit item."""
-
-    tree = ast.parse(source)
-    items: list[SourceItem] = []
+    visit_definitions(tree.body, ())
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             prefix = "." * node.level + (node.module or "")
             names = ", ".join(alias.name for alias in node.names)
-            items.append(SourceItem(path, node.lineno, "import", f"{prefix}: {names}"))
+            surfaces.append((node.lineno, "import", f"{prefix}: {names}"))
         elif isinstance(node, ast.Import):
             names = ", ".join(alias.name for alias in node.names)
-            items.append(SourceItem(path, node.lineno, "import", names))
-    return sorted(items, key=lambda item: (item.path, item.line, item.name))
+            surfaces.append((node.lineno, "import", names))
+    return sorted(surfaces)
 
 
-def _final_definition_index() -> dict[str, list[str]]:
-    """Index every final public definition by symbol name and owner path."""
+def _committed_inventory() -> list[SourceItem]:
+    """Inventory baseline and transitional identities across every branch commit."""
 
-    result: dict[str, list[str]] = {}
-    for path in sorted((ROOT / PACKAGE).rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    commits = _commits()
+    seen: dict[tuple[str, str, str], tuple[int, int, int]] = {}
+    for commit_index, commit in enumerate(commits):
+        for folder, tests in ((PACKAGE, False), (TEST_PACKAGE, True)):
+            for path in _paths(commit, folder):
+                for line, kind, name in _surfaces(
+                    path, _source(commit, path), tests=tests
+                ):
+                    key = (path, kind, name)
+                    first, _, first_line = seen.get(
+                        key, (commit_index, commit_index, line)
+                    )
+                    seen[key] = (first, commit_index, first_line)
+    return [
+        SourceItem(
+            path=path,
+            line=line,
+            kind=kind,
+            name=name,
+            first_commit=commits[first][:12],
+            last_commit=commits[last][:12],
+        )
+        for (path, kind, name), (first, last, line) in seen.items()
+    ]
+
+
+def _working_surfaces(folder: Path, *, tests: bool) -> set[tuple[str, str, str]]:
+    """Return exact surface identities in the final working tree."""
+
+    result: set[tuple[str, str, str]] = set()
+    for path in sorted((ROOT / folder).rglob("*.py")):
         relative = path.relative_to(ROOT).as_posix()
-        for node in tree.body:
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                if not node.name.startswith("_"):
-                    result.setdefault(node.name, []).append(relative)
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    node.targets if isinstance(node, ast.Assign) else [node.target]
-                )
-                for target in targets:
-                    if isinstance(target, ast.Name) and (
-                        target.id.isupper() or "CAPACITY" in target.id
-                    ):
-                        result.setdefault(target.id, []).append(relative)
+        for _, kind, name in _surfaces(
+            relative, path.read_text(encoding="utf-8"), tests=tests
+        ):
+            result.add((relative, kind, name))
     return result
 
 
-def _definition_disposition(
+def _final_definition_index() -> dict[str, list[str]]:
+    """Index final definitions, adapters, schemas, constants, and assignments."""
+
+    index: dict[str, list[str]] = {}
+    for path, kind, name in _working_surfaces(PACKAGE, tests=False):
+        if kind not in {"module", "import"}:
+            index.setdefault(name, []).append(path)
+    return index
+
+
+def _disposition(
     item: SourceItem,
-    final_index: dict[str, list[str]],
+    final_surfaces: set[tuple[str, str, str]],
+    final_definitions: dict[str, list[str]],
 ) -> str:
-    """Resolve one baseline definition to one canonical final owner or deletion."""
+    """Assign exactly one canonical-owner-or-deleted final disposition."""
 
-    candidates = final_index.get(item.name, [])
-    if item.path in candidates:
+    identity = (item.path, item.kind, item.name)
+    if identity in final_surfaces:
+        if item.kind == "adapter":
+            return f"retained real authority adapter; sole owner `{item.path}`"
         return f"retained sole owner `{item.path}`"
+    if item.kind in {"module", "import", "test"}:
+        return "deleted; no compatibility surface remains"
+    candidates = sorted(set(final_definitions.get(item.name, ())))
     if len(candidates) == 1:
-        return f"moved to sole owner `{candidates[0]}`; old definition deleted"
-    if not candidates:
-        return "deleted from production"
-    return "deleted as ambiguous legacy name; final qualified owners: " + ", ".join(
-        f"`{candidate}`" for candidate in candidates
+        return f"moved to sole owner `{candidates[0]}`; old identity deleted"
+    return (
+        "deleted from production"
+        if not candidates
+        else (
+            "deleted as a transitional identity; distinct final qualified owners: "
+            + ", ".join(f"`{candidate}`" for candidate in candidates)
+        )
     )
-
-
-def _final_import_text() -> set[tuple[str, str]]:
-    """Index exact final import identities for retained-edge disposition."""
-
-    edges: set[tuple[str, str]] = set()
-    for path in sorted((ROOT / PACKAGE).rglob("*.py")):
-        relative = path.relative_to(ROOT).as_posix()
-        for item in _imports(relative, path.read_text(encoding="utf-8")):
-            edges.add((relative, item.name))
-    return edges
-
-
-def _test_functions(path: str, source: str) -> list[SourceItem]:
-    """Return every baseline H-Group test as one compatibility-surface item."""
-
-    return [
-        SourceItem(path, node.lineno, "test", node.name)
-        for node in ast.parse(source).body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name.startswith("test_")
-    ]
 
 
 def main() -> None:
-    """Write exhaustive baseline definition, import, and test dispositions."""
+    """Write the complete baseline/private/transitional disposition report."""
 
-    production_paths = _base_paths(PACKAGE)
-    test_paths = _base_paths(TEST_PACKAGE)
-    base_sources = {path: _base_source(path) for path in production_paths}
-    final_index = _final_definition_index()
-    final_imports = _final_import_text()
-    definition_items = [
-        item
-        for path, source in base_sources.items()
-        for item in _definitions(path, source)
-    ]
-    import_items = [
-        item for path, source in base_sources.items() for item in _imports(path, source)
-    ]
-
-    current_tests: dict[str, set[str]] = {}
-    for path in sorted((ROOT / TEST_PACKAGE).rglob("*.py")):
-        relative = path.relative_to(ROOT).as_posix()
-        current_tests[relative] = {
-            item.name
-            for item in _test_functions(relative, path.read_text(encoding="utf-8"))
-        }
-    test_items = [
-        item
-        for path in test_paths
-        for item in _test_functions(path, _base_source(path))
-    ]
-
+    items = _committed_inventory()
+    final_surfaces = _working_surfaces(PACKAGE, tests=False) | _working_surfaces(
+        TEST_PACKAGE, tests=True
+    )
+    final_definitions = _final_definition_index()
     lines = [
-        "# H-Group issue #228 item-level zero-residue inventory",
+        "# H-Group issue #228 complete zero-residue inventory",
         "",
-        "Generated from Git objects by `uv run python scripts/generate_h_group_issue_228_zero_residue.py`. The fixed baseline is `hgroup-ravi`; no working-tree assumption is used for legacy discovery.",
+        "Generated by `uv run python scripts/generate_h_group_issue_228_zero_residue.py` from the `hgroup-ravi` Git object and every committed state in `hgroup-ravi..HEAD`, then resolved against the final working tree.",
         "",
-        "Each row has exactly one disposition: one final canonical owner, or deletion. Ambiguous unqualified names are explicitly deleted as legacy identities and list the qualified final definitions so they cannot be mistaken for compatibility aliases.",
+        "Private underscore-prefixed definitions, module identities, lower-case assignments, capacities, schemas, adapters, imports, and tests are included. Each identity is listed once with its first and last committed appearances and exactly one final disposition.",
         "",
-        "## Every baseline production definition, adapter, schema, and capacity",
-        "",
-        "| Baseline item | Kind | Disposition |",
-        "|---|---|---|",
+        "| Committed surface | Kind | First / last commit | Final disposition |",
+        "|---|---|---|---|",
     ]
-    for item in sorted(definition_items, key=lambda value: (value.path, value.line)):
+    for item in sorted(
+        items, key=lambda value: (value.path, value.line, value.kind, value.name)
+    ):
         lines.append(
             f"| `{item.path}:{item.line}` `{item.name}` | {item.kind} | "
-            f"{_definition_disposition(item, final_index)} |"
+            f"`{item.first_commit}` / `{item.last_commit}` | "
+            f"{_disposition(item, final_surfaces, final_definitions)} |"
         )
-
-    lines.extend(
-        [
-            "",
-            "## Every baseline production import",
-            "",
-            "| Baseline import | Disposition |",
-            "|---|---|",
-        ]
-    )
-    for item in import_items:
-        disposition = (
-            "retained exact final edge"
-            if (item.path, item.name) in final_imports
-            else "deleted or replaced by the final owner edge recorded in the module map"
-        )
-        lines.append(f"| `{item.path}:{item.line}` `{item.name}` | {disposition} |")
-
-    lines.extend(
-        [
-            "",
-            "## Every baseline H-Group test compatibility surface",
-            "",
-            "| Baseline test | Disposition |",
-            "|---|---|",
-        ]
-    )
-    for item in sorted(test_items, key=lambda value: (value.path, value.line)):
-        retained = item.name in current_tests.get(item.path, set())
-        disposition = (
-            "retained at the supported behavioral seam"
-            if retained
-            else "deleted; no private compatibility import or alias retained"
-        )
-        lines.append(f"| `{item.path}:{item.line}` `{item.name}` | {disposition} |")
-
+    private_count = sum(item.name.rsplit(".", 1)[-1].startswith("_") for item in items)
+    transitional_count = sum(item.first_commit != _commits()[0][:12] for item in items)
     lines.extend(
         [
             "",
             "## Audit totals",
             "",
-            f"- Baseline production modules: {len(production_paths)}",
-            f"- Individually disposed production definitions/constants: {len(definition_items)}",
-            f"- Individually disposed production imports: {len(import_items)}",
-            f"- Individually disposed H-Group tests: {len(test_items)}",
-            "- Retained real authority adapters are tagged `adapter` above; obsolete and synthetic adapters resolve to deletion.",
-            "- The separately retained physical oracle and reproduction verifier are test/non-canonical evidence and are never imported by production replay.",
+            f"- Individually disposed committed surfaces: {len(items)}",
+            f"- Private underscore-prefixed surfaces: {private_count}",
+            f"- Surfaces first introduced on the branch: {transitional_count}",
+            "- Retained `JAXMARLHSMAdapter` is explicitly identified as the real Game Authority adapter; removed synthetic, live-debug, compatibility, and test-only adapters resolve to deletion.",
+            "- The independent physical oracle and reproduction verifier remain test/non-canonical evidence and are not production fallback routes.",
             "",
         ]
     )

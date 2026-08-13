@@ -63,10 +63,10 @@ Every handwritten production module appears exactly once. Dependencies are the c
 | `rules.evidence` | #229-#232 rules | Observer-relative semantic notes and action classifications. | `CardNotes`, `ActionClassification` |  |
 | `rules.meaning` | #229-#232 rules | Stable H-Group rule, meaning, and evidence identities. | `Classifier`, `FocusedMeaning`, `EvidenceFlag`, `HSMApplicationRule`, `HSMApplicationMeaning`, `HSMApplicationSubjectKind` |  |
 | `rules.play_discard` | #229-#232 rules | Play and Discard rule ownership. | none (private/marker) |  |
-| `rules.play_discard.clue_license_context` | #229-#232 rules | Prepare observer-legal physical context for historical clue licenses. | `prepare_historical_clue_license_context` | `replay.copy_evidence`, `replay.hand_geometry`, `replay.limits`, `replay.state`, `rules.canonical`, `rules.clues.physical`, `rules.relationships.projection`, `solver.knowledge_plan`, `solver.license_opportunities` |
+| `rules.play_discard.clue_license_context` | #229-#232 rules | Prepare observer-legal physical context for historical clue licenses. | `HistoricalClueLicenseContext`, `prepare_historical_clue_license_context` | `replay.hand_geometry`, `replay.limits`, `replay.preparation`, `replay.state`, `rules.canonical`, `rules.clues.physical`, `rules.evidence`, `rules.relationships.projection`, `solver.knowledge_plan`, `solver.license_opportunities` |
 | `rules.play_discard.current_actions` | #229-#232 rules | Analyze migrated current actions through both retained projections. | `SelectedActionSemantics`, `select_action_semantics`, `CurrentActionFacts`, `ProfiledClassification`, `HierarchyWork`, `CatalogueProjection`, `analyze_action`, `analyze_selected_semantics`, `project_selected_action`, `project_selected_follow_violation`, `project_profiler_catalogue` | `projections.selected`, `projections.semantic`, `replay.limits`, `replay.preparation`, `replay.projection`, `replay.state`, `rules.evidence`, `rules.meaning`, `rules.relationships.connections`, `rules.relationships.state`, `solver.action_plan`, `solver.hierarchy`, `solver.world_fold` |
 | `rules.play_discard.early_game` | #229-#232 rules | Classify whether observer-relative history remains in Early Game. | `is_early_game` | `replay.hand_geometry`, `replay.limits`, `replay.preparation`, `replay.state`, `solver.copy_matching` |
-| `rules.play_discard.licenses` | #229-#232 rules | Compile physical and relationship-based Play/Discard Action Licenses. | `compile_action_license_opportunities` | `projections.semantic`, `replay.limits`, `replay.projection`, `rules.canonical`, `rules.clues.physical`, `rules.meaning`, `rules.play_discard.clue_license_context`, `rules.relationships.licenses`, `rules.relationships.projection`, `solver.capacities`, `solver.license_opportunities`, `solver.vocabulary` |
+| `rules.play_discard.licenses` | #229-#232 rules | Compile physical and relationship-based Play/Discard Action Licenses. | `compile_action_license_opportunities` | `projections.semantic`, `replay.limits`, `replay.preparation`, `replay.projection`, `rules.canonical`, `rules.clues.physical`, `rules.meaning`, `rules.play_discard.clue_license_context`, `rules.relationships.licenses`, `rules.relationships.projection`, `solver.capacities`, `solver.license_opportunities`, `solver.vocabulary` |
 | `rules.relationships` | #229-#232 rules | Play Connection, Prompt, and Finesse ownership. | none (private/marker) |  |
 | `rules.relationships.conditional` | #229-#232 rules | Expand conditionally ready Play Connections under symbolic guards. | `append_conditional_ready_focus_connections`, `append_conditional_geometry_action_licenses` | `projections.row_packing`, `projections.semantic`, `replay.hand_geometry`, `replay.limits`, `replay.projection`, `rules.clues.post_clue`, `rules.evidence`, `rules.meaning`, `rules.relationships.guarded`, `rules.relationships.projection`, `solver.capacities`, `solver.executable`, `solver.vocabulary` |
 | `rules.relationships.connections` | #229-#232 rules | Compile exact Play Connection and live response-state semantics. | `PromptConnectionPlan`, `finesse_qualifying_owner_mask`, `select_finesse_owner`, `effective_gotten`, `successful_play_identity_outcome`, `current_obligation_candidate_card_ids`, `compile_prompt_connections` | `replay.limits`, `rules.relationships.state` |
@@ -120,11 +120,24 @@ Every handwritten production module appears exactly once. Dependencies are the c
 ## Structural audit
 
 - Production modules: 111
-- Direct internal dependency edges: 517
+- Direct internal dependency edges: 519
 - Cross-domain private reach-throughs: 0
 - No cross-domain underscore-prefixed implementation import exists.
 - Import-cycle audit: enforced by `test_replay_architecture.py`; zero cycles.
 - Root public exports: `FollowViolation`, `HGroupRuntime`
 - Forwarding/generic catch-all audit: package markers are identity-only; deleted root `compiler.py`, `contract.py`, `solver.py`, `program.py`, `canonical_semantics.py`, `physical_semantics.py`, `pipeline.py`, `profile.py`, and `profile_supervisor.py` have no forwarding replacement.
 - Interface-depth audit: wrapper, selected runtime, and profiler replay import only `replay.CanonicalReplay`; the owner performs normalization, accepted-transition/reset ordering, repair admission, inspection, and preparation. Exact-program consumers import decision, knowledge, relationship, history, output, license, and predicate schemas from their behavioral owners; `solver.executable` only composes those relations.
-- Distributed-monolith audit: default cache capacities have one definition in `solver.cache`, supervision limits have one definition in `profiling.supervision_models`, and the architecture test rejects duplicate owners and every removed catch-all path.
+
+## Behavioral ownership and orchestration audit
+
+The following call-site inventory covers the ownership-significant chronology-to-semantics operations rather than using constants or filenames as a proxy for distributed choreography:
+
+| Operation | Complete final call-site modules |
+|---|---|
+| `canonical_transition_from_action_id` | `replay`, `replay.normalization` |
+| `record_transition` | `replay`, `replay.normalization` |
+| `build_observer_projection` | `replay.preparation` |
+| `prepare_observer_boundary` | `replay` |
+| `compile_action_license_opportunities` | `history.knowledge` |
+
+`replay.__init__.CanonicalReplay` is the durable owner of normalization, archive reduction, Observer Replay Projection, and prepared Replay Boundary creation. Its direct selected-action route and its retained real-authority adapter both use the same normalizer and `ArchiveReplay.record_transition`; neither is a semantic preparation route. `history.knowledge` passes the one prepared value to the rule compiler; `rules.play_discard.clue_license_context` consumes prepared actor hands, Candidate Identity Masks, copy multiplicity, and Trash without rebuilding observer-relative preparation. No second coordinator spans these operations.

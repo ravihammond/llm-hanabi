@@ -55,7 +55,7 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `replay/hand_geometry.py` | 91 | `select_focus_slot` | 41 |
 | `replay/limits.py` | 17 | — | 0 |
 | `replay/normalization.py` | 276 | `boundary_zero_from_jaxmarl_state` | 66 |
-| `replay/preparation.py` | 309 | `_prepare_projected_boundary` | 141 |
+| `replay/preparation.py` | 353 | `_prepare_projected_boundary` | 166 |
 | `replay/projection.py` | 356 | `build_observer_projection` | 127 |
 | `replay/state.py` | 300 | `generation_id_from_game_seed_key` | 27 |
 | `rules/__init__.py` | 3 | — | 0 |
@@ -66,10 +66,10 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `rules/evidence.py` | 68 | — | 0 |
 | `rules/meaning.py` | 94 | — | 0 |
 | `rules/play_discard/__init__.py` | 3 | — | 0 |
-| `rules/play_discard/clue_license_context.py` | 328 | `prepare_historical_clue_license_context` | 287 |
+| `rules/play_discard/clue_license_context.py` | 423 | `prepare_historical_clue_license_context` | 296 |
 | `rules/play_discard/current_actions.py` | 729 | `_classify_action` | 134 |
 | `rules/play_discard/early_game.py` | 127 | `is_early_game` | 90 |
-| `rules/play_discard/licenses.py` | 722 | `_attach_response_dependencies` | 234 |
+| `rules/play_discard/licenses.py` | 723 | `_attach_response_dependencies` | 234 |
 | `rules/relationships/__init__.py` | 3 | — | 0 |
 | `rules/relationships/conditional.py` | 615 | `append_conditional_ready_focus_connections` | 290 |
 | `rules/relationships/connections.py` | 385 | `compile_prompt_connections` | 115 |
@@ -143,10 +143,10 @@ Hard-gate result: **zero files exceed 1,000 physical lines and zero functions or
 | `replay/archive.py:354` `_record_card_jax` | 208 | Owns one accepted Play/Discard transition's registry, zone, slot-compaction, draw, and checkpoint updates. Transition validation and normalization are separate; these mutations must commit together to preserve Stable Card identity and chronology. |
 | `rules/clues/physical.py:186` `compile_clue_physical_semantic_opportunities` | 286 | Owns physical opportunity rows for one clue under prepared observer evidence. Focus geometry and canonical clue predicates are extracted; one opportunity allocator couples validity and source IDs, and splitting it would expose incomplete physical meanings. |
 | `rules/clues/post_clue.py:332` `compile_post_clue_projection` | 297 | Owns post-clue Good Touch, Save, Tempo, and focused-meaning projection. Physical clue opportunities and output packing are separate; the remaining fixed-shape reduction shares one clue context, and dividing rule fragments would duplicate priority coordination. |
-| `rules/play_discard/clue_license_context.py:42` `prepare_historical_clue_license_context` | 287 | Owns observer-legal historical context used by Play/Discard license rules. Replay preparation and chronological Sources are separate; all rows derive from one evidence boundary, and splitting would risk mixing target- and evidence-boundary state. |
-| `rules/play_discard/licenses.py:51` `_compile_physical_license_rows` | 211 | Owns physical Play/Discard license candidates before response dependencies. Context preparation and dependency attachment are extracted; one row allocator binds candidate identity to rule/source coordinates, which must remain atomic. |
-| `rules/play_discard/licenses.py:264` `_attach_response_dependencies` | 234 | Owns Prompt/Finesse prerequisite and response links on precompiled license rows. Relationship discovery and final opportunity compilation are separate; updates share stable license IDs, and another seam would expose dangling dependencies. |
-| `rules/play_discard/licenses.py:503` `compile_action_license_opportunities` | 220 | Owns final action-license opportunity composition for one prepared boundary. Physical rows, response links, and relationship licenses are extracted phases; this function commits their shared bounded result, so further splitting would be forwarding-only. |
+| `rules/play_discard/clue_license_context.py:128` `prepare_historical_clue_license_context` | 296 | Owns clue-rule interpretation over one PreparedReplayBoundary and returns the documented HistoricalClueLicenseContext value. Replay owns actor hands, Candidate Identity Masks, copy multiplicity, and Trash; physical clue predicates and chronological Sources have separate owners. The remaining reduction binds one clue focus to its direct meanings, Good Touch evidence, and connection guards, which share identity lanes and cannot be split without duplicating focus coordination. |
+| `rules/play_discard/licenses.py:52` `_compile_physical_license_rows` | 211 | Owns physical Play/Discard license candidates before response dependencies. Context preparation and dependency attachment are extracted; one row allocator binds candidate identity to rule/source coordinates, which must remain atomic. |
+| `rules/play_discard/licenses.py:265` `_attach_response_dependencies` | 234 | Owns Prompt/Finesse prerequisite and response links on precompiled license rows. Relationship discovery and final opportunity compilation are separate; updates share stable license IDs, and another seam would expose dangling dependencies. |
+| `rules/play_discard/licenses.py:504` `compile_action_license_opportunities` | 220 | Owns final action-license opportunity composition for one prepared boundary. Physical rows, response links, and relationship licenses are extracted phases; this function commits their shared bounded result, so further splitting would be forwarding-only. |
 | `rules/relationships/conditional.py:49` `append_conditional_ready_focus_connections` | 290 | Owns conditional ready-focus connection expansion under symbolic guards. Base connection detection and row packing are separate; the remaining traversal threads one guarded relationship state, and splitting would expose half-expanded chains. |
 | `rules/relationships/guarded.py:118` `append_guarded_finesse_relationships` | 297 | Owns guarded Finesse relationship expansion and obligation identity. Candidate discovery and projection are separate; one monotone relationship table preserves source/guard ordering, which a further split would distribute. |
 | `rules/relationships/historical.py:46` `project_historical_connections_at_boundary` | 296 | Owns historical connection projection for exactly one actor boundary. Current relationship compilation and Source projection are separate; the function deliberately binds actor evidence, boundary chronology, and connection IDs atomically. |
@@ -403,10 +403,10 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `replay/normalization.py` | 140 | `project_legal_actions_archive` | 35 |
 | `replay/normalization.py` | 177 | `canonical_transition_from_action_id` | 35 |
 | `replay/normalization.py` | 214 | `_normalize_action_geometry` | 63 |
-| `replay/preparation.py` | 111 | `prepare_observer_boundary` | 16 |
-| `replay/preparation.py` | 129 | `remaining_identity_counts` | 38 |
-| `replay/preparation.py` | 169 | `_prepare_projected_boundary` | 141 |
-| `replay/preparation.py` | 193 | `prepare_actor` | 63 |
+| `replay/preparation.py` | 130 | `prepare_observer_boundary` | 16 |
+| `replay/preparation.py` | 148 | `remaining_identity_counts` | 38 |
+| `replay/preparation.py` | 188 | `_prepare_projected_boundary` | 166 |
+| `replay/preparation.py` | 212 | `prepare_actor` | 78 |
 | `replay/projection.py` | 134 | `observer_identity_domains` | 50 |
 | `replay/projection.py` | 186 | `_mask_checkpoint_suffix` | 20 |
 | `replay/projection.py` | 208 | `_mask_transition_suffix` | 20 |
@@ -438,7 +438,7 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `rules/clues/post_clue.py` | 109 | `_project_clue_result` | 197 |
 | `rules/clues/post_clue.py` | 308 | `_historical_clue_context` | 21 |
 | `rules/clues/post_clue.py` | 332 | `compile_post_clue_projection` | 297 |
-| `rules/play_discard/clue_license_context.py` | 42 | `prepare_historical_clue_license_context` | 287 |
+| `rules/play_discard/clue_license_context.py` | 128 | `prepare_historical_clue_license_context` | 296 |
 | `rules/play_discard/current_actions.py` | 81 | `select_action_semantics` | 36 |
 | `rules/play_discard/current_actions.py` | 191 | `_ready_play_slot` | 51 |
 | `rules/play_discard/current_actions.py` | 244 | `_classify_action` | 134 |
@@ -454,9 +454,9 @@ Each review names the callable's cohesive responsibility, phases already extract
 | `rules/play_discard/early_game.py` | 38 | `is_early_game` | 90 |
 | `rules/play_discard/early_game.py` | 59 | `classify_prior` | 62 |
 | `rules/play_discard/early_game.py` | 65 | `classify_discard` | 46 |
-| `rules/play_discard/licenses.py` | 51 | `_compile_physical_license_rows` | 211 |
-| `rules/play_discard/licenses.py` | 264 | `_attach_response_dependencies` | 234 |
-| `rules/play_discard/licenses.py` | 503 | `compile_action_license_opportunities` | 220 |
+| `rules/play_discard/licenses.py` | 52 | `_compile_physical_license_rows` | 211 |
+| `rules/play_discard/licenses.py` | 265 | `_attach_response_dependencies` | 234 |
+| `rules/play_discard/licenses.py` | 504 | `compile_action_license_opportunities` | 220 |
 | `rules/relationships/conditional.py` | 49 | `append_conditional_ready_focus_connections` | 290 |
 | `rules/relationships/conditional.py` | 341 | `_conditional_clue_classifications` | 86 |
 | `rules/relationships/conditional.py` | 352 | `project_condition` | 65 |

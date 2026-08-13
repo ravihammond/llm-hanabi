@@ -60,6 +60,26 @@ def _interfaces(tree: ast.Module) -> str:
     return ", ".join(f"`{name}`" for name in names) or "none (private/marker)"
 
 
+def _callers(paths: list[Path], callable_name: str) -> tuple[str, ...]:
+    """Return modules containing a call to one ownership-significant interface."""
+
+    callers: list[str] = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(
+            isinstance(node, ast.Call)
+            and (
+                isinstance(node.func, ast.Name)
+                and node.func.id == callable_name
+                or isinstance(node.func, ast.Attribute)
+                and node.func.attr == callable_name
+            )
+            for node in ast.walk(tree)
+        ):
+            callers.append(_module_name(path) or "__init__")
+    return tuple(sorted(callers))
+
+
 def main() -> None:
     """Write a reproducible file-level map and complete internal edge list."""
 
@@ -136,6 +156,17 @@ def main() -> None:
             )
         )
     )
+    orchestration = {
+        "canonical_transition_from_action_id": _callers(
+            paths, "canonical_transition_from_action_id"
+        ),
+        "record_transition": _callers(paths, "record_transition"),
+        "build_observer_projection": _callers(paths, "build_observer_projection"),
+        "prepare_observer_boundary": _callers(paths, "prepare_observer_boundary"),
+        "compile_action_license_opportunities": _callers(
+            paths, "compile_action_license_opportunities"
+        ),
+    }
     lines.extend(
         [
             "- Import-cycle audit: enforced by `test_replay_architecture.py`; zero cycles.",
@@ -150,10 +181,35 @@ def main() -> None:
             "preparation. Exact-program consumers import decision, knowledge, "
             "relationship, history, output, license, and predicate schemas from their "
             "behavioral owners; `solver.executable` only composes those relations.",
-            "- Distributed-monolith audit: default cache capacities have one definition "
-            "in `solver.cache`, supervision limits have one definition in "
-            "`profiling.supervision_models`, and the architecture test rejects duplicate "
-            "owners and every removed catch-all path.",
+            "",
+            "## Behavioral ownership and orchestration audit",
+            "",
+            "The following call-site inventory covers the ownership-significant "
+            "chronology-to-semantics operations rather than using constants or filenames "
+            "as a proxy for distributed choreography:",
+            "",
+            "| Operation | Complete final call-site modules |",
+            "|---|---|",
+        ]
+    )
+    for operation, callers in orchestration.items():
+        lines.append(
+            f"| `{operation}` | "
+            + ", ".join(f"`{caller}`" for caller in callers)
+            + " |"
+        )
+    lines.extend(
+        [
+            "",
+            "`replay.__init__.CanonicalReplay` is the durable owner of normalization, "
+            "archive reduction, Observer Replay Projection, and prepared Replay Boundary "
+            "creation. Its direct selected-action route and its retained real-authority "
+            "adapter both use the same normalizer and `ArchiveReplay.record_transition`; "
+            "neither is a semantic preparation route. `history.knowledge` passes the one "
+            "prepared value to the rule compiler; "
+            "`rules.play_discard.clue_license_context` consumes prepared actor hands, "
+            "Candidate Identity Masks, copy multiplicity, and Trash without rebuilding "
+            "observer-relative preparation. No second coordinator spans these operations.",
         ]
     )
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
