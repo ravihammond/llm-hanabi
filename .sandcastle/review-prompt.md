@@ -52,7 +52,7 @@ A blocking non-checklist finding is a concrete, high-confidence defect within th
 
 Very aggregious style preferences and defects can be high severity defects.
 
-Low aggregious style preferences, speculative concerns, optional hardening, minor maintainability issues, and low-impact defects **do not** block completion, but ARE emitted through this binary protocol.
+Style preferences, speculative concerns, optional hardening, minor maintainability issues, and low-impact defects do not block completion and are not emitted through this binary protocol.
 
 Required deterministic checks and permitted validation are part of this review. Follow `AGENTS.md`. Never run aggregate H-Group/HSM targets. When acceptance requires explicitly required individual JAX test nodes, first run:
 
@@ -82,9 +82,11 @@ Then output exactly:
 Otherwise output exactly one non-empty block:
 
 <findings>
-1. [Acceptance #N: "exact criterion text"] Failure reason. Required repair. Useful context.
-2. [High-severity] Concrete defect, likely consequence, required repair, and useful context.
+1. [Acceptance #N: "exact criterion text"] Failure: every known unmet clause and the concrete evidence (`path:line`, failing test or command, or observed output). Required outcome: what behavior, structure, or evidence must change, including the affected scope and constraints that must remain preserved. Verify: the targeted validation or acceptance evidence needed.
+2. [High-severity] Defect: the concrete defect and evidence. Consequence: the likely impact. Required outcome: what must change and what must remain preserved. Verify: the targeted validation needed.
 </findings>
+
+Write each numbered finding as one compact paragraph, normally 3–6 sentences. Include enough concrete evidence for the next agent that receives these findings to begin without rediscovering the defect. For a compound criterion, identify every known failed clause, not only the first example. Omit repeated ticket text, general review narrative, unsupported speculation, and alternative implementation proposals.
 
 Every final `[ ]` appears exactly once. Review includes every blocking
 non-checklist defect, never outputs both outcomes, and adds no surrounding prose. A missing

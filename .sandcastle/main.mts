@@ -155,9 +155,9 @@ function loggingOptions(options: Options) {
   return { type: 'stdout' } as const;
 }
 
-function codexAgent() {
+function codexAgent(effort: 'medium' | 'xhigh' = 'medium') {
   return codex('gpt-5.6-sol', {
-    effort: 'medium',
+    effort,
     env: { CODEX_HOME: '/home/agent/.codex' },
   });
 }
@@ -379,7 +379,7 @@ async function implementAndReviewIssue(
 
     const implement = await issueSandbox.run({
       name: 'implement',
-      agent: codexAgent(),
+      agent: codexAgent('xhigh'),
       promptArgs: {
         ISSUE_NUMBER: String(issue.number),
         ISSUE_TITLE: issue.title,
@@ -427,7 +427,7 @@ async function implementAndReviewIssue(
     while (true) {
       const review = await issueSandbox.run({
         name: 'review',
-        agent: codexAgent(),
+        agent: codexAgent('xhigh'),
         promptArgs: {
           ISSUE_NUMBER: String(issue.number),
           BRANCH: issue.branch,
@@ -496,7 +496,7 @@ async function implementAndReviewIssue(
 
       const repair = await issueSandbox.run({
         name: 'repair',
-        agent: codexAgent(),
+        agent: codexAgent('xhigh'),
         promptArgs: {
           ISSUE_NUMBER: String(issue.number),
           ISSUE_TITLE: issue.title,

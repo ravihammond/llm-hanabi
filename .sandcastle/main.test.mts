@@ -1166,6 +1166,48 @@ test('production CLI defaults every agent phase to a 1800-second idle timeout', 
   );
 });
 
+test('production CLI uses xhigh reasoning for implementation and review', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_REVIEW_RESULTS: JSON.stringify([
+        {
+          stdout: '<findings>1. Complete the implementation.</findings>',
+          completionSignal: null,
+        },
+        {
+          stdout: '<promise>COMPLETE</promise>',
+          completionSignal: 'COMPLETE',
+        },
+      ]),
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Complete implementation', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter(
+        (event) =>
+          event.type === 'sandboxRun' &&
+          ['implement', 'review', 'repair'].includes(event.options.name),
+      )
+      .map((event) => [
+        event.options.name,
+        event.options.agent.model,
+        event.options.agent.options.effort,
+      ]),
+    [
+      ['implement', 'gpt-5.6-sol', 'xhigh'],
+      ['review', 'gpt-5.6-sol', 'xhigh'],
+      ['repair', 'gpt-5.6-sol', 'xhigh'],
+      ['review', 'gpt-5.6-sol', 'xhigh'],
+    ],
+  );
+});
+
 test('production CLI gives the planner filtered issues and structured output', (t) => {
   const { events, hostCalls, result } = runMainCli(t, [
     '--stdout',

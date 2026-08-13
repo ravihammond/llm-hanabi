@@ -82,4 +82,4 @@ COMMIT_HASH
 
 share/
 share.zip
-sandcastle_output.txt
+sandcastle_output*.txt

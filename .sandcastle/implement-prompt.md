@@ -43,11 +43,7 @@ working on the issue.
 1. **Explore** — read the issue carefully. Pull in the parent PRD if referenced.
    Read the relevant source files and tests before writing any code.
 2. **Plan** — decide what to change and why. Keep the change as small as possible.
-3. **Execute** — use the `$tdd` skill (Red → Green → Repeat → Refactor): write a
-   failing test first, then the implementation to pass it. Treat the GitHub issue,
-   linked PRD, and existing tests as the approved behavior list; do not stop for
-   user approval. Do not improvise new test seams (e.g. extracting a function just
-   to test it in isolation) — that creates spaghetti tests.
+3. **Execute** — use the `$tdd` skill (Red → Green → Repeat → Refactor): write a failing test first, then the implementation to pass it. Treat the GitHub issue, linked PRD, and existing tests as the approved behavior list; do not stop for user approval. Do not improvise new test seams (e.g. extracting a function just to test it in isolation) — that creates spaghetti tests.
 4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest
    meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q
    src tests` as the type/syntax check. Do not run full training, W&B-backed
@@ -64,13 +60,9 @@ working on the issue.
 ## Rules
 
 - Work on **one issue only**.
-- Other than assigning the issue to yourself as the initial claim, do not push,
-  create/edit PRs, post comments, close issues, or edit labels — the host and
-  reviewer handle that.
+- Other than assigning the issue to yourself as the initial claim, do not push, create/edit PRs, post comments, close issues, or edit labels — the host and reviewer handle that.
 - Do not leave commented-out code or TODO comments in committed code.
-- If you are blocked (missing context, failing tests you cannot fix, external
-  dependency), leave a comment on the issue and finish early without completing —
-  do not close the issue.
+- If you are blocked (missing context, failing tests you cannot fix, external dependency), leave a comment on the issue and finish early without completing — do not close the issue.
 
 ## Test Scope Guardrail
 

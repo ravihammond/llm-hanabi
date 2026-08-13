@@ -1,89 +1,50 @@
-# Repair Task
+# Implement Task
 
-Repair issue **#{{ISSUE_NUMBER}}** ("{{ISSUE_TITLE}}") on branch `{{BRANCH}}`,
+Fully implement issue **#{{ISSUE_NUMBER}}** ("{{ISSUE_TITLE}}") on branch `{{BRANCH}}`,
 which was cut from `{{BASE_BRANCH}}`.
 
-The following Review findings must be repaired:
+The following things must be fully implemented from the <todo-list>:
 
-<findings>
+<todo-list>
 {{FINDINGS}}
-</findings>
+</todo-list>
 
-Address every supplied finding. Read the whole ticket and applicable PRD context
-so each repair preserves the intended behavior and constraints.
+You must completely and correctly implement everything listed in the <todo-list>. An item is resolved only when every clause is implemented, the reported failure no longer exists, and direct implementation and validation evidence supports it. Read the whole ticket and applicable PRD context so every change aligns with the ticket and PRD.
 
-Inspect the ticket's current unchecked acceptance criteria as a safety check.
-Also address anything currently unchecked that the supplied findings omitted.
+Treat cited files and examples as confirmed instances, not necessarily the full scope. Find and fix the underlying cause and every equivalent production path. Do not substitute renaming, forwarding wrappers, aggregate facades, or structural name/count checks for the architecture or behavior the criterion requires.
 
-Preserve the original implementation and all earlier Repair commits except where
-a finding or an omitted unchecked criterion requires a change.
+Inspect the ticket's current acceptance-criteria checkboxes. Before editing, create an internal completion ledger that preserves the original identifier and text of every supplied <todo-list> item, splits every compound item into its individual clauses, adds every currently unchecked criterion, and records the currently checked criteria as the regression baseline. Never merge, omit, deprioritize, or mark a ledger entry complete without direct implementation and validation evidence.
 
-Do not change the issue body or acceptance-criteria checkbox markers. Repair
-cannot authorize Merge or acceptance.
+Do not change the Github issue body or acceptance-criteria checkbox markers.
 
-**Resuming partial progress:** prior commits on `{{BRANCH}}` may already repair
-some findings (this prompt can run again with a fresh context). Before writing
-anything, run `git log --oneline {{BASE_BRANCH}}..HEAD` and read the existing
-changes. Continue from where they left off — do not restart from scratch or redo
-completed work.
+**Resuming partial progress:** before writing anything, run `git log --oneline {{BASE_BRANCH}}..HEAD` and inspect the existing changes. Commit messages are navigation hints, not completion evidence: verify the current tree and tests against every ledger entry, understand why earlier attempts did not pass Review, and continue from valid progress without restarting or redoing completed work.
 
-Make commits locally, run tests, but **do not push and do not close the issue** —
-a fresh Review phase decides whether the ticket is accepted.
+Make commits locally, run tests, but **do not push and do not close the issue** — a fresh Review phase decides whether the ticket is accepted.
 
 ## Submodule Changes
 
-Inspect changed entries by Git object mode, not by a hard-coded path. For every
-changed submodule (mode 160000), commit the change inside the nested repository
-first, then commit the resulting parent gitlink. Do not push either repository.
-Sandcastle transports the actual nested commit objects to durable host refs after
-this phase; a SHA recorded only in the parent is not a valid result. If the nested
-commit and parent gitlink cannot both be committed, stop without reporting
-completion.
+Inspect changed entries by Git object mode, not by a hard-coded path. For every changed submodule (mode 160000), commit the change inside the nested repository first, then commit the resulting parent gitlink. Do not push either repository. Sandcastle transports the actual nested commit objects to durable host refs after this phase; a SHA recorded only in the parent is not a valid result. Before changing a submodule, verify that both the nested commit and parent gitlink can be committed.
 
 ## Workflow
 
-The issue is already claimed by the Implement stage. Do not assign or reassign it.
-
-1. **Explore** — read the issue, every supplied finding, and every linked PRD or
-   issue needed to understand the specification. Read `AGENTS.md`, `CONTEXT.md`
-   when present, relevant ADRs, the relevant source files and tests, the existing
-   branch history, and the current diff from `{{BASE_BRANCH}}`.
-2. **Plan** — decide the smallest changes needed to address every supplied finding
-   and any omitted unchecked criterion. Preserve behavior that is already correct.
-3. **Execute** — use the `$tdd` skill (Red → Green → Repeat → Refactor) for every
-   behavioral repair: write a failing test through an approved public seam, confirm
-   RED for the intended reason, then make the smallest production change that makes
-   it GREEN. Treat the issue, linked PRD, supplied findings, and existing tests as
-   the approved behavior list. Do not improvise new test seams or add test-only
-   production exports, flags, branches, or wiring. For a standards-only finding
-   that does not require a test, make only the required cleanup and run the nearest
-   relevant verification.
-4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest
-   meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q
-   src tests` as the type/syntax check. Run all validation required by the findings,
-   issue, and linked PRD. Do not run full training, W&B-backed commands, or
-   broad/full test suites unless the changed surface justifies it. Fix failures
-   with `$tdd` while useful.
-5. **Commit** — commit every repair change locally, including tests and nested
-   repository changes. Messages MUST:
-   - Start with the `RALPH:` prefix.
-   - Include the issue number and any PRD reference.
-   - List key decisions made and files changed.
-   - Note any blockers or residual risk.
-6. **Stop** — after making every safe in-scope repair, committing all changes, and
-   leaving the worktree clean, output `<promise>COMPLETE</promise>`. This ends only
-   the Repair mutation pass. A fresh Review decides whether the ticket is accepted.
+1. **Explore** — read the issue, every required <todo-list> item, and every linked PRD or issue needed to understand the specification. Read `AGENTS.md`, `CONTEXT.md` when present, relevant ADRs, the relevant source files and tests, the existing branch history, and the current diff from `{{BASE_BRANCH}}`.
+2. **Plan** — determine the smallest coherent causal changes needed to close every ledger entry for this ticket. Order dependent work, preserve behavior that is already correct, and avoid unrelated cleanup, mass-generated rewrites, or broad architectural replacement unless a criterion requires them.
+3. **Execute** — for each behavioral ledger entry, use the `$tdd` skill through an existing approved public or integration seam: reproduce the exact failure, reuse an existing test when possible, confirm RED for the intended reason, implement the behavior, and confirm GREEN. Treat the issue, linked PRD, and existing tests as the approved behavior list; do not stop for user approval. Do not add test-only production seams or use symbol, name, count, or report-shape assertions to prove semantic behavior. For a standards-only entry, make the required cleanup and run the nearest deterministic check.
+4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q src tests` as the syntax check. Run every permitted validation required by the completion ledger, issue, and linked PRD. Every required check must pass; a failed, skipped, timed-out, or unexecuted check is not passing evidence. Fix every failure before completion. Rerun each exact reproduction, the nearest affected regression tests, and inspect the final diff for regressions and unrelated scope.
+5. **Commit** — commit every implementation change locally, including tests and nested repository changes. Messages **must**:
+     - Include the issue number and any PRD reference.
+     - Identify the ledger items completed and the validation evidence for them.
+     - List key decisions made and files changed.
+6. **Stop** — `<promise>COMPLETE</promise>` describes the verified state of the whole ticket, not the end of a work pass. Before outputting it, reread the original <todo-list> and completion ledger and confirm that every supplied item and clause is resolved, every initially unchecked criterion is implemented, every initially checked criterion remains satisfied, every required permitted validation passes, no required test or evidence was weakened, every change is committed, and the worktree is clean. If any condition is false, continue working; do not end after partial progress. Output `<promise>COMPLETE</promise>` only as the final output and never earlier. Do not start another issue.
 
 ## Rules
 
 - Work on **one issue only**.
-- Do not push, create or edit a PR, post comments, close or edit issues, edit
-  labels, assign or reassign the issue, or start Merge.
+- Do not push, create or edit a PR, post comments, close or edit issues, edit labels, assign or reassign the issue, or start Merge. Other agents will handle that.
 - Do not leave commented-out code or TODO comments in committed code.
-- If a finding cannot be fully resolved, make and commit every safe in-scope
-  repair you can and record the blocker or residual risk in the commit message.
-  Unresolved findings do not grant Repair acceptance authority and do not prevent
-  completion of the Repair pass.
+- Never delete, weaken, skip, or replace an existing behavioral test or required evidence merely to make a finding disappear. Replace it only after proving equivalent coverage through an approved public or integration seam.
+- Do not substitute generated inventories, names, counts, or report shapes for required semantic behavior. Generated evidence must be deterministic and idempotent; run its generator twice and confirm the second run leaves no diff.
+- Assume external prerequisites were satisfied before this run. Do not voluntarily stop, defer a ledger entry, report residual risk as completion, or end after partial progress; continue until every completion condition is satisfied. Do not close the issue.
 
 ## Test Scope Guardrail
 
@@ -92,10 +53,8 @@ removes this temporary resource guardrail. This applies to
 `tests/obl/obl_train/conventions/h_group/**`, even when a finding or issue
 explicitly names that path:
 
-- Run at most one explicitly relevant HSM test file, or selected test nodes
-  from that file, per pytest process; run only one pytest process at a time.
-- Do not run the whole directory, a glob selecting all of its tests, a loop over
-  every test file, or a broader suite that collects that path.
+- Run at most one explicitly relevant HSM test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time.
+- Do not run the whole directory, a glob selecting all of its tests, a loop over every test file, or a broader suite that collects that path.
 - Do not broaden HSM coverage solely because many HSM modules changed.
 
 Run only targeted validation permitted by `AGENTS.md`. Never run aggregate
@@ -109,6 +68,4 @@ pytest process at a time. Do not broaden H-Group coverage merely because many
 H-Group modules changed. Do not run performance benchmarks, training jobs, or
 W&B-backed commands.
 
-Never run long-running or expensive JAX tests in Sandcastle. Run only
-explicitly relevant individual JAX nodes known to be short; report required
-long-running JAX validation as an exact gap instead of running it.
+Never run long-running or expensive JAX tests in Sandcastle. Run only explicitly relevant individual JAX nodes known to be short. Required validation must be satisfied by permitted checks or evidence applicable to the final implementation; an unrun, skipped, timed-out, or failed validation is not completion evidence.
