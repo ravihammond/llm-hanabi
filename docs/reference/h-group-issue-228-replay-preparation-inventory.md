@@ -200,10 +200,10 @@ archive implementation. `ProtocolState` and
 
 ## Exhaustive pre-refactor and transitional disposition
 
-This table enumerates every production module present at the `hgroup-ravi`
-fixed point. “Moved” means the old path is absent and the named final owner is
-the sole implementation; “deleted” means no old import or forwarding module
-remains.
+This table enumerates every production module present at the immutable
+`hgroup-ravi` fixed point `2f0c002a81a0edbe6f3d6c976a06e19277625831`.
+“Moved” means the old path is absent and the named final owner is the sole
+implementation; “deleted” means no old import or forwarding module remains.
 
 | Pre-refactor module | Itemized final disposition |
 |---|---|
@@ -386,7 +386,7 @@ uv run flake8 src/obl/obl_train/conventions/h_group --select F401
 uv run python scripts/generate_h_group_issue_228_line_report.py
 rg -n 'h_group\.(compiler|contract|profile_(supervisor|protocol|worker))|_runtime_shapes|_shared_core' src tests
 rg -n 'hand_card_ids|card_zone|card_valid|transition_card_id' tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py
-git diff --raw hgroup-ravi...HEAD | awk '$2 == "160000" || $3 == "160000"'
+git diff --raw 2f0c002a81a0edbe6f3d6c976a06e19277625831...HEAD | awk '$2 == "160000" || $3 == "160000"'
 ```
 
 The offline nodes prove privacy schema/dataflow, forbidden replay reach-through
