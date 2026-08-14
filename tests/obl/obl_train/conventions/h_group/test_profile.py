@@ -11,42 +11,35 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest import mock
-
-import jax
-import jaxmarl
 import psutil
 import pytest
 
-from obl.obl_train.conventions.h_group import profile as hsm_profile
-from obl.obl_train.conventions.h_group import (
-    profile_supervisor as hsm_profile_supervisor,
+from obl.obl_train.conventions.h_group.profiling import command as hsm_profile
+from obl.obl_train.conventions.h_group.profiling import (
+    live_progress as hsm_live_progress,
 )
-from obl.obl_train.conventions.h_group.profiler import (
-    structured as hsm_profile_structured,
+from obl.obl_train.conventions.h_group.profiling import reporting as hsm_reporting
+from obl.obl_train.conventions.h_group.profiling import (
+    supervision as hsm_profile_supervisor,
 )
-from obl.obl_train.conventions.h_group.profiler import terminal as hsm_profile_terminal
-from obl.obl_train.conventions.h_group.profiler.inspection import run_profile
-from obl.obl_train.conventions.h_group.profiler.run import ProfileConfig
-from obl.obl_train.conventions.h_group.profile import (
-    main,
-    parse_profile_args,
-)
-from obl.obl_train.conventions.h_group.profile_protocol import (
+from obl.obl_train.conventions.h_group.profiling.command import main
+from obl.obl_train.conventions.h_group.profiling.configuration import parse_profile_args
+from obl.obl_train.conventions.h_group.profiling.execution import run_profile
+from obl.obl_train.conventions.h_group.profiling.model import ProfileConfig
+from obl.obl_train.conventions.h_group.profiling.protocol import (
     FRAME_MAGIC,
     MAX_DECODED_PAYLOAD_BYTES,
     PROTOCOL_VERSION,
-)
-from obl.obl_train.conventions.h_group.profile_supervisor import (
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
+)
+from obl.obl_train.conventions.h_group.profiling.supervision import (
     supervise_profile_worker as _production_supervise_profile_worker,
 )
-from obl.obl_train.conventions.h_group.profile_worker import (
+from obl.obl_train.conventions.h_group.profiling.worker import (
     decode_profile_config,
     encode_profile_config,
 )
-from obl.obl_train.production_step import Transition
 
 
 class _TtyStringIO(io.StringIO):
@@ -149,12 +142,7 @@ def supervise_profile_worker(
     """Run a test-owned executable without adding production injection."""
 
     config = ProfileConfig(preset_action_ids=())
-    with mock.patch.object(
-        hsm_profile,
-        "_profile_worker_command",
-        return_value=command,
-    ):
-        return _production_supervise_profile_worker(config, **kwargs)
+    return _production_supervise_profile_worker(config, command=command, **kwargs)
 
 
 def _run_profile_command_process(
@@ -172,10 +160,10 @@ def _run_profile_command_process(
                 "import json",
                 "import sys",
                 "from unittest import mock",
-                "from obl.obl_train.conventions.h_group import profile",
+                "from obl.obl_train.conventions.h_group.profiling import command as profile",
                 "worker_command = tuple(json.loads(sys.argv[1]))",
                 (
-                    "with mock.patch.object(profile, '_profile_worker_command', "
+                    "with mock.patch.object(profile, 'profile_worker_command', "
                     "return_value=worker_command):"
                 ),
                 "    raise SystemExit(profile.main(tuple(sys.argv[2:])))",
@@ -874,7 +862,7 @@ def test_ci_disables_interactive_redraw(monkeypatch) -> None:
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("CI", "1")
 
-    pipeline = hsm_profile_supervisor._LivePipeline(_TtyStringIO())
+    pipeline = hsm_live_progress.LivePipeline(_TtyStringIO())
 
     assert not pipeline.enabled
 
@@ -1158,9 +1146,7 @@ def test_installed_command_exposes_sampled_rss_without_a_memory_ceiling() -> Non
     """Sampled RSS is an observation, not a claim that spikes are impossible."""
 
     with pytest.raises(SystemExit):
-        parse_profile_args(
-            ("--preset-actions", "", "--memory-limit-gib", "1")
-        )
+        parse_profile_args(("--preset-actions", "", "--memory-limit-gib", "1"))
 
     config = parse_profile_args(("--preset-actions", ""))
     assert not hasattr(config, "memory_limit_bytes")
@@ -1245,15 +1231,13 @@ def test_profile_command_process_interrupt_reaps_owned_worker(tmp_path) -> None:
                 "import sys",
                 "import signal",
                 "from unittest import mock",
-                "from obl.obl_train.conventions.h_group import profile",
+                "from obl.obl_train.conventions.h_group.profiling import command as profile",
                 "def interrupt(_signum, _frame):",
                 "    raise KeyboardInterrupt",
                 "signal.signal(signal.SIGTERM, interrupt)",
+                ("command = (sys.executable, sys.argv[1], sys.argv[2])"),
                 (
-                    "command = (sys.executable, sys.argv[1], sys.argv[2])"
-                ),
-                (
-                    "with mock.patch.object(profile, '_profile_worker_command', "
+                    "with mock.patch.object(profile, 'profile_worker_command', "
                     "return_value=command):"
                 ),
                 (
@@ -1460,12 +1444,12 @@ def test_worker_config_round_trip_preserves_preset_run_coordinates() -> None:
     )
 
     decoded = decode_profile_config(encode_profile_config(config))
-    command = hsm_profile._profile_worker_command(config)
+    command = hsm_profile.profile_worker_command(config)
 
     assert decoded == config
     assert command[1:3] == (
         "-m",
-        "obl.obl_train.conventions.h_group.profile_worker",
+        "obl.obl_train.conventions.h_group.profiling.worker",
     )
     assert decode_profile_config(command[3]) == config
 
@@ -1564,12 +1548,12 @@ def test_command_accepts_every_standard_player_topology(
 def test_command_result_does_not_expose_internal_action_scheduling() -> None:
     """The profiler schema reports work without publishing its scheduler."""
 
-    from obl.obl_train.conventions.h_group.contract import (
+    from obl.obl_train.conventions.h_group.projections.profile_result import (
         empty_hsm_profile_telemetry,
     )
 
     config = ProfileConfig(replay_boundary=0, preset_action_ids=())
-    structured = hsm_profile_structured._profile_structured_result(
+    structured = hsm_reporting.profile_structured_result(
         config,
         empty_hsm_profile_telemetry(),
         timings={},
@@ -1820,7 +1804,7 @@ def test_installed_command_routes_supervised_success_to_stdout(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
 
@@ -1859,7 +1843,7 @@ def test_installed_command_writes_compact_failure_envelope(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
     json_output = tmp_path / "failed-profile.json"
@@ -1908,7 +1892,7 @@ def test_installed_command_adds_parent_resources_to_success_envelope(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
     json_output = tmp_path / "successful-profile.json"
@@ -1925,9 +1909,7 @@ def test_installed_command_adds_parent_resources_to_success_envelope(
     )
     assert outcome["timings"]["rendering"] > _AUTHORITATIVE_TIMINGS["rendering"]
     assert outcome["resources"]["sampled_rss_bytes"] >= 0
-    assert outcome["resources"]["rss_measurement"] == (
-        "sampled_summed_process_tree"
-    )
+    assert outcome["resources"]["rss_measurement"] == ("sampled_summed_process_tree")
     assert outcome["resources"]["is_hard_peak_ceiling"] is False
     assert outcome["resources"]["sampled_process_count"] >= 0
     assert outcome["resources"]["sample_interval_seconds"] == 0.25
@@ -1994,7 +1976,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
     monkeypatch.setenv("TERM", "xterm-256color")
@@ -2101,14 +2083,14 @@ def test_installed_command_styles_failure_and_keeps_resource_evidence(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
-        hsm_profile_terminal.os,
+        hsm_profile.os,
         "get_terminal_size",
         lambda descriptor: os.terminal_size((80, 24)),
     )
@@ -2149,7 +2131,7 @@ def test_installed_timeout_explains_resource_failure_in_plain_english(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
 
@@ -2213,7 +2195,7 @@ def test_installed_unexpected_error_withholds_code_details_in_plain_english(
     )
     monkeypatch.setattr(
         hsm_profile,
-        "_profile_worker_command",
+        "profile_worker_command",
         lambda config: (sys.executable, str(worker)),
     )
 
@@ -2362,17 +2344,9 @@ def test_real_installed_boundary_zero_profile(
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["schema_version"] == 5
     outcome = structured["outcome"]
-    hierarchy_work = outcome["calculation"]["hierarchy_work"]
-    assert hierarchy_work["local_propagation_steps"] > 0
-    assert (
-        hierarchy_work["training_worlds_visited"]
-        <= hierarchy_work["profiler_worlds_visited"]
-    )
     assert outcome["coordinates"]["num_players"] == num_players
     assert outcome["coordinates"]["replay_boundary"] == 0
-    assert [
-        action["action_id"] for action in outcome["classifications"]
-    ] == action_ids
+    assert [action["action_id"] for action in outcome["classifications"]] == action_ids
     if num_players == 2:
         assert action_ids == [5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18]
         actions_by_id = {
@@ -2388,8 +2362,7 @@ def test_real_installed_boundary_zero_profile(
                 "violates": True,
             }
         assert {
-            key: actions_by_id[15][key]
-            for key in ("action_id", "follows", "violates")
+            key: actions_by_id[15][key] for key in ("action_id", "follows", "violates")
         } == {
             "action_id": 15,
             "follows": False,

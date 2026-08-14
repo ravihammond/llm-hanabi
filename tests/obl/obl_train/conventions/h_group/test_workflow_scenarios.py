@@ -14,17 +14,15 @@ import jaxmarl
 import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
-from obl.obl_train.conventions.h_group import HGroupRuntime
+from obl.obl_train.conventions.h_group import FollowViolation, HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.contract import (
-    FollowViolation,
-    MAX_ACTIONS,
-)
 from obl.obl_train.conventions.h_group.replay import (
     BoundaryZeroGame,
     GroundedRepair,
     HGroupLaneState,
 )
+from obl.obl_train.conventions.h_group.replay.limits import MAX_ACTIONS
+from obl.obl_train.conventions.h_group.rules.meaning import Classifier, EvidenceFlag
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     PhysicalCSPCase,
@@ -87,9 +85,7 @@ def _deck_with_prefix(identities: tuple[int, ...]) -> list[tuple[int, int]]:
     """Return a standard Deck Order beginning with exact physical identities."""
 
     deck = [
-        identity
-        for identity in range(25)
-        for _ in range((3, 2, 2, 2, 1)[identity % 5])
+        identity for identity in range(25) for _ in range((3, 2, 2, 2, 1)[identity % 5])
     ]
     for destination, identity in enumerate(identities):
         source = deck.index(identity, destination)
@@ -114,9 +110,9 @@ def _initialize_lane(
         dtype=jnp.uint8,
     )
     dealt = num_players * hand_size
-    hand_valid = (
-        jnp.arange(5, dtype=jnp.int8)[:, None] < num_players
-    ) & (jnp.arange(5, dtype=jnp.int8)[None, :] < hand_size)
+    hand_valid = (jnp.arange(5, dtype=jnp.int8)[:, None] < num_players) & (
+        jnp.arange(5, dtype=jnp.int8)[None, :] < hand_size
+    )
     hand_identity = jnp.zeros((5, 5), dtype=jnp.uint8)
     hand_identity = hand_identity.at[:num_players, :hand_size].set(
         identities[:dealt].reshape(num_players, hand_size)
@@ -240,12 +236,6 @@ def _profile_actions(structured: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _profile_hierarchy_work(structured: dict[str, Any]) -> dict[str, int]:
-    """Return the command's rule-owned hierarchy work counters."""
-
-    return structured["outcome"]["calculation"]["hierarchy_work"]
-
-
 def _evaluate_selected_action(
     history: HGroupLaneState,
     *,
@@ -309,12 +299,16 @@ def _assert_selected_profiler_parity(
     """
 
     profiled_actions = _profile_actions(structured)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in profiled_actions],
-            dtype=jnp.int32,
-        )
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in profiled_actions],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
     perspective_player = int(history.archive.current_player[boundary])
     for profiled in profiled_actions:
         action_id = int(profiled["action_id"])
@@ -342,7 +336,7 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
         generation_id=195,
         deck_order=_standard_deck(),
         num_players=2,
-        source_id="shared-core-tracer",
+        source_id="canonical-exact-solver",
     )
     outcome = h_group_runtime.evaluate_h_group_selected_action(
         h_group_runtime.HGroupLaneState(archive=history.archive),
@@ -392,7 +386,7 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
         generation_id=195,
         deck_order=deck,
         num_players=2,
-        source_id="shared-core-grounded-tracer",
+        source_id="canonical-grounded-exact-solver",
     )
     history = _admit_grounded_repair(
         history,
@@ -451,7 +445,7 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
         generation_id=198,
         deck_order=deck,
         num_players=2,
-        source_id="shared-core-matching-knowledge",
+        source_id="canonical-matching-knowledge",
     )
     for card_id, allowed in ((0, (1 << 0) | (1 << 4)), (1, 1 << 4)):
         history = _admit_grounded_repair(
@@ -508,9 +502,9 @@ def test_selected_action_training_keeps_multiple_games_independent() -> None:
     expected_owners = jnp.arange(2)[None, :] == acting_agents[:, None]
     assert info["is_acting_player"].tolist() == expected_owners.tolist()
     assert info["hsm_follow"].tolist() == jnp.zeros((2, 2)).tolist()
-    assert info["hsm_violation"].tolist() == expected_owners.astype(
-        jnp.float32
-    ).tolist()
+    assert (
+        info["hsm_violation"].tolist() == expected_owners.astype(jnp.float32).tolist()
+    )
     assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
 
 
@@ -571,7 +565,7 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
         generation_id=197,
         deck_order=deck,
         num_players=2,
-        source_id="shared-core-duplicate-copy",
+        source_id="canonical-duplicate-copy",
     )
     restrictions = (
         (0, 1 << 4, 0),
@@ -683,9 +677,7 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
         target_boundary=3,
         evidence_boundary=3,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[1]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[1].set(True),
         mcvp_enabled=False,
         selected_action_id=1,
     )
@@ -700,9 +692,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
 
     history = _initialize_lane(
         generation_id=202,
-        deck_order=_deck_with_prefix(
-            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)
-        ),
+        deck_order=_deck_with_prefix((0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)),
         num_players=2,
         source_id="current-dead-suit-migration",
     )
@@ -714,9 +704,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
         target_boundary=7,
         evidence_boundary=7,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[0]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True),
         mcvp_enabled=False,
         selected_action_id=0,
     )
@@ -764,7 +752,6 @@ def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> No
 @pytest.mark.jax
 def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() -> None:
     """Keep a ready Play response invariant across observer-equivalent decks."""
-
 
     def classify(hidden_focus: int) -> tuple[bool, bool]:
         """Classify the same color-clued focus for one hidden identity."""
@@ -829,7 +816,6 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
 @pytest.mark.jax
 def test_direct_clue_rules_share_selected_action_projection() -> None:
     """Classify direct Play, side Bad Touch, and focused Save through training."""
-
 
     def classify(
         dealt_identities: tuple[int, ...],
@@ -1006,9 +992,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[7]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True),
         mcvp_enabled=False,
         selected_action_id=7,
     )
@@ -1020,7 +1004,6 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
 @pytest.mark.jax
 def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
     """Keep Prompt classification equal across observer-equivalent histories."""
-
 
     def classify(hidden_rank_one: int) -> tuple[bool, bool]:
         """Classify a waiting rank-2 clue for one giver-hidden color."""
@@ -1077,9 +1060,7 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
         target_boundary=3,
         evidence_boundary=3,
         perspective_player=0,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[15]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True),
         mcvp_enabled=False,
         selected_action_id=15,
     )
@@ -1111,9 +1092,7 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[0]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True),
         mcvp_enabled=False,
         selected_action_id=0,
     )
@@ -1142,9 +1121,7 @@ def test_successful_nonmatching_prompt_play_advances_selected_response() -> None
         target_boundary=7,
         evidence_boundary=7,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[5]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
         mcvp_enabled=False,
         selected_action_id=5,
     )
@@ -1173,9 +1150,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=1,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[9]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[9].set(True),
         mcvp_enabled=False,
         selected_action_id=9,
     )
@@ -1187,7 +1162,6 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
 @pytest.mark.jax
 def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
     """Keep a Finesse response stable across observer-equivalent owner hands."""
-
 
     def classify(unrelated_hidden_identity: int) -> tuple[bool, bool]:
         """Classify the same Finesse while varying an unrelated owner card."""
@@ -1257,9 +1231,7 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
         target_boundary=4,
         evidence_boundary=4,
         perspective_player=0,
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[17]
-        .set(True),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[17].set(True),
         mcvp_enabled=False,
         selected_action_id=17,
     )
@@ -1363,7 +1335,6 @@ def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
 @pytest.mark.jax
 def test_post_opening_chop_discard_matches_installed_profiler(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Share canonical preparation for one installed/profiled candidate.
 
@@ -1392,10 +1363,21 @@ def test_post_opening_chop_discard_matches_installed_profiler(
         re.MULTILINE,
     )
     profiled_actions = _profile_actions(structured)
-    selected = next(
-        action for action in profiled_actions if action["action_id"] == 1
-    )
+    selected = next(action for action in profiled_actions if action["action_id"] == 1)
     assert selected == {"action_id": 1, "follows": True, "violates": False}
+    retained = next(
+        action
+        for action in structured["outcome"]["classifications"]
+        if action["action_id"] == 1
+    )
+    assert retained["rule_follows"][int(Classifier.TRASH_BEFORE_CHOP)]
+    assert not retained["rule_violations"][int(Classifier.TRASH_BEFORE_CHOP)]
+    assert retained["semantic_evidence"][int(EvidenceFlag.CHOP_DISCARD)]
+    assert not retained["semantic_evidence"][int(EvidenceFlag.KNOWN_TRASH_DISCARD)]
+    assert "hierarchy_work" not in structured["outcome"]["calculation"]
+    assert structured["outcome"]["calculation"]["search"][
+        "exact_solver_invocations"
+    ] == len(profiled_actions)
 
     deck, first_player = _seed_zero_deck()
     history = _initialize_lane(
@@ -1407,36 +1389,15 @@ def test_post_opening_chop_discard_matches_installed_profiler(
     )
     for action_id in (10, 1, 10):
         history = _record_action(history, action_id=action_id)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in profiled_actions],
-            dtype=jnp.int32,
-        )
-    ].set(True)
-    captured: dict[str, Any] = {}
-
-    def capture_selected_boundary(
-        prepared: Any,
-        request: Any,
-        selected_action_id: jnp.ndarray,
-        *,
-        runtime_shape: Any,
-    ) -> FollowViolation:
-        """Capture the production-selected boundary after canonical prepare."""
-
-        del runtime_shape
-        captured["prepared"] = prepared
-        captured["request"] = request
-        captured["selected_action_id"] = selected_action_id
-        return FollowViolation(
-            follows=jnp.asarray(True, dtype=jnp.bool_),
-            violates=jnp.asarray(False, dtype=jnp.bool_),
-        )
-
-    monkeypatch.setattr(
-        h_group_runtime,
-        "evaluate_selected_action_jax",
-        capture_selected_boundary,
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in profiled_actions],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
     )
     training = _evaluate_selected_action(
         history,
@@ -1452,23 +1413,6 @@ def test_post_opening_chop_discard_matches_installed_profiler(
         "follows": bool(training.follows),
         "violates": bool(training.violates),
     } == selected
-    prepared = captured["prepared"]
-    request = captured["request"]
-    game_state = structured["outcome"]["authority"]["game_state"]
-    assert int(captured["selected_action_id"]) == 1
-    assert bool(request.legal_action_mask[1])
-    assert int(prepared.replay.target_boundary) == 3
-    assert int(prepared.actor) == structured["outcome"]["coordinates"][
-        "current_player"
-    ]
-    assert int(prepared.replay.information_tokens[3]) == game_state[
-        "information_tokens"
-    ]
-    assert int(prepared.replay.life_tokens[3]) == game_state["life_tokens"]
-    assert prepared.replay.fireworks[3].tolist() == game_state["fireworks"]
-    assert prepared.replay.discard_counts[3].tolist() == game_state[
-        "discard_counts"
-    ]
 
 
 @pytest.mark.jax
@@ -1502,12 +1446,16 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         first_player=first_player,
     )
     history = _record_action(history, action_id=10)
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(
-            [action["action_id"] for action in _profile_actions(structured)],
-            dtype=jnp.int32,
-        )
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in _profile_actions(structured)],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
     training = _evaluate_selected_action(
         history,
         target_boundary=1,
@@ -1523,32 +1471,6 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         "follows": bool(training.follows),
         "violates": bool(training.violates),
     } == profiled
-
-
-@pytest.mark.jax
-def test_profiler_training_work_excludes_skipped_known_play_branch(
-    tmp_path: Path,
-) -> None:
-    """Count only physical branches the training projection would evaluate."""
-
-    json_output = tmp_path / "known-play-training-work.json"
-    _, structured = _run_installed_profiler(
-        json_output,
-        "--seed",
-        "0",
-        "--turn",
-        "1",
-        "--preset-actions",
-        "15",
-        "--num-players",
-        "2",
-    )
-
-    hierarchy_work = _profile_hierarchy_work(structured)
-    assert (
-        hierarchy_work["training_worlds_visited"]
-        <= hierarchy_work["profiler_worlds_visited"]
-    )
 
 
 @pytest.mark.jax
@@ -1751,7 +1673,7 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
 ) -> None:
     """Report the same post-compaction classification from the profiler."""
 
-    json_output = tmp_path / "shared-core-tracer.json"
+    json_output = tmp_path / "canonical-exact-solver.json"
     completed, structured = _run_installed_profiler(
         json_output,
         "--seed",
