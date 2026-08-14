@@ -9,10 +9,8 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.replay.archive import ArchiveReplay
-from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
+from obl.obl_train.conventions.h_group.replay import GroundedRepair
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.replay.normalization import JAXMARLHSMAdapter
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -21,6 +19,11 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     enumerate_feasible_assignments,
     evaluate_query,
     supported_identities,
+)
+from tests.obl.obl_train.conventions.h_group.test_workflow_scenarios import (
+    _admit_grounded_repair,
+    _initialize_lane,
+    _record_action,
 )
 
 
@@ -291,9 +294,7 @@ def test_selected_action_training_matches_bounded_physical_oracle(
 
     _assert_oracle_case(case.physical)
 
-    implementation = ArchiveReplay()
-    adapter = JAXMARLHSMAdapter(implementation)
-    history = adapter.initialize_history(
+    history = _initialize_lane(
         generation_id=189,
         deck_order=_standard_deck_with_initial_identities(
             case.visible_identities + case.target_identities
@@ -304,11 +305,11 @@ def test_selected_action_training_matches_bounded_physical_oracle(
     # Canonical Action ID 10 is the ordinary red clue. Its public touch geometry
     # supplies positive restrictions to touched cards and negative restrictions
     # to untouched cards without any production-only oracle hook.
-    history = adapter.record_action(history, action_id=10)
+    history = _record_action(history, action_id=10)
     for card_id, domain in case.repairs:
         # Identity values are bit positions in the production Candidate Identity
         # Mask, so summing distinct powers of two encodes the oracle domain.
-        history = adapter.admit_grounded_repair(
+        history = _admit_grounded_repair(
             history,
             GroundedRepair(
                 generation_id=jnp.asarray(189, dtype=jnp.uint32),

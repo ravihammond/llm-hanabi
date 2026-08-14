@@ -9,13 +9,13 @@ import jax
 import jax.numpy as jnp
 
 from ._runtime_shapes import RuntimeShape, selected_action_license_count
-from .replay.projection import HSMEvaluationRequest, ObserverReplayProjection
+from .replay import HSMEvaluationRequest, PreparedReplayBoundary
 from ._shared_core.analyzer import (
     HierarchyWork,
+    is_early_game,
     project_profiler_catalogue,
     project_selected_follow_violation,
 )
-from .replay.preparation import PreparedReplayBoundary, prepare_replay_boundary
 from .compiler import (
     ChronologicalKnowledgeCompilation,
     CompiledMultiRootSemantics,
@@ -48,19 +48,6 @@ class HSMNamedRegion(str, Enum):
 
 SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
 PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
-
-
-def _prepare_replay_boundary(
-    projection: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    *,
-    runtime_shape: RuntimeShape,
-) -> PreparedReplayBoundary:
-    """Prepare literal and grounded semantics once for either workflow."""
-
-    del runtime_shape
-    with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
-        return prepare_replay_boundary(projection, request)
 
 
 def _compile_chronological_knowledge(
@@ -119,10 +106,27 @@ def _solve_and_project_selected_action(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
+    early_game: jnp.ndarray,
     *,
     runtime_shape: RuntimeShape,
 ) -> FollowViolation:
-    """Solve once and return the minimal selected-action outcome."""
+    """Solve once and return the minimal selected-action outcome.
+
+    Args:
+        boundary: Once-prepared observer-relative Replay Boundary.
+        request: Selected observer, chronology coordinate, and authority mask.
+        compilation: Historical knowledge shared with profiler candidates.
+        multi_root: Shared compiled semantic roots containing the selected row.
+        selected_action_id: Authority-legal Canonical Action ID to classify.
+        early_game: Scalar physical-history classification prepared downstream
+            of replay. It is supplied to selected projection as rule evidence;
+            it is not a mode flag and cannot alter replay preparation.
+        runtime_shape: Static supported-topology capacities for exact solving.
+
+    Returns:
+        Width-one hierarchy-resolved Follow and Violation Booleans. Both cannot
+        be true, and no profiler detail or Physical Truth Overlay is retained.
+    """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         selected_context = project_compiled_knowledge(
@@ -139,6 +143,7 @@ def _solve_and_project_selected_action(
             selected_action_id,
             selected_context.semantics,
             selected_context.qualifying_clue_remains,
+            early_game,
         )
 
 
@@ -147,6 +152,7 @@ def _solve_and_project_profiled_catalogue(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    early_game: jnp.ndarray,
     *,
     runtime_shape: RuntimeShape,
     include_decisions: bool,
@@ -158,6 +164,7 @@ def _solve_and_project_profiled_catalogue(
         request: Catalogue coordinate and authority-legal action mask.
         compilation: Chronological knowledge shared by all candidate actions.
         multi_root: Compiled historical and current action semantics.
+        early_game: Whether public history remains in Early Game.
         runtime_shape: Static topology-specific capacity contract.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
@@ -177,6 +184,7 @@ def _solve_and_project_profiled_catalogue(
             boundary,
             request,
             result,
+            early_game,
         )
         result = result.replace(action_classification=catalogue.classification)
         result, modeled_self_beliefs = project_modeled_self_beliefs(
@@ -488,7 +496,7 @@ def _profile_telemetry_from_result(
 
 
 def evaluate_profiled_catalogue_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
@@ -497,7 +505,7 @@ def evaluate_profiled_catalogue_jax(
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
 
     Args:
-        projection: Observer-relative physical replay at the inspected boundary.
+        boundary: Once-prepared observer-relative replay input.
         request: Observer-relative catalogue coordinate and legal-action mask.
         runtime_shape: Private topology-derived profiler layout.
         include_decisions: Whether to retain the bounded search-choice ledger.
@@ -507,11 +515,7 @@ def evaluate_profiled_catalogue_jax(
     """
 
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
-        boundary = _prepare_replay_boundary(
-            projection,
-            request,
-            runtime_shape=runtime_shape,
-        )
+        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -531,13 +535,14 @@ def evaluate_profiled_catalogue_jax(
             request,
             compilation,
             multi_root,
+            early_game,
             runtime_shape=runtime_shape,
             include_decisions=include_decisions,
         )
 
 
 def _evaluate_selected_action_computation_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -551,7 +556,7 @@ def _evaluate_selected_action_computation_jax(
     regions.
 
     Args:
-        projection: Observer-relative physical replay for the selected action.
+        boundary: Once-prepared observer-relative replay input.
         request: Runtime evaluation coordinate, including Replay Boundary.
         selected_action_id: Runtime Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -562,11 +567,7 @@ def _evaluate_selected_action_computation_jax(
     """
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        boundary = _prepare_replay_boundary(
-            projection,
-            request,
-            runtime_shape=runtime_shape,
-        )
+        early_game = is_early_game(boundary, request.target_boundary)
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -587,12 +588,13 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             multi_root,
             selected_action_id,
+            early_game,
             runtime_shape=runtime_shape,
         )
 
 
 def evaluate_selected_action_jax(
-    projection: ObserverReplayProjection,
+    boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
@@ -601,7 +603,7 @@ def evaluate_selected_action_jax(
     """Return the width-one selected-action training projection.
 
     Args:
-        projection: Observer-relative physical replay at the pre-action boundary.
+        boundary: Once-prepared observer-relative replay input.
         request: Observer-relative coordinate for the selected action.
         selected_action_id: Authority-legal Canonical Action ID to classify.
         runtime_shape: Private topology-derived selected-action layout.
@@ -611,7 +613,7 @@ def evaluate_selected_action_jax(
     """
 
     return _evaluate_selected_action_computation_jax(
-        projection,
+        boundary,
         request,
         selected_action_id,
         runtime_shape=runtime_shape,

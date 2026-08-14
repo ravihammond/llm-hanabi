@@ -22,11 +22,15 @@ from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
     profile_supervisor as hsm_profile_supervisor,
 )
+from obl.obl_train.conventions.h_group.profiler import (
+    structured as hsm_profile_structured,
+)
+from obl.obl_train.conventions.h_group.profiler import terminal as hsm_profile_terminal
+from obl.obl_train.conventions.h_group.profiler.inspection import run_profile
+from obl.obl_train.conventions.h_group.profiler.run import ProfileConfig
 from obl.obl_train.conventions.h_group.profile import (
-    ProfileConfig,
     main,
     parse_profile_args,
-    run_profile,
 )
 from obl.obl_train.conventions.h_group.profile_protocol import (
     FRAME_MAGIC,
@@ -1565,7 +1569,7 @@ def test_command_result_does_not_expose_internal_action_scheduling() -> None:
     )
 
     config = ProfileConfig(replay_boundary=0, preset_action_ids=())
-    structured = hsm_profile._profile_structured_result(
+    structured = hsm_profile_structured._profile_structured_result(
         config,
         empty_hsm_profile_telemetry(),
         timings={},
@@ -2104,7 +2108,7 @@ def test_installed_command_styles_failure_and_keeps_resource_evidence(
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
-        hsm_profile.os,
+        hsm_profile_terminal.os,
         "get_terminal_size",
         lambda descriptor: os.terminal_size((80, 24)),
     )

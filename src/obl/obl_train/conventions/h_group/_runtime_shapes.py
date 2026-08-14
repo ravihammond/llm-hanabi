@@ -125,7 +125,9 @@ _TOPOLOGIES = {
 }
 
 # The offline emission-domain proof uses ProgramTable order. Retained constants
-# contain no proof prose, byte accounting, or diagnostic payload.
+# contain no proof prose, byte accounting, or diagnostic payload. Both runtime
+# compositions disable exact Knowledge Query and Evidence Availability rows;
+# those table coordinates therefore retain only one index-safe invalid sentinel.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (
         1474,
@@ -153,7 +155,7 @@ _COMPILER_ROWS = {
         1780,
         720,
         40995,
-        72000,
+        1,
         2250,
         356,
         445,
@@ -163,7 +165,7 @@ _COMPILER_ROWS = {
         445,
         17235,
         89,
-        64080,
+        1,
         4450,
         2985,
         1485,
@@ -195,7 +197,7 @@ _COMPILER_ROWS = {
         1600,
         972,
         53150,
-        97200,
+        1,
         2025,
         320,
         400,
@@ -205,7 +207,7 @@ _COMPILER_ROWS = {
         400,
         27293,
         80,
-        77760,
+        1,
         4000,
         2879,
         2000,
@@ -237,7 +239,7 @@ _COMPILER_ROWS = {
         1264,
         1280,
         68436,
-        128000,
+        1,
         2000,
         316,
         316,
@@ -247,7 +249,7 @@ _COMPILER_ROWS = {
         316,
         25427,
         79,
-        101120,
+        1,
         3950,
         2710,
         2725,
@@ -279,7 +281,7 @@ _COMPILER_ROWS = {
         1152,
         1460,
         77098,
-        146000,
+        1,
         1825,
         288,
         288,
@@ -289,7 +291,7 @@ _COMPILER_ROWS = {
         288,
         28454,
         72,
-        105120,
+        1,
         3600,
         2673,
         3360,

@@ -6,17 +6,17 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ..contract import (
+from .hand_geometry import select_focus_slot
+from .limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
+    NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..focused_clues import select_focus_slot
 from .state import (
     ActionKind,
     BoundaryZeroGame,
@@ -90,7 +90,17 @@ class ArchiveReplay:
         # Eager calls fail synchronously with actionable input errors. Compiled
         # callers validate at their authority boundary and execute only the
         # fixed-shape reducer below.
-        if not isinstance(generation_id, jax.core.Tracer):
+        eager_values = (
+            generation_id,
+            num_players,
+            hand_size,
+            first_player,
+            hand_valid,
+            hand_identity,
+            draw_valid,
+            draw_identity,
+        )
+        if not any(isinstance(value, jax.core.Tracer) for value in eager_values):
             generation = int(generation_id)
             concrete_num_players = int(num_players)
             concrete_hand_size = int(hand_size)
@@ -589,9 +599,11 @@ class ArchiveReplay:
             target_cards,
             jnp.asarray(MAX_CARDS, dtype=jnp.int8),
         ).astype(jnp.int16)
-        touched = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[
-            scatter_card_ids
-        ].set(touched_slots, mode="drop")
+        touched = (
+            jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+            .at[scatter_card_ids]
+            .set(touched_slots, mode="drop")
+        )
         previously_touched_by_card = archive.literal_gotten_before[index]
         previously_touched_slots = previously_touched_by_card[safe_cards] & (
             target_cards != NULL_CARD_ID

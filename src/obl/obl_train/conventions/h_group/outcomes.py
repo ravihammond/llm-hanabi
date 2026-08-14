@@ -13,7 +13,7 @@ from .contract import (
     HSMUnsatisfiableCore,
     MAX_UNSATISFIABLE_CORE_ROWS,
 )
-from .replay.projection import HSMEvaluationRequest
+from .replay import HSMEvaluationRequest
 
 
 def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:

@@ -1,88 +1,122 @@
-# H-Group issue #228 replay and preparation inventory
+# H-Group issue #228 final replay and preparation inventory
 
-This inventory records the canonical owners and deleted residue for PRD #227,
-vertical slice 1. The two supported acceptance seams remain selected-action
-training and the installed `hsm-profiler` command.
+Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. The architecture, line, and zero-residue generators are executable hard gates; this document summarizes their final factual inventories without substituting report shape for behavioral tests.
 
-## Final folder tree and responsibilities
+## Final production tree
 
-```text
-h_group/replay/
-├── __init__.py       package identity only; no forwarding exports
-├── archive.py        accepted-transition reduction, terminal state, repairs
-├── normalization.py  retained JAXMARL and Hanabi.live authority adapters
-├── preparation.py    one observer-relative prepared-boundary operation
-├── projection.py     Observer Replay Projection and legal evidence domains
-└── state.py          archive identity, registry, transition, and state schemas
-```
+    h_group/
+      __init__.py
+      _runtime_shapes.py
+      _shared_core/__init__.py
+      _shared_core/analyzer.py
+      _shared_core/clue_availability.py
+      _shared_core/connections.py
+      _shared_core/hierarchy.py
+      _shared_core/history.py
+      _shared_core/physical.py
+      _shared_core/plan.py
+      _shared_core/solver.py
+      canonical_semantics.py
+      compiler.py
+      config.py
+      contract.py
+      focused_clues.py
+      outcomes.py
+      physical_semantics.py
+      pipeline.py
+      profile.py
+      profile_protocol.py
+      profile_supervisor.py
+      profile_worker.py
+      profiler/__init__.py
+      profiler/catalogue.py
+      profiler/inspection.py
+      profiler/report.py
+      profiler/run.py
+      profiler/structured.py
+      profiler/terminal.py
+      program.py
+      replay/__init__.py
+      replay/archive.py
+      replay/copy_evidence.py
+      replay/hand_geometry.py
+      replay/limits.py
+      replay/normalization.py
+      replay/preparation.py
+      replay/projection.py
+      replay/state.py
+      runtime.py
+      solver.py
+      training.py
+      wrapper.py
 
-`state` is the leaf schema owner. `archive` depends on `state`;
-`normalization` depends on `archive` and `state`; `projection` depends on
-`state`; and `preparation` depends on `projection`. Semantic composition may
-import `projection` and `preparation`. No archive or normalization module
-imports runtime, compilation, solving, hierarchy, profiling, supervision, or
-presentation. The resulting module graph is directional and has no lazy import.
+## Exact affected production scope
 
-The durable external H-Group package exports remain exactly `HGroupRuntime` and
-`FollowViolation`. The replay package deliberately has no forwarding exports;
-internal composition and focused tests import the owning module directly.
+- src/obl/obl_train/conventions/h_group/_runtime_shapes.py
+- src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py
+- src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py
+- src/obl/obl_train/conventions/h_group/_shared_core/history.py
+- src/obl/obl_train/conventions/h_group/_shared_core/physical.py
+- src/obl/obl_train/conventions/h_group/_shared_core/plan.py
+- src/obl/obl_train/conventions/h_group/_shared_core/solver.py
+- src/obl/obl_train/conventions/h_group/canonical_semantics.py
+- src/obl/obl_train/conventions/h_group/compiler.py
+- src/obl/obl_train/conventions/h_group/contract.py
+- src/obl/obl_train/conventions/h_group/focused_clues.py
+- src/obl/obl_train/conventions/h_group/outcomes.py
+- src/obl/obl_train/conventions/h_group/pipeline.py
+- src/obl/obl_train/conventions/h_group/profile.py
+- src/obl/obl_train/conventions/h_group/profile_worker.py
+- src/obl/obl_train/conventions/h_group/profiler/__init__.py
+- src/obl/obl_train/conventions/h_group/profiler/catalogue.py
+- src/obl/obl_train/conventions/h_group/profiler/inspection.py
+- src/obl/obl_train/conventions/h_group/profiler/report.py
+- src/obl/obl_train/conventions/h_group/profiler/run.py
+- src/obl/obl_train/conventions/h_group/profiler/structured.py
+- src/obl/obl_train/conventions/h_group/profiler/terminal.py
+- src/obl/obl_train/conventions/h_group/replay/__init__.py
+- src/obl/obl_train/conventions/h_group/replay/archive.py
+- src/obl/obl_train/conventions/h_group/replay/copy_evidence.py
+- src/obl/obl_train/conventions/h_group/replay/hand_geometry.py
+- src/obl/obl_train/conventions/h_group/replay/limits.py
+- src/obl/obl_train/conventions/h_group/replay/normalization.py
+- src/obl/obl_train/conventions/h_group/replay/preparation.py
+- src/obl/obl_train/conventions/h_group/replay/projection.py
+- src/obl/obl_train/conventions/h_group/runtime.py
+- src/obl/obl_train/conventions/h_group/wrapper.py
 
-## Canonical owners and deleted residue
+Every history, profiling, projections, rules, and solver package created by the abandoned broad rewrite is absent. Byte-for-byte retained pre-refactor algorithms remain in their branch-point modules for tickets #229 through #237. The architecture map records source and disposition for every final module.
 
-| Surface | Resolution |
-| --- | --- |
-| JAXMARL accepted actions | Retained in `replay.normalization.JAXMARLHSMAdapter` as a real Game Authority adapter. It normalizes an authority-legal action once to a Canonical Action ID and Canonical Transition. |
-| Hanabi.live accepted actions | Retained in `replay.normalization.HanabiLiveHSMAdapter` as a real Game Authority adapter. Transport-specific seats, card IDs, suits, and ranks normalize onto the same canonical action geometry before replay. |
-| Synthetic or test-only production authority adapters | Deleted by the earlier workflow contraction; none is retained by this slice. |
-| Canonical Action ID chronology | Retained as `replay.state.CanonicalTransition.action_id` and `HSMArchiveState.transition_action_id`. Historical semantics consume this normalized fact directly. |
-| Archive Generation and Stable Card Registry | Retained in `replay.state`; the registry remains embedded in the fixed-shape `HSMArchiveState` rather than duplicated in a parallel carrier. |
-| Replay Boundary, accepted-transition reduction, Grounded Repair admission, and terminal state | Retained solely by `replay.archive.ArchiveReplay`. It has no compiler, solver, hierarchy, profiler, or presentation method or import. |
-| Observer Replay Projection | Retained in `replay.projection` as the only archive-derived semantic input. It omits draw order and scalar Physical Card Identity. `observer_identity_domains` is the single Observer-Legal Evidence operation used for outer observers and historical actors. |
-| Observer-relative Replay Boundary preparation | Retained by `replay.preparation.prepare_replay_boundary`, producing `PreparedReplayBoundary` for both runtime compositions. Historical preparation uses the same replay-maintained literal domains and visible-copy calculation. |
-| Boundary zero | Retained as `target_boundary == 0` through ordinary projection and preparation. There is no separate Boundary-zero compiler, result, capacity, or adapter. |
-| Replay-to-semantic ownership cycle | Deleted. Runtime and pipeline compose replay with semantics; replay archive ownership never invokes semantic execution. Imports are direct rather than lazy workarounds. |
-| Current and historical compilation | Retained downstream of `PreparedReplayBoundary` and `ObserverReplayProjection`; neither receives `HSMArchiveState` or Physical Truth Overlay. |
-| Physical Truth Overlay | Retained only in profiler host report construction after observer-relative calculation; it is absent from replay projection and prepared-boundary schemas. |
-| Reproduction-only verifier and independent physical oracle | Retained outside canonical runtime ownership and never imported as a production fallback. |
+## Cohesive replay ownership
 
-The displaced root files `archive.py`, `observer_preparation.py`, and
-`workflow_adapters.py` are deleted. Replay-owned `BoundaryZeroGame`,
-`CanonicalTransition`, `GroundedRepair`, `HSMArchiveState`, Replay Boundary,
-and Observer Replay Projection schemas no longer live in the root contract or
-a detached shared bucket. No compatibility alias, re-export facade, translator,
-fallback, comparison route, synthetic adapter, or dormant backup is retained.
+| Behavior | Sole durable owner / consumer seam |
+|---|---|
+| Authority reset normalization | CanonicalReplay.initialize_from_authority via the real JAXMARLHSMAdapter |
+| Accepted action normalization and archive reduction | CanonicalReplay.advance |
+| Archive Generation, Stable Card Registry, chronology, and terminal boundary | CanonicalReplay over replay.archive |
+| Observer privacy projection | CanonicalReplay.prepare over replay.projection |
+| Boundary-zero, current, and historical actor preparation | replay.preparation.PreparedReplayBoundary |
+| Grounded Repair admission and Grounded Fact application | CanonicalReplay.admit_grounded_repair and prepare |
+| Selected authority-legal action | runtime.evaluate_h_group_selected_action |
+| Installed profiler authority-legal catalogue | runtime.evaluate_h_group_profiled_catalogue |
 
-## Physical size report
+The selected and profiler runtime functions each call the same canonical prepare owner exactly once. The real JAXMARL adapter remains private to CanonicalReplay, which exposes its initialization, advancement, generation identity, and legal-action projection behavior to the profiler. The architecture gate rejects every cross-owner private replay import without exceptions.
 
-Counts include comments and docstrings.
+## Final exports
 
-| File | Physical lines |
-| --- | ---: |
-| `replay/__init__.py` | 1 |
-| `replay/archive.py` | 904 |
-| `replay/normalization.py` | 789 |
-| `replay/preparation.py` | 348 |
-| `replay/projection.py` | 239 |
-| `replay/state.py` | 300 |
+- H-Group package: FollowViolation, HGroupRuntime
+- Replay contract: ActionKind, BoundaryZeroGame, CardZone, CanonicalReplay, GroundedRepair, HGroupAdvanceResult, HGroupLaneState, HSMArchiveState, HSMEvaluationRequest, ObserverReplayProjection, PreparedReplayBoundary, ReplayBoundaryRef, select_chop_slot, select_focus_slot, StableCardLocation
 
-No function or method exceeds 300 physical lines. Two methods exceed 200 lines:
+## Evidence map
 
-- `ArchiveReplay.initialize_archive` is 223 lines. It is one atomic Boundary-zero
-  validation and fixed-shape allocation transaction; splitting allocation from
-  validation would create an independently callable partial archive state.
-- `ArchiveReplay._record_card_jax` is 208 lines. It is one JAX-traceable physical
-  play/discard reduction whose updates must remain one synchronized archive
-  transaction; its clue counterpart is already independently decomposed.
+- h-group-issue-228-module-map.md: final tree, responsibility/interface map, authoritative pre-refactor source and disposition, import-time module DAG, contracted PRD domain DAG, public exports, replay import boundary, adapter distinction, carrier and duplicate audits.
+- h-group-issue-228-physical-line-report.md: independent affected-file and callable physical counts with executable 1,000/300 limits and callable-specific reviews over 200 lines.
+- h-group-issue-228-zero-residue.md: every committed module, import, top-level definition, schema field, capacity/constant, adapter, and behavioral test; every replay-slice surface is disposed as canonical or deleted.
 
-## Behavioral evidence
+## Behavioral validation commands
 
-`test_workflow_adapters.py` exercises cross-authority normalization parity,
-compiled Canonical Action ID chronology, Stable Card movement, clue facts,
-terminal behavior, and Grounded Repair admission through the retained adapter
-seam. Observer privacy evidence remains at supported selected-action seams in
-`test_compaction_chronology_does_not_expose_current_actors_hidden_truth`,
-`test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training`,
-`test_prompt_ownership_ignores_clue_giver_hidden_truth`, and
-`test_finesse_response_ignores_unrelated_owner_hidden_truth`. Physical Truth
-Overlay construction remains host-side after semantic calculation and has no
-field in either replay semantic input.
+- uv run python -c import-jax preflight (see issue verification record)
+- test_canonical_replay.py for replay identity, chronology, privacy, Grounded Facts/Repairs, terminal behavior, and lane isolation
+- selected short nodes in test_workflow_scenarios.py for Level-1 Play, Trash/chop, Early Game, focused saves, Good Touch, Save Principle, Prompt/Finesse connections, obligations, effectively-gotten behavior, Mistaken Action dependencies, and hidden-truth invariance
+- test_post_opening_chop_discard_follows_in_selected_action_training for the real selected-action semantic result, followed by test_post_opening_chop_discard_matches_installed_profiler for the real installed command and the matching selected authority-legal candidate's shared replay/preparation request (without repeating JAX lowering)
+- test_replay_architecture.py and test_h_group_issue_228_evidence.py for executable structural and deterministic-report evidence

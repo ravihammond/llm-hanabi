@@ -19,7 +19,7 @@ from ..contract import (
     NUM_CLASSIFIERS,
     MistakenActions,
 )
-from ..replay.projection import HSMEvaluationRequest
+from ..replay import HSMEvaluationRequest
 from ..program import GuardedTemporalConstraintProgram, LicenseKind
 from ..solver import (
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,

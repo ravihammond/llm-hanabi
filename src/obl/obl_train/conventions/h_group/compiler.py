@@ -11,7 +11,6 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from .replay.preparation import PreparedReplayBoundary
 from ._shared_core.connections import (
     compile_prompt_connections,
     current_obligation_candidate_card_ids,
@@ -24,8 +23,15 @@ from ._shared_core.history import (
     HistoricalSourceDependencies,
     resolve_mistaken_actions,
 )
-from .replay.projection import HSMEvaluationRequest, ObserverReplayProjection
-from .replay.state import ActionKind, CardZone
+from .replay import (
+    ActionKind,
+    CardZone,
+    HSMEvaluationRequest,
+    ObserverReplayProjection,
+    PreparedReplayBoundary,
+    select_chop_slot,
+    select_focus_slot,
+)
 from .canonical_semantics import (
     CanonicalSignedDNF,
     canonical_clue_identity_bits,
@@ -43,11 +49,7 @@ from .canonical_semantics import (
     canonical_visible_copy_matches,
     known_duplicate_trash_identity_mask,
 )
-from .focused_clues import (
-    select_chop_slot,
-    select_finesse_position_slot,
-    select_focus_slot,
-)
+from .focused_clues import select_finesse_position_slot
 from .contract import (
     MAX_ACTIONS,
     MAX_BOUNDARIES,

@@ -1,361 +1,106 @@
-"""Cross-authority normalization tests through repository-owned adapters."""
+"""JAXMARL authority integration through the durable H-Group runtime seam."""
 
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import jaxmarl
 import pytest
 
-import obl.obl_train.conventions.h_group.replay.normalization as h_group_adapters
-from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
-from obl.obl_train.conventions.h_group.replay.state import GroundedRepair
+from llm_hanabi.game_seed import keys_from_game_seed_range
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 
 
-def _standard_deck() -> list[tuple[int, int]]:
-    return [
-        (color, rank)
-        for color in range(5)
-        for rank, copies in enumerate((3, 2, 2, 2, 1))
-        for _ in range(copies)
-    ]
-
-
-def _bomb_deck() -> list[tuple[int, int]]:
-    """Put unplayable high ranks in every initial slot."""
-
-    return sorted(_standard_deck(), key=lambda card: card[1], reverse=True)
-
-
-def _explicit_color_translation_deck() -> list[tuple[int, int]]:
-    deck = _standard_deck()
-    color_three = deck.index((3, 0))
-    deck[5], deck[color_three] = deck[color_three], deck[5]
-    return deck
-
-
-def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
-    """Equivalent authority actions expose one physical and semantic history."""
-
-    deck = _explicit_color_translation_deck()
-    jaxmarl = h_group_adapters.JAXMARLHSMAdapter()
-    live = h_group_adapters.HanabiLiveHSMAdapter()
-    jax_history = jaxmarl.initialize_history(
-        generation_id=17,
-        deck_order=deck,
-        num_players=2,
-        source_id="jax-lane-0",
-    )
-    live_history = live.initialize_history(
-        generation_id=17,
-        deck_order=deck,
-        num_players=2,
-        source_id="live-game-9",
-    )
-
-    # JAXMARL color clue 3 to the next player is action 13. Hanabi.live uses
-    # absolute seats and a distinct suit enum, so it must translate explicitly.
-    jax_history = jaxmarl.record_action(jax_history, action_id=13)
-    live_history = live.consume_public_event(
-        live_history,
-        {
-            "type": "action_applied",
-            "turn_index": 0,
-            "action": {"type": 2, "target": 1, "value": 4},
-        },
-    )
-    # JAXMARL play slot zero is action 5; Hanabi.live names the physical card
-    # by its Deck Order, which is also the generation-local Stable Card ID.
-    jax_history = jaxmarl.record_action(jax_history, action_id=5)
-    live_history = live.consume_public_event(
-        live_history,
-        {
-            "type": "action_applied",
-            "turn_index": 1,
-            "action": {"type": 0, "target": 5, "value": 0},
-        },
-    )
-
-    assert jax.tree_util.tree_all(
-        jax.tree.map(
-            jnp.array_equal,
-            jax_history.archive,
-            live_history.archive,
-        )
-    )
-    assert jax_history.provenance.authority == "jaxmarl"
-    assert live_history.provenance.authority == "hanabi_live"
-
-
+@pytest.mark.jax
 def test_jaxmarl_action_normalization_composes_with_jit() -> None:
-    """The archive-only adapter path is usable by compiled training loops."""
+    """An authority reset and accepted action use canonical runtime ownership."""
 
-    adapter = h_group_adapters.JAXMARLHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=31,
-        deck_order=_explicit_color_translation_deck(),
-        num_players=2,
-        source_id="lane",
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    reset_key = keys_from_game_seed_range(31, 1)[0]
+    _, authority_state = authority.reset(reset_key)
+    lane = h_group_runtime.initialize_h_group_lane_from_authority(
+        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+        authority_state=authority_state,
     )
 
-    archive = jax.jit(adapter.record_action_archive)(
-        history.archive,
-        jnp.asarray(13, dtype=jnp.int32),
+    advanced = jax.jit(
+        lambda current: h_group_runtime.advance_h_group_lane(
+            current,
+            selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+        )
+    )(lane)
+
+    assert int(advanced.archive.transition_count) == 1
+    assert int(advanced.archive.transition_action_id[0]) == 10
+    assert int(advanced.archive.transition_actor[0]) == int(
+        lane.archive.current_player[0]
     )
 
-    assert int(archive.transition_count) == 1
-    assert int(archive.transition_action_id[0]) == 13
-    assert int(archive.transition_action_kind[0]) == 2
-    assert int(archive.transition_target_player[0]) == 1
-    assert int(archive.transition_clue_value[0]) == 3
 
-
-def test_four_player_replay_preserves_hand_local_clue_and_movement_facts() -> None:
-    """Clue chronology and Stable Card slots survive a padded four-seat hand."""
-
-    adapter = h_group_adapters.JAXMARLHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=33,
-        deck_order=_standard_deck(),
-        num_players=4,
-        source_id="four-player-replay",
-    )
-
-    # Seat 0 gives color 0 to seat 1, whose four live cards are Stable Card IDs
-    # 4 through 7. The fifth fixed-capacity hand entry is padding.
-    history = adapter.record_action(history, action_id=8)
-    assert jnp.flatnonzero(history.archive.touched_card_mask[0]).tolist() == [
-        4,
-        5,
-        6,
-        7,
-    ]
-    assert jnp.flatnonzero(history.archive.literal_gotten_before[1]).tolist() == [
-        4,
-        5,
-        6,
-        7,
-    ]
-
-    # Seat 1 plays slot 1. Its remaining Stable Cards compact directly and the
-    # replacement card occupies the newest live slot.
-    archive = jax.jit(adapter.record_action_archive)(
-        history.archive,
-        jnp.asarray(5, dtype=jnp.int32),
-    )
-    assert archive.hand_card_ids[2, 1].tolist() == [4, 6, 7, 16, -1]
-    assert archive.card_owner_seat[2, [4, 6, 7, 16]].tolist() == [
-        1,
-        1,
-        1,
-        1,
-    ]
-    assert archive.card_slot[2, [4, 6, 7, 16]].tolist() == [0, 1, 2, 3]
-    assert int(archive.card_owner_seat[2, 5]) == -1
-    assert int(archive.card_slot[2, 5]) == -1
-
-
-def test_jaxmarl_compiled_padding_never_becomes_a_transition() -> None:
-    """A padded action-axis entry cannot advance a compiled archive."""
-
-    adapter = h_group_adapters.JAXMARLHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=32,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="lane",
-    )
-    action_count = h_group_adapters.canonical_action_count(
-        num_players=2, hand_size=5
-    )
-    padded_action_id = action_count + 6
-
-    archive = jax.jit(adapter.record_action_archive)(
-        history.archive,
-        jnp.asarray(padded_action_id, dtype=jnp.int32),
-    )
-
-    assert int(archive.transition_count) == 0
-
-
+@pytest.mark.jax
 @pytest.mark.parametrize("num_players", (2, 3, 4, 5))
-def test_legal_actions_share_canonical_geometry_for_every_topology(
+def test_authority_legal_actions_use_canonical_geometry(
     num_players: int,
 ) -> None:
-    """Authority legal actions map explicitly onto one fixed canonical axis."""
+    """Every supported topology projects only authority-legal candidates."""
 
-    hand_size = 5 if num_players <= 3 else 4
-    action_count = h_group_adapters.canonical_action_count(num_players, hand_size)
-    jaxmarl = h_group_adapters.JAXMARLHSMAdapter()
-    live = h_group_adapters.HanabiLiveHSMAdapter()
-    jax_history = jaxmarl.initialize_history(
-        generation_id=1,
-        deck_order=_standard_deck(),
-        num_players=num_players,
-        source_id="lane",
+    authority = jaxmarl.make("hanabi", num_agents=num_players)
+    reset_key = keys_from_game_seed_range(100 + num_players, 1)[0]
+    _, authority_state = authority.reset(reset_key)
+    lane = h_group_runtime.initialize_h_group_lane_from_authority(
+        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+        authority_state=authority_state,
     )
-    live_history = live.initialize_history(
-        generation_id=2,
-        deck_order=_standard_deck(),
-        num_players=num_players,
-        source_id="game",
+    actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
+    acting_agent = authority_state.seat_order[actor_seat].astype(jnp.int8)
+    legal_by_agent = jnp.stack(
+        [
+            authority.get_legal_moves(authority_state)[agent]
+            for agent in authority.agents
+        ]
     )
+    authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
 
-    far_target = num_players - 1
-    color_action = 2 * hand_size + (num_players - 2) * 5 + 3
-    rank_action = 2 * hand_size + (num_players - 1) * 5 + 1
-    authority_mask = (
-        jnp.zeros((action_count,), dtype=jnp.bool_)
-        .at[jnp.asarray([hand_size + hand_size - 1, color_action, rank_action])]
-        .set(True)
-    )
-    live_actions = [
-        {"type": 0, "target": hand_size - 1, "value": 0},
-        # JAXMARL color 3 is Hanabi.live suit 4.
-        {"type": 2, "target": far_target, "value": 4},
-        {"type": 3, "target": 1, "value": 2},
-    ]
-
-    jax_projection = jaxmarl.project_legal_actions(jax_history, authority_mask)
-    live_projection = live.project_legal_actions(live_history, live_actions)
-
-    assert jax_projection.shape == (MAX_ACTIONS,)
-    assert jnp.array_equal(jax_projection, live_projection)
-    assert not bool(jax_projection[action_count - 1])
-    assert not bool(jnp.any(jax_projection[action_count:]))
-
-
-def test_live_non_actions_never_become_transitions_or_shared_terminal_state() -> None:
-    """Only complete action_applied events can advance a Replay Boundary."""
-
-    adapter = h_group_adapters.HanabiLiveHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=3,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="game",
-    )
-    for event in (
-        {"type": "action_attempted", "action": {"type": 0}},
-        {"type": "action_rejected"},
-        {"type": "turn_started"},
-        {"type": "noop"},
-        {"type": "padding"},
-    ):
-        history = adapter.consume_public_event(history, event)
-
-    assert int(history.archive.transition_count) == 0
-    assert not bool(history.archive.terminal[0])
-    with pytest.raises(ValueError, match="incomplete"):
-        adapter.consume_public_event(
-            history,
-            {"type": "action_applied", "turn_index": 0},
-        )
-    with pytest.raises(ValueError, match="mismatches"):
-        adapter.consume_public_event(
-            history,
-            {
-                "type": "action_applied",
-                "turn_index": 7,
-                "action": {"type": 0, "target": 0, "value": 0},
-            },
-        )
-    history = adapter.consume_public_event(
-        history,
-        {"type": "game_finished", "terminal_reason": "terminated_by_vote"},
-    )
-    assert history.provenance.terminal_reason == "terminated_by_vote"
-    assert not bool(history.archive.terminal[0])
-
-
-def test_live_authority_ending_rejects_later_accepted_actions() -> None:
-    """An ended live generation cannot be mutated by stale accepted traffic."""
-
-    adapter = h_group_adapters.HanabiLiveHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=4,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="game",
-    )
-    history = adapter.consume_public_event(
-        history,
-        {"type": "game_finished", "terminal_reason": "terminated_by_vote"},
+    canonical = h_group_runtime.project_h_group_legal_actions(
+        lane,
+        authority_legal,
     )
 
-    with pytest.raises(ValueError, match="already ended"):
-        adapter.consume_public_event(
-            history,
-            {
-                "type": "action_applied",
-                "turn_index": 0,
-                "action": {"type": 0, "target": 0, "value": 0},
-            },
-        )
+    assert canonical.shape == (49,)
+    assert jnp.array_equal(canonical[: authority_legal.size], authority_legal)
+    assert not bool(jnp.any(canonical[authority_legal.size :]))
 
 
-@pytest.mark.parametrize(
-    "adapter",
-    (
-        h_group_adapters.JAXMARLHSMAdapter(),
-        h_group_adapters.HanabiLiveHSMAdapter(),
-    ),
-)
-def test_authority_adapters_admit_only_validated_physical_repairs(adapter) -> None:
-    """Both repository authority boundaries submit the same grounded restriction."""
+@pytest.mark.jax
+def test_multiple_authority_lanes_keep_generation_and_chronology_independent() -> None:
+    """The stateless canonical owner safely serves interleaved authority lanes."""
 
-    history = adapter.initialize_history(
-        generation_id=6,
-        deck_order=_standard_deck(),
-        num_players=2,
-        source_id="authority",
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    keys = keys_from_game_seed_range(211, 2)
+    _, first_state = authority.reset(keys[0])
+    _, second_state = authority.reset(keys[1])
+    first = h_group_runtime.initialize_h_group_lane_from_authority(
+        generation_id=h_group_runtime.h_group_generation_id(keys[0]),
+        authority_state=first_state,
     )
-    identity = int(history.archive.card_identity[5])
-    repair = GroundedRepair(
-        generation_id=jnp.asarray(6, dtype=jnp.uint32),
-        available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
-        card_id=jnp.asarray(5, dtype=jnp.int8),
-        allowed_identity_mask=jnp.asarray(1 << identity, dtype=jnp.uint32),
-        excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+    second = h_group_runtime.initialize_h_group_lane_from_authority(
+        generation_id=h_group_runtime.h_group_generation_id(keys[1]),
+        authority_state=second_state,
     )
 
-    repaired = adapter.admit_grounded_repair(history, repair)
-
-    assert bool(repaired.archive.grounded_repair_valid[0, 5])
-    with pytest.raises(ValueError, match="inconsistent empty domain"):
-        adapter.admit_grounded_repair(
-            history,
-            repair.replace(
-                allowed_identity_mask=jnp.asarray(
-                    1 << ((identity + 1) % 25), dtype=jnp.uint32
-                )
-            ),
-        )
-
-
-def test_jaxmarl_auto_reset_retains_terminal_action_before_replacement() -> None:
-    """Auto-reset cannot erase the pre-reset terminal transition or consequences."""
-
-    adapter = h_group_adapters.JAXMARLHSMAdapter()
-    history = adapter.initialize_history(
-        generation_id=8,
-        deck_order=_bomb_deck(),
-        num_players=2,
-        source_id="lane",
+    first = h_group_runtime.advance_h_group_lane(
+        first,
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
     )
-    history = adapter.record_action(history, action_id=5)
-    history = adapter.record_action(history, action_id=5)
-
-    step = adapter.record_step(
-        history,
-        action_id=5,
-        auto_reset_generation_id=9,
-        auto_reset_deck_order=_standard_deck(),
+    second = h_group_runtime.advance_h_group_lane(
+        second,
+        selected_action_id=jnp.asarray(11, dtype=jnp.int8),
+    )
+    first = h_group_runtime.advance_h_group_lane(
+        first,
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
     )
 
-    assert step.did_reset
-    assert step.completed_history is not None
-    assert int(step.completed_history.archive.transition_count) == 3
-    assert bool(step.completed_history.archive.terminal[3])
-    assert int(step.completed_history.archive.life_tokens[3]) == 0
-    assert int(step.active_history.archive.generation_id) == 9
-    assert int(step.active_history.archive.transition_count) == 0
+    assert first.archive.transition_action_id[:2].tolist() == [10, 10]
+    assert second.archive.transition_action_id[:1].tolist() == [11]
+    assert int(first.archive.generation_id) != int(second.archive.generation_id)

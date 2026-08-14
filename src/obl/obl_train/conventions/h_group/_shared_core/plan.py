@@ -10,10 +10,8 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..contract import MAX_HAND_SIZE
-from ..replay.projection import HSMEvaluationRequest
-from ..replay.state import ActionKind
-from ..replay.preparation import PreparedReplayBoundary
-from .physical import PhysicalDomains
+from ..replay import ActionKind, HSMEvaluationRequest, PreparedReplayBoundary
+from .physical import PhysicalDomains, physical_domains_from_boundary
 
 
 @struct.dataclass
@@ -136,7 +134,7 @@ def compile_action(
         boundary.active
         & (is_play | is_discard)
         & action_legal
-        & boundary.physical.cell_valid[safe_slot]
+        & boundary.cell_valid[safe_slot]
     )
     # Every concrete world assigns exactly one complementary meaning. Folding
     # those assignments across worlds is what can leave both applications
@@ -148,7 +146,7 @@ def compile_action(
             int(ActionKind.PLAY),
             int(ActionKind.DISCARD),
         ).astype(jnp.int8),
-        physical=boundary.physical,
+        physical=physical_domains_from_boundary(boundary),
         condition_cells=safe_slot.astype(jnp.int8)[None],
         condition_identity_membership=jnp.where(
             is_play,

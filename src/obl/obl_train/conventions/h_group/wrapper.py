@@ -10,17 +10,14 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .replay.archive import ArchiveReplay
-from .replay.state import generation_id_from_game_seed_key
 from .runtime import (
     HGroupLaneState,
     advance_h_group_lane,
     evaluate_h_group_selected_action,
-    initialize_h_group_lane,
+    h_group_generation_id,
     h_group_constraint_info,
-)
-from .replay.normalization import (
-    boundary_zero_from_jaxmarl_state,
+    initialize_h_group_lane_from_authority,
+    project_h_group_legal_actions,
 )
 
 
@@ -56,17 +53,15 @@ class HGroupWrapper(JaxMARLWrapper):
         """
 
         super().__init__(env)
-        self._replay = ArchiveReplay()
         self._mcvp_enabled = mcvp_enabled
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
         """Reset authority and initialize exactly one HSM Archive Generation."""
 
         obs, env_state = self._env.reset(key, **kwargs)
-        lane = initialize_h_group_lane(
-            self._replay,
-            generation_id=generation_id_from_game_seed_key(key),
-            boundary_zero_game=boundary_zero_from_jaxmarl_state(env_state),
+        lane = initialize_h_group_lane_from_authority(
+            generation_id=h_group_generation_id(key),
+            authority_state=env_state,
         )
         return obs, HGroupWrapperState(env_state=env_state, hsm_lane=lane)
 
@@ -100,11 +95,23 @@ class HGroupWrapper(JaxMARLWrapper):
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
+        legal_by_agent = jnp.stack(
+            [
+                self._env.get_legal_moves(state.env_state)[agent_id]
+                for agent_id in self.agents
+            ]
+        )
+        authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
+        canonical_legal = project_h_group_legal_actions(
+            state.hsm_lane,
+            authority_legal,
+        )
         classification = evaluate_h_group_selected_action(
             state.hsm_lane,
             selected_action_id=selected_action,
             num_players=self.num_agents,
             mcvp_enabled=self._mcvp_enabled,
+            authority_legal_action_mask=canonical_legal,
         )
 
         step_key, reset_key = jax.random.split(key)
@@ -112,7 +119,6 @@ class HGroupWrapper(JaxMARLWrapper):
             self._env.step_env(step_key, state.env_state, action)
         )
         advanced_lane = advance_h_group_lane(
-            self._replay,
             state.hsm_lane,
             selected_action_id=selected_action,
         )
@@ -122,10 +128,9 @@ class HGroupWrapper(JaxMARLWrapper):
             """Construct replacement authority and archive state after terminal."""
 
             reset_obs, reset_env_state = self._env.reset(reset_key)
-            reset_lane = initialize_h_group_lane(
-                self._replay,
+            reset_lane = initialize_h_group_lane_from_authority(
                 generation_id=next_generation_id,
-                boundary_zero_game=boundary_zero_from_jaxmarl_state(reset_env_state),
+                authority_state=reset_env_state,
             )
             return reset_obs, reset_env_state, reset_lane
 
