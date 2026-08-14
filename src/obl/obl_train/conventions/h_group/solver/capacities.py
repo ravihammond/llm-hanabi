@@ -11,9 +11,6 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 from functools import lru_cache
 
-from .vocabulary import NUM_CLASSIFIERS
-
-
 class RetainedProjection(str, Enum):
     """The two compile-time-specialized retained result families."""
 
@@ -135,17 +132,17 @@ _COMPILER_ROWS = {
         40995,
         1,
         2250,
-        1,
+        356,
         445,
         1780,
-        1,
-        5,
-        1,
-        14715,
+        890,
+        890,
+        445,
+        14625,
         89,
         1,
-        4,
-        8,
+        4450,
+        3084,
         1485,
         400,
     ),
@@ -162,11 +159,11 @@ _COMPILER_ROWS = {
         890,
         890,
         445,
-        17235,
+        16335,
         89,
         64080,
         4450,
-        2985,
+        3084,
         1485,
         400,
     ),
@@ -177,17 +174,17 @@ _COMPILER_ROWS = {
         53150,
         1,
         2025,
-        1,
+        320,
         400,
         1600,
-        1,
-        5,
-        1,
-        21318,
+        800,
+        800,
+        400,
+        21228,
         80,
         1,
-        4,
-        8,
+        4000,
+        2979,
         2000,
         400,
     ),
@@ -204,11 +201,11 @@ _COMPILER_ROWS = {
         800,
         800,
         400,
-        27293,
+        25493,
         80,
         77760,
         4000,
-        2879,
+        2979,
         2000,
         400,
     ),
@@ -219,17 +216,17 @@ _COMPILER_ROWS = {
         68436,
         1,
         2000,
-        1,
+        316,
         316,
         1264,
-        1,
-        5,
-        1,
-        18967,
+        632,
+        632,
+        316,
+        18895,
         79,
         1,
-        4,
-        8,
+        3950,
+        2819,
         2725,
         400,
     ),
@@ -246,11 +243,11 @@ _COMPILER_ROWS = {
         632,
         632,
         316,
-        25427,
+        23267,
         79,
         101120,
         3950,
-        2710,
+        2819,
         2725,
         400,
     ),
@@ -261,17 +258,17 @@ _COMPILER_ROWS = {
         77098,
         1,
         1825,
-        1,
+        288,
         288,
         1152,
-        1,
-        5,
-        1,
-        19934,
+        576,
+        576,
+        288,
+        19862,
         72,
         1,
-        4,
-        8,
+        3600,
+        2785,
         3360,
         400,
     ),
@@ -288,11 +285,11 @@ _COMPILER_ROWS = {
         576,
         576,
         288,
-        28454,
+        25574,
         72,
         105120,
         3600,
-        2673,
+        2785,
         3360,
         400,
     ),
@@ -310,103 +307,6 @@ def license_contribution_count(hand_size: int) -> int:
     """
 
     return 2 + hand_size
-
-
-def correlated_duplicate_predicate_count(
-    num_players: int,
-    hand_size: int,
-) -> int:
-    """Return the observer-relative correlated-duplicate clause bound.
-
-    Two-player observers can see only unordered same-hand pairs. With three or
-    more players, a recipient card can pair with every card in a distinct
-    outer observer's hidden hand.
-
-    Args:
-        num_players: Static player count for the topology.
-        hand_size: Static HSM Hand Slot count for the topology.
-
-    Returns:
-        Five clue-compatible identities for each reachable uncertain pair.
-    """
-
-    if num_players == 2:
-        return 5 * hand_size * (hand_size - 1) // 2
-    return 5 * hand_size * hand_size
-
-
-def guarded_clue_physical_predicate_set_count(num_players: int) -> int:
-    """Return physical-set rows addressable from one selected clue root.
-
-    Args:
-        num_players: Static player count for the topology.
-
-    Returns:
-        Five clue-identity lanes across every physical-semantic variant.
-    """
-
-    return 5 * (num_players + 1)
-
-
-def guarded_clue_action_license_count(num_players: int) -> int:
-    """Return guarded license rows paired with one selected clue root.
-
-    Args:
-        num_players: Static player count for the topology.
-
-    Returns:
-        Three guarded contributions per reachable physical predicate set.
-    """
-
-    return guarded_clue_physical_predicate_set_count(num_players) * 3
-
-
-def conditional_geometry_action_license_count(hand_size: int) -> int:
-    """Return guarded assertion and retraction rows for one selected clue.
-
-    Args:
-        hand_size: Static HSM Hand Slot count for the topology.
-
-    Returns:
-        Two hierarchy outcomes per classifier and surviving obligation.
-    """
-
-    return hand_size * NUM_CLASSIFIERS * 2
-
-
-def root_action_license_count(num_players: int, hand_size: int) -> int:
-    """Return base exact rows compiled for one semantic root.
-
-    Args:
-        num_players: Static player count for the topology.
-        hand_size: Static HSM Hand Slot count for the topology.
-
-    Returns:
-        Ordinary, correlated Good Touch, and guarded clue license rows.
-    """
-
-    return (
-        NUM_CLASSIFIERS * license_contribution_count(hand_size)
-        + correlated_duplicate_predicate_count(num_players, hand_size)
-        + guarded_clue_action_license_count(num_players)
-    )
-
-
-def selected_action_license_count(num_players: int, hand_size: int) -> int:
-    """Return every exact license row needed for one selected action.
-
-    Args:
-        num_players: Static player count for the topology.
-        hand_size: Static HSM Hand Slot count for the topology.
-
-    Returns:
-        Root rows plus conditional geometry assertion and retraction rows.
-    """
-
-    return root_action_license_count(
-        num_players,
-        hand_size,
-    ) + conditional_geometry_action_license_count(hand_size)
 
 
 def standard_topology_shape(num_players: int) -> TopologyShape:

@@ -25,17 +25,11 @@ from ..replay.limits import (
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
-from ..rules.meaning import NUM_CLASSIFIERS, NUM_FOCUSED_MEANINGS
-from ..solver.capacities import license_contribution_count
 from ..history.chronology import HistoricalSourceDependencies
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
 
-from ..solver.physical_predicates import (
-    PhysicalPredicateSetOpportunities,
-    pack_physical_predicate_sets,
-)
 from ..solver.knowledge import solve_knowledge_frame, solve_knowledge_queries
 from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.state import initialize_solver_state
@@ -44,34 +38,19 @@ _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-_LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_MAX_HISTORICAL_FOCUS_LANES = 5
-_PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from .knowledge import project_base_knowledge
-from ..rules.clues.physical import (
-    empty_clue_physical_semantic_opportunities,
-    empty_guarded_clue_license_opportunities,
-)
-from ..rules.clues.licenses import compile_clue_action_license_opportunities
-from ..rules.relationships.license_packing import pack_action_license_opportunities
+from ..rules.clues.action_plan import compile_clue_action_plan
 from ..rules.relationships.projection import map_valid_prefix
+from ..rules.relationships.historical import project_historical_connections_at_boundary
 from ..solver.knowledge_plan import (
-    CompiledCluePhysicalSemantics,
     CompiledSemanticRootIndex,
     compile_guarded_program,
     knowledge_frame_id,
 )
 from ..solver.executable import GuardedTemporalConstraintProgram
-from ..solver.license_opportunities import (
-    CORRELATED_DUPLICATE_PREDICATE_COUNT,
-    ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
-    ActionLicenseOpportunities,
-    CorrelatedGoodTouchDuplicateOpportunities,
-    RootActionLicenseOpportunities,
-)
-from ..history.semantic_tape import compile_historical_semantic_tape
+from ..rules.clues.history import compile_historical_semantic_tape, install_clue_sources
+from ..rules.play_discard.plan import append_current_play_discard_plan
 from ..solver.state import SolverState
+from .semantic import empty_hsm_result
 
 
 @struct.dataclass
@@ -95,23 +74,13 @@ class CompiledMultiRootSemantics:
         roots: Boundary, actor, and action coordinates for compiled roots.
         historical_dependencies: Chronological Source relation used by the
             Mistaken Action fixed point.
-        root_focused_meaning_action_id: Action owning each focused meaning.
-        root_focused_meaning_valid: Validity of each focused meaning.
-        root_focused_meaning_physical_card_id: Optional physical subject card.
-        root_focused_meaning_identity_mask: Activating physical domain.
-        clue_physical_semantics: Packed guarded clue predicate references.
-        physical_semantics_within_capacity: Whether all predicates fit.
+        within_capacity: Whether every clue-owned canonical row fit.
     """
 
     program: GuardedTemporalConstraintProgram
     roots: CompiledSemanticRootIndex
     historical_dependencies: HistoricalSourceDependencies
-    root_focused_meaning_action_id: jnp.ndarray
-    root_focused_meaning_valid: jnp.ndarray
-    root_focused_meaning_physical_card_id: jnp.ndarray
-    root_focused_meaning_identity_mask: jnp.ndarray
-    clue_physical_semantics: CompiledCluePhysicalSemantics
-    physical_semantics_within_capacity: jnp.ndarray
+    within_capacity: jnp.ndarray
 
 
 def compile_chronological_knowledge(
@@ -313,14 +282,14 @@ def compile_multi_root_semantics(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
+    early_game: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None = None,
-    selected_license_capacity: int | None = None,
 ) -> CompiledMultiRootSemantics:
     """Build the fixed root/action/source index for semantic row compilation.
 
-    Base semantics stage one independent Counterfactual Post-Clue Projection
-    for each authority-provided legal action. Historical roots expose exactly
+    Base semantics emit one action-local clue plan for each authority-provided
+    legal action. Historical roots expose exactly
     their accepted Canonical Action. When ``selected_action_id`` is supplied,
     only that current-root action is packed into the exact-solver license table;
     sibling candidate meanings are not part of its relevance slice.
@@ -330,8 +299,8 @@ def compile_multi_root_semantics(
         boundary,
         compilation,
         request,
+        early_game,
         selected_action_id=selected_action_id,
-        selected_license_capacity=selected_license_capacity,
     )
 
 
@@ -339,18 +308,12 @@ def _compile_multi_root_semantics(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
+    early_game: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None,
-    selected_license_capacity: int | None,
 ) -> CompiledMultiRootSemantics:
-    """Compile semantic rows for one static history class.
+    """Emit every historical/current clue root into one canonical program."""
 
-    Args:
-        selected_action_id: Optional runtime action used only to compact
-            current-root licenses. It never narrows base legal-action semantics.
-        selected_license_capacity: Static proof bound for every license row
-            belonging to one retained action.
-    """
     projection = boundary.replay
     roots = compilation.roots
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
@@ -361,74 +324,30 @@ def _compile_multi_root_semantics(
     )
     current_legal = current_root[:, None] & request.legal_action_mask[None, :]
     root_legal_action_mask = historical_legal | current_legal
-    root_count = roots.valid.shape[0]
+    root_count = roots.valid.size
     source_transition_count = max(root_count - 1, 1)
     transition_axis = jnp.arange(source_transition_count, dtype=jnp.int16)
     root_source_transition_mask = roots.valid[:, None] & (
         transition_axis[None, :] < roots.root_boundary[:, None]
     )
-    opportunity_shape = (
-        _LICENSE_CONTRIBUTION_COUNT,
-        NUM_CLASSIFIERS,
-        1 if selected_action_id is not None else MAX_ACTIONS,
+
+    program, source_by_transition, sources_within_capacity = install_clue_sources(
+        compilation.program,
+        projection,
+        request.target_boundary,
+        transition_capacity=source_transition_count,
     )
-    focused_meaning_shape = (opportunity_shape[-1], NUM_FOCUSED_MEANINGS)
-    duplicate_shape = (CORRELATED_DUPLICATE_PREDICATE_COUNT, opportunity_shape[-1])
-    empty_ordinary_opportunities = ActionLicenseOpportunities(
-        valid=jnp.zeros(opportunity_shape, dtype=jnp.bool_),
-        positive=jnp.zeros(opportunity_shape, dtype=jnp.bool_),
-        kind=jnp.zeros(opportunity_shape, dtype=jnp.uint8),
-        decision_id=jnp.full(opportunity_shape, -1, dtype=jnp.int32),
-        guard_id=jnp.full(opportunity_shape, -1, dtype=jnp.int32),
-        source_transition_index=jnp.full(opportunity_shape, -1, dtype=jnp.int16),
-        required_source_count=jnp.zeros(opportunity_shape, dtype=jnp.int32),
-        required_source_transition_indices=jnp.full(
-            opportunity_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int16
-        ),
-        physical_predicate_count=jnp.zeros(opportunity_shape, dtype=jnp.int32),
-        physical_card_ids=jnp.full(
-            opportunity_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32
-        ),
-        physical_identity_masks=jnp.zeros(
-            opportunity_shape + (MAX_HAND_SIZE,), dtype=jnp.uint32
-        ),
-        physical_predicate_set_count=jnp.zeros(opportunity_shape, dtype=jnp.int32),
-        physical_predicate_set_handle=jnp.full(
-            opportunity_shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32
-        ),
-        physical_predicate_set_expected=jnp.ones(
-            opportunity_shape + (MAX_HAND_SIZE,), dtype=jnp.bool_
-        ),
-        focused_meaning_valid=jnp.zeros(focused_meaning_shape, dtype=jnp.bool_),
-        focused_meaning_physical_card_id=jnp.full(
-            focused_meaning_shape, -1, dtype=jnp.int32
-        ),
-        focused_meaning_identity_mask=jnp.zeros(
-            focused_meaning_shape, dtype=jnp.uint32
-        ),
-    )
-    empty_opportunities = RootActionLicenseOpportunities(
-        ordinary=empty_ordinary_opportunities,
-        correlated_good_touch_duplicates=CorrelatedGoodTouchDuplicateOpportunities(
-            valid=jnp.zeros(duplicate_shape, dtype=jnp.bool_),
-            new_card_id=jnp.full(duplicate_shape, -1, dtype=jnp.int32),
-            gotten_card_id=jnp.full(duplicate_shape, -1, dtype=jnp.int32),
-            identity_mask=jnp.zeros(duplicate_shape, dtype=jnp.uint32),
-        ),
-        clue_physical_semantics=empty_clue_physical_semantic_opportunities(),
-        guarded_clue_licenses=empty_guarded_clue_license_opportunities(),
-    )
-    disabled_none = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
-    historical_semantic_tape = compile_historical_semantic_tape(
+    historical_tape = compile_historical_semantic_tape(
         boundary,
         request.target_boundary,
-        disabled_none,
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
         transition_capacity=source_transition_count,
     )
 
-    def compile_root(root_id: jnp.ndarray) -> RootActionLicenseOpportunities:
-        """Compile Action License opportunities for one valid semantic root."""
+    def emit_root(carry, root_id):
+        """Append one root's clue plan while preserving a contiguous slice."""
 
+        current_program, all_within_capacity = carry
         root_boundary = roots.root_boundary[root_id]
         root_actor = roots.historical_actor[root_id]
         root_valid = (
@@ -438,19 +357,21 @@ def _compile_multi_root_semantics(
             & jnp.any(root_legal_action_mask[root_id])
         )
 
-        def compile_valid(_: None) -> RootActionLicenseOpportunities:
-            """Compile one root from its prepared actor-relative hand evidence."""
-
+        def emit_valid(_: None):
             root_request = request.replace(
                 target_boundary=root_boundary,
                 legal_action_mask=root_legal_action_mask[root_id],
             )
-            root_compilation = compilation.replace(
-                hand_valid=roots.hand_valid[root_id],
-                hand_card_ids=roots.hand_card_ids[root_id],
-                candidate_identity_masks=roots.candidate_identity_masks[root_id],
+            seed = empty_hsm_result(
+                generation_id=projection.generation_id,
+                request=root_request,
             )
-            retained_action_id = (
+            historical_replay = project_historical_connections_at_boundary(
+                historical_tape,
+                root_boundary,
+                seed,
+            )
+            retained_action = (
                 jnp.where(
                     historical_root[root_id],
                     roots.accepted_action_id[root_id],
@@ -459,138 +380,56 @@ def _compile_multi_root_semantics(
                 if selected_action_id is not None
                 else None
             )
-            base = project_base_knowledge(
+            emitted_program, within_capacity = compile_clue_action_plan(
                 boundary,
                 root_request,
-                root_compilation,
-                disabled_none,
+                current_program,
                 root_actor,
-                historical_semantic_tape=historical_semantic_tape,
+                historical_replay,
+                source_by_transition,
+                retained_action_id=retained_action,
             )
-            return compile_clue_action_license_opportunities(
-                boundary,
-                root_request,
-                base.result,
-                root_actor,
-                base.historical_replay,
-                retained_action_id=retained_action_id,
+            return (
+                emitted_program,
+                all_within_capacity & within_capacity,
             )
 
-        return lax.cond(
-            root_valid, compile_valid, lambda _: empty_opportunities, operand=None
-        )
+        def emit_invalid(_: None):
+            return (
+                current_program,
+                all_within_capacity,
+            )
 
-    root_opportunities = map_valid_prefix(
-        roots.valid, empty_opportunities, compile_root
-    )
-    ordinary_opportunities = root_opportunities.ordinary
-    root_physical_opportunities = root_opportunities.clue_physical_semantics
-    flat_physical_opportunities = PhysicalPredicateSetOpportunities(
-        set_valid=root_physical_opportunities.set_opportunities.set_valid.reshape(-1),
-        clauses=jax.tree.map(
-            lambda value: value.reshape(
-                (-1,) + value.shape[-2:]
-                if value.ndim >= 4
-                else (-1,) + value.shape[-1:]
-            ),
-            root_physical_opportunities.set_opportunities.clauses,
-        ),
-    )
-    packed_physical_semantics = pack_physical_predicate_sets(
-        compilation.program.physical_predicate_sets, flat_physical_opportunities
-    )
-    root_physical_predicate_set_ids = (
-        packed_physical_semantics.opportunity_set_id.reshape(
-            root_count, _MAX_HISTORICAL_FOCUS_LANES, _PHYSICAL_SEMANTIC_VARIANT_COUNT
+        emitted_program, within_capacity = lax.cond(
+            root_valid,
+            emit_valid,
+            emit_invalid,
+            operand=None,
         )
+        return (emitted_program, within_capacity), None
+
+    (program, within_capacity), _ = lax.scan(
+        emit_root,
+        (program, sources_within_capacity),
+        jnp.arange(root_count, dtype=jnp.int32),
     )
-    compiled_clue_physical_semantics = CompiledCluePhysicalSemantics(
-        focus_identity_mask=root_physical_opportunities.focus_identity_mask,
-        predicate_set_id=root_physical_predicate_set_ids,
-        focus_card_id=root_physical_opportunities.focus_card_id,
-        finesse_valid=root_physical_opportunities.finesse_valid,
-        finesse_owner=root_physical_opportunities.finesse_owner,
-        finesse_card_id=root_physical_opportunities.finesse_card_id,
-        finesse_prerequisite_count=root_physical_opportunities.finesse_prerequisite_count,
-        finesse_prerequisite_card_ids=root_physical_opportunities.finesse_prerequisite_card_ids,
-        finesse_prerequisite_identity_masks=root_physical_opportunities.finesse_prerequisite_identity_masks,
-        two_save_valid=root_physical_opportunities.two_save_valid,
-        save_principle_valid=root_physical_opportunities.save_principle_valid,
+    current_seed = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
     )
-    source_capacity = compilation.program.sources.valid.size
-    source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
-    source_transition_valid = (transition_axis < request.target_boundary) & (
-        (
-            projection.transition_action_kind[:source_transition_count]
-            == int(ActionKind.REVEAL_COLOR)
-        )
-        | (
-            projection.transition_action_kind[:source_transition_count]
-            == int(ActionKind.REVEAL_RANK)
-        )
+    current_replay = project_historical_connections_at_boundary(
+        historical_tape,
+        request.target_boundary,
+        current_seed,
     )
-    source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
-    source_transition_indices = jnp.nonzero(
-        source_transition_valid, size=source_capacity, fill_value=0
-    )[0]
-    source_valid = source_axis < source_count
-    sources = compilation.program.sources.replace(
-        count=source_count,
-        valid=source_valid,
-        literal=jnp.zeros_like(compilation.program.sources.literal),
-        source_transition_index=jnp.where(
-            source_valid, source_transition_indices, 0
-        ).astype(jnp.int16),
-        available_from_boundary=jnp.where(
-            source_valid, source_transition_indices + 1, 0
-        ).astype(jnp.int16),
-    )
-    source_by_transition = (
-        jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
-        .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
-        .set(source_axis, mode="drop")
-    )
-    license_capacity = compilation.program.action_licenses.valid.size
-    if selected_action_id is not None:
-        if selected_license_capacity is None:
-            raise ValueError(
-                "selected-action license compilation requires a valid row bound"
-            )
-        if selected_license_capacity <= 0:
-            raise ValueError(
-                "selected-action license compilation requires a valid row bound"
-            )
-    if selected_action_id is not None:
-        retained_action_by_root = jnp.where(
-            historical_root, roots.accepted_action_id, selected_action_id
-        ).astype(jnp.int16)
-        root_focused_meaning_action_id = retained_action_by_root[:, None]
-        action_ids_by_root = retained_action_by_root[:, None]
-    else:
-        root_focused_meaning_action_id = jnp.broadcast_to(
-            action_axis[None, :], (root_count, MAX_ACTIONS)
-        )
-        action_ids_by_root = jnp.broadcast_to(
-            action_axis[None, :], (root_count, MAX_ACTIONS)
-        )
-    packed_licenses = pack_action_license_opportunities(
-        root_opportunities,
-        action_license_template=compilation.program.action_licenses,
-        root_boundaries=roots.root_boundary,
-        action_ids_by_root=action_ids_by_root,
-        source_by_transition=source_by_transition,
-        physical_predicate_set_ids_by_root=root_physical_predicate_set_ids.reshape(
-            root_count, ROOT_PHYSICAL_SEMANTIC_SET_COUNT
-        ),
-    )
-    roots = roots.replace(
-        license_start=packed_licenses.root_start,
-        license_count=packed_licenses.root_count,
-    )
-    program = compilation.program.replace(
-        action_licenses=packed_licenses.table,
-        sources=sources,
-        physical_predicate_sets=packed_physical_semantics.table,
+    program, current_within_capacity = append_current_play_discard_plan(
+        program,
+        boundary,
+        request,
+        current_replay,
+        compilation.candidate_identity_masks,
+        early_game,
+        retained_action_id=selected_action_id,
     )
     return CompiledMultiRootSemantics(
         program=program,
@@ -604,10 +443,5 @@ def _compile_multi_root_semantics(
             root_legal_action_mask=root_legal_action_mask,
             root_source_transition_mask=root_source_transition_mask,
         ),
-        root_focused_meaning_action_id=root_focused_meaning_action_id,
-        root_focused_meaning_valid=ordinary_opportunities.focused_meaning_valid,
-        root_focused_meaning_physical_card_id=ordinary_opportunities.focused_meaning_physical_card_id,
-        root_focused_meaning_identity_mask=ordinary_opportunities.focused_meaning_identity_mask,
-        clue_physical_semantics=compiled_clue_physical_semantics,
-        physical_semantics_within_capacity=packed_physical_semantics.within_capacity,
+        within_capacity=within_capacity & current_within_capacity,
     )

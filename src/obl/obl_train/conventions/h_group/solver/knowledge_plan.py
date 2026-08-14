@@ -9,16 +9,13 @@ from flax import struct
 from jax import jit
 
 from ..replay.limits import (
-    MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
-    MAX_PLAYERS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
-from ..replay.state import ActionKind
-from .capacities import ProgramTable, license_contribution_count
+from .capacities import ProgramTable
 
 if TYPE_CHECKING:
     from .capacities import RuntimeShape
@@ -34,24 +31,18 @@ from .vocabulary import (
 )
 from .program_initialization import empty_constraint_program
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-_LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_MAX_HISTORICAL_FOCUS_LANES = 5
-_PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 
 
 @struct.dataclass
 class CompiledSemanticRootIndex:
     """Coordinate-only index into one chronological guarded program.
 
-    This structure owns no convention rules. It records which ordinary
-    compiler-emitted counterfactual clue guard belongs to each Replay Boundary
-    and Canonical Action, while preserving the historical actor/action
-    coordinate needed by the Mistaken fixed point.
+    This structure owns no convention rules. It preserves the historical
+    actor/action coordinate needed by the Mistaken fixed point. Behavioral
+    owners attach their guards and Action Licenses directly to the executable
+    program instead of adding rule-family schemas to this solver index.
 
     Attributes:
         valid: Replay Boundaries represented by the compilation.
@@ -59,9 +50,6 @@ class CompiledSemanticRootIndex:
         root_boundary: Replay Boundary selected by each row.
         historical_actor: Acting Roster Player at each represented boundary.
         accepted_action_id: Accepted action for historical roots, otherwise -1.
-        clue_guard_id: Guard row for each compiled boundary/action clue branch.
-        license_start: First packed Action License row owned by each root.
-        license_count: Number of packed Action License rows owned by each root.
         hand_valid: Valid historical-actor hand slots at each root.
         hand_card_ids: Stable Cards held by the historical actor at each root.
         candidate_identity_masks: Historical actor knowledge at each root.
@@ -72,59 +60,9 @@ class CompiledSemanticRootIndex:
     root_boundary: jnp.ndarray
     historical_actor: jnp.ndarray
     accepted_action_id: jnp.ndarray
-    clue_guard_id: jnp.ndarray
-    license_start: jnp.ndarray
-    license_count: jnp.ndarray
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
-
-
-@struct.dataclass
-class CompiledCluePhysicalSemantics:
-    """Packed predicate IDs and guarded clue-package metadata by root.
-
-    Attributes:
-        focus_identity_mask: Candidate Identity Mask for each root's clue focus.
-        predicate_set_id: Executable physical-predicate set for each root variant.
-        focus_card_id: Stable Card ID tested by each physical semantic variant.
-        finesse_valid: Whether the root supplies a Finesse package.
-        finesse_owner: Seat ID expected to take the Finesse response.
-        finesse_card_id: Stable Card ID expected to satisfy that response.
-        finesse_prerequisite_count: Valid prefix length on each prerequisite axis.
-        finesse_prerequisite_card_ids: Ordered Stable Card prerequisites per root.
-        finesse_prerequisite_identity_masks: Required identity masks aligned with
-            ``finesse_prerequisite_card_ids``.
-        two_save_valid: Whether each root establishes a Two Save meaning.
-        save_principle_valid: Whether each root establishes Save Principle.
-    """
-
-    focus_identity_mask: jnp.ndarray
-    predicate_set_id: jnp.ndarray
-    focus_card_id: jnp.ndarray
-    finesse_valid: jnp.ndarray
-    finesse_owner: jnp.ndarray
-    finesse_card_id: jnp.ndarray
-    finesse_prerequisite_count: jnp.ndarray
-    finesse_prerequisite_card_ids: jnp.ndarray
-    finesse_prerequisite_identity_masks: jnp.ndarray
-    two_save_valid: jnp.ndarray
-    save_principle_valid: jnp.ndarray
-
-
-def build_clue_identity_mask(
-    clue_value: jnp.ndarray, is_color: jnp.ndarray
-) -> jnp.ndarray:
-    """Return all Physical Card Identities named by one literal clue."""
-
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int8)
-    attributes = jnp.where(is_color, identities // 5, identities % 5)
-    matching_bits = jnp.left_shift(
-        jnp.asarray(1, dtype=jnp.uint32), identities.astype(jnp.uint32)
-    )
-    return jnp.bitwise_or.reduce(
-        jnp.where(attributes == clue_value, matching_bits, jnp.uint32(0))
-    )
 
 
 def knowledge_frame_id(
@@ -425,169 +363,27 @@ def compile_guarded_program(
         archive.card_birth_boundary <= request.evidence_boundary
     )
     identity_decision_count = jnp.sum(born_by_evidence, dtype=jnp.int32)
-    hand_size = archive.hand_size.astype(jnp.int32)
-    action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
-    clue_start = 2 * hand_size
-    clue_end = request.noop_action_id.astype(jnp.int32)
-    clue_action = (action_axis >= clue_start) & (action_axis < clue_end)
     boundary_axis = jnp.arange(root_count, dtype=jnp.int32)
-    transition_axis = jnp.arange(max(root_count - 1, 0), dtype=jnp.int32)
     accepted_action_ids = archive.transition_action_id[: root_count - 1]
     accepted_action_ids = jnp.concatenate(
         (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
     )
-    transition_is_clue = (
-        archive.transition_action_kind[: root_count - 1] == int(ActionKind.REVEAL_COLOR)
-    ) | (
-        archive.transition_action_kind[: root_count - 1] == int(ActionKind.REVEAL_RANK)
-    )
-    transition_is_clue = jnp.concatenate(
-        (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
-    )
-    historical_root_action = (
-        (boundary_axis[:, None] < request.target_boundary)
-        & transition_is_clue[:, None]
-        & (action_axis[None, :] == accepted_action_ids[:, None])
-    )
-    current_root_action = (
-        (boundary_axis[:, None] == request.target_boundary)
-        & clue_action[None, :]
-        & request.legal_action_mask[None, :]
-        & ~archive.terminal[request.target_boundary]
-    )
-    root_action_valid = historical_root_action | current_root_action
-    candidate_action_count = jnp.sum(root_action_valid, dtype=jnp.int32)
-    guard_capacity = shape.compiler.table_rows[ProgramTable.GUARDS]
-    packed_root_actions = jnp.nonzero(
-        root_action_valid.reshape(-1), size=guard_capacity, fill_value=0
-    )[0]
-    candidate_boundaries = packed_root_actions // MAX_ACTIONS
-    candidate_actions = packed_root_actions % MAX_ACTIONS
-    candidate_axis = jnp.arange(guard_capacity, dtype=jnp.int32)
-    candidate_valid = candidate_axis < candidate_action_count
-    decision_count = identity_decision_count + candidate_action_count
-    decision_valid = decision_axis < decision_count
+    decision_valid = decision_axis < identity_decision_count
     decision_cards = jnp.clip(decision_axis, 0, MAX_CARDS - 1)
     decision_domains = _grounded_domains(
         archive, request.evidence_boundary, decision_cards
     )
     decisions = program.decisions.replace(
-        count=decision_count,
+        count=identity_decision_count,
         valid=decision_valid,
-        kind=jnp.where(
-            decision_axis < identity_decision_count,
-            int(DecisionKind.IDENTITY),
-            jnp.where(decision_valid, int(DecisionKind.BRANCH), 0),
-        ).astype(jnp.uint8),
-        domain_size=jnp.where(
-            decision_axis < identity_decision_count,
-            NUM_IDENTITIES,
-            jnp.where(decision_valid, 2, 0),
-        ).astype(jnp.uint8),
+        kind=jnp.where(decision_valid, int(DecisionKind.IDENTITY), 0).astype(
+            jnp.uint8
+        ),
+        domain_size=jnp.where(decision_valid, NUM_IDENTITIES, 0).astype(jnp.uint8),
         domain_mask=jnp.where(
-            decision_axis < identity_decision_count,
+            decision_valid,
             decision_domains,
-            jnp.where(decision_valid, jnp.uint32(3), jnp.uint32(0)),
-        ),
-    )
-    guard_axis = jnp.arange(guard_capacity, dtype=jnp.int32)
-    guard_valid = guard_axis < candidate_action_count
-    guards = program.guards.replace(
-        count=candidate_action_count,
-        valid=guard_valid,
-        decision_id=jnp.where(guard_valid, identity_decision_count + guard_axis, -1),
-        allowed_value_mask=jnp.where(guard_valid, jnp.uint32(2), jnp.uint32(0)),
-    )
-    clue_guard_id = (
-        jnp.full((root_count, MAX_ACTIONS), -1, dtype=jnp.int32)
-        .at[
-            jnp.where(candidate_valid, candidate_boundaries, root_count),
-            jnp.where(candidate_valid, candidate_actions, MAX_ACTIONS),
-        ]
-        .set(jnp.where(candidate_valid, candidate_axis, -1), mode="drop")
-    )
-    candidate_opportunity_count = guard_capacity * MAX_HAND_SIZE
-    candidate_opportunity_axis = jnp.arange(
-        candidate_opportunity_count, dtype=jnp.int32
-    )
-    candidate_index = candidate_opportunity_axis // MAX_HAND_SIZE
-    candidate_slot = candidate_opportunity_axis % MAX_HAND_SIZE
-    packed_action = candidate_actions[candidate_index]
-    packed_boundary = candidate_boundaries[candidate_index]
-    acting_player = archive.current_player[packed_boundary]
-    color_span = 5 * (archive.num_players.astype(jnp.int32) - 1)
-    color_action = packed_action < clue_start + color_span
-    clue_local = jnp.where(
-        color_action,
-        packed_action - clue_start,
-        packed_action - clue_start - color_span,
-    )
-    recipient_offset = clue_local // 5 + 1
-    candidate_recipient = (
-        acting_player.astype(jnp.int32) + recipient_offset
-    ) % archive.num_players.astype(jnp.int32)
-    candidate_clue_value = clue_local % 5
-    candidate_card = archive.hand_card_ids[
-        packed_boundary, candidate_recipient, candidate_slot
-    ]
-    candidate_opportunity_valid = (
-        candidate_valid[candidate_index]
-        & (candidate_slot < hand_size)
-        & (candidate_card >= 0)
-    )
-    candidate_restriction_count = jnp.sum(candidate_opportunity_valid, dtype=jnp.int32)
-    packed_candidates = jnp.nonzero(
-        candidate_opportunity_valid, size=restriction_capacity, fill_value=0
-    )[0]
-    packed_candidate_index = candidate_index[packed_candidates]
-    packed_candidate_boundary = packed_boundary[packed_candidates]
-    packed_candidate_card = candidate_card[packed_candidates]
-    packed_candidate_recipient = candidate_recipient[packed_candidates]
-    packed_candidate_value = candidate_clue_value[packed_candidates]
-    packed_candidate_is_color = color_action[packed_candidates]
-    candidate_identity = representative_identity(archive, packed_candidate_card)
-    candidate_attribute = jnp.where(
-        packed_candidate_is_color, candidate_identity // 5, candidate_identity % 5
-    )
-    candidate_positive = jnp.where(
-        packed_candidate_is_color,
-        jnp.left_shift(jnp.uint32(31), (5 * packed_candidate_value).astype(jnp.uint32)),
-        jnp.left_shift(
-            jnp.uint32(_RANK_ZERO_IDENTITY_MASK),
-            packed_candidate_value.astype(jnp.uint32),
-        ),
-    )
-    candidate_negative = jnp.bitwise_xor(
-        candidate_positive, jnp.uint32(_FULL_IDENTITY_MASK)
-    )
-    candidate_domains = jnp.where(
-        candidate_attribute == packed_candidate_value,
-        candidate_positive,
-        candidate_negative,
-    )
-    candidate_frame = knowledge_frame_id(
-        packed_candidate_boundary,
-        packed_candidate_recipient,
-        archive.num_players,
-        KnowledgeFrameKind.COUNTERFACTUAL_POST_CLUE,
-    )
-    append_axis = jnp.arange(restriction_capacity, dtype=jnp.int32)
-    append_valid = append_axis < candidate_restriction_count
-    append_rows = restriction_count + append_axis
-    restrictions = restrictions.replace(
-        count=restriction_count + candidate_restriction_count,
-        valid=restrictions.valid.at[append_rows].set(append_valid, mode="drop"),
-        frame_id=restrictions.frame_id.at[append_rows].set(
-            jnp.where(append_valid, candidate_frame, -1), mode="drop"
-        ),
-        card_id=restrictions.card_id.at[append_rows].set(
-            jnp.where(append_valid, packed_candidate_card, -1), mode="drop"
-        ),
-        guard_id=restrictions.guard_id.at[append_rows].set(
-            jnp.where(append_valid, packed_candidate_index, -1), mode="drop"
-        ),
-        allowed_identity_mask=restrictions.allowed_identity_mask.at[append_rows].set(
-            jnp.where(append_valid, candidate_domains, jnp.uint32(0)), mode="drop"
+            jnp.uint32(0),
         ),
     )
     cardinalities = _compile_copy_cardinalities(program, archive, request, shape)
@@ -606,9 +402,6 @@ def compile_guarded_program(
             accepted_action_ids,
             jnp.asarray(-1, dtype=jnp.int8),
         ),
-        clue_guard_id=clue_guard_id,
-        license_start=jnp.zeros((root_count,), dtype=jnp.int32),
-        license_count=jnp.zeros((root_count,), dtype=jnp.int32),
         hand_valid=jnp.zeros((root_count, MAX_HAND_SIZE), dtype=jnp.bool_),
         hand_card_ids=jnp.full((root_count, MAX_HAND_SIZE), -1, dtype=jnp.int8),
         candidate_identity_masks=jnp.zeros(
@@ -618,7 +411,6 @@ def compile_guarded_program(
     return (
         program.replace(
             decisions=decisions,
-            guards=guards,
             knowledge_frames=frames,
             identity_restrictions=restrictions,
             cardinalities=cardinalities,

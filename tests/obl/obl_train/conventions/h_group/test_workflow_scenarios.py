@@ -877,6 +877,15 @@ def test_two_save_and_critical_save_share_selected_action_projection() -> None:
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True),
         selected_action_id=16,
     )
+    ordinary = _record_action(ordinary, action_id=16)
+    shared_historical_current_outcome = _evaluate_selected_action(
+        ordinary,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True),
+        selected_action_id=16,
+    )
 
     critical = _initialize_lane(
         generation_id=208,
@@ -899,6 +908,12 @@ def test_two_save_and_critical_save_share_selected_action_projection() -> None:
         True,
         False,
     )
+    # The current clue retains its 2 Save meaning, but possible duplication of
+    # the previously saved rank 2 independently violates Good Touch.
+    assert (
+        bool(shared_historical_current_outcome.follows),
+        bool(shared_historical_current_outcome.violates),
+    ) == (False, True)
     assert (bool(critical_outcome.follows), bool(critical_outcome.violates)) == (
         True,
         False,
@@ -1436,6 +1451,27 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         action for action in _profile_actions(structured) if action["action_id"] == 15
     )
     assert profiled == {"action_id": 15, "follows": True, "violates": False}
+    historical_response = next(
+        action for action in _profile_actions(structured) if action["action_id"] == 5
+    )
+    assert historical_response == {
+        "action_id": 5,
+        "follows": True,
+        "violates": False,
+    }
+    current_detail = next(
+        action
+        for action in structured["outcome"]["classifications"]
+        if action["action_id"] == 15
+    )
+    historical_detail = next(
+        action
+        for action in structured["outcome"]["classifications"]
+        if action["action_id"] == 5
+    )
+    assert current_detail["focused_meanings"] == [True, False, False, False]
+    assert current_detail["semantic_evidence"][int(EvidenceFlag.PLAY_READY)]
+    assert historical_detail["rule_follows"][int(Classifier.PLAY_RESPONSE)]
 
     deck, first_player = _seed_zero_deck()
     history = _initialize_lane(
@@ -1471,6 +1507,82 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         "follows": bool(training.follows),
         "violates": bool(training.violates),
     } == profiled
+
+
+@pytest.mark.jax
+def test_historical_two_save_and_current_focus_share_profiler_selected_plan(
+    tmp_path: Path,
+) -> None:
+    """Retain historical 2 Save notes and current clue geometry across seams."""
+
+    json_output = tmp_path / "focused-two-save-shared-owner.json"
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "2",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "16",
+        "--num-players",
+        "2",
+    )
+    outcome = structured["outcome"]
+    historical_focus = next(
+        belief
+        for belief in outcome["beliefs"]
+        if belief["seat"] == 1 and belief["hand_slot"] == 0
+    )
+    rank_two_mask = sum(1 << identity for identity in range(1, 25, 5))
+    assert historical_focus["candidate_identity_mask"] == rank_two_mask
+    assert historical_focus["semantic_evidence"][
+        "Could be saved because it may be a 2"
+    ] == rank_two_mask
+
+    current = next(
+        action for action in outcome["classifications"] if action["action_id"] == 16
+    )
+    assert current["focused_meanings"] == [False, False, True, False]
+    assert current["focus_slot"] == 0
+
+    deck, first_player = _seed_deck(2, 2)
+    history = _initialize_lane(
+        generation_id=231,
+        deck_order=deck,
+        num_players=2,
+        source_id="focused-two-save-selected-profiler",
+        first_player=first_player,
+    )
+    history = _record_action(history, action_id=16)
+    profiled = next(
+        action for action in _profile_actions(structured) if action["action_id"] == 16
+    )
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[
+            jnp.asarray(
+                [action["action_id"] for action in _profile_actions(structured)],
+                dtype=jnp.int32,
+            )
+        ]
+        .set(True)
+    )
+    training = _evaluate_selected_action(
+        history,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=int(history.archive.current_player[1]),
+        legal_action_mask=legal,
+        selected_action_id=16,
+    )
+    assert {
+        "action_id": 16,
+        "follows": bool(training.follows),
+        "violates": bool(training.violates),
+    } == profiled
+    assert outcome["calculation"]["search"]["exact_solver_invocations"] == outcome[
+        "summary"
+    ]["legal_action_count"]
 
 
 @pytest.mark.jax

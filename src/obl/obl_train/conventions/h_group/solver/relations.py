@@ -12,7 +12,12 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import (
+    MAX_CARDS,
+    MAX_HAND_SIZE,
+    NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
+)
 from .executable import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -47,7 +52,8 @@ class _PlayConnectionPackageStaticRelations:
     safe_prerequisite_decisions: jnp.ndarray
     safe_connection_cards: jnp.ndarray
     safe_prerequisite_cards: jnp.ndarray
-    owned_prerequisite: jnp.ndarray
+    owned_prerequisite_id: jnp.ndarray
+    owned_prerequisite_valid: jnp.ndarray
 
 
 @struct.dataclass
@@ -66,7 +72,6 @@ def _compile_play_connection_package_static_relations(
     connections = program.play_connections
     prerequisites = program.play_prerequisites
     connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
-    prerequisite_axis = jnp.arange(prerequisites.valid.size, dtype=jnp.int32)
     safe_prerequisite_connections = jnp.clip(
         prerequisites.connection_id,
         0,
@@ -77,15 +82,26 @@ def _compile_play_connection_package_static_relations(
         & (prerequisites.connection_id < connections.valid.size)
         & connections.valid[safe_prerequisite_connections]
     )
-    owned_prerequisite = (
-        prerequisites.valid[None, :]
-        & prerequisite_connection_exists[None, :]
-        & (prerequisite_axis[None, :] >= connections.prerequisite_start[:, None])
+    prerequisite_slot = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    owned_prerequisite_id = (
+        connections.prerequisite_start[:, None] + prerequisite_slot[None, :]
+    )
+    safe_owned_prerequisite_id = jnp.clip(
+        owned_prerequisite_id,
+        0,
+        prerequisites.valid.size - 1,
+    )
+    owned_prerequisite_valid = (
+        connections.valid[:, None]
+        & (prerequisite_slot[None, :] < connections.prerequisite_count[:, None])
+        & (owned_prerequisite_id >= 0)
+        & (owned_prerequisite_id < prerequisites.valid.size)
+        & prerequisites.valid[safe_owned_prerequisite_id]
+        & prerequisite_connection_exists[safe_owned_prerequisite_id]
         & (
-            prerequisite_axis[None, :]
-            < (connections.prerequisite_start + connections.prerequisite_count)[:, None]
+            prerequisites.connection_id[safe_owned_prerequisite_id]
+            == connection_axis[:, None]
         )
-        & (prerequisites.connection_id[None, :] == connection_axis[:, None])
     )
     return _PlayConnectionPackageStaticRelations(
         prerequisite_connection_exists=prerequisite_connection_exists,
@@ -99,7 +115,8 @@ def _compile_play_connection_package_static_relations(
         ),
         safe_connection_cards=jnp.maximum(connections.focus_card_id, 0),
         safe_prerequisite_cards=jnp.maximum(prerequisites.card_id, 0),
-        owned_prerequisite=owned_prerequisite,
+        owned_prerequisite_id=safe_owned_prerequisite_id,
+        owned_prerequisite_valid=owned_prerequisite_valid,
     )
 
 
@@ -136,7 +153,8 @@ class _PlayConnectionPackageRelations:
     prerequisite_active: jnp.ndarray
     prerequisite_card_id: jnp.ndarray
     prerequisite_identity_mask: jnp.ndarray
-    owned_prerequisite: jnp.ndarray
+    owned_prerequisite_id: jnp.ndarray
+    owned_prerequisite_valid: jnp.ndarray
 
 
 def _play_connection_package_relations(
@@ -246,7 +264,8 @@ def _play_connection_package_relations(
         prerequisite_active=prerequisite_active,
         prerequisite_card_id=static_relations.safe_prerequisite_cards,
         prerequisite_identity_mask=prerequisite_identity_mask,
-        owned_prerequisite=static_relations.owned_prerequisite,
+        owned_prerequisite_id=static_relations.owned_prerequisite_id,
+        owned_prerequisite_valid=static_relations.owned_prerequisite_valid,
     )
 
 
@@ -278,19 +297,19 @@ def _play_connection_package_holds(
         physical_identity_domains[relations.prerequisite_card_id]
         & relations.prerequisite_identity_mask
     ) != 0
-    active_owned_prerequisite = (
-        relations.owned_prerequisite & relations.prerequisite_active[None, :]
+    owned_prerequisite_active = (
+        relations.owned_prerequisite_valid
+        & relations.prerequisite_active[relations.owned_prerequisite_id]
     )
     complete_package = (
-        jnp.sum(
-            active_owned_prerequisite,
-            axis=1,
-            dtype=jnp.int32,
-        )
+        jnp.sum(owned_prerequisite_active, axis=1, dtype=jnp.int32)
         == program.play_connections.prerequisite_count
     )
+    owned_prerequisite_supported = prerequisite_supported[
+        relations.owned_prerequisite_id
+    ]
     prerequisites_supported = jnp.all(
-        ~active_owned_prerequisite | prerequisite_supported[None, :],
+        ~owned_prerequisite_active | owned_prerequisite_supported,
         axis=1,
     )
     return (
@@ -442,16 +461,25 @@ def _apply_identity_relations(
     safe_prerequisite_cards = relations.prerequisite_card_id
     connection_active = packaged_connections & relations.connection_active
     prerequisite_active = packaged_prerequisites & relations.prerequisite_active
-    owned_prerequisite = relations.owned_prerequisite & prerequisite_active[None, :]
+    owned_prerequisite = (
+        relations.owned_prerequisite_valid
+        & prerequisite_active[relations.owned_prerequisite_id]
+    )
+    owned_prerequisite_cards = safe_prerequisite_cards[
+        relations.owned_prerequisite_id
+    ]
+    owned_prerequisite_masks = prerequisite_masks[
+        relations.owned_prerequisite_id
+    ]
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     prerequisite_for_card = owned_prerequisite[:, :, None] & (
-        safe_prerequisite_cards[None, :, None] == card_axis[None, None, :]
+        owned_prerequisite_cards[:, :, None] == card_axis[None, None, :]
     )
     package_mentions_card = jnp.any(prerequisite_for_card, axis=1)
     package_card_masks = jnp.bitwise_and.reduce(
         jnp.where(
             prerequisite_for_card,
-            prerequisite_masks[None, :, None],
+            owned_prerequisite_masks[:, :, None],
             jnp.uint32(_FULL_IDENTITY_MASK),
         ),
         axis=1,

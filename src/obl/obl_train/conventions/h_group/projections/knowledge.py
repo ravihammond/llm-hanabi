@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 from jax import lax
@@ -17,10 +17,8 @@ from ..replay.limits import (
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..solver.capacities import (
-    license_contribution_count,
-    selected_action_license_count,
-)
+from ..rules.clues.licenses import clue_action_license_capacity
+from ..solver.capacities import license_contribution_count
 from .profile_result import ModeledSelfBeliefs
 from .semantic import HSMResult, empty_hsm_result
 
@@ -45,119 +43,33 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..history.card_notes import project_historical_card_notes
-from ..history.semantic_tape import compile_historical_semantic_tape
-from ..rules.clues.post_clue import compile_post_clue_projection
-from ..rules.relationships.historical import (
-    project_historical_connections_at_boundary,
-    project_obligation_notes,
-)
-from ..rules.relationships.projection import HistoricalSemanticTape
-from ..solver.knowledge_plan import (
-    apply_evidence_grounding,
-    knowledge_frame_id,
-)
-from .action_semantics import aggregate_projected_action_semantics
-from ..solver.row_packing import append_valid_rows
+from ..solver.knowledge_plan import knowledge_frame_id
+from .declared_notes import project_declared_card_notes
+from .program_result import solve_compiled_action_plan
 from .work import (
     _include_mistaken_action_knowledge_work,
     merge_knowledge_work_diagnostics,
 )
 
 
-class ProjectedBaseKnowledge(NamedTuple):
-    """Boundary result paired with relationship-owned historical replay."""
-
-    result: HSMResult
-    historical_replay: HistoricalSemanticReplay
-
-
-def _project_historical_relationships(
-    boundary,
-    request,
-    result,
-    disabled_source_transitions,
-    *,
-    transition_capacity,
-):
-    """Compile history once, then materialize relationship-owned rows."""
-
-    tape = compile_historical_semantic_tape(
-        boundary,
-        request.target_boundary,
-        disabled_source_transitions,
-        transition_capacity=transition_capacity,
-    )
-    return project_historical_connections_at_boundary(
-        tape,
-        request.target_boundary,
-        result,
-    )
-
-
-def _append_historical_semantics(
-    candidate_result: HSMResult,
-    historical_result: HSMResult,
-) -> HSMResult:
-    """Keep current candidate rows first and append surviving history once."""
-
-    connections = append_valid_rows(
-        candidate_result.play_connections,
-        historical_result.play_connections,
-    )
-    obligations = append_valid_rows(
-        candidate_result.obligations,
-        historical_result.obligations,
-    )
-    # Count before fixed-axis truncation so an over-capacity append cannot look
-    # valid merely because the destination carrier is already full.
-    connection_count = candidate_result.capacity_diagnostics.connection_count.astype(
-        jnp.int32
-    ) + historical_result.capacity_diagnostics.connection_count.astype(jnp.int32)
-    obligation_count = candidate_result.capacity_diagnostics.obligation_count.astype(
-        jnp.int32
-    ) + historical_result.capacity_diagnostics.obligation_count.astype(jnp.int32)
-    capacity = candidate_result.capacity_diagnostics.replace(
-        within_proven_capacity=(
-            candidate_result.capacity_diagnostics.within_proven_capacity
-            & historical_result.capacity_diagnostics.within_proven_capacity
-            & (connection_count <= connections.valid.size)
-            & (obligation_count <= obligations.valid.size)
-        ),
-        connection_count=connection_count.astype(jnp.int8),
-        obligation_count=obligation_count.astype(jnp.int8),
-    )
-    return candidate_result.replace(
-        card_notes=historical_result.card_notes,
-        play_connections=connections,
-        obligations=obligations,
-        capacity_diagnostics=capacity,
-    )
-
-
 def project_base_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
-    disabled_source_transitions: jnp.ndarray,
     semantic_actor: jnp.ndarray,
-    *,
-    historical_semantic_tape: HistoricalSemanticTape | None = None,
-) -> ProjectedBaseKnowledge:
-    """Project one coordinate after applying shared Mistaken Actions.
+) -> HSMResult:
+    """Prepare the literal result template for canonical Program projection.
 
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
         request: Target/evidence boundaries and selected observer perspective.
         compilation: Transient program and observer-facing hand projection.
-        disabled_source_transitions: Historical actions whose convention-derived
-            semantics have been disabled by universal violation proofs.
         semantic_actor: Roster Player whose convention meaning is projected.
-        historical_semantic_tape: Optional chronology compiled through the
-            outer target boundary and reused by exact semantic roots.
 
     Returns:
-        The projected pre-solver result.
+        Literal hand coordinates and capacity diagnostics. Convention notes,
+        relationships, and action meaning are projected only from the solved
+        canonical Program.
     """
 
     archive = boundary.replay
@@ -189,63 +101,10 @@ def project_base_knowledge(
         transition_count=request.target_boundary,
         card_count=card_count.astype(jnp.int8),
     )
-    result = result.replace(
+    return result.replace(
         card_notes=card_notes,
         action_classification=classification,
         capacity_diagnostics=capacity,
-    )
-    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
-    hand_size = archive.hand_size.astype(jnp.int32)
-    legal_clue = request.legal_action_mask & (
-        (action_axis >= 2 * hand_size) & (action_axis < request.noop_action_id)
-    )
-    transition_capacity = max(compilation.roots.valid.shape[0] - 1, 1)
-    historical_replay = (
-        _project_historical_relationships(
-            boundary,
-            request,
-            result,
-            disabled_source_transitions,
-            transition_capacity=transition_capacity,
-        )
-        if historical_semantic_tape is None
-        else project_historical_connections_at_boundary(
-            historical_semantic_tape,
-            request.target_boundary,
-            result,
-        )
-    )
-    historical_result = historical_replay.result
-    historical_card_notes = project_historical_card_notes(
-        boundary,
-        request,
-        historical_result.card_notes,
-        disabled_source_transitions,
-        semantic_actor,
-        historical_replay,
-    )
-    historical_result = historical_result.replace(card_notes=historical_card_notes)
-    result = result.replace(card_notes=historical_card_notes)
-    result = lax.cond(
-        jnp.any(legal_clue),
-        lambda current: compile_post_clue_projection(
-            boundary,
-            request,
-            current,
-            historical_replay,
-        ),
-        lambda current: current,
-        result,
-    )
-    result = _append_historical_semantics(
-        result,
-        historical_result,
-    )
-    result = project_obligation_notes(archive, request, result, semantic_actor)
-    result = apply_evidence_grounding(archive, request, result)
-    return ProjectedBaseKnowledge(
-        result=result,
-        historical_replay=historical_replay,
     )
 
 
@@ -266,7 +125,6 @@ def _project_compiled_knowledge(
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
-    early_game: jnp.ndarray,
 ) -> HSMResult:
     """Project compiled knowledge through one statically selected executable.
 
@@ -288,8 +146,6 @@ def _project_compiled_knowledge(
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
             retained per selected-action license.
-        early_game: Scalar chronological Early Game fact compiled into current
-            Action Licenses before exact solving.
 
     Returns:
         Exact result with authoritative hierarchy-resolved action rows.
@@ -317,15 +173,12 @@ def _project_compiled_knowledge(
         physical_predicate_set_capacity=(historical_physical_predicate_set_capacity),
     )
     semantic_actor = projection.current_player[request.target_boundary]
-    base = project_base_knowledge(
+    result = project_base_knowledge(
         boundary,
         request,
         compilation,
-        mistaken_actions.valid,
         semantic_actor,
     )
-    result = base.result
-    historical_replay = base.historical_replay
     result = result.replace(
         capacity_diagnostics=result.capacity_diagnostics.replace(
             within_proven_capacity=(
@@ -334,12 +187,11 @@ def _project_compiled_knowledge(
             )
         )
     )
-    aggregate = aggregate_projected_action_semantics(
-        multi_root,
+    aggregate = solve_compiled_action_plan(
+        multi_root.program,
         boundary,
         request,
         result,
-        historical_replay,
         catalogue_actions=catalogue_actions,
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
@@ -348,8 +200,7 @@ def _project_compiled_knowledge(
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
-        candidate_identity_masks=compilation.candidate_identity_masks,
-        early_game=early_game,
+        within_capacity=multi_root.within_capacity,
     )
     projected = _include_mistaken_action_knowledge_work(
         aggregate.replace(mistaken_actions=mistaken_actions),
@@ -364,7 +215,6 @@ def project_compiled_knowledge(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
-    early_game: jnp.ndarray,
     shape: RuntimeShape,
 ) -> HSMResult:
     """Project one selected action through its sole exact classifier.
@@ -375,14 +225,13 @@ def project_compiled_knowledge(
         compilation: Chronological knowledge shared by semantic roots.
         multi_root: Compiled historical and current semantic roots.
         selected_action_id: Authority-legal Canonical Action ID to solve.
-        early_game: Scalar chronological Early Game fact.
         shape: Static topology and solver capacities for this executable.
 
     Returns:
         Exact result whose selected final rows are hierarchy-resolved.
     """
 
-    selected_license_capacity = selected_action_license_count(
+    selected_license_capacity = clue_action_license_capacity(
         shape.topology.num_players,
         shape.topology.hand_size,
     )
@@ -400,7 +249,6 @@ def project_compiled_knowledge(
         mistaken_iteration_bound=shape.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=shape.topology.hand_size,
-        early_game=early_game,
     )
     assert isinstance(result, HSMResult)
     return result
@@ -411,12 +259,11 @@ def project_profiled_catalogue_knowledge(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
-    early_game: jnp.ndarray,
     shape: RuntimeShape,
 ) -> HSMResult:
     """Project all actions once without retaining correlated worlds."""
 
-    selected_license_capacity = selected_action_license_count(
+    selected_license_capacity = clue_action_license_capacity(
         shape.topology.num_players,
         shape.topology.hand_size,
     )
@@ -433,7 +280,6 @@ def project_profiled_catalogue_knowledge(
         historical_license_row_capacity=selected_license_capacity,
         historical_physical_predicate_width=shape.topology.hand_size,
         mistaken_iteration_bound=shape.history.target_bound,
-        early_game=early_game,
     )
     assert isinstance(result, HSMResult)
     return result
@@ -443,6 +289,7 @@ def project_modeled_self_beliefs(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
     result: HSMResult,
 ) -> tuple[HSMResult, ModeledSelfBeliefs]:
     """Project every player's modeled self-beliefs within one outer perspective.
@@ -513,42 +360,21 @@ def project_modeled_self_beliefs(
         generation_id=projection.generation_id,
         request=request,
     ).card_notes
-    historical_replay = _project_historical_relationships(
-        boundary,
-        request,
-        empty_hsm_result(
-            generation_id=projection.generation_id,
-            request=request,
-        ),
-        result.mistaken_actions.valid,
-        transition_capacity=max(compilation.roots.valid.shape[0] - 1, 1),
-    )
-
     def annotate_player(coordinate):
-        """Project one player's historical Card Notes and obligations."""
+        """Project canonical historical Program outputs onto one hand."""
 
-        player, cards_valid, cards, masks = coordinate
+        _player, cards_valid, cards, masks = coordinate
         notes = seed_notes.replace(
             valid=cards_valid,
             stable_card_id=jnp.where(cards_valid, cards, jnp.int8(-1)),
             candidate_identity_mask=masks,
         )
-        historical = historical_replay.result.replace(card_notes=notes)
-        notes = project_historical_card_notes(
-            boundary,
-            request,
-            historical.card_notes,
-            result.mistaken_actions.valid,
-            player,
-            historical_replay,
+        return project_declared_card_notes(
+            multi_root.program,
+            notes,
+            target_boundary=request.target_boundary,
+            disabled_source_transitions=result.mistaken_actions.valid,
         )
-        historical = historical.replace(card_notes=notes)
-        return project_obligation_notes(
-            projection,
-            request,
-            historical,
-            player,
-        ).card_notes
 
     notes = lax.map(
         annotate_player,

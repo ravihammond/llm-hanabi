@@ -16,7 +16,7 @@ from flax import struct
 from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ..evidence import ActionClassification, CardNotes
+from ..evidence import ActionClassification
 from ..meaning import Classifier, EvidenceFlag
 from ..relationships.current import CurrentRelationshipFacts
 
@@ -52,7 +52,6 @@ def _classify_play_discard(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
-    card_notes: CardNotes,
     relationships: CurrentRelationshipFacts,
     candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
@@ -65,7 +64,6 @@ def _classify_play_discard(
             public fireworks, legality, and stable hand geometry.
         request: Authority legality and evaluation coordinate.
         action_id: Scalar Canonical Action ID on the fixed action axis.
-        card_notes: Durable Save note masks produced by clue interpretation.
         relationships: Relationship-owned readiness, response, and effective-
             gotten facts for this action.
         candidate_identity_masks: Exact Knowledge Frame masks with shape
@@ -108,14 +106,7 @@ def _classify_play_discard(
     known_query = jnp.any(selected_supported) & jnp.all(
         ~selected_supported | query_membership
     )
-    save_peer = (
-        (card_notes.five_save_identity_mask[slot] != 0)
-        | (card_notes.two_save_identity_mask[slot] != 0)
-        | (card_notes.critical_save_identity_mask[slot] != 0)
-    )
-    play_follow = (
-        active & is_play & (known_query | relationships.ready_play) & ~save_peer
-    )
+    play_follow = active & is_play & (known_query | relationships.ready_play)
     play_violation = (
         active
         & is_play
@@ -221,7 +212,6 @@ def compile_current_play_discard_classification(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     classification: ActionClassification,
-    card_notes: CardNotes,
     relationships: CurrentRelationshipFacts,
     candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
@@ -233,8 +223,6 @@ def compile_current_play_discard_classification(
         boundary: Prepared observer-relative replay boundary.
         request: Evaluation coordinate and authority-provided legal actions.
         classification: Existing clue-family rows and semantic evidence.
-        card_notes: Current-hand durable clue notes; Save masks exclude generic
-            Play classification without exposing hidden identities.
         relationships: Catalogue-width durable readiness, Prompt/Finesse
             response, and effective-gotten facts produced by the relationship
             owner.
@@ -266,7 +254,6 @@ def compile_current_play_discard_classification(
             boundary,
             request,
             action_id,
-            card_notes,
             relationship_facts,
             candidate_identity_masks,
             qualifying_clue_remains,
