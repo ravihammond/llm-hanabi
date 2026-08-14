@@ -196,6 +196,7 @@ def _solve_and_project_profiled_catalogue(
             boundary,
             request,
             compilation,
+            multi_root,
             result,
         )
         success_valid, failure = profiled_catalogue_status(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import jax.numpy as jnp
 from jax import lax
@@ -12,24 +12,12 @@ from ...replay.limits import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.capacities import license_contribution_count
 from ..meaning import Classifier
 
-if TYPE_CHECKING:
-    pass
-from ...solver.vocabulary import (
-    KnowledgeFrameKind,
-)
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
@@ -287,7 +275,7 @@ def _compile_physical_license_rows(
     )
 
 
-from .license_context import prepare_historical_clue_license_context
+from .plan_evidence import prepare_clue_plan_evidence
 
 
 def compile_clue_action_license_opportunities(
@@ -327,44 +315,45 @@ def compile_clue_action_license_opportunities(
         attached by the relationship owner before the value is returned.
     """
     archive = boundary.replay
-    context = prepare_historical_clue_license_context(
+    evidence = prepare_clue_plan_evidence(
         boundary, request, result, acting_player, historical_replay
     )
-    action_id = context.action_id
-    active = context.active
-    already_gotten_by_card = context.already_gotten_by_card
-    classification = context.classification
-    clue_physical_semantics = context.clue_physical_semantics
-    correlated_duplicate_valid = context.correlated_duplicate_valid
-    correlated_gotten_card_ids = context.correlated_gotten_card_ids
-    correlated_identity_masks = context.correlated_identity_masks
-    correlated_new_card_ids = context.correlated_new_card_ids
-    critical_save = context.critical_save
-    domain = context.domain
-    five_save = context.five_save
-    focus_bad_touch_domain = context.focus_bad_touch_domain
-    focus_card = context.focus_card
-    focus_good_touch_domain = context.focus_good_touch_domain
-    focus_on_chop = context.focus_on_chop
-    focus_slot = context.focus_slot
-    follow_domain = context.follow_domain
-    hand = context.hand
-    identity_bits = context.identity_bits
-    known_trash = context.known_trash
-    newly_touched = context.newly_touched
-    peer_meaning = context.peer_meaning
-    ready = context.ready
-    ready_source_by_card = context.ready_source_by_card
-    recipient_has_known_trash = context.recipient_has_known_trash
-    safe_action = context.safe_action
-    safe_focus_card = context.safe_focus_card
-    side_bad_touch_masks = context.side_bad_touch_masks
-    side_good_touch_masks = context.side_good_touch_masks
-    side_new = context.side_new
-    slot_axis = context.slot_axis
-    two_save = context.two_save
-    violation_domain = context.violation_domain
-    waiting_play = context.waiting_play
+    clue = evidence.clue
+    action_id = clue.action_id
+    active = clue.valid
+    already_gotten_by_card = clue.already_gotten_by_card
+    classification = evidence.classification
+    clue_physical_semantics = evidence.clue_physical_semantics
+    correlated_duplicate_valid = evidence.correlated_duplicate_valid
+    correlated_gotten_card_ids = evidence.correlated_gotten_card_ids
+    correlated_identity_masks = evidence.correlated_identity_masks
+    correlated_new_card_ids = evidence.correlated_new_card_ids
+    critical_save = clue.identity_critical_save
+    domain = clue.outer_focus_post_clue_identity_domain
+    five_save = clue.identity_five_save
+    focus_bad_touch_domain = evidence.focus_bad_touch_domain
+    focus_card = clue.focus_card_id
+    focus_good_touch_domain = evidence.focus_good_touch_domain
+    focus_on_chop = clue.focus_on_chop
+    focus_slot = clue.focus_slot
+    follow_domain = evidence.follow_domain
+    hand = clue.hand_card_ids
+    identity_bits = clue.identity_bits
+    known_trash = evidence.known_trash
+    newly_touched = clue.newly_touched
+    peer_meaning = evidence.peer_meaning
+    ready = evidence.direct_play.ready
+    ready_source_by_card = evidence.ready_source_by_card
+    recipient_has_known_trash = evidence.recipient_has_known_trash
+    safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
+    safe_focus_card = clue.safe_focus_card_id
+    side_bad_touch_masks = evidence.side_bad_touch_masks
+    side_good_touch_masks = evidence.side_good_touch_masks
+    side_new = evidence.side_new
+    slot_axis = evidence.slot_axis
+    two_save = evidence.ordinary_two_save
+    violation_domain = evidence.violation_domain
+    waiting_play = evidence.direct_play.waiting
     safe_retained_action = jnp.asarray(0, dtype=jnp.int32)
     if retained_action_id is None:
         rule_follow = classification.rule_follow_mask
@@ -462,8 +451,11 @@ def compile_clue_action_license_opportunities(
         axis=1,
     )
     clue_physical_semantics = clue_physical_semantics.replace(
-        save_principle_valid=clue_physical_semantics.set_opportunities.set_valid.reshape(
-            _MAX_HISTORICAL_FOCUS_LANES, _PHYSICAL_SEMANTIC_VARIANT_COUNT
+        save_principle_valid=(
+            clue_physical_semantics.set_opportunities.set_valid.reshape(
+                _MAX_HISTORICAL_FOCUS_LANES,
+                _PHYSICAL_SEMANTIC_VARIANT_COUNT,
+            )
         )
         & guarded_save_principle_by_lane[:, None]
     )

@@ -1474,6 +1474,46 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
 
 
 @pytest.mark.jax
+def test_focused_two_save_is_shared_by_history_and_profiler_candidate(
+    tmp_path: Path,
+) -> None:
+    """Retain one focused 2 Save across historical and current clue roles."""
+
+    json_output = tmp_path / "focused-two-save-shared-owner.json"
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "2",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "16",
+        "--num-players",
+        "2",
+    )
+    outcome = structured["outcome"]
+    historical_focus = next(
+        belief
+        for belief in outcome["beliefs"]
+        if belief["seat"] == 1 and belief["hand_slot"] == 0
+    )
+    rank_two_mask = sum(1 << identity for identity in range(1, 25, 5))
+    assert historical_focus["candidate_identity_mask"] == rank_two_mask
+    assert historical_focus["semantic_evidence"][
+        "Could be saved because it may be a 2"
+    ] == rank_two_mask
+
+    current = next(
+        action for action in outcome["classifications"] if action["action_id"] == 16
+    )
+    assert current["focused_meanings"] == [False, False, True, False]
+    assert current["focus_slot"] == 0
+    assert outcome["calculation"]["search"]["exact_solver_invocations"] == outcome[
+        "summary"
+    ]["legal_action_count"]
+
+
+@pytest.mark.jax
 def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> None:
     """Publish unique and ambiguous Prompt outcomes from the command seam."""
 

@@ -14,17 +14,16 @@ from ..rules.canonical import (
     canonical_gtp_payload,
     canonical_gtp_unary_duplicate_identity_masks,
 )
-from ..replay.hand_geometry import select_focus_slot
 from ..replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import ObserverReplayProjection
 from ..replay.state import ActionKind, CardZone
+from ..rules.clues.context import prepare_clue_context
 from ..rules.relationships.state import ObligationKind
 from ..solver.capacities import license_contribution_count
 
@@ -32,7 +31,6 @@ if TYPE_CHECKING:
     pass
 from ..solver.vocabulary import KnowledgeFrameKind
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
@@ -45,10 +43,8 @@ from ..rules.relationships.projection import (
     HistoricalSemanticTimeline,
     HistoricalSourceFacts,
     canonical_play_connection_projection,
-    apply_effective_identity_restrictions,
     identity_lanes,
 )
-from ..solver.knowledge_plan import build_clue_identity_mask
 from .source_projection import (
     _batch_historical_source_facts,
     _effective_geometry_from_projection,
@@ -61,7 +57,6 @@ from .source_projection import (
 def _historical_source_facts(
     boundary: PreparedReplayBoundary,
     archive: ObserverReplayProjection,
-    literal_identity_masks: jnp.ndarray,
     past_clue: jnp.ndarray,
     card_axis: jnp.ndarray,
     literal_gotten_before: jnp.ndarray,
@@ -69,58 +64,39 @@ def _historical_source_facts(
     already_gotten_by_card: jnp.ndarray,
     effective_identity_mask_by_card: jnp.ndarray,
     blocked_finesse_owner: jnp.ndarray,
+    target_boundary: jnp.ndarray,
 ) -> tuple[HistoricalSourceFacts, jnp.ndarray]:
     """Compile one clue from canonical prepared actor evidence."""
 
-    target = jnp.clip(archive.transition_target_player[source], 0, MAX_PLAYERS - 1)
-    target_hand = archive.hand_card_ids[source, target]
-    target_hand_valid = target_hand >= 0
-    safe_target_hand = jnp.clip(target_hand, 0, MAX_CARDS - 1)
-    gotten_in_target_hand = already_gotten_by_card[safe_target_hand] & target_hand_valid
-    touched_in_target_hand = (
-        archive.touched_card_mask[source, safe_target_hand] & target_hand_valid
+    actor = archive.transition_actor[source]
+    noop_action_id = (
+        2 * archive.hand_size.astype(jnp.int32)
+        + 10 * (archive.num_players.astype(jnp.int32) - 1)
     )
-    focus_slot = select_focus_slot(
-        touched_in_target_hand,
-        gotten_in_target_hand,
-        target_hand_valid,
-        archive.hand_size,
+    clue = prepare_clue_context(
+        boundary,
+        target_boundary=target_boundary,
+        noop_action_id=noop_action_id,
+        source_boundary=source,
+        action_id=archive.transition_action_id[source],
+        giver=actor,
+        active=past_clue[source],
+        already_gotten_by_card=already_gotten_by_card,
+        effective_identity_domains=effective_identity_mask_by_card,
     )
-    focus = target_hand[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
+    target = clue.recipient
+    focus = clue.focus_card_id
     safe_focus = jnp.clip(focus, 0, MAX_CARDS - 1)
     fireworks = archive.fireworks[source]
     in_hand = archive.card_zone[source] == int(CardZone.HAND)
     owner = archive.card_owner_seat[source]
-    actor = archive.transition_actor[source]
     touched_before = already_gotten_by_card
-    recipient_masks = literal_identity_masks[source, target]
-    clue_mask = build_clue_identity_mask(
-        jnp.clip(archive.transition_clue_value[source], 0, 4),
-        archive.transition_clue_is_color[source],
-    )
-    post_clue_masks = recipient_masks & jnp.where(
-        archive.touched_card_mask[source],
-        clue_mask,
-        jnp.bitwise_xor(clue_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
-    )
     prepared = boundary.actors
-    actor_domains = prepared.identity_domains[source]
-    focus_domain = actor_domains[safe_focus] & post_clue_masks[safe_focus]
+    focus_domain = clue.source_focus_post_clue_identity_domain
     lane_valid, identities, identity_masks = identity_lanes(focus_domain)
     prompt_identity_domains = prepared.literal_owner_identity_domains[source]
-    source_visible_domain = apply_effective_identity_restrictions(
-        effective_identity_mask_by_card,
-        actor_domains,
-    )
-    clue_restriction = jnp.where(
-        archive.touched_card_mask[source],
-        clue_mask,
-        jnp.bitwise_xor(clue_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
-    )
-    recipient_hand_card = in_hand & (owner == target)
-    source_post_clue_domain = source_visible_domain & jnp.where(
-        recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
-    )
+    source_visible_domain = clue.source_identity_domains
+    source_post_clue_domain = clue.source_post_clue_identity_domains
     connection_projection = canonical_play_connection_projection(
         focus_identity=identities,
         focus_card_id=jnp.broadcast_to(focus, (_MAX_HISTORICAL_FOCUS_LANES,)),
@@ -150,9 +126,7 @@ def _historical_source_facts(
     candidate_count = connection_projection.candidate_counts
     ready = prerequisite_count == 0
     waiting = connection_projection.waiting_play
-    identity_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    )
+    identity_bits = clue.identity_bits
     trash_identity_mask = jnp.bitwise_or.reduce(
         jnp.where(
             prepared.trash_identity_membership[source],
@@ -160,15 +134,9 @@ def _historical_source_facts(
             jnp.uint32(0),
         )
     )
-    newly_touched = archive.touched_card_mask[source] & ~touched_before
+    newly_touched = clue.touched_by_card & ~touched_before
     post_clue_gotten = touched_before | newly_touched
-    outer_domain = apply_effective_identity_restrictions(
-        effective_identity_mask_by_card,
-        prepared.outer_identity_domains[source],
-    )
-    outer_post_clue_domain = outer_domain & jnp.where(
-        recipient_hand_card, clue_restriction, jnp.uint32(_FULL_IDENTITY_MASK)
-    )
+    outer_post_clue_domain = clue.outer_post_clue_identity_domains
     duplicate_identity_masks = canonical_gtp_unary_duplicate_identity_masks(
         source_identity_domains=source_post_clue_domain,
         outer_identity_domains=outer_post_clue_domain,
@@ -334,7 +302,6 @@ def compile_historical_semantic_tape(
             lambda _: _historical_source_facts(
                 boundary,
                 archive,
-                literal_identity_masks,
                 past_clue,
                 card_axis,
                 literal_gotten_before,
@@ -342,6 +309,7 @@ def compile_historical_semantic_tape(
                 gotten,
                 effective_identity,
                 blocked_finesse_owner,
+                target_boundary,
             ),
             lambda _: (empty_source_lanes, empty_source_good_touch_domains),
             operand=None,

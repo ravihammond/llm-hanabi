@@ -1,9 +1,9 @@
 """Own phase-independent Level-1 H-Group semantic predicates.
 
-These pure predicates define Good Touch, focused Saves, Finesse uniqueness,
-copy evidence, and Save Principle meaning independently of replay storage and
-solver traversal. Inputs are observer-relative masks and fixed-shape rule
-facts; no function reads archive truth or mutates solver state.
+These pure predicates define Good Touch, Finesse uniqueness, copy evidence,
+and Save Principle meaning independently of replay storage and solver traversal.
+Inputs are observer-relative masks and fixed-shape rule facts; no function reads
+archive truth or mutates solver state.
 """
 
 from __future__ import annotations
@@ -12,13 +12,12 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from ..replay.hand_geometry import select_chop_slot
-from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
+from ..replay.limits import MAX_CARDS, MAX_PLAYERS, NUM_IDENTITIES
 from ..solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
-from ..solver.physical_predicates import CanonicalSignedDNF, CanonicalSignedDNFTruth
+from ..solver.physical_predicates import CanonicalSignedDNF, signed_dnf_truth
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 
@@ -66,20 +65,6 @@ def canonical_gtp_identity_domain(
     )
 
 
-class CanonicalFocusedSaveMeanings(NamedTuple):
-    """Phase-independent focused Save meanings for one identity domain.
-
-    Attributes:
-        five_save: Whether the focused domain establishes a playable five Save.
-        two_save: Whether the focused domain establishes the canonical Two Save.
-        critical_save: Whether the focused domain establishes a critical-card Save.
-    """
-
-    five_save: jnp.ndarray
-    two_save: jnp.ndarray
-    critical_save: jnp.ndarray
-
-
 class CanonicalGTPDuplicateProjection(NamedTuple):
     """Observer-safe unary and correlated Good Touch duplicate facts.
 
@@ -115,48 +100,6 @@ class CanonicalFinesseUniquenessProjection(NamedTuple):
     eligible_owner_mask: jnp.ndarray
     possible_owner_mask: jnp.ndarray
     proven_owner_mask: jnp.ndarray
-
-
-class CanonicalTwoSaveVisibleCopyProjection(NamedTuple):
-    """Signed visible-copy clauses and their outer-observer truth.
-
-    Attributes:
-        clauses: Signed conditions excluding disqualifying visible card copies.
-        clause_possible: Per-clause possibility under outer-observer domains.
-        clause_proven: Per-clause proof under outer-observer domains.
-        possible: Whether some visible-copy clause remains possible.
-        proven: Whether some visible-copy clause is established in every world.
-    """
-
-    clauses: CanonicalSignedDNF
-    clause_possible: jnp.ndarray
-    clause_proven: jnp.ndarray
-    possible: jnp.ndarray
-    proven: jnp.ndarray
-
-
-def canonical_clue_identity_bits(
-    clue_value: jnp.ndarray,
-    clue_is_color: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return the five singleton identities compatible with one clue.
-
-    Args:
-        clue_value: Zero-based color or rank named by the clue.
-        clue_is_color: Whether ``clue_value`` names a color.
-
-    Returns:
-        Five singleton identity masks on a final clue-component axis.
-    """
-
-    component = jnp.arange(5, dtype=jnp.int32)
-    safe_value = jnp.clip(clue_value, 0, 4).astype(jnp.int32)
-    identity = jnp.where(
-        clue_is_color[..., None],
-        safe_value[..., None] * 5 + component,
-        component * 5 + safe_value[..., None],
-    )
-    return jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
 
 
 def canonical_gtp_unary_duplicate_identity_masks(
@@ -421,100 +364,6 @@ def canonical_gtp_payload(
     )
 
 
-def canonical_signed_dnf_truth(
-    clauses: CanonicalSignedDNF,
-    outer_identity_domains: jnp.ndarray,
-) -> CanonicalSignedDNFTruth:
-    """Evaluate signed identity clauses without selecting hidden identities.
-
-    MATCH atoms are possible when their mask overlaps the observer domain and
-    proven when the nonempty domain is a subset of that mask. EXCLUDE atoms are
-    possible when some domain identity lies outside the mask and proven when
-    the nonempty domain is disjoint from it. Atoms conjoin within a clause;
-    clauses disjoin. This helper intentionally owns polarity semantics for all
-    canonical builders and does not depend on the executable program schema.
-
-    Args:
-        clauses: Fixed-shape signed DNF whose final axes are clause and atom.
-        outer_identity_domains: Observer-relative domains on the final Stable
-            Card axis.
-
-    Returns:
-        Per-clause and aggregate possible/proven truth.
-
-    Raises:
-        ValueError: If the DNF does not use the canonical fixed shape.
-    """
-
-    expected_clause_shape = (MAX_PHYSICAL_PREDICATE_CLAUSES,)
-    expected_atom_shape = (
-        MAX_PHYSICAL_PREDICATE_CLAUSES,
-        MAX_PHYSICAL_PREDICATE_ATOMS,
-    )
-    if clauses.clause_valid.shape[-1:] != expected_clause_shape:
-        raise ValueError("signed DNF must use the canonical clause width")
-    for atoms in (
-        clauses.atom_valid,
-        clauses.atom_card_id,
-        clauses.atom_identity_mask,
-        clauses.atom_is_match,
-    ):
-        if atoms.shape[-2:] != expected_atom_shape:
-            raise ValueError("signed DNF must use the canonical atom shape")
-    if outer_identity_domains.shape[-1:] != (MAX_CARDS,):
-        raise ValueError("outer identity domains must use the Stable Card axis")
-
-    safe_card_ids = jnp.clip(clauses.atom_card_id, 0, MAX_CARDS - 1)
-    expanded_domains = jnp.broadcast_to(
-        outer_identity_domains[..., None, None, :],
-        clauses.atom_card_id.shape + (MAX_CARDS,),
-    )
-    atom_domains = jnp.take_along_axis(
-        expanded_domains,
-        safe_card_ids[..., None],
-        axis=-1,
-    )[..., 0]
-    atom_reference_valid = (
-        (clauses.atom_card_id >= 0)
-        & (clauses.atom_card_id < MAX_CARDS)
-        & (clauses.atom_identity_mask != 0)
-    )
-    domain_nonempty = atom_domains != 0
-    inside_mask = atom_domains & clauses.atom_identity_mask
-    outside_mask = atom_domains & ~clauses.atom_identity_mask
-    match_possible = inside_mask != 0
-    match_proven = domain_nonempty & (outside_mask == 0)
-    exclude_possible = outside_mask != 0
-    exclude_proven = domain_nonempty & (inside_mask == 0)
-    signed_possible = atom_reference_valid & jnp.where(
-        clauses.atom_is_match,
-        match_possible,
-        exclude_possible,
-    )
-    signed_proven = atom_reference_valid & jnp.where(
-        clauses.atom_is_match,
-        match_proven,
-        exclude_proven,
-    )
-    clause_has_atom = jnp.any(clauses.atom_valid, axis=-1)
-    clause_possible = (
-        clauses.clause_valid
-        & clause_has_atom
-        & jnp.all(~clauses.atom_valid | signed_possible, axis=-1)
-    )
-    clause_proven = (
-        clauses.clause_valid
-        & clause_has_atom
-        & jnp.all(~clauses.atom_valid | signed_proven, axis=-1)
-    )
-    return CanonicalSignedDNFTruth(
-        clause_possible=clause_possible,
-        clause_proven=clause_proven,
-        possible=jnp.any(clause_possible, axis=-1),
-        proven=jnp.any(clause_proven, axis=-1),
-    )
-
-
 def useful_later_identity_mask(trash_identity_mask: jnp.ndarray) -> jnp.ndarray:
     """Return identities that can still become useful without prior clue support.
 
@@ -634,282 +483,13 @@ def canonical_hidden_source_finesse_uniqueness(
         ).astype(jnp.uint32),
         atom_is_match=atom_is_match,
     )
-    truth = canonical_signed_dnf_truth(clauses, outer_identity_domains)
+    truth = signed_dnf_truth(clauses, outer_identity_domains)
     return CanonicalFinesseUniquenessProjection(
         clauses=clauses,
         eligible_owner_mask=eligible_owner_mask,
         possible_owner_mask=truth.clause_possible,
         proven_owner_mask=truth.clause_proven,
     )
-
-
-def canonical_two_save_eligible(
-    visible_copy_count: jnp.ndarray,
-    every_visible_copy_is_chop: jnp.ndarray,
-) -> jnp.ndarray:
-    """Apply ordinary and double-chop visible-copy 2-Save eligibility.
-
-    Args:
-        visible_copy_count: Number of copies visible to the clue giver.
-        every_visible_copy_is_chop: Whether each such copy occupies chop.
-
-    Returns:
-        Whether the identity is eligible for an H-Group 2-Save.
-    """
-
-    return (visible_copy_count == 1) | (
-        (visible_copy_count == 2) & every_visible_copy_is_chop
-    )
-
-
-def canonical_two_save_visible_copy_eligibility(
-    matching_visible_copies: jnp.ndarray,
-    visible_card_ids: jnp.ndarray,
-    already_gotten: jnp.ndarray,
-) -> jnp.ndarray:
-    """Evaluate 2-Save copy eligibility from shared visible-hand geometry.
-
-    ``matching_visible_copies`` may add identity or candidate axes between the
-    leading Replay Boundary axes and the final player/hand-slot axes.
-
-    Args:
-        matching_visible_copies: Visible copies of each evaluated identity,
-            ending in player and hand-slot axes.
-        visible_card_ids: Stable Card IDs ending in the same player and
-            hand-slot axes.
-        already_gotten: Canonical gotten state aligned with
-            ``visible_card_ids``.
-
-    Returns:
-        Whether each evaluated identity satisfies ordinary or double-chop
-        2-Save visibility.
-    """
-
-    visible_chop_slot = select_chop_slot(visible_card_ids >= 0, already_gotten)
-    visible_chop_card = jnp.take_along_axis(
-        visible_card_ids,
-        jnp.clip(visible_chop_slot, 0, MAX_HAND_SIZE - 1)[..., None],
-        axis=-1,
-    )[..., 0]
-    visible_copy_is_chop = visible_card_ids == visible_chop_card[..., None]
-    added_axes = matching_visible_copies.ndim - visible_card_ids.ndim
-    expanded_chop_shape = (
-        visible_copy_is_chop.shape[:-2]
-        + (1,) * added_axes
-        + visible_copy_is_chop.shape[-2:]
-    )
-    every_visible_copy_is_chop = jnp.all(
-        ~matching_visible_copies | visible_copy_is_chop.reshape(expanded_chop_shape),
-        axis=(-2, -1),
-    )
-    visible_copy_count = jnp.sum(
-        matching_visible_copies,
-        axis=(-2, -1),
-    )
-    return canonical_two_save_eligible(
-        visible_copy_count,
-        every_visible_copy_is_chop,
-    )
-
-
-def canonical_two_save_visible_copy_dnf(
-    *,
-    focus_card_id: jnp.ndarray,
-    identity_mask: jnp.ndarray,
-    giver_visible_card_ids: jnp.ndarray,
-    giver_visible_is_chop: jnp.ndarray,
-    outer_identity_domains: jnp.ndarray,
-) -> CanonicalTwoSaveVisibleCopyProjection:
-    """Build exact visible-copy clauses for one possible 2-Save identity.
-
-    Clause zero encodes the ordinary case: the focus MATCHes the identity and
-    every other giver-visible card EXCLUDEs it. Each remaining clause chooses
-    one other visible chop, MATCHes both it and the focused chop, and EXCLUDEs
-    every other visible card. Consequently a second off-chop copy and any third
-    copy make the DNF false. The input is the canonical twenty-card view visible
-    outside the giver's own hand, padded with -1 Stable Card IDs.
-
-    Args:
-        focus_card_id: Focused Stable Card ID.
-        identity_mask: Singleton 2-Save identity mask.
-        giver_visible_card_ids: Giver-visible Stable Cards on the fixed atom
-            axis, padded with -1.
-        giver_visible_is_chop: Chop geometry aligned with visible cards.
-        outer_identity_domains: Outer-observer domains by Stable Card ID.
-
-    Returns:
-        Fixed signed clauses plus per-clause and aggregate possible/proven
-        truth.
-
-    Raises:
-        ValueError: If a fixed visible-card or Stable Card axis has the wrong
-            width.
-    """
-
-    expected_visible_shape = (MAX_PHYSICAL_PREDICATE_ATOMS,)
-    if giver_visible_card_ids.shape[-1:] != expected_visible_shape:
-        raise ValueError("visible cards must use the canonical atom axis")
-    if giver_visible_is_chop.shape[-1:] != expected_visible_shape:
-        raise ValueError("visible chop flags must use the canonical atom axis")
-    if outer_identity_domains.shape[-1:] != (MAX_CARDS,):
-        raise ValueError("outer identity domains must use the Stable Card axis")
-
-    visible_valid = (giver_visible_card_ids >= 0) & (giver_visible_card_ids < MAX_CARDS)
-    focus_atom = visible_valid & (giver_visible_card_ids == focus_card_id[..., None])
-    focus_visible_once = jnp.sum(focus_atom, axis=-1, dtype=jnp.int8) == 1
-    focus_is_chop = jnp.any(focus_atom & giver_visible_is_chop, axis=-1)
-    other_visible_chop = visible_valid & giver_visible_is_chop & ~focus_atom
-    other_chop_count = jnp.sum(other_visible_chop, axis=-1, dtype=jnp.int8)
-    other_chop_position = jnp.cumsum(other_visible_chop.astype(jnp.int8), axis=-1) - 1
-    double_clause_axis = jnp.arange(
-        MAX_PHYSICAL_PREDICATE_CLAUSES - 1,
-        dtype=jnp.int8,
-    )
-    selected_other_chop = other_visible_chop[..., None, :] & (
-        other_chop_position[..., None, :] == double_clause_axis[:, None]
-    )
-    double_clause_valid = (
-        focus_visible_once[..., None]
-        & focus_is_chop[..., None]
-        & (other_chop_count <= MAX_PHYSICAL_PREDICATE_CLAUSES - 1)[..., None]
-        & jnp.any(selected_other_chop, axis=-1)
-    )
-    clause_valid = jnp.concatenate(
-        (focus_visible_once[..., None], double_clause_valid),
-        axis=-1,
-    )
-    matched_atoms = jnp.concatenate(
-        (
-            focus_atom[..., None, :],
-            focus_atom[..., None, :] | selected_other_chop,
-        ),
-        axis=-2,
-    )
-    atom_valid = clause_valid[..., :, None] & visible_valid[..., None, :]
-    clauses = CanonicalSignedDNF(
-        clause_valid=clause_valid,
-        atom_valid=atom_valid,
-        atom_card_id=jnp.where(
-            atom_valid,
-            giver_visible_card_ids[..., None, :],
-            -1,
-        ).astype(jnp.int32),
-        atom_identity_mask=jnp.where(
-            atom_valid,
-            identity_mask[..., None, None],
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-        atom_is_match=matched_atoms,
-    )
-    truth = canonical_signed_dnf_truth(clauses, outer_identity_domains)
-    return CanonicalTwoSaveVisibleCopyProjection(
-        clauses=clauses,
-        clause_possible=truth.clause_possible,
-        clause_proven=truth.clause_proven,
-        possible=truth.possible,
-        proven=truth.proven,
-    )
-
-
-def canonical_focused_save_meanings(
-    *,
-    focus_on_chop: jnp.ndarray,
-    clue_is_color: jnp.ndarray,
-    clue_value: jnp.ndarray,
-    focus_rank: jnp.ndarray,
-    focus_ready: jnp.ndarray,
-    focus_critical: jnp.ndarray,
-    focus_trash: jnp.ndarray,
-    focus_firework_rank: jnp.ndarray,
-    two_save_visible_copy_eligible: jnp.ndarray,
-    clue_matches_focus: jnp.ndarray,
-) -> CanonicalFocusedSaveMeanings:
-    """Classify 5-, 2-, and Critical-Save meanings once for every phase.
-
-    A permanently unreachable identity is Trash rather than a Save target.
-    The caller supplies the canonical visible-copy 2-Save predicate because
-    that calculation retains correlated hand geometry; all remaining Save
-    conditions live here so catalogue, replay, and exact licensing cannot
-    drift apart.
-
-    Args:
-        focus_on_chop: Whether the focused card is the recipient's chop.
-        clue_is_color: Whether the source clue names a color.
-        clue_value: Zero-based color or rank named by the source clue.
-        focus_rank: Zero-based rank of each evaluated focus identity.
-        focus_ready: Whether each evaluated identity is immediately playable.
-        focus_critical: Whether only one copy of each identity remains.
-        focus_trash: Whether each identity is played or unreachable.
-        focus_firework_rank: Current firework rank for each identity's color.
-        two_save_visible_copy_eligible: Shared ordinary/double-chop 2-Save
-            visible-copy eligibility.
-        clue_matches_focus: Whether the clue matches each evaluated identity.
-
-    Returns:
-        Canonical focused 5-Save, 2-Save, and Critical-Save predicates.
-    """
-
-    save_eligible = focus_on_chop & ~focus_trash
-    rank_clue = ~clue_is_color
-    five_save = (
-        save_eligible & rank_clue & (clue_value == 4) & (focus_rank == 4) & ~focus_ready
-    )
-    two_save = (
-        save_eligible
-        & rank_clue
-        & (clue_value == 1)
-        & (focus_rank == 1)
-        & ~focus_critical
-        & (focus_firework_rank < 1)
-        & two_save_visible_copy_eligible
-    )
-    critical_save = (
-        save_eligible
-        & focus_critical
-        & (focus_rank != 4)
-        & ~focus_ready
-        & clue_matches_focus
-    )
-    return CanonicalFocusedSaveMeanings(
-        five_save=five_save,
-        two_save=two_save,
-        critical_save=critical_save,
-    )
-
-
-def canonical_visible_copy_matches(
-    *,
-    visible_to_giver: jnp.ndarray,
-    visible_identity_domains: jnp.ndarray,
-    visible_card_ids: jnp.ndarray,
-    identity_bits: jnp.ndarray,
-    focus_card_id: jnp.ndarray,
-    focus_can_be_identity: jnp.ndarray,
-) -> jnp.ndarray:
-    """Match giver-visible copies without choosing an ambiguous identity.
-
-    Inputs may add arbitrary predicate axes before the final player/hand axes;
-    callers explicitly broadcast source or identity axes. The focused card is
-    allowed to remain a guarded identity possibility for an outer observer who
-    cannot see the source actor's historically visible card.
-
-    Args:
-        visible_to_giver: Cards visible to the clue giver.
-        visible_identity_domains: Observer-safe domains for visible cards.
-        visible_card_ids: Stable Card IDs ending in player and hand-slot axes.
-        identity_bits: Singleton identity predicates to match.
-        focus_card_id: Focused Stable Card ID for each predicate.
-        focus_can_be_identity: Whether the focus domain admits each predicate.
-
-    Returns:
-        Cards that are exact visible copies or guarded focused-copy matches.
-    """
-
-    exact_match = visible_identity_domains == identity_bits[..., None, None]
-    guarded_focus_match = (
-        visible_card_ids == focus_card_id[..., None, None]
-    ) & focus_can_be_identity[..., None, None]
-    return visible_to_giver & (exact_match | guarded_focus_match)
 
 
 def canonical_save_principle(

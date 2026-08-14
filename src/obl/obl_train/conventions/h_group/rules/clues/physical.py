@@ -6,10 +6,7 @@ from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 
-from ..canonical import (
-    canonical_hidden_source_finesse_uniqueness,
-    canonical_two_save_visible_copy_dnf,
-)
+from ..canonical import canonical_hidden_source_finesse_uniqueness
 from ...solver.physical_predicates import CanonicalSignedDNF
 from ...replay.hand_geometry import select_chop_slot
 from ...replay.limits import (
@@ -51,6 +48,7 @@ from ...solver.license_opportunities import (
     GuardedClueLicenseOpportunities,
 )
 from ..relationships.projection import CanonicalPlayConnectionProjection
+from .focused_saves import two_save_visible_copy_dnf
 
 
 def empty_clue_physical_semantic_opportunities() -> CluePhysicalSemanticOpportunities:
@@ -349,7 +347,7 @@ def compile_clue_physical_semantic_opportunities(
             later_masks[:, None, :], finesse_valid.shape + later_masks.shape[-1:]
         )
     )
-    two_save_projection = canonical_two_save_visible_copy_dnf(
+    two_save_projection = two_save_visible_copy_dnf(
         focus_card_id=jnp.broadcast_to(focus_card_id, (_MAX_HISTORICAL_FOCUS_LANES,)),
         identity_mask=lane_bits,
         giver_visible_card_ids=giver_visible_card_ids,

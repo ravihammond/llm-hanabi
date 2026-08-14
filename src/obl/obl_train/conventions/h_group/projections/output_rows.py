@@ -39,6 +39,7 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_observer_card_notes
 from ..history.source_projection import empty_historical_semantic_timeline
+from ..rules.clues.notes import project_compiled_focused_clue_notes
 from ..rules.relationships.projection import historical_side_good_touch_identity_masks
 from ..solver.license_opportunities import (
     ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
@@ -163,6 +164,29 @@ def prepare_output_semantic_context(
                 result.card_notes,
                 disabled_source_transitions,
                 historical_replay,
+            )
+        )
+        result = result.replace(
+            card_notes=project_compiled_focused_clue_notes(
+                result.card_notes,
+                target_boundary=request.target_boundary,
+                root_valid=compiled.roots.valid,
+                root_boundary=compiled.roots.root_boundary,
+                focused_meaning_valid=compiled.root_focused_meaning_valid,
+                focused_meaning_card_id=(
+                    compiled.root_focused_meaning_physical_card_id
+                ),
+                focused_meaning_identity_mask=(
+                    compiled.root_focused_meaning_identity_mask
+                ),
+                guarded_two_save_valid=(
+                    compiled.clue_physical_semantics.two_save_valid
+                ),
+                guarded_focus_card_id=compiled.clue_physical_semantics.focus_card_id,
+                guarded_focus_identity_mask=(
+                    compiled.clue_physical_semantics.focus_identity_mask
+                ),
+                disabled_source_transitions=disabled_source_transitions,
             )
         )
     note_masks = jnp.stack(

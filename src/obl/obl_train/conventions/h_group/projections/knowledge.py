@@ -47,7 +47,8 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_historical_card_notes
 from ..history.semantic_tape import compile_historical_semantic_tape
-from ..rules.clues.post_clue import compile_post_clue_projection
+from ..rules.clues.counterfactual import compile_counterfactual_clue_interpretation
+from ..rules.clues.notes import project_compiled_focused_clue_notes
 from ..rules.relationships.historical import (
     project_historical_connections_at_boundary,
     project_obligation_notes,
@@ -228,7 +229,7 @@ def project_base_knowledge(
     result = result.replace(card_notes=historical_card_notes)
     result = lax.cond(
         jnp.any(legal_clue),
-        lambda current: compile_post_clue_projection(
+        lambda current: compile_counterfactual_clue_interpretation(
             boundary,
             request,
             current,
@@ -443,6 +444,7 @@ def project_modeled_self_beliefs(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
     result: HSMResult,
 ) -> tuple[HSMResult, ModeledSelfBeliefs]:
     """Project every player's modeled self-beliefs within one outer perspective.
@@ -541,6 +543,25 @@ def project_modeled_self_beliefs(
             result.mistaken_actions.valid,
             player,
             historical_replay,
+        )
+        notes = project_compiled_focused_clue_notes(
+            notes,
+            target_boundary=request.target_boundary,
+            root_valid=multi_root.roots.valid,
+            root_boundary=multi_root.roots.root_boundary,
+            focused_meaning_valid=multi_root.root_focused_meaning_valid,
+            focused_meaning_card_id=(
+                multi_root.root_focused_meaning_physical_card_id
+            ),
+            focused_meaning_identity_mask=(
+                multi_root.root_focused_meaning_identity_mask
+            ),
+            guarded_two_save_valid=multi_root.clue_physical_semantics.two_save_valid,
+            guarded_focus_card_id=multi_root.clue_physical_semantics.focus_card_id,
+            guarded_focus_identity_mask=(
+                multi_root.clue_physical_semantics.focus_identity_mask
+            ),
+            disabled_source_transitions=result.mistaken_actions.valid,
         )
         historical = historical.replace(card_notes=notes)
         return project_obligation_notes(

@@ -41,7 +41,7 @@ _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ...solver.row_packing import append_valid_rows
-from ..clues.post_clue import compile_post_clue_projection
+from ..clues.counterfactual import compile_counterfactual_clue_interpretation
 from .guarded import ConditionalEffectiveGeometry, GuardedResultSemanticReferences
 from .projection import HistoricalSemanticReplay
 from ...solver.knowledge_plan import representative_identity
@@ -407,7 +407,7 @@ def _conditional_clue_classifications(
                     blocked_finesse_owner_before=blocked_owner,
                 ),
             )
-            return compile_post_clue_projection(
+            return compile_counterfactual_clue_interpretation(
                 boundary,
                 request,
                 result,
