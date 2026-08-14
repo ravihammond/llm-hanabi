@@ -15,11 +15,11 @@ You may use subagents when useful, while remaining responsible for coordinating 
 
 Treat cited files and examples as confirmed instances, not necessarily the full scope. Find and fix the underlying cause and every equivalent production path. Do not substitute renaming, forwarding wrappers, aggregate facades, or structural name/count checks for the architecture or behavior the criterion requires.
 
-Inspect the ticket's current acceptance-criteria checkboxes. Before editing, create an internal completion ledger that preserves the original identifier and text of every supplied <todo-list> item, splits every compound item into its individual clauses, adds every currently unchecked criterion, and records the currently checked criteria as the regression baseline. Never merge, omit, deprioritize, or mark a ledger entry complete without direct implementation and validation evidence.
+Inspect the ticket's current acceptance-criteria checkboxes. Before editing, create an internal completion ledger that preserves the original identifier and text of every supplied <todo-list> item, splits every compound item into its individual clauses, and adds every currently unchecked criterion. Currently checked criteria are not implementation work items: do not add them to the ledger, re-audit them, reimplement them, or seek new evidence for them. Preserve them while completing the ledger. Never merge, omit, deprioritize, or mark a ledger entry complete without direct implementation and validation evidence.
 
 Do not change the Github issue body or acceptance-criteria checkbox markers.
 
-**Resuming partial progress:** before writing anything, run `git log --oneline {{BASE_BRANCH}}..HEAD` and inspect the existing changes. Commit messages are navigation hints, not completion evidence: verify the current tree and tests against every ledger entry, understand why earlier attempts did not pass Review, and continue from valid progress without restarting or redoing completed work.
+**Resuming partial progress:** before writing anything, run `git log --oneline {{BASE_BRANCH}}..HEAD` and inspect the existing changes. Commit messages are navigation hints, not completion evidence: verify the current tree and tests against every unfinished ledger entry, understand why those entries did not pass Review, and continue from valid progress without restarting or redoing completed work.
 
 Make commits locally, run tests, but **do not push and do not close the issue** — a fresh Review phase decides whether the ticket is accepted.
 
@@ -37,7 +37,7 @@ Inspect changed entries by Git object mode, not by a hard-coded path. For every 
      - Include the issue number and any PRD reference.
      - Identify the ledger items completed and the validation evidence for them.
      - List key decisions made and files changed.
-6. **Stop** — `<promise>COMPLETE</promise>` describes the verified state of the whole ticket, not the end of a work pass. Before outputting it, reread the original <todo-list> and completion ledger and confirm that every supplied item and clause is resolved, every initially unchecked criterion is implemented, every initially checked criterion remains satisfied, every required permitted validation passes, no required test or evidence was weakened, every change is committed, and the worktree is clean. If any condition is false, continue working; do not end after partial progress. Output `<promise>COMPLETE</promise>` only as the final output and never earlier. Do not start another issue.
+6. **Stop** — `<promise>COMPLETE</promise>` describes the verified state of the whole ticket, not the end of a work pass. Before outputting it, reread the original <todo-list> and completion ledger and confirm that every supplied item and clause is resolved, every initially unchecked criterion is implemented, no initially checked criterion was knowingly regressed by the changes made in this phase, every required permitted validation passes, no required test or evidence was weakened, every change is committed, and the worktree is clean. If any condition is false, continue working; do not end after partial progress. Output `<promise>COMPLETE</promise>` only as the final output and never earlier. Do not start another issue.
 
 ## Rules
 
