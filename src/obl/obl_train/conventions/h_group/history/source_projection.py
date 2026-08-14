@@ -11,7 +11,6 @@ from ..replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
@@ -38,7 +37,6 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..rules.relationships.projection import (
     HistoricalBoundaryProjection,
-    HistoricalSemanticReplay,
     HistoricalSemanticTimeline,
     HistoricalSourceFacts,
 )
@@ -124,10 +122,6 @@ def empty_historical_semantic_timeline(
 
     return HistoricalSemanticTimeline(
         focus_card_id=archive.focus_card_id,
-        good_touch_identity_mask_by_source_card=jnp.zeros(
-            (MAX_TRANSITIONS, MAX_CARDS),
-            dtype=jnp.uint32,
-        ),
         already_gotten_before=jnp.zeros(
             (MAX_BOUNDARIES, MAX_CARDS),
             dtype=jnp.bool_,
