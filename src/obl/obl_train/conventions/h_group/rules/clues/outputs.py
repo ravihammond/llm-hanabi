@@ -15,7 +15,7 @@ from ..meaning import (
     HSMApplicationRule,
     NUM_EVIDENCE_FLAGS,
 )
-from ..relationships.projection import CanonicalPlayConnectionProjection
+from ..relationships.schema import CanonicalPlayConnectionProjection
 from .context import ActionLocalClueContext
 from .direct_play import DirectPlayMeaning
 from .physical import (

@@ -10,8 +10,8 @@ from .source_schema import (
     SourceTable,
 )
 from .output_schema import OutputContributionTable
-from .relationship_schema import (
-    FocusedInterpretationTable,
+from ..rules.clues.schema import FocusedInterpretationTable
+from ..rules.relationships.schema import (
     ObligationTable,
     PlayConnectionTable,
     PlayPrerequisiteTable,

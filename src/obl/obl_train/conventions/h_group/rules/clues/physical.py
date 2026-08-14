@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
-
 import jax.numpy as jnp
 
-from ...solver.physical_predicates import CanonicalSignedDNF, signed_dnf_truth
+from ...solver.physical_predicates import CanonicalSignedDNF
 from ...solver.predicate_schema import PhysicalPredicateSetTable
-from ...replay.limits import (
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    NUM_IDENTITIES,
-)
+from ...replay.limits import MAX_PLAYERS, NUM_IDENTITIES
 from ...solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
@@ -23,104 +16,15 @@ from ...solver.vocabulary import (
     PhysicalPredicatePolarity,
 )
 
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 MAX_HISTORICAL_FOCUS_LANES = 5
 PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 TWO_SAVE_PHYSICAL_SEMANTIC_VARIANT = MAX_PLAYERS
 ROOT_PHYSICAL_SEMANTIC_SET_COUNT = (
     MAX_HISTORICAL_FOCUS_LANES * PHYSICAL_SEMANTIC_VARIANT_COUNT
 )
-from ..relationships.projection import CanonicalPlayConnectionProjection
+from ..relationships.physical import finesse_physical_predicates
+from ..relationships.schema import CanonicalPlayConnectionProjection
 from .focused_saves import two_save_visible_copy_dnf
-
-
-class _FinesseUniquenessProjection(NamedTuple):
-    """Physical uniqueness clauses and observer-relative owner truth."""
-
-    clauses: CanonicalSignedDNF
-    possible_owner_mask: jnp.ndarray
-    proven_owner_mask: jnp.ndarray
-
-
-def _hidden_source_finesse_uniqueness(
-    *,
-    giver: jnp.ndarray,
-    recipient: jnp.ndarray,
-    num_players: jnp.ndarray,
-    finesse_card_by_owner: jnp.ndarray,
-    blocked_owner_mask: jnp.ndarray,
-    required_identity_mask: jnp.ndarray,
-    prompt_candidate_exists: jnp.ndarray,
-    outer_identity_domains: jnp.ndarray,
-) -> _FinesseUniquenessProjection:
-    """Build exact signed uniqueness clauses for a hidden Finesse."""
-
-    if finesse_card_by_owner.shape[-1:] != (MAX_PLAYERS,):
-        raise ValueError("finesse cards must use the fixed player axis")
-    if blocked_owner_mask.shape[-1:] != (MAX_PLAYERS,):
-        raise ValueError("blocked owners must use the fixed player axis")
-    if outer_identity_domains.shape[-1:] != (MAX_CARDS,):
-        raise ValueError("outer identity domains must use the Stable Card axis")
-
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    safe_num_players = jnp.clip(num_players, 1, MAX_PLAYERS).astype(jnp.int8)
-    turn_distance = (player_axis - giver[..., None]) % safe_num_players[..., None]
-    recipient_distance = (recipient - giver) % safe_num_players
-    topology_valid = (
-        (num_players >= 2)
-        & (num_players <= MAX_PLAYERS)
-        & (giver >= 0)
-        & (giver < num_players)
-        & (recipient >= 0)
-        & (recipient < num_players)
-        & (giver != recipient)
-    )
-    strictly_between = (turn_distance > 0) & (
-        turn_distance < recipient_distance[..., None]
-    )
-    eligible_owner_mask = (
-        topology_valid[..., None]
-        & (player_axis < num_players[..., None])
-        & (player_axis != giver[..., None])
-        & (player_axis != recipient[..., None])
-        & strictly_between
-        & ~blocked_owner_mask
-        & (finesse_card_by_owner >= 0)
-        & (finesse_card_by_owner < MAX_CARDS)
-    )
-    clause_valid = eligible_owner_mask & ~prompt_candidate_exists[..., None]
-
-    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
-    atom_owner = jnp.clip(atom_axis, 0, MAX_PLAYERS - 1)
-    atom_has_owner = atom_axis < MAX_PLAYERS
-    eligible_atom_owner = eligible_owner_mask[..., atom_owner] & atom_has_owner
-    card_by_atom = finesse_card_by_owner[..., atom_owner]
-    atom_valid = clause_valid[..., :, None] & eligible_atom_owner[..., None, :]
-    atom_is_match = jnp.broadcast_to(
-        player_axis[:, None] == atom_owner[None, :],
-        atom_valid.shape,
-    )
-    clauses = CanonicalSignedDNF(
-        clause_valid=clause_valid,
-        atom_valid=atom_valid,
-        atom_card_id=jnp.where(
-            atom_valid,
-            card_by_atom[..., None, :],
-            -1,
-        ).astype(jnp.int32),
-        atom_identity_mask=jnp.where(
-            atom_valid,
-            required_identity_mask[..., None, None],
-            jnp.uint32(0),
-        ).astype(jnp.uint32),
-        atom_is_match=atom_is_match,
-    )
-    truth = signed_dnf_truth(clauses, outer_identity_domains)
-    return _FinesseUniquenessProjection(
-        clauses=clauses,
-        possible_owner_mask=truth.clause_possible,
-        proven_owner_mask=truth.clause_proven,
-    )
 
 
 def _append_physical_predicate_sets(
@@ -373,6 +277,18 @@ def compile_clue_physical_semantics(
         The updated canonical physical-predicate table, clue relationship
         facts referencing its row IDs, and a scalar capacity proof.
     """
+    finesse = finesse_physical_predicates(
+        active=active,
+        focus_card_id=focus_card_id,
+        focus_identity_domain=focus_identity_domain,
+        clue_identity_bits=clue_identity_bits,
+        giver=giver,
+        recipient=recipient,
+        num_players=num_players,
+        connection_projection=connection_projection,
+        blocked_finesse_owner=blocked_finesse_owner,
+        outer_identity_domains=outer_identity_domains,
+    )
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     clue_lane_identity = jnp.argmax(
@@ -380,124 +296,6 @@ def compile_clue_physical_semantics(
     ).astype(jnp.int32)
     lane_bits = clue_identity_bits.astype(jnp.uint32)
     lane_focus_possible = focus_identity_domain & lane_bits != 0
-    lane_prerequisite_count = connection_projection.prerequisite_count[
-        clue_lane_identity
-    ]
-    lane_prerequisite_identities = connection_projection.prerequisite_identities[
-        clue_lane_identity
-    ]
-    lane_prerequisite_bits = jnp.left_shift(
-        jnp.uint32(1),
-        jnp.clip(lane_prerequisite_identities, 0, NUM_IDENTITIES - 1).astype(
-            jnp.uint32
-        ),
-    )
-    lane_prompt_owner_count = connection_projection.prompt_owner_count[
-        clue_lane_identity
-    ]
-    lane_candidate_counts = connection_projection.candidate_counts[clue_lane_identity]
-    lane_candidate_cards = connection_projection.candidate_card_ids[clue_lane_identity]
-    finesse_cards = jnp.broadcast_to(
-        connection_projection.finesse_card_by_owner,
-        (MAX_HISTORICAL_FOCUS_LANES, MAX_PLAYERS),
-    )
-    first_prerequisite_bits = lane_prerequisite_bits[:, 0]
-    finesse_projection = _hidden_source_finesse_uniqueness(
-        giver=giver,
-        recipient=recipient,
-        num_players=num_players,
-        finesse_card_by_owner=finesse_cards,
-        blocked_owner_mask=jnp.broadcast_to(blocked_finesse_owner, finesse_cards.shape),
-        required_identity_mask=first_prerequisite_bits,
-        prompt_candidate_exists=lane_prompt_owner_count[:, 0] != 0,
-        outer_identity_domains=outer_identity_domains,
-    )
-    prerequisite_axis = jnp.arange(_MAX_PLAY_PREREQUISITES, dtype=jnp.int32)
-    later_prerequisite = (prerequisite_axis[None, :] > 0) & (
-        prerequisite_axis[None, :] < lane_prerequisite_count[:, None]
-    )
-    later_prompt_unique = jnp.all(
-        ~later_prerequisite | (lane_candidate_counts == 1), axis=1
-    )
-    finesse_valid = (
-        active
-        & lane_focus_possible[:, None]
-        & (lane_prerequisite_count[:, None] > 0)
-        & later_prompt_unique[:, None]
-        & finesse_projection.possible_owner_mask
-        & ~finesse_projection.proven_owner_mask
-    )
-    owner_atom_valid = finesse_projection.clauses.atom_valid
-    owner_atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
-    owner_atom_sort_key = jnp.where(
-        owner_atom_valid,
-        owner_atom_axis,
-        MAX_PHYSICAL_PREDICATE_ATOMS + owner_atom_axis,
-    )
-    packed_owner_atom = jnp.argsort(owner_atom_sort_key, axis=-1, stable=True)[
-        ..., :MAX_PLAYERS
-    ]
-    packed_owner_valid = jnp.take_along_axis(
-        owner_atom_valid, packed_owner_atom, axis=-1
-    )
-    packed_owner_cards = jnp.take_along_axis(
-        finesse_projection.clauses.atom_card_id, packed_owner_atom, axis=-1
-    )
-    packed_owner_masks = jnp.take_along_axis(
-        finesse_projection.clauses.atom_identity_mask, packed_owner_atom, axis=-1
-    )
-    packed_owner_matches = jnp.take_along_axis(
-        finesse_projection.clauses.atom_is_match, packed_owner_atom, axis=-1
-    )
-    owner_clause_shape = (
-        MAX_HISTORICAL_FOCUS_LANES,
-        MAX_PLAYERS,
-        MAX_PHYSICAL_PREDICATE_CLAUSES,
-    )
-    owner_atom_shape = owner_clause_shape + (MAX_PHYSICAL_PREDICATE_ATOMS,)
-    owner_clause_valid = (
-        jnp.zeros(owner_clause_shape, dtype=jnp.bool_).at[:, :, 0].set(finesse_valid)
-    )
-    owner_atoms_valid = jnp.zeros(owner_atom_shape, dtype=jnp.bool_)
-    owner_atom_cards = jnp.full(owner_atom_shape, -1, dtype=jnp.int32)
-    owner_atom_masks = jnp.zeros(owner_atom_shape, dtype=jnp.uint32)
-    owner_atom_matches = jnp.ones(owner_atom_shape, dtype=jnp.bool_)
-    owner_atoms_valid = owner_atoms_valid.at[:, :, 0, 0].set(finesse_valid)
-    owner_atom_cards = owner_atom_cards.at[:, :, 0, 0].set(focus_card_id)
-    owner_atom_masks = owner_atom_masks.at[:, :, 0, 0].set(lane_bits[:, None])
-    owner_atoms_valid = owner_atoms_valid.at[:, :, 0, 1 : 1 + MAX_PLAYERS].set(
-        finesse_valid[..., None] & packed_owner_valid
-    )
-    owner_atom_cards = owner_atom_cards.at[:, :, 0, 1 : 1 + MAX_PLAYERS].set(
-        packed_owner_cards
-    )
-    owner_atom_masks = owner_atom_masks.at[:, :, 0, 1 : 1 + MAX_PLAYERS].set(
-        packed_owner_masks
-    )
-    owner_atom_matches = owner_atom_matches.at[:, :, 0, 1 : 1 + MAX_PLAYERS].set(
-        packed_owner_matches
-    )
-    later_atom_start = 1 + MAX_PLAYERS
-    later_cards = lane_candidate_cards[:, 1:, 0]
-    later_masks = lane_prerequisite_bits[:, 1:]
-    later_valid = later_prerequisite[:, 1:] & (later_cards >= 0)
-    owner_atoms_valid = owner_atoms_valid.at[
-        :, :, 0, later_atom_start : later_atom_start + _MAX_PLAY_PREREQUISITES - 1
-    ].set(finesse_valid[..., None] & later_valid[:, None, :])
-    owner_atom_cards = owner_atom_cards.at[
-        :, :, 0, later_atom_start : later_atom_start + _MAX_PLAY_PREREQUISITES - 1
-    ].set(
-        jnp.broadcast_to(
-            later_cards[:, None, :], finesse_valid.shape + later_cards.shape[-1:]
-        )
-    )
-    owner_atom_masks = owner_atom_masks.at[
-        :, :, 0, later_atom_start : later_atom_start + _MAX_PLAY_PREREQUISITES - 1
-    ].set(
-        jnp.broadcast_to(
-            later_masks[:, None, :], finesse_valid.shape + later_masks.shape[-1:]
-        )
-    )
     two_save_projection = two_save_visible_copy_dnf(
         focus_card_id=jnp.broadcast_to(focus_card_id, (MAX_HISTORICAL_FOCUS_LANES,)),
         identity_mask=lane_bits,
@@ -514,12 +312,12 @@ def compile_clue_physical_semantics(
         & ~two_save_projection.proven
     )
     clauses, set_valid = _combine_physical_semantic_variants(
-        owner_clause_valid=owner_clause_valid,
-        owner_atom_valid=owner_atoms_valid,
-        owner_atom_card_id=owner_atom_cards,
-        owner_atom_identity_mask=owner_atom_masks,
-        owner_atom_is_match=owner_atom_matches,
-        finesse_valid=finesse_valid,
+        owner_clause_valid=finesse.clauses.clause_valid,
+        owner_atom_valid=finesse.clauses.atom_valid,
+        owner_atom_card_id=finesse.clauses.atom_card_id,
+        owner_atom_identity_mask=finesse.clauses.atom_identity_mask,
+        owner_atom_is_match=finesse.clauses.atom_is_match,
+        finesse_valid=finesse.valid,
         two_save_clauses=two_save_projection.clauses,
         two_save_valid=two_save_valid,
     )
@@ -534,7 +332,7 @@ def compile_clue_physical_semantics(
             MAX_HISTORICAL_FOCUS_LANES,
             PHYSICAL_SEMANTIC_VARIANT_COUNT,
         ),
-        finesse_valid,
+        finesse.valid,
         two_save_valid,
         within_capacity,
     )

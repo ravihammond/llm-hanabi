@@ -1,4 +1,4 @@
-"""Current Prompt, Finesse, readiness, and retraction projection.
+"""Classify current Prompt/Finesse responses and Play readiness.
 
 This relationship-owned slice turns established connections and obligations
 into action-local response facts.  Play/Discard rules may consume those facts,
@@ -16,8 +16,8 @@ from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ..evidence import ActionClassification
 from ..meaning import Classifier
-from .connections import current_obligation_candidate_card_ids, effective_gotten
-from .state import ObligationKind, Obligations, PlayConnections
+from .obligations import current_obligation_candidate_card_ids, effective_gotten
+from .schema import ObligationKind, Obligations, PlayConnections
 
 
 @struct.dataclass

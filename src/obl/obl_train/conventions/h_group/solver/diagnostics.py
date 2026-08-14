@@ -101,20 +101,12 @@ class CapacityDiagnostics:
         within_proven_capacity: Whether all structural proofs remain satisfied.
         transition_count: Canonical Transitions used.
         card_count: Stable Card IDs used.
-        connection_count: Play connection rows used.
-        obligation_count: Prompt/Finesse obligation rows used.
         transition_capacity: Frozen Canonical Transition capacity.
         card_capacity: Frozen Stable Card capacity.
-        connection_capacity: Frozen Play connection capacity.
-        obligation_capacity: Frozen obligation capacity.
     """
 
     within_proven_capacity: jnp.ndarray
     transition_count: jnp.ndarray
     card_count: jnp.ndarray
-    connection_count: jnp.ndarray
-    obligation_count: jnp.ndarray
     transition_capacity: jnp.ndarray
     card_capacity: jnp.ndarray
-    connection_capacity: jnp.ndarray
-    obligation_capacity: jnp.ndarray

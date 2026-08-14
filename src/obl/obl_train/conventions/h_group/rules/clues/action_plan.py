@@ -10,7 +10,7 @@ from ...replay.limits import MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.executable import GuardedTemporalConstraintProgram
-from ..relationships.projection import HistoricalSemanticReplay
+from ..relationships.schema import HistoricalSemanticReplay
 from .branch import append_clue_branch
 from .context import ActionLocalClueContext, prepare_clue_context
 from .direct_play import direct_play_meaning
@@ -20,10 +20,8 @@ from .licenses import append_focused_clue_licenses
 from .mcvp import append_mcvp
 from .outputs import append_direct_clue_outputs
 from .physical import compile_clue_physical_semantics
-from .relationships import (
-    append_clue_relationship_rows,
-    project_clue_play_connections,
-)
+from ..relationships.emission import append_clue_relationship_rows
+from ..relationships.ownership import project_clue_play_connections
 from .save_principle import append_save_principle
 from .tempo import append_tempo
 
@@ -33,6 +31,7 @@ def _prepare_root_clue_contexts(
     request: HSMEvaluationRequest,
     acting_player: jnp.ndarray,
     historical_replay: HistoricalSemanticReplay,
+    historical_clue_contexts: ActionLocalClueContext,
 ) -> ActionLocalClueContext:
     """Prepare every authority-legal clue context once for one semantic root."""
 
@@ -44,7 +43,7 @@ def _prepare_root_clue_contexts(
 
         context = jax.tree.map(
             lambda value: value[request.target_boundary],
-            historical_replay.contexts,
+            historical_clue_contexts,
         )
         contexts = jax.tree.map(
             lambda value: jnp.broadcast_to(
@@ -261,6 +260,7 @@ def _append_action_local_clue(
         clue=clue,
         focused_play=selected_play,
         connection_projection=connection_projection,
+        physical_predicate_set_ids=physical_predicate_set_ids,
         source_by_transition=source_by_transition,
     )
     program, outputs_fit = append_direct_clue_outputs(
@@ -297,6 +297,7 @@ def compile_clue_action_plan(
     program: GuardedTemporalConstraintProgram,
     acting_player: jnp.ndarray,
     historical_replay: HistoricalSemanticReplay,
+    historical_clue_contexts: ActionLocalClueContext,
     source_by_transition: jnp.ndarray,
     *,
     retained_action_id: jnp.ndarray | None = None,
@@ -308,6 +309,7 @@ def compile_clue_action_plan(
         request,
         acting_player,
         historical_replay,
+        historical_clue_contexts,
     )
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
     retained = (

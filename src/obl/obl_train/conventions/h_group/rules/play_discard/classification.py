@@ -18,7 +18,7 @@ from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ..evidence import ActionClassification
 from ..meaning import Classifier, EvidenceFlag
-from ..relationships.current import CurrentRelationshipFacts
+from ..relationships.responses import CurrentRelationshipFacts
 
 
 @struct.dataclass

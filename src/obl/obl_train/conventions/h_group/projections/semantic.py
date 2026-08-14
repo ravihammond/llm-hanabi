@@ -14,16 +14,13 @@ from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_TRANSITIONS,
     NULL_CARD_ID,
-    NULL_PLAYER_ID,
 )
-from ..rules.evidence import ActionClassification, CardNotes
-from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
-from ..rules.relationships.state import (
-    MAX_CONNECTIONS,
-    MAX_OBLIGATIONS,
-    Obligations,
-    PlayConnections,
+from ..rules.evidence import (
+    ActionClassification,
+    CardNotes,
+    empty_action_classification,
 )
+from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.diagnostics import CapacityDiagnostics, SolverDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
@@ -41,8 +38,6 @@ class HSMResult:
         evidence_boundary: Boundary supplying grounded evidence.
         perspective_player: Player perspective used for replay projection.
         card_notes: Observer-relative current-hand semantic notes.
-        play_connections: Complete bounded Play paths.
-        obligations: Complete bounded Prompt/Finesse obligations.
         action_classification: Final, per-rule, meaning, and evidence axes.
         mistaken_actions: Universally proven historical Mistaken Actions.
         solver_diagnostics: Exact-solver completion diagnostics.
@@ -54,8 +49,6 @@ class HSMResult:
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
     card_notes: CardNotes
-    play_connections: PlayConnections
-    obligations: Obligations
     action_classification: ActionClassification
     mistaken_actions: MistakenActions
     solver_diagnostics: SolverDiagnostics
@@ -83,17 +76,6 @@ def empty_hsm_result(
     hand_bool = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)
     hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
     hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
-    connection_bool = jnp.zeros((MAX_CONNECTIONS,), dtype=jnp.bool_)
-    connection_ids = jnp.full((MAX_CONNECTIONS,), NULL_CARD_ID, dtype=jnp.int8)
-    connection_masks = jnp.zeros((MAX_CONNECTIONS,), dtype=jnp.uint32)
-    connection_matrix_ids = jnp.full(
-        (MAX_CONNECTIONS, MAX_CARDS), NULL_CARD_ID, dtype=jnp.int8
-    )
-    connection_matrix_masks = jnp.zeros((MAX_CONNECTIONS, MAX_CARDS), dtype=jnp.uint32)
-    obligation_bool = jnp.zeros((MAX_OBLIGATIONS,), dtype=jnp.bool_)
-    obligation_ids = jnp.full((MAX_OBLIGATIONS,), NULL_CARD_ID, dtype=jnp.int8)
-    action_valid = jnp.arange(MAX_ACTIONS, dtype=jnp.int8) < request.action_count
-    action_bool = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
 
     return HSMResult(
         generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
@@ -115,52 +97,7 @@ def empty_hsm_result(
             good_touch_identity_mask=hand_masks,
             trash_identity_mask=hand_masks,
         ),
-        play_connections=PlayConnections(
-            valid=connection_bool,
-            source_transition_index=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
-            available_from_boundary=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
-            provenance_id=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
-            focus_card_id=connection_ids,
-            focus_identity_mask=connection_masks,
-            prerequisite_count=jnp.zeros((MAX_CONNECTIONS,), dtype=jnp.int8),
-            prerequisite_card_ids=connection_matrix_ids,
-            prerequisite_identity_masks=connection_matrix_masks,
-        ),
-        obligations=Obligations(
-            valid=obligation_bool,
-            source_transition_index=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
-            available_from_boundary=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
-            provenance_id=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
-            kind=jnp.zeros((MAX_OBLIGATIONS,), dtype=jnp.uint8),
-            owner_player=jnp.full((MAX_OBLIGATIONS,), NULL_PLAYER_ID, dtype=jnp.int8),
-            focus_card_id=obligation_ids,
-            focus_identity_mask=jnp.zeros((MAX_OBLIGATIONS,), dtype=jnp.uint32),
-            candidate_count=jnp.zeros((MAX_OBLIGATIONS,), dtype=jnp.int8),
-            current_candidate_index=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int8),
-            candidate_card_ids=jnp.full(
-                (MAX_OBLIGATIONS, MAX_HAND_SIZE), NULL_CARD_ID, dtype=jnp.int8
-            ),
-            candidate_identity_masks=jnp.zeros(
-                (MAX_OBLIGATIONS, MAX_HAND_SIZE), dtype=jnp.uint32
-            ),
-        ),
-        action_classification=ActionClassification(
-            available=jnp.asarray(False, dtype=jnp.bool_),
-            action_valid=action_valid,
-            final_follow_mask=action_bool,
-            final_violation_mask=action_bool,
-            rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
-            rule_violation_mask=jnp.zeros(
-                (NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_
-            ),
-            focused_meaning_mask=jnp.zeros(
-                (MAX_ACTIONS, NUM_FOCUSED_MEANINGS), dtype=jnp.bool_
-            ),
-            semantic_evidence_mask=jnp.zeros(
-                (MAX_ACTIONS, NUM_EVIDENCE_FLAGS), dtype=jnp.bool_
-            ),
-            clue_focus_slot=jnp.full((MAX_ACTIONS,), -1, dtype=jnp.int8),
-        ),
+        action_classification=empty_action_classification(request.action_count),
         mistaken_actions=MistakenActions(
             count=jnp.asarray(0, dtype=jnp.int16),
             valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
@@ -245,11 +182,7 @@ def empty_hsm_result(
             within_proven_capacity=jnp.asarray(True, dtype=jnp.bool_),
             transition_count=jnp.asarray(0, dtype=jnp.int16),
             card_count=jnp.asarray(0, dtype=jnp.int8),
-            connection_count=jnp.asarray(0, dtype=jnp.int8),
-            obligation_count=jnp.asarray(0, dtype=jnp.int8),
             transition_capacity=jnp.asarray(MAX_TRANSITIONS, dtype=jnp.int16),
             card_capacity=jnp.asarray(MAX_CARDS, dtype=jnp.int8),
-            connection_capacity=jnp.asarray(MAX_CONNECTIONS, dtype=jnp.int8),
-            obligation_capacity=jnp.asarray(MAX_OBLIGATIONS, dtype=jnp.int8),
         ),
     )

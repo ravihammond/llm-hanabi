@@ -1,51 +1,61 @@
-"""Project accepted chronology into boundary-scoped Source facts."""
+"""Advance, retract, and project accepted relationship Sources."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
-from ..replay.limits import (
+from ...replay.limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..replay.projection import ObserverReplayProjection
-from ..replay.state import CardZone
-from ..rules.relationships.connections import (
-    effective_gotten,
-    successful_play_identity_outcome,
-)
-from ..rules.relationships.state import ObligationKind
-from ..solver.capacities import license_contribution_count
-
-if TYPE_CHECKING:
-    pass
-from ..solver.vocabulary import KnowledgeFrameKind
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-_LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_MAX_HISTORICAL_FOCUS_LANES = 5
-_PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..rules.relationships.projection import (
+from ...replay.projection import ObserverReplayProjection
+from ...replay.state import CardZone
+from .identity import connection_obligation_identity
+from .obligations import effective_gotten, unresolved_finesse_owner_mask
+from .schema import (
     HistoricalBoundaryProjection,
     HistoricalSemanticTimeline,
     HistoricalSourceFacts,
+    ObligationKind,
 )
+
+_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
+_MAX_HISTORICAL_FOCUS_LANES = 5
+
+
+def successful_play_identity_outcome(
+    successful_play: jnp.ndarray,
+    candidate_identity_domain: jnp.ndarray,
+    expected_identity: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return exact match/nonmatch evidence from a successful public play."""
+
+    expected_bit = jnp.left_shift(
+        jnp.uint32(1),
+        jnp.clip(expected_identity, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
+    )
+    nonempty = candidate_identity_domain != 0
+    proved_match = (
+        successful_play
+        & nonempty
+        & ((candidate_identity_domain & ~expected_bit) == 0)
+    )
+    proved_nonmatch = (
+        successful_play
+        & nonempty
+        & ((candidate_identity_domain & expected_bit) == 0)
+    )
+    return proved_match, proved_nonmatch
 
 
 def empty_historical_source_facts() -> HistoricalSourceFacts:
     """Return padding for one historical clue source."""
 
     return HistoricalSourceFacts(
+        relationship_id=jnp.asarray(-1, dtype=jnp.int32),
         active=jnp.asarray(False),
         play_established=jnp.asarray(False),
         good_touch_accepted=jnp.asarray(False),
@@ -148,10 +158,7 @@ def project_historical_sources_at_boundary(
 
     source_count = sources.active.shape[0]
     source_axis = jnp.arange(source_count, dtype=jnp.int16)
-    prerequisite_axis = jnp.arange(
-        _MAX_PLAY_PREREQUISITES,
-        dtype=jnp.int16,
-    )
+    prerequisite_axis = jnp.arange(_MAX_PLAY_PREREQUISITES, dtype=jnp.int16)
     candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
     prerequisite_valid = (
         prerequisite_axis[None, None, :] < sources.prerequisite_count[:, :, None]
@@ -420,9 +427,13 @@ def project_historical_sources_at_boundary(
         axis=2,
     )[:, :, 0]
     return HistoricalBoundaryProjection(
+        relationship_id=sources.relationship_id,
         connection_supported=connection_supported,
         focus_identity_mask=projected_focus_identity_mask,
         current_prerequisite=current_prerequisite,
+        obligation_id=connection_obligation_identity(
+            sources.relationship_id, current_prerequisite
+        ),
         obligation_valid=obligation_valid,
         obligation_kind=obligation_kind,
         obligation_owner=obligation_owner,
@@ -553,11 +564,9 @@ def effective_geometry_from_projection(
         ),
         axis=0,
     )
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    blocked_finesse_owner = jnp.any(
-        unconditional_obligation[:, None]
-        & (reference_kind[:, None] == int(ObligationKind.FINESSE))
-        & (reference_owner[:, None] == player_axis[None, :]),
-        axis=0,
+    blocked_finesse_owner = unresolved_finesse_owner_mask(
+        unconditional_obligation,
+        reference_kind,
+        reference_owner,
     )
     return already_gotten, effective_identity_mask, blocked_finesse_owner

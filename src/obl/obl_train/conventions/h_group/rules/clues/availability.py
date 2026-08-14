@@ -10,17 +10,16 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from ...replay.limits import (
-    MAX_ACTIONS,
-    MAX_CARDS,
-    MAX_HAND_SIZE,
-    NUM_IDENTITIES,
-)
+from ...replay.limits import MAX_ACTIONS, MAX_CARDS
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ..relationships.availability import direct_clue_connector_found
-from ..relationships.connections import effective_gotten
-from ..relationships.state import Obligations
+from ...replay.state import CardZone
+from ..relationships.obligations import (
+    effective_gotten,
+    unresolved_finesse_owner_mask,
+)
+from ..relationships.ownership import create_play_connections
+from ..relationships.schema import Obligations
 from .context import prepare_clue_context
 from .direct_play import direct_play_meaning
 
@@ -94,41 +93,39 @@ def direct_qualifying_clue_remains(
         != 0,
         axis=1,
     )
-    focus_color = focus_identity // 5
-    focus_rank = focus_identity % 5
     fireworks = replay.fireworks[target_boundary]
     focus_ready = jnp.take_along_axis(
         contexts.identity_ready, focus_identity[:, None], axis=1
     )[:, 0]
-    visible_hands = contexts.visible_card_ids[0]
-    visible_valid = visible_hands >= 0
-    visible_gotten = contexts.visible_already_gotten[0]
-    observer_domains = replay.observer_identity_mask_by_boundary[target_boundary, actor]
-    identity_bits = contexts.identity_bits[0]
-
-    prerequisite_rank = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    prerequisite_needed = (
-        prerequisite_rank[None, :] >= fireworks[focus_color, None]
-    ) & (prerequisite_rank[None, :] < focus_rank[:, None])
-    prerequisite_identity = focus_color[:, None] * 5 + prerequisite_rank[None, :]
-    prerequisite_bits = identity_bits[
-        jnp.clip(prerequisite_identity, 0, NUM_IDENTITIES - 1)
-    ]
-    connector_found = direct_clue_connector_found(
-        boundary,
-        obligations,
-        actor=actor,
-        recipient=recipient,
-        prerequisite_bits=prerequisite_bits,
-        visible_hands=visible_hands,
-        visible_valid=visible_valid,
-        visible_gotten=visible_gotten,
-        observer_domains=observer_domains,
+    blocked_finesse_owner = unresolved_finesse_owner_mask(
+        obligations.valid,
+        obligations.kind,
+        obligations.owner_player,
     )
-    waiting_play = jnp.any(prerequisite_needed, axis=1) & jnp.all(
-        ~prerequisite_needed | connector_found,
-        axis=1,
+    relationships = create_play_connections(
+        source_boundary=request.target_boundary,
+        action_id=contexts.action_id,
+        focus_identity=focus_identity.astype(jnp.int32),
+        focus_card_id=contexts.focus_card_id,
+        giver=actor,
+        recipient=contexts.recipient,
+        num_players=replay.num_players,
+        fireworks=fireworks,
+        hand_card_ids=replay.hand_card_ids[target_boundary],
+        card_in_hand=replay.card_zone[target_boundary] == int(CardZone.HAND),
+        card_owner=replay.card_owner_seat[target_boundary],
+        card_slot=replay.card_slot[target_boundary],
+        already_gotten_by_card=effectively_gotten,
+        prompt_candidate_gotten_by_card=(
+            replay.literal_gotten_before[target_boundary]
+        ),
+        prompt_identity_domains=(
+            boundary.actors.literal_owner_identity_domains[target_boundary]
+        ),
+        finesse_identity_domains=contexts.source_identity_domains[0],
+        blocked_finesse_owner=blocked_finesse_owner,
     )
+    waiting_play = relationships.waiting_play
     direct_play = direct_play_meaning(ready=focus_ready, waiting=waiting_play)
     five_save = jnp.take_along_axis(
         contexts.identity_five_save, focus_identity[:, None], axis=1
@@ -140,9 +137,7 @@ def direct_qualifying_clue_remains(
         contexts.identity_critical_save, focus_identity[:, None], axis=1
     )[:, 0]
     has_new_touch = jnp.any(contexts.newly_touched, axis=1)
-    direct_meaning = (
-        direct_play.play | five_save | two_save | critical_save
-    )
+    direct_meaning = direct_play.play | five_save | two_save | critical_save
     tempo = direct_play.ready & ~has_new_touch & ~direct_play.waiting
     qualifying = clue_valid & (focus_slot >= 0) & direct_meaning & ~tempo
     return jnp.any(qualifying)

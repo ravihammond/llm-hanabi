@@ -7,7 +7,8 @@ Card IDs and target/evidence Replay Boundary separation.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
@@ -39,8 +40,7 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 from ..rules.clues.action_plan import compile_clue_action_plan
-from ..rules.relationships.projection import map_valid_prefix
-from ..rules.relationships.historical import project_historical_connections_at_boundary
+from ..rules.relationships.replay import replay_relationships_at_boundary
 from ..solver.knowledge_plan import (
     CompiledSemanticRootIndex,
     compile_guarded_program,
@@ -50,7 +50,6 @@ from ..solver.executable import GuardedTemporalConstraintProgram
 from ..rules.clues.history import compile_historical_semantic_tape, install_clue_sources
 from ..rules.play_discard.plan import append_current_play_discard_plan
 from ..solver.state import SolverState
-from .semantic import empty_hsm_result
 
 
 @struct.dataclass
@@ -81,6 +80,29 @@ class CompiledMultiRootSemantics:
     roots: CompiledSemanticRootIndex
     historical_dependencies: HistoricalSourceDependencies
     within_capacity: jnp.ndarray
+
+
+def _map_valid_prefix(
+    valid: jnp.ndarray,
+    empty_value: Any,
+    map_row: Callable[[jnp.ndarray], Any],
+) -> Any:
+    """Map a runtime-valid root prefix into fixed-capacity storage."""
+
+    output = jax.tree.map(
+        lambda value: jnp.broadcast_to(value, (valid.shape[0],) + value.shape),
+        empty_value,
+    )
+
+    def store_row(row: jnp.ndarray, current: Any) -> Any:
+        mapped = map_row(row)
+        return jax.tree.map(
+            lambda values, value: values.at[row].set(value), current, mapped
+        )
+
+    return lax.fori_loop(
+        0, jnp.sum(valid, dtype=jnp.int32), store_row, output
+    )
 
 
 def compile_chronological_knowledge(
@@ -248,7 +270,7 @@ def _compile_chronological_knowledge(
     # A scalar map is intentional. Batching the branch with ``vmap`` executes
     # copy-feasibility matching for all padded MAX_BOUNDARIES rows, even though
     # only the valid root prefix can contribute semantic history.
-    root_hand_valid, root_hand_card_ids, root_candidate_masks = map_valid_prefix(
+    root_hand_valid, root_hand_card_ids, root_candidate_masks = _map_valid_prefix(
         roots.valid,
         (
             jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_),
@@ -337,7 +359,7 @@ def _compile_multi_root_semantics(
         request.target_boundary,
         transition_capacity=source_transition_count,
     )
-    historical_tape = compile_historical_semantic_tape(
+    historical_tape, historical_clue_contexts = compile_historical_semantic_tape(
         boundary,
         request.target_boundary,
         jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
@@ -362,14 +384,9 @@ def _compile_multi_root_semantics(
                 target_boundary=root_boundary,
                 legal_action_mask=root_legal_action_mask[root_id],
             )
-            seed = empty_hsm_result(
-                generation_id=projection.generation_id,
-                request=root_request,
-            )
-            historical_replay = project_historical_connections_at_boundary(
+            historical_replay = replay_relationships_at_boundary(
                 historical_tape,
                 root_boundary,
-                seed,
             )
             retained_action = (
                 jnp.where(
@@ -386,12 +403,15 @@ def _compile_multi_root_semantics(
                 current_program,
                 root_actor,
                 historical_replay,
+                historical_clue_contexts,
                 source_by_transition,
                 retained_action_id=retained_action,
             )
             return (
                 emitted_program,
-                all_within_capacity & within_capacity,
+                all_within_capacity
+                & historical_replay.relationships.within_capacity
+                & within_capacity,
             )
 
         def emit_invalid(_: None):
@@ -413,14 +433,9 @@ def _compile_multi_root_semantics(
         (program, sources_within_capacity),
         jnp.arange(root_count, dtype=jnp.int32),
     )
-    current_seed = empty_hsm_result(
-        generation_id=projection.generation_id,
-        request=request,
-    )
-    current_replay = project_historical_connections_at_boundary(
+    current_replay = replay_relationships_at_boundary(
         historical_tape,
         request.target_boundary,
-        current_seed,
     )
     program, current_within_capacity = append_current_play_discard_plan(
         program,
@@ -443,5 +458,9 @@ def _compile_multi_root_semantics(
             root_legal_action_mask=root_legal_action_mask,
             root_source_transition_mask=root_source_transition_mask,
         ),
-        within_capacity=within_capacity & current_within_capacity,
+        within_capacity=(
+            within_capacity
+            & current_replay.relationships.within_capacity
+            & current_within_capacity
+        ),
     )
