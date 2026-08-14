@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from flax import struct
 
-from ..history.program_schema import (
+from .source_schema import (
     EvidenceAvailabilityTable,
     ProvenanceTable,
     SourceTable,
 )
-from ..projections.program_schema import OutputContributionTable
-from ..rules.relationships.program_schema import (
+from .output_schema import OutputContributionTable
+from .relationship_schema import (
     FocusedInterpretationTable,
     ObligationTable,
     PlayConnectionTable,

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
 from ..replay.limits import (
@@ -26,7 +27,7 @@ from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
 from ..rules.meaning import NUM_CLASSIFIERS, NUM_FOCUSED_MEANINGS
 from ..solver.capacities import license_contribution_count
-from .chronology import HistoricalSourceDependencies
+from ..history.chronology import HistoricalSourceDependencies
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
@@ -47,21 +48,21 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..projections.knowledge import project_base_knowledge
+from .knowledge import project_base_knowledge
 from ..rules.clues.physical import (
     empty_clue_physical_semantic_opportunities,
     empty_guarded_clue_license_opportunities,
 )
-from ..rules.play_discard.licenses import compile_action_license_opportunities
+from ..rules.clues.licenses import compile_clue_action_license_opportunities
 from ..rules.relationships.license_packing import pack_action_license_opportunities
 from ..rules.relationships.projection import map_valid_prefix
 from ..solver.knowledge_plan import (
-    ChronologicalKnowledgeCompilation,
     CompiledCluePhysicalSemantics,
-    CompiledMultiRootSemantics,
+    CompiledSemanticRootIndex,
     compile_guarded_program,
     knowledge_frame_id,
 )
+from ..solver.executable import GuardedTemporalConstraintProgram
 from ..solver.license_opportunities import (
     CORRELATED_DUPLICATE_PREDICATE_COUNT,
     ROOT_PHYSICAL_SEMANTIC_SET_COUNT,
@@ -69,7 +70,48 @@ from ..solver.license_opportunities import (
     CorrelatedGoodTouchDuplicateOpportunities,
     RootActionLicenseOpportunities,
 )
-from .semantic_tape import compile_historical_semantic_tape
+from ..history.semantic_tape import compile_historical_semantic_tape
+from ..solver.state import SolverState
+
+
+@struct.dataclass
+class ChronologicalKnowledgeCompilation:
+    """Transient guarded program and current observer knowledge projection."""
+
+    program: GuardedTemporalConstraintProgram
+    roots: CompiledSemanticRootIndex
+    solver_state: SolverState
+    hand_valid: jnp.ndarray
+    hand_card_ids: jnp.ndarray
+    candidate_identity_masks: jnp.ndarray
+
+
+@struct.dataclass
+class CompiledMultiRootSemantics:
+    """One compiler-owned semantic program shared by every replay root.
+
+    Attributes:
+        program: Shared guarded exact program.
+        roots: Boundary, actor, and action coordinates for compiled roots.
+        historical_dependencies: Chronological Source relation used by the
+            Mistaken Action fixed point.
+        root_focused_meaning_action_id: Action owning each focused meaning.
+        root_focused_meaning_valid: Validity of each focused meaning.
+        root_focused_meaning_physical_card_id: Optional physical subject card.
+        root_focused_meaning_identity_mask: Activating physical domain.
+        clue_physical_semantics: Packed guarded clue predicate references.
+        physical_semantics_within_capacity: Whether all predicates fit.
+    """
+
+    program: GuardedTemporalConstraintProgram
+    roots: CompiledSemanticRootIndex
+    historical_dependencies: HistoricalSourceDependencies
+    root_focused_meaning_action_id: jnp.ndarray
+    root_focused_meaning_valid: jnp.ndarray
+    root_focused_meaning_physical_card_id: jnp.ndarray
+    root_focused_meaning_identity_mask: jnp.ndarray
+    clue_physical_semantics: CompiledCluePhysicalSemantics
+    physical_semantics_within_capacity: jnp.ndarray
 
 
 def compile_chronological_knowledge(
@@ -425,7 +467,7 @@ def _compile_multi_root_semantics(
                 root_actor,
                 historical_semantic_tape=historical_semantic_tape,
             )
-            return compile_action_license_opportunities(
+            return compile_clue_action_license_opportunities(
                 boundary,
                 root_request,
                 base.result,

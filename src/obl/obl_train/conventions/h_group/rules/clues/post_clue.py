@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 from jax import jit
@@ -16,7 +16,6 @@ from ..canonical import (
     canonical_two_save_visible_copy_eligibility,
     canonical_visible_copy_matches,
 )
-from ...projections.semantic import HSMResult
 from ...replay.hand_geometry import select_chop_slot, select_focus_slot
 from ...replay.limits import (
     MAX_CARDS,
@@ -321,9 +320,9 @@ def _historical_clue_context(request, historical_replay):
 def compile_post_clue_projection(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: Any,
     historical_replay: HistoricalSemanticReplay,
-) -> HSMResult:
+) -> Any:
     """Compile counterfactual clue facts from one prepared replay boundary."""
 
     archive = boundary.replay

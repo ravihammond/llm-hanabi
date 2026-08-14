@@ -1,33 +1,29 @@
-"""Compile physical and relationship-based Play/Discard Action Licenses."""
+"""Compile historical clue, Good Touch, and Save Action Licenses."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 from jax import lax
 
 from ..canonical import canonical_save_principle
-from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_ACTIONS,
-    MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.capacities import license_contribution_count
-from ..meaning import Classifier, EvidenceFlag, FocusedMeaning
+from ..meaning import Classifier
 
 if TYPE_CHECKING:
     pass
 from ...solver.vocabulary import (
     KnowledgeFrameKind,
-    LicenseKind,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -35,17 +31,14 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ...solver.license_opportunities import (
     CORRELATED_DUPLICATE_PREDICATE_COUNT,
-    ActionLicenseOpportunities,
-    CorrelatedGoodTouchDuplicateOpportunities,
     RootActionLicenseOpportunities,
 )
-from ..clues.physical import compile_guarded_clue_license_opportunities
-from ..relationships.licenses import response_license_source_values
+from .physical import compile_guarded_clue_license_opportunities
+from ..relationships.licenses import attach_response_dependencies
 from ..relationships.projection import HistoricalSemanticReplay
 
 
@@ -73,7 +66,39 @@ def _compile_physical_license_rows(
     correlated_gotten_card_ids,
     correlated_identity_masks,
 ):
-    """Build ordinary and correlated Good Touch physical license rows."""
+    """Build clue-owned physical Action License opportunities.
+
+    Args:
+        domain: Focus Candidate Identity Mask in the historical actor frame.
+        save_principle_by_identity: Boolean ``[NUM_IDENTITIES]`` Save result.
+        identity_bits: One-bit masks with shape ``[NUM_IDENTITIES]``.
+        rule_follow: Projected Follow table ``[classifier, action]``.
+        override_active: Whether this root/action owns physical clue overrides.
+        opportunity_action_id: Scalar action coordinate in the output table.
+        follow_domain: Focus identities supporting Focused Clue Follow.
+        violation_domain: Focus identities supporting Focused Clue Violation.
+        rule_violation: Projected Violation table ``[classifier, action]``.
+        focus_card: Scalar Stable Card ID owning focus predicates.
+        side_new: Newly touched non-focus mask ``[MAX_HAND_SIZE]``.
+        hand: Recipient Stable Card IDs in fixed Hand Slot order.
+        side_good_touch_masks: Per-slot Good Touch identity masks.
+        focus_good_touch_domain: Good Touch identities for the focus card.
+        side_bad_touch_masks: Per-slot Bad Touch identity masks.
+        slot_axis: Canonical ``[MAX_HAND_SIZE]`` Hand Slot indices.
+        active: Whether this historical clue root is observer-visible and valid.
+        focus_bad_touch_domain: Bad Touch identities for the focus card.
+        correlated_duplicate_valid: Fixed-capacity duplicate-predicate validity.
+        correlated_new_card_ids: Stable new-card IDs for duplicate predicates.
+        correlated_gotten_card_ids: Stable gotten-card IDs for duplicate rows.
+        correlated_identity_masks: Identity guards for duplicate predicates.
+
+    Returns:
+        A tuple containing ordinary license validity and physical predicates,
+        resolved Follow validity, and correlated Good Touch duplicate rows.
+        Every ordinary tensor is padded to the classifier/action capacities;
+        invalid physical coordinates are ``-1`` and masks are zero. The helper
+        consumes only observer-legal domains prepared by the clue context.
+    """
 
     save_principle_domain = domain & jnp.bitwise_or.reduce(
         jnp.where(save_principle_by_identity, identity_bits, jnp.uint32(0))
@@ -262,260 +287,44 @@ def _compile_physical_license_rows(
     )
 
 
-def _attach_response_dependencies(
-    archive,
-    request,
-    result,
-    acting_player,
-    response_action_ids,
-    classification,
-    ready_source_by_card,
-    retained_action_id,
-    safe_retained_action,
-    valid,
-    follow_valid,
-    physical_predicate_count,
-    physical_card_ids,
-    physical_identity_masks,
-    clue_physical_semantics,
-    guarded_clue_licenses,
-    focused_meaning_valid,
-    focused_meaning_physical_card_id,
-    focused_meaning_identity_mask,
-    good_touch_duplicate_valid,
-    good_touch_duplicate_new_card_id,
-    good_touch_duplicate_gotten_card_id,
-    good_touch_duplicate_identity_mask,
-) -> RootActionLicenseOpportunities:
-    """Attach chronological response Sources and waiting-play fallbacks."""
-
-    response_source_transition = response_license_source_values(
-        archive=archive,
-        request=request,
-        result=result,
-        semantic_actor=acting_player,
-        connection_source_values=result.play_connections.source_transition_index,
-        obligation_source_values=result.obligations.source_transition_index,
-        missing_value=MAX_TRANSITIONS,
-        action_ids=response_action_ids,
-    ).astype(jnp.int16)
-    focused_play = classification.focused_meaning_mask[:, int(FocusedMeaning.PLAY)]
-    connection_action_ids = jnp.nonzero(
-        focused_play, size=result.play_connections.valid.size, fill_value=0
-    )[0]
-    connection_axis = jnp.arange(result.play_connections.valid.size, dtype=jnp.int32)
-    current_connection = (
-        result.play_connections.valid
-        & (result.play_connections.source_transition_index == request.target_boundary)
-        & (connection_axis < jnp.sum(focused_play, dtype=jnp.int32))
-    )
-    prerequisite_axis = jnp.arange(
-        result.play_connections.prerequisite_card_ids.shape[1], dtype=jnp.int32
-    )
-    prerequisite_valid = current_connection[:, None] & (
-        prerequisite_axis[None, :] < result.play_connections.prerequisite_count[:, None]
-    )
-    prerequisite_cards = jnp.clip(
-        result.play_connections.prerequisite_card_ids, 0, MAX_CARDS - 1
-    )
-    prerequisite_sources = ready_source_by_card[prerequisite_cards]
-    every_prerequisite_has_source = jnp.all(
-        ~prerequisite_valid | (prerequisite_sources >= 0), axis=1
-    )
-    connection_dependency_count = jnp.where(
-        current_connection
-        & (result.play_connections.prerequisite_count > 0)
-        & every_prerequisite_has_source,
-        result.play_connections.prerequisite_count,
-        0,
-    ).astype(jnp.int32)
-    connection_dependencies = jnp.where(
-        prerequisite_valid & every_prerequisite_has_source[:, None],
-        prerequisite_sources,
-        jnp.int16(-1),
-    )[:, :_MAX_PLAY_PREREQUISITES]
-    if retained_action_id is None:
-        dependency_actions = jnp.where(
-            current_connection, connection_action_ids, MAX_ACTIONS
-        )
-        opportunity_action_count = MAX_ACTIONS
-        waiting_play = classification.semantic_evidence_mask[
-            :, int(EvidenceFlag.PLAY_WAITING)
-        ]
-    else:
-        selected_connection = current_connection & (
-            connection_action_ids == safe_retained_action
-        )
-        dependency_actions = jnp.where(selected_connection, 0, 1)
-        opportunity_action_count = 1
-        waiting_play = lax.dynamic_index_in_dim(
-            classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_WAITING)],
-            safe_retained_action,
-            axis=0,
-            keepdims=True,
-        )
-    action_dependency_count = (
-        jnp.zeros((opportunity_action_count,), dtype=jnp.int32)
-        .at[dependency_actions]
-        .set(connection_dependency_count, mode="drop")
-    )
-    action_dependencies = (
-        jnp.full(
-            (opportunity_action_count, _MAX_PLAY_PREREQUISITES), -1, dtype=jnp.int16
-        )
-        .at[dependency_actions]
-        .set(connection_dependencies, mode="drop")
-    )
-    dependent_waiting = waiting_play & (action_dependency_count > 0)
-    source_transition_index = jnp.broadcast_to(
-        response_source_transition[None, :, :], valid.shape
-    )
-    source_transition_index = source_transition_index.at[
-        0, int(Classifier.FOCUSED_CLUE)
-    ].set(
-        jnp.where(
-            dependent_waiting,
-            jnp.int16(-1),
-            source_transition_index[0, int(Classifier.FOCUSED_CLUE)],
-        )
-    )
-    required_source_count = jnp.zeros(valid.shape, dtype=jnp.int32)
-    required_source_count = required_source_count.at[
-        0, int(Classifier.FOCUSED_CLUE)
-    ].set(jnp.where(dependent_waiting, action_dependency_count, 0))
-    required_source_count = required_source_count.at[
-        3, int(Classifier.FOCUSED_CLUE)
-    ].set(jnp.where(dependent_waiting, action_dependency_count, 0))
-    required_source_transition_indices = jnp.full(
-        valid.shape + (_MAX_PLAY_PREREQUISITES,), -1, dtype=jnp.int16
-    )
-    required_dependencies = jnp.where(
-        dependent_waiting[:, None], action_dependencies, jnp.int16(-1)
-    )
-    required_source_transition_indices = required_source_transition_indices.at[
-        0, int(Classifier.FOCUSED_CLUE)
-    ].set(required_dependencies)
-    required_source_transition_indices = required_source_transition_indices.at[
-        3, int(Classifier.FOCUSED_CLUE)
-    ].set(required_dependencies)
-    fallback_violation = dependent_waiting & follow_valid[int(Classifier.FOCUSED_CLUE)]
-    valid = valid.at[2, int(Classifier.FOCUSED_CLUE)].set(fallback_violation)
-    valid = valid.at[3, int(Classifier.FOCUSED_CLUE)].set(fallback_violation)
-    positive = valid.at[3, int(Classifier.FOCUSED_CLUE)].set(False)
-    source_transition_index = source_transition_index.at[
-        2:4, int(Classifier.FOCUSED_CLUE)
-    ].set(jnp.int16(-1))
-    physical_predicate_count = physical_predicate_count.at[
-        2, int(Classifier.FOCUSED_CLUE)
-    ].set(
-        jnp.where(
-            fallback_violation,
-            physical_predicate_count[0, int(Classifier.FOCUSED_CLUE)],
-            0,
-        )
-    )
-    physical_predicate_count = physical_predicate_count.at[
-        3, int(Classifier.FOCUSED_CLUE)
-    ].set(
-        jnp.where(
-            fallback_violation,
-            physical_predicate_count[0, int(Classifier.FOCUSED_CLUE)],
-            0,
-        )
-    )
-    physical_card_ids = physical_card_ids.at[2, int(Classifier.FOCUSED_CLUE)].set(
-        jnp.where(
-            fallback_violation[:, None],
-            physical_card_ids[0, int(Classifier.FOCUSED_CLUE)],
-            -1,
-        )
-    )
-    physical_card_ids = physical_card_ids.at[3, int(Classifier.FOCUSED_CLUE)].set(
-        jnp.where(
-            fallback_violation[:, None],
-            physical_card_ids[0, int(Classifier.FOCUSED_CLUE)],
-            -1,
-        )
-    )
-    physical_identity_masks = physical_identity_masks.at[
-        2, int(Classifier.FOCUSED_CLUE)
-    ].set(
-        jnp.where(
-            fallback_violation[:, None],
-            physical_identity_masks[0, int(Classifier.FOCUSED_CLUE)],
-            jnp.uint32(0),
-        )
-    )
-    physical_identity_masks = physical_identity_masks.at[
-        3, int(Classifier.FOCUSED_CLUE)
-    ].set(
-        jnp.where(
-            fallback_violation[:, None],
-            physical_identity_masks[0, int(Classifier.FOCUSED_CLUE)],
-            jnp.uint32(0),
-        )
-    )
-    reference_padding = jnp.full(valid.shape, -1, dtype=jnp.int32)
-    return RootActionLicenseOpportunities(
-        ordinary=ActionLicenseOpportunities(
-            valid=valid,
-            positive=positive,
-            kind=jnp.broadcast_to(
-                jnp.asarray(
-                    (int(LicenseKind.FOLLOW),)
-                    + (int(LicenseKind.VIOLATION),) * (_LICENSE_CONTRIBUTION_COUNT - 1),
-                    dtype=jnp.uint8,
-                )[:, None, None],
-                valid.shape,
-            ),
-            decision_id=reference_padding,
-            guard_id=reference_padding,
-            source_transition_index=source_transition_index,
-            required_source_count=required_source_count,
-            required_source_transition_indices=required_source_transition_indices,
-            physical_predicate_count=physical_predicate_count,
-            physical_card_ids=physical_card_ids,
-            physical_identity_masks=physical_identity_masks,
-            physical_predicate_set_count=jnp.zeros(valid.shape, dtype=jnp.int32),
-            physical_predicate_set_handle=jnp.full(
-                valid.shape + (MAX_HAND_SIZE,), -1, dtype=jnp.int32
-            ),
-            physical_predicate_set_expected=jnp.ones(
-                valid.shape + (MAX_HAND_SIZE,), dtype=jnp.bool_
-            ),
-            focused_meaning_valid=focused_meaning_valid,
-            focused_meaning_physical_card_id=focused_meaning_physical_card_id,
-            focused_meaning_identity_mask=focused_meaning_identity_mask,
-        ),
-        correlated_good_touch_duplicates=CorrelatedGoodTouchDuplicateOpportunities(
-            valid=good_touch_duplicate_valid,
-            new_card_id=good_touch_duplicate_new_card_id,
-            gotten_card_id=good_touch_duplicate_gotten_card_id,
-            identity_mask=good_touch_duplicate_identity_mask,
-        ),
-        clue_physical_semantics=clue_physical_semantics,
-        guarded_clue_licenses=guarded_clue_licenses,
-    )
+from .license_context import prepare_historical_clue_license_context
 
 
-from .clue_license_context import prepare_historical_clue_license_context
-
-
-def compile_action_license_opportunities(
+def compile_clue_action_license_opportunities(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: Any,
     acting_player: jnp.ndarray,
     historical_replay: HistoricalSemanticReplay,
     *,
     retained_action_id: jnp.ndarray | None = None,
 ) -> RootActionLicenseOpportunities:
-    """Compile exact action licenses for one semantic root.
+    """Compile exact clue-family Action Licenses for one semantic root.
 
     The selected outer observer determines the surviving physical domains, but
     the historical actor interprets the action in each such world. Ordinary
     projected rule rows and hindsight physical predicates are emitted through
     this one canonical compiler.
+
+    Args:
+        boundary: Prepared outer-observer boundary containing privacy-safe
+            physical domains and stable hand geometry.
+        request: Target/evidence boundaries and authority legality coordinate.
+        result: Fixed-shape semantic result containing durable clue and
+            relationship facts. Relationship lifecycle is consumed through its
+            public response-dependency interface, not reconstructed here.
+        acting_player: Scalar historical actor interpreting this semantic root.
+        historical_replay: Chronological gotten, ready, and relationship facts.
+        retained_action_id: Optional scalar Canonical Action ID. When present,
+            action-shaped rows are compacted to width one without changing
+            their semantic or physical predicates.
+
+    Returns:
+        Fixed-capacity clue-owned ordinary, guarded, and correlated duplicate
+        opportunities. All masks retain classifier/action ordering, invalid
+        rows use canonical padding, and physical domains remain relative to the
+        supplied outer observer. Relationship Sources and retraction rows are
+        attached by the relationship owner before the value is returned.
     """
     archive = boundary.replay
     context = prepare_historical_clue_license_context(
@@ -697,7 +506,7 @@ def compile_action_license_opportunities(
         correlated_gotten_card_ids,
         correlated_identity_masks,
     )
-    return _attach_response_dependencies(
+    return attach_response_dependencies(
         archive,
         request,
         result,

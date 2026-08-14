@@ -18,7 +18,7 @@ from ..replay.limits import (
     MAX_ACTIONS,
     MAX_TRANSITIONS,
 )
-from ..rules.meaning import NUM_CLASSIFIERS
+from .vocabulary import NUM_CLASSIFIERS
 from .executable import GuardedTemporalConstraintProgram
 from .license_schema import ActionLicenseTable
 from .predicate_schema import PhysicalPredicateSetTable

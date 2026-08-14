@@ -7,16 +7,45 @@ atomicity, padding, and the opportunity-to-row identity mapping.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax.numpy as jnp
 from flax import struct
 
-from ..rules.canonical import CanonicalSignedDNF
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .predicate_schema import PhysicalPredicateSetTable
 from .vocabulary import (
     NULL_ROW_ID,
     PhysicalPredicatePolarity,
 )
+
+
+class CanonicalSignedDNF(NamedTuple):
+    """Fixed-shape disjunction of signed physical-identity clauses.
+
+    Attributes:
+        clause_valid: Valid prefix mask on the disjunction's clause axis.
+        atom_valid: Per-clause mask selecting participating atom rows.
+        atom_card_id: Stable Card ID referenced by each valid atom.
+        atom_identity_mask: Candidate identities tested by each atom.
+        atom_is_match: Whether each atom requires membership; false means
+            exclusion. Invalid atoms and clauses are structural padding.
+    """
+
+    clause_valid: jnp.ndarray
+    atom_valid: jnp.ndarray
+    atom_card_id: jnp.ndarray
+    atom_identity_mask: jnp.ndarray
+    atom_is_match: jnp.ndarray
+
+
+class CanonicalSignedDNFTruth(NamedTuple):
+    """Possible and proven truth of a signed DNF under observer domains."""
+
+    clause_possible: jnp.ndarray
+    clause_proven: jnp.ndarray
+    possible: jnp.ndarray
+    proven: jnp.ndarray
 
 
 @struct.dataclass

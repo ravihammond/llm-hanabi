@@ -17,10 +17,9 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..rules.meaning import NUM_CLASSIFIERS
 from .hierarchy import reduce_hierarchy
 from .executable import GuardedTemporalConstraintProgram
-from .vocabulary import LicenseKind
+from .vocabulary import LicenseKind, NUM_CLASSIFIERS, OutputSubjectKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -59,8 +58,15 @@ def _reduce_output_contributions(
     formula_truth: jnp.ndarray,
     predicate_set_truth: jnp.ndarray,
     physical_identity_domains: jnp.ndarray | None,
+    selected_action_id: jnp.ndarray | None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Reduce output rows by destination after evaluating their gates."""
+    """Reduce output rows by destination after evaluating their gates.
+
+    Action-subject outputs are candidate-local. Catalogue solving calls this
+    reducer once for each authority-legal candidate, so evidence and focused
+    meanings can only enter the signature of the candidate solve that owns
+    their Canonical Action ID. Card and relationship outputs remain shared.
+    """
 
     outputs = program.output_contributions
     safe_output_guards = jnp.maximum(outputs.guard_id, 0)
@@ -110,6 +116,13 @@ def _reduce_output_contributions(
         & output_formula_active
         & (~has_connection_package | connection_package_holds[safe_output_connections])
     )
+    if selected_action_id is not None:
+        action_subject = outputs.application_subject_kind == int(
+            OutputSubjectKind.CANONICAL_ACTION
+        )
+        output_contribution_active &= ~action_subject | (
+            outputs.application_subject_id == selected_action_id.astype(jnp.int16)
+        )
     safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
     selected_identity_mask = jnp.where(
         has_connection_package,
@@ -279,6 +292,7 @@ def interpretation_reducers(
     static_plan: _ExactStaticPlan | None = None,
     license_row_active: jnp.ndarray | None = None,
     source_row_active: jnp.ndarray | None = None,
+    selected_action_id: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Evaluate one verified interpretation's fixed-shape reducer inputs.
 
@@ -405,6 +419,7 @@ def interpretation_reducers(
             formula_truth,
             predicate_set_truth,
             physical_identity_domains,
+            selected_action_id,
         )
     )
     hierarchy = reduce_hierarchy(

@@ -19,7 +19,7 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ..rules.meaning import NUM_CLASSIFIERS
+from .vocabulary import NUM_CLASSIFIERS
 from .executable import GuardedTemporalConstraintProgram
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1

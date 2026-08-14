@@ -14,12 +14,12 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from ..history.knowledge import (
+from .chronological_knowledge import (
     ChronologicalKnowledgeCompilation,
     compile_chronological_knowledge,
     compile_multi_root_semantics,
 )
-from ..outcomes import profiled_catalogue_status
+from .profile_status import profiled_catalogue_status
 from .knowledge import (
     project_compiled_knowledge,
     project_modeled_self_beliefs,
@@ -27,7 +27,6 @@ from .knowledge import (
 )
 from .profile_result import (
     HSM_PROFILE_COUNTER_COUNT,
-    MAX_HSM_PROFILE_DECISIONS,
     HSMProfileCounter,
     HSMProfiledCatalogueComputation,
     empty_hsm_profile_telemetry,
@@ -35,14 +34,11 @@ from .profile_result import (
 from .selected import FollowViolation
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..rules.play_discard.classification import (
-    finalize_profiled_play_discard,
-    project_selected_follow_violation,
-)
 from ..rules.play_discard.early_game import is_early_game
 from ..solver.capacities import RuntimeShape, selected_action_license_count
+from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 from ..solver.decisions import profile_decision_coordinates
-from ..solver.knowledge_plan import CompiledMultiRootSemantics
+from .chronological_knowledge import CompiledMultiRootSemantics
 from ..solver.vocabulary import KnowledgeFrameKind
 
 
@@ -144,17 +140,21 @@ def _solve_and_project_selected_action(
             compilation,
             multi_root,
             selected_action_id,
+            early_game,
             runtime_shape,
         )
-        return project_selected_follow_violation(
-            boundary,
-            request,
-            selected_action_id,
-            selected_context.semantics,
-            selected_context.relationships,
-            compilation.candidate_identity_masks,
-            selected_context.qualifying_clue_remains,
-            early_game,
+        safe_action = jnp.clip(
+            selected_action_id.astype(jnp.int32),
+            0,
+            selected_context.action_classification.final_follow_mask.size - 1,
+        )
+        return FollowViolation(
+            follows=selected_context.action_classification.final_follow_mask[
+                safe_action
+            ],
+            violates=selected_context.action_classification.final_violation_mask[
+                safe_action
+            ],
         )
 
 
@@ -189,14 +189,8 @@ def _solve_and_project_profiled_catalogue(
             request,
             compilation,
             multi_root,
-            runtime_shape,
-        )
-        result = finalize_profiled_play_discard(
-            boundary,
-            request,
-            result,
-            compilation.candidate_identity_masks,
             early_game,
+            runtime_shape,
         )
         result, modeled_self_beliefs = project_modeled_self_beliefs(
             boundary,
@@ -318,7 +312,7 @@ def _profile_telemetry_from_result(
         assert ledger is not None
         decision_capacity = min(
             program.decisions.valid.shape[0],
-            MAX_HSM_PROFILE_DECISIONS,
+            MAX_DECISION_DIAGNOSTIC_ROWS,
         )
         decision_card, decision_source, decision_root, decision_rule = (
             profile_decision_coordinates(program)
@@ -370,7 +364,7 @@ def _profile_telemetry_from_result(
             counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
                 diagnostics.per_decision_counter_overflow[:decision_capacity]
             ),
-            truncated=program.decisions.count > MAX_HSM_PROFILE_DECISIONS,
+            truncated=program.decisions.count > MAX_DECISION_DIAGNOSTIC_ROWS,
         )
     search = telemetry.search.replace(
         exact_solver_invocations=search_values[

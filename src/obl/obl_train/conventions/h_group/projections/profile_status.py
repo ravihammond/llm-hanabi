@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .projections.profile_result import (
+from .profile_result import (
     MAX_UNSATISFIABLE_CORE_ROWS,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
@@ -12,8 +12,8 @@ from .projections.profile_result import (
     HSMSemanticCoordinateKind,
     HSMUnsatisfiableCore,
 )
-from .projections.semantic import HSMResult
-from .replay.projection import HSMEvaluationRequest
+from .semantic import HSMResult
+from ..replay.projection import HSMEvaluationRequest
 
 
 def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:

@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 
 from ..canonical import (
-    CanonicalSignedDNF,
     canonical_hidden_source_finesse_uniqueness,
     canonical_two_save_visible_copy_dnf,
 )
+from ...solver.physical_predicates import CanonicalSignedDNF
 from ...replay.hand_geometry import select_chop_slot
 from ...replay.limits import (
     MAX_CARDS,

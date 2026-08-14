@@ -16,8 +16,8 @@ from jax import lax
 from ..replay.limits import (
     MAX_ACTIONS,
 )
-from ..rules.meaning import NUM_CLASSIFIERS
 from .hierarchy import reduce_hierarchy
+from .vocabulary import NUM_CLASSIFIERS
 from .executable import GuardedTemporalConstraintProgram
 
 from .cache import (
@@ -89,6 +89,7 @@ def _compute_selected_leaf_contribution(
             state,
             physical_identity_domains,
             static_plan=static_plan,
+            selected_action_id=selected_action_id,
         )
         rule_follow = catalogue_rule_follow[:, safe_selected_action]
         rule_violation = catalogue_rule_violation[:, safe_selected_action]

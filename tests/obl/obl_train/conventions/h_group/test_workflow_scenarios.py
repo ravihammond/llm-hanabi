@@ -22,6 +22,7 @@ from obl.obl_train.conventions.h_group.replay import (
     HGroupLaneState,
 )
 from obl.obl_train.conventions.h_group.replay.limits import MAX_ACTIONS
+from obl.obl_train.conventions.h_group.rules.meaning import Classifier, EvidenceFlag
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     PhysicalCSPCase,
@@ -1364,6 +1365,15 @@ def test_post_opening_chop_discard_matches_installed_profiler(
     profiled_actions = _profile_actions(structured)
     selected = next(action for action in profiled_actions if action["action_id"] == 1)
     assert selected == {"action_id": 1, "follows": True, "violates": False}
+    retained = next(
+        action
+        for action in structured["outcome"]["classifications"]
+        if action["action_id"] == 1
+    )
+    assert retained["rule_follows"][int(Classifier.TRASH_BEFORE_CHOP)]
+    assert not retained["rule_violations"][int(Classifier.TRASH_BEFORE_CHOP)]
+    assert retained["semantic_evidence"][int(EvidenceFlag.CHOP_DISCARD)]
+    assert not retained["semantic_evidence"][int(EvidenceFlag.KNOWN_TRASH_DISCARD)]
     assert "hierarchy_work" not in structured["outcome"]["calculation"]
     assert structured["outcome"]["calculation"]["search"][
         "exact_solver_invocations"

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 from jax import jit
 
-from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -18,7 +16,6 @@ from ...replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ...replay.projection import HSMEvaluationRequest, ObserverReplayProjection
-from ...replay.preparation import PreparedReplayBoundary
 from ...solver.capacities import license_contribution_count
 from .connections import current_obligation_candidate_card_ids
 from .state import MAX_CONNECTIONS, ObligationKind
@@ -35,7 +32,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ...history.semantic_tape import compile_historical_semantic_tape
 from .projection import (
     HistoricalSemanticReplay,
     HistoricalSemanticTape,
@@ -47,7 +43,7 @@ from .projection import (
 def project_historical_connections_at_boundary(
     tape: HistoricalSemanticTape,
     boundary: jnp.ndarray,
-    result: HSMResult,
+    result: Any,
 ) -> HistoricalSemanticReplay:
     """Materialize one boundary view from a compiled historical tape.
 
@@ -342,38 +338,13 @@ def project_historical_connections_at_boundary(
     )
 
 
-@partial(jit, static_argnames=("transition_capacity",))
-def project_historical_connections(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    disabled_source_transitions: jnp.ndarray,
-    *,
-    transition_capacity: int,
-) -> HistoricalSemanticReplay:
-    """Compile chronology and materialize the request's target boundary."""
-
-    archive = boundary.replay
-    tape = compile_historical_semantic_tape(
-        boundary,
-        request.target_boundary,
-        disabled_source_transitions,
-        transition_capacity=transition_capacity,
-    )
-    return project_historical_connections_at_boundary(
-        tape,
-        request.target_boundary,
-        result,
-    )
-
-
 @jit
 def project_obligation_notes(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: Any,
     semantic_actor: jnp.ndarray,
-) -> HSMResult:
+) -> Any:
     """Project current Prompt and Finesse candidates into profiler notes.
 
     Selected-action and catalogue response classifications are owned by the

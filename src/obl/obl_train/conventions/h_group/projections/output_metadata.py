@@ -7,10 +7,9 @@ import jax.numpy as jnp
 from ..rules.meaning import (
     HSMApplicationMeaning,
     HSMApplicationRule,
-    HSMApplicationSubjectKind,
 )
 from ..solver.license_opportunities import ROOT_PHYSICAL_SEMANTIC_SET_COUNT
-from ..solver.vocabulary import OutputKind
+from ..solver.vocabulary import OutputKind, OutputSubjectKind
 
 
 def _output_subject_kinds(
@@ -39,7 +38,7 @@ def _output_subject_kinds(
         tuple(
             jnp.full(
                 size,
-                int(HSMApplicationSubjectKind.STABLE_CARD),
+                int(OutputSubjectKind.STABLE_CARD),
                 dtype=jnp.uint8,
             )
             for size in card_sizes
@@ -47,7 +46,7 @@ def _output_subject_kinds(
         + tuple(
             jnp.full(
                 size,
-                int(HSMApplicationSubjectKind.CANONICAL_ACTION),
+                int(OutputSubjectKind.CANONICAL_ACTION),
                 dtype=jnp.uint8,
             )
             for size in action_sizes

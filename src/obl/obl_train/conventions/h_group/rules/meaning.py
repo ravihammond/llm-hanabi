@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from enum import IntEnum
 
-NUM_CLASSIFIERS = 9
+from ..solver.vocabulary import NUM_CLASSIFIERS
+
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 8
 
@@ -83,12 +84,3 @@ class HSMApplicationMeaning(IntEnum):
     EVIDENCE_CHOP_DISCARD = 53
     EVIDENCE_PLAY_PROMPT = 54
     EVIDENCE_PLAY_FINESSE = 55
-
-
-class HSMApplicationSubjectKind(IntEnum):
-    """Stable subject kinds for numeric Convention Applications."""
-
-    STABLE_CARD = 1
-    PLAY_CONNECTION = 2
-    CONNECTION_OBLIGATION = 3
-    CANONICAL_ACTION = 4

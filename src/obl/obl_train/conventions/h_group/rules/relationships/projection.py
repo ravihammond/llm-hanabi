@@ -10,8 +10,7 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ...projections.profile_result import MAX_HSM_PROFILE_DECISIONS
-from ...projections.semantic import HSMResult
+from ...solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -99,9 +98,9 @@ def pad_profile_decision_axis(
 ) -> jnp.ndarray:
     """Pad a shape-sized Decision axis to the profiler's fixed capacity."""
 
-    retained = min(values.shape[0], MAX_HSM_PROFILE_DECISIONS)
+    retained = min(values.shape[0], MAX_DECISION_DIAGNOSTIC_ROWS)
     padded = jnp.full(
-        (MAX_HSM_PROFILE_DECISIONS,) + values.shape[1:],
+        (MAX_DECISION_DIAGNOSTIC_ROWS,) + values.shape[1:],
         fill_value,
         dtype=values.dtype,
     )
@@ -152,26 +151,6 @@ def map_valid_prefix(
         store_row,
         output,
     )
-
-
-def representative_identity(
-    projection: ObserverReplayProjection,
-    card_ids: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return a stable index for calculations separately guarded by a domain.
-
-    The lowest possible identity is only an array-indexing representative. It
-    is not evidence that the represented card has that identity; callers whose
-    output depends on one concrete identity must separately prove the domain is
-    a singleton or that every possible identity yields the same conclusion.
-    """
-
-    safe_card_ids = jnp.clip(card_ids, 0, MAX_CARDS - 1)
-    domains = projection.card_identity_mask[safe_card_ids]
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-    possible = (domains[..., None] & identity_bits) != 0
-    return jnp.argmax(possible, axis=-1).astype(jnp.int16)
 
 
 def apply_effective_identity_restrictions(
@@ -609,7 +588,7 @@ class HistoricalSemanticReplay:
         ready_play_source_by_card: Establishing Source indexed by ready Stable Card.
     """
 
-    result: HSMResult
+    result: Any
     sources: HistoricalSourceFacts
     target: HistoricalBoundaryProjection
     timeline: HistoricalSemanticTimeline

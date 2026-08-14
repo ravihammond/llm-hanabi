@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ...projections.semantic import HSMResult
 from ...replay.hand_geometry import select_focus_slot
 from ...replay.limits import (
     MAX_ACTIONS,
@@ -41,20 +40,21 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ...projections.row_packing import append_valid_rows
+from ...solver.row_packing import append_valid_rows
 from ..clues.post_clue import compile_post_clue_projection
 from .guarded import ConditionalEffectiveGeometry, GuardedResultSemanticReferences
-from .projection import HistoricalSemanticReplay, representative_identity
+from .projection import HistoricalSemanticReplay
+from ...solver.knowledge_plan import representative_identity
 
 
 def append_conditional_ready_focus_connections(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay | None,
-    result: HSMResult,
+    result: Any,
     references: GuardedResultSemanticReferences,
     conditions: ConditionalEffectiveGeometry,
-) -> tuple[HSMResult, GuardedResultSemanticReferences]:
+) -> tuple[Any, GuardedResultSemanticReferences]:
     """Fork a later Ready-Play focus around surviving guarded obligations.
 
     A guarded Prompt or Finesse candidate is an invisible clue only in worlds
@@ -344,7 +344,7 @@ def _conditional_clue_classifications(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay,
-    result: HSMResult,
+    result: Any,
     conditions: ConditionalEffectiveGeometry,
 ) -> ActionClassification:
     """Reproject clue rules under each canonical conditional gotten lane."""
@@ -437,7 +437,7 @@ def append_conditional_geometry_action_licenses(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     historical_replay: HistoricalSemanticReplay | None,
-    result: HSMResult,
+    result: Any,
     conditions: ConditionalEffectiveGeometry,
     source_by_transition: jnp.ndarray,
 ) -> tuple[

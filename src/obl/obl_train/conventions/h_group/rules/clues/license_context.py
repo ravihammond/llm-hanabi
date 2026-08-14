@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import jax.numpy as jnp
 
@@ -27,13 +28,14 @@ from ...replay.state import ActionKind, CardZone
 from ...solver.knowledge_plan import build_clue_identity_mask
 from ...solver.license_opportunities import CORRELATED_DUPLICATE_PREDICATE_COUNT
 from ...solver.license_opportunities import CluePhysicalSemanticOpportunities
-from ..clues.physical import (
+from .physical import (
     compile_clue_physical_semantic_opportunities,
     giver_visible_hand_geometry,
 )
 from ..evidence import ActionClassification
+from ..relationships.clue_context import prepare_historical_clue_relationship_context
 from ..relationships.projection import (
-    canonical_play_connection_projection,
+    HistoricalSemanticReplay,
     apply_effective_identity_restrictions,
 )
 
@@ -124,24 +126,101 @@ class HistoricalClueLicenseContext:
     waiting_play: jnp.ndarray
 
 
+def _known_trash_slots(
+    hand: jnp.ndarray,
+    literal_identity_masks: jnp.ndarray,
+    trash_identity_mask: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return recipient Hand Slots whose literal knowledge is all Trash.
+
+    Args:
+        hand: Stable Card IDs with shape ``[MAX_HAND_SIZE]`` and ``-1`` padding.
+        literal_identity_masks: Literal masks indexed by Stable Card ID.
+        trash_identity_mask: Public Trash identity subset at this boundary.
+
+    Returns:
+        Boolean ``[MAX_HAND_SIZE]`` mask. Empty knowledge and padded slots are
+        false, so convention-derived inference cannot masquerade as literal
+        recipient knowledge.
+    """
+
+    safe_hand = jnp.clip(hand, 0, MAX_CARDS - 1)
+    hand_masks = literal_identity_masks[safe_hand]
+    return (hand >= 0) & (hand_masks != 0) & (hand_masks & ~trash_identity_mask == 0)
+
+
+def _historical_clue_active(
+    action_kind: jnp.ndarray,
+    target_boundary: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+    focus_card: jnp.ndarray,
+    action_id: jnp.ndarray,
+    acting_player: jnp.ndarray,
+    transition_actor: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether one archived clue owns a visible semantic root.
+
+    Args:
+        action_kind: Scalar archived ``ActionKind`` value.
+        target_boundary: Scalar boundary containing the accepted action.
+        evidence_boundary: Exclusive observer evidence boundary.
+        focus_card: Scalar projected or literal Stable Card focus.
+        action_id: Scalar accepted Canonical Action ID.
+        acting_player: Scalar actor requested for historical semantics.
+        transition_actor: Scalar authority actor at the target boundary.
+
+    Returns:
+        Whether the action is a hindsight-visible clue with valid action/focus
+        coordinates owned by the requested historical actor.
+    """
+
+    is_clue = (action_kind == int(ActionKind.REVEAL_COLOR)) | (
+        action_kind == int(ActionKind.REVEAL_RANK)
+    )
+    return (
+        is_clue
+        & (target_boundary < evidence_boundary)
+        & (focus_card >= 0)
+        & (action_id >= 0)
+        & (acting_player == transition_actor)
+    )
+
+
 def prepare_historical_clue_license_context(
     boundary: PreparedReplayBoundary,
-    request,
-    result,
-    acting_player,
-    historical_replay,
+    request: Any,
+    result: Any,
+    acting_player: jnp.ndarray,
+    historical_replay: HistoricalSemanticReplay,
 ) -> HistoricalClueLicenseContext:
-    """Compile actor-relative physical and direct-meaning clue evidence."""
+    """Compile actor-relative physical and direct-meaning clue evidence.
 
+    Args:
+        boundary: Prepared observer boundary. Physical domains and visible hand
+            geometry are read at ``request.target_boundary``; hidden identities
+            outside that observer's legitimate view are never inspected.
+        request: Evaluation coordinate containing scalar target/evidence Replay
+            Boundaries and the outer perspective player.
+        result: Fixed-shape semantic result whose clue classification, Play
+            Connections, and obligations were produced by their owning slices.
+        acting_player: Scalar historical semantic actor. The clue is active only
+            when this actor matches the archived transition actor.
+        historical_replay: Relationship projection with chronological gotten,
+            ready-Play Source, connection, and obligation facts.
+
+    Returns:
+        An immutable clue-owned context. Identity fields use the canonical
+        ``NUM_IDENTITIES`` bit axis, hand fields use ``MAX_HAND_SIZE`` padding,
+        and correlated Good Touch fields use their fixed solver capacity.
+        Invalid cards, actions, and relationship rows remain masked; physical
+        predicates are outer-observer legal and convention meanings are kept
+        separate from literal archive facts.
+    """
     archive = boundary.replay
     transition = request.target_boundary.astype(jnp.int32)
     prepared_actor = boundary.actors
     action_id = archive.transition_action_id[transition]
     kind = archive.transition_action_kind[transition]
-    clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
-        kind == int(ActionKind.REVEAL_RANK)
-    )
-    hindsight_visible = transition < request.evidence_boundary
     hand = prepared_actor.hand_card_ids_by_player[
         transition, archive.transition_target_player[transition].astype(jnp.int32)
     ]
@@ -236,40 +315,26 @@ def prepare_historical_clue_license_context(
     two_save = save_meanings.two_save
     critical_save = save_meanings.critical_save
     recipient = archive.transition_target_player[transition].astype(jnp.int32)
-    effective_identity_masks = historical_timeline.effective_identity_mask_before[
-        transition
-    ]
-    prompt_identity_domains = prepared_actor.literal_owner_identity_domains[transition]
-    source_domains = apply_effective_identity_restrictions(
-        effective_identity_masks,
-        actor_domains,
+    relationship_context = prepare_historical_clue_relationship_context(
+        boundary,
+        historical_replay,
+        transition=transition,
+        acting_player=acting_player,
+        focus_card=focus_card,
+        actor_domains=actor_domains,
     )
-    blocked_finesse_owner = historical_timeline.blocked_finesse_owner_before[transition]
-    exact_connections = canonical_play_connection_projection(
-        focus_identity=identity_axis.astype(jnp.int16),
-        focus_card_id=jnp.broadcast_to(focus_card, (NUM_IDENTITIES,)),
-        giver=acting_player,
-        recipient=jnp.broadcast_to(recipient, (NUM_IDENTITIES,)),
-        num_players=archive.num_players,
-        fireworks=fireworks,
-        hand_card_ids=visible_hands,
-        card_in_hand=archive.card_zone[transition] == int(CardZone.HAND),
-        card_owner=archive.card_owner_seat[transition],
-        card_slot=archive.card_slot[transition],
-        already_gotten_by_card=already_gotten_by_card,
-        prompt_candidate_gotten_by_card=archive.literal_gotten_before[transition],
-        prompt_identity_domains=prompt_identity_domains,
-        finesse_identity_domains=source_domains,
-        blocked_finesse_owner=blocked_finesse_owner,
-    )
-    waiting_play = exact_connections.waiting_play
+    effective_identity_masks = relationship_context.effective_identity_masks
+    source_domains = relationship_context.source_domains
+    blocked_finesse_owner = relationship_context.blocked_finesse_owner
+    exact_connections = relationship_context.connections
+    waiting_play = relationship_context.waiting_play
     literal_recipient_masks = archive.literal_identity_mask_before[
         transition, recipient
     ]
-    known_trash = (
-        (hand >= 0)
-        & (literal_recipient_masks[safe_hand] != 0)
-        & (literal_recipient_masks[safe_hand] & ~trash_identity_mask == 0)
+    known_trash = _known_trash_slots(
+        hand,
+        literal_recipient_masks,
+        trash_identity_mask,
     )
     recipient_has_known_trash = jnp.any(known_trash)
     touched_now = (hand >= 0) & archive.touched_card_mask[transition, safe_hand]
@@ -343,12 +408,14 @@ def prepare_historical_clue_license_context(
     correlated_identity_masks = duplicate_projection.correlated_identity_mask.reshape(
         (CORRELATED_DUPLICATE_PREDICATE_COUNT,)
     )
-    active = (
-        clue
-        & hindsight_visible
-        & (focus_card >= 0)
-        & (action_id >= 0)
-        & (acting_player == archive.transition_actor[transition])
+    active = _historical_clue_active(
+        kind,
+        transition,
+        request.evidence_boundary,
+        focus_card,
+        action_id,
+        acting_player,
+        archive.transition_actor[transition],
     )
     giver_visible_cards, giver_visible_is_chop = giver_visible_hand_geometry(
         visible_hands, acting_player, already_gotten_by_card

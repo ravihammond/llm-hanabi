@@ -22,8 +22,8 @@ from ..rules.evidence import ActionClassification, CardNotes
 from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
 from ..rules.relationships.state import MAX_CONNECTIONS, MAX_OBLIGATIONS
 from ..solver.diagnostics import CapacityDiagnostics
+from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
-MAX_HSM_PROFILE_DECISIONS = 1474
 HSM_PROFILE_COUNTER_COUNT = 18
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
 _NULL_ACTION_ID = -1
@@ -380,22 +380,22 @@ def empty_hsm_profile_telemetry(
     modeled_hand_masks = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32)
     decisions = None
     if include_decisions:
-        decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
+        decision_valid = jnp.zeros((MAX_DECISION_DIAGNOSTIC_ROWS,), dtype=jnp.bool_)
         decision_int16 = jnp.full(
-            (MAX_HSM_PROFILE_DECISIONS,),
+            (MAX_DECISION_DIAGNOSTIC_ROWS,),
             -1,
             dtype=jnp.int16,
         )
         decision_counts = jnp.zeros(
-            (MAX_HSM_PROFILE_DECISIONS,),
+            (MAX_DECISION_DIAGNOSTIC_ROWS,),
             dtype=jnp.int32,
         )
         decisions = HSMProfileDecisionLedger(
             valid=decision_valid,
             decision_index=decision_int16,
-            kind=jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.uint8),
+            kind=jnp.zeros((MAX_DECISION_DIAGNOSTIC_ROWS,), dtype=jnp.uint8),
             card_id=jnp.full(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 NULL_CARD_ID,
                 dtype=jnp.int8,
             ),
@@ -403,7 +403,7 @@ def empty_hsm_profile_telemetry(
             root_boundary=decision_int16,
             rule_id=decision_int16,
             domain_width=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.uint8,
             ),
             relevant=decision_valid,
@@ -412,7 +412,7 @@ def empty_hsm_profile_telemetry(
             contradictory_children=decision_counts,
             completed_residuals=decision_counts,
             counter_overflow=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS, 4),
+                (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
                 dtype=jnp.bool_,
             ),
             truncated=jnp.asarray(False, dtype=jnp.bool_),

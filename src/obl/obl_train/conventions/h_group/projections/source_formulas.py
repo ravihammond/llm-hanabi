@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 
-from ..projections.semantic import HSMResult
+from .semantic import HSMResult
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -15,12 +15,12 @@ from ..replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.projection import HSMEvaluationRequest
-from .capacities import license_contribution_count
+from ..solver.capacities import license_contribution_count
 
 if TYPE_CHECKING:
     pass
-from .executable import GuardedTemporalConstraintProgram
-from .vocabulary import (
+from ..solver.executable import GuardedTemporalConstraintProgram
+from ..solver.vocabulary import (
     KnowledgeFrameKind,
     PredicateFormulaKind,
 )

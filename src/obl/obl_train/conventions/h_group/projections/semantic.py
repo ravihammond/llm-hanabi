@@ -25,7 +25,7 @@ from ..rules.relationships.state import (
     PlayConnections,
 )
 from ..solver.diagnostics import CapacityDiagnostics, SolverDiagnostics
-from .profile_result import MAX_HSM_PROFILE_DECISIONS
+from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
 if TYPE_CHECKING:
     from ..replay.projection import HSMEvaluationRequest
@@ -216,28 +216,28 @@ def empty_hsm_result(
             semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
             semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
             search_decision_mask=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.bool_,
             ),
             per_decision_choice_attempt_count=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.int32,
             ),
             per_decision_feasible_child_count=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.int32,
             ),
             per_decision_contradictory_child_count=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.int32,
             ),
             per_decision_completed_residual_count=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS,),
+                (MAX_DECISION_DIAGNOSTIC_ROWS,),
                 dtype=jnp.int32,
             ),
             search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
             per_decision_counter_overflow=jnp.zeros(
-                (MAX_HSM_PROFILE_DECISIONS, 4),
+                (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
                 dtype=jnp.bool_,
             ),
         ),

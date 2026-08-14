@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 from flax import struct
 from jax import jit
 
-from ..history.chronology import HistoricalSourceDependencies
-from ..projections.semantic import HSMResult
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -24,8 +22,6 @@ from .capacities import ProgramTable, license_contribution_count
 
 if TYPE_CHECKING:
     from .capacities import RuntimeShape
-    from ..rules.play_discard.classification import SelectedPlayDiscardState
-    from ..rules.relationships.current import SelectedRelationshipState
 
 from .executable import GuardedTemporalConstraintProgram
 from .knowledge_schema import (
@@ -37,7 +33,6 @@ from .vocabulary import (
     KnowledgeFrameKind,
 )
 from .program_initialization import empty_constraint_program
-from .state import SolverState
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -47,43 +42,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..rules.relationships.projection import representative_identity
-
-
-@struct.dataclass
-class ChronologicalKnowledgeCompilation:
-    """Transient guarded program and its current observer projection.
-
-    Attributes:
-        program: Fixed-shape guarded temporal constraints for the request.
-        roots: Coordinate index into compiler-owned counterfactual clue guards.
-        solver_state: Query-resolved exact solver state shared by projections.
-        hand_valid: Valid slots in the selected observer's current hand.
-        hand_card_ids: Stable Card IDs occupying those hand slots.
-        candidate_identity_masks: Literal actor knowledge for those cards.
-    """
-
-    program: GuardedTemporalConstraintProgram
-    roots: "CompiledSemanticRootIndex"
-    solver_state: SolverState
-    hand_valid: jnp.ndarray
-    hand_card_ids: jnp.ndarray
-    candidate_identity_masks: jnp.ndarray
-
-
-@struct.dataclass
-class SelectedKnowledgeProjection:
-    """Width-one semantic state plus a retained current-action dependency.
-
-    Attributes:
-        semantics: Action-local facts required by the training hierarchy reducer.
-        qualifying_clue_remains: Whether a non-Tempo focused clue still follows
-            at this Replay Boundary and therefore vetoes an Early Game chop.
-    """
-
-    semantics: "SelectedPlayDiscardState"
-    relationships: "SelectedRelationshipState"
-    qualifying_clue_remains: jnp.ndarray
 
 
 @struct.dataclass
@@ -120,41 +78,6 @@ class CompiledSemanticRootIndex:
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
-
-
-@struct.dataclass
-class CompiledMultiRootSemantics:
-    """One compiler-owned semantic program shared by every replay root.
-
-    The chronological program and semantic rows are compiled once.  Root
-    coordinates then select compact row ranges and the source-transition mask
-    used by a fused diagnosis-free exact pass.  ``outer_observer`` remains the
-    scalar stored by ``roots``; it is never replaced with a historical actor.
-
-    Attributes:
-        program: Shared guarded temporal constraint program.
-        roots: Boundary/actor/action coordinates into the shared program.
-        historical_dependencies: Sole chronological Source relation used by
-            every historical fixed-point pass.
-        root_focused_meaning_action_id: Canonical Action represented by each
-            root-local focused-meaning row.
-        root_focused_meaning_valid: Whether each root-local focused meaning is
-            semantically possible.
-        root_focused_meaning_physical_card_id: Stable Card whose exact identity
-            controls each focused meaning, or -1 for unconditional meanings.
-        root_focused_meaning_identity_mask: Physical Identity domain that
-            activates each guarded focused meaning.
-    """
-
-    program: GuardedTemporalConstraintProgram
-    roots: CompiledSemanticRootIndex
-    historical_dependencies: HistoricalSourceDependencies
-    root_focused_meaning_action_id: jnp.ndarray
-    root_focused_meaning_valid: jnp.ndarray
-    root_focused_meaning_physical_card_id: jnp.ndarray
-    root_focused_meaning_identity_mask: jnp.ndarray
-    clue_physical_semantics: "CompiledCluePhysicalSemantics"
-    physical_semantics_within_capacity: jnp.ndarray
 
 
 @struct.dataclass
@@ -218,6 +141,20 @@ def knowledge_frame_id(
     ) * _FRAME_KIND_COUNT + int(kind)
 
 
+def representative_identity(
+    projection: ObserverReplayProjection,
+    card_ids: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return the lowest observer-possible identity as an indexing value."""
+
+    safe_card_ids = jnp.clip(card_ids, 0, MAX_CARDS - 1)
+    domains = projection.card_identity_mask[safe_card_ids]
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    possible = (domains[..., None] & identity_bits) != 0
+    return jnp.argmax(possible, axis=-1).astype(jnp.int16)
+
+
 def _grounded_domains(
     archive: ObserverReplayProjection,
     evidence_boundary: jnp.ndarray,
@@ -233,8 +170,8 @@ def _grounded_domains(
 def apply_evidence_grounding(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
-    result: HSMResult,
-) -> HSMResult:
+    result: Any,
+) -> Any:
     """Narrow latent semantic identities without changing historical knowledge.
 
     Candidate Identity Masks and Trash notes describe what the historical

@@ -13,6 +13,7 @@ from ..replay.limits import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
+    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
@@ -35,6 +36,135 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
+
+
+def relationship_source_references(
+    compiled,
+    result,
+    request,
+    source_by_transition,
+    guarded_result_references,
+):
+    """Resolve relationship Sources and historical guards for output packing.
+
+    Args:
+        compiled: Chronological semantics containing root action/guard tables.
+        result: Current semantic projection with durable relationships.
+        request: Target Replay Boundary used to distinguish current Sources.
+        source_by_transition: Dense Source ID lookup by Replay Transition.
+        guarded_result_references: Predicate/formula references already attached
+            to guarded relationship rows.
+
+    Returns:
+        Connection and obligation Source IDs, connection guard IDs, the
+        obligation-to-connection match mask, and obligation guard IDs. Current
+        rows and rows with explicit predicate/formula guards use ``-1`` rather
+        than duplicating a historical clue guard.
+    """
+
+    safe_connection_sources = jnp.clip(
+        result.play_connections.source_transition_index, 0, MAX_TRANSITIONS - 1
+    )
+    connection_source_ids = jnp.where(
+        result.play_connections.source_transition_index >= 0,
+        source_by_transition[safe_connection_sources],
+        -1,
+    )
+    safe_obligation_sources = jnp.clip(
+        result.obligations.source_transition_index, 0, MAX_TRANSITIONS - 1
+    )
+    obligation_source_ids = jnp.where(
+        result.obligations.source_transition_index >= 0,
+        source_by_transition[safe_obligation_sources],
+        -1,
+    )
+    roots = compiled.roots
+    safe_connection_actions = jnp.clip(
+        roots.accepted_action_id[safe_connection_sources].astype(jnp.int32),
+        0,
+        MAX_ACTIONS - 1,
+    )
+    historical_connection_guard_ids = roots.clue_guard_id[
+        safe_connection_sources, safe_connection_actions
+    ]
+    current_connection = result.play_connections.valid & (
+        result.play_connections.source_transition_index == request.target_boundary
+    )
+    connection_guard_ids = jnp.where(
+        current_connection,
+        -1,
+        jnp.where(
+            (result.play_connections.source_transition_index >= 0)
+            & (
+                result.play_connections.source_transition_index
+                < request.target_boundary
+            ),
+            historical_connection_guard_ids,
+            -1,
+        ),
+    )
+    connection_guard_ids = jnp.where(
+        (guarded_result_references.connections.predicate_set_count > 0)
+        | (guarded_result_references.connections.formula_id >= 0),
+        -1,
+        connection_guard_ids,
+    )
+    safe_obligation_actions = jnp.clip(
+        roots.accepted_action_id[safe_obligation_sources].astype(jnp.int32),
+        0,
+        MAX_ACTIONS - 1,
+    )
+    historical_obligation_guard_ids = roots.clue_guard_id[
+        safe_obligation_sources, safe_obligation_actions
+    ]
+    obligation_connection_match = (
+        result.obligations.valid[:, None]
+        & result.play_connections.valid[None, :]
+        & (
+            result.obligations.source_transition_index[:, None]
+            == result.play_connections.source_transition_index[None, :]
+        )
+        & (
+            result.obligations.provenance_id[:, None]
+            == result.play_connections.provenance_id[None, :]
+        )
+        & (
+            result.obligations.focus_card_id[:, None]
+            == result.play_connections.focus_card_id[None, :]
+        )
+        & (
+            result.obligations.focus_identity_mask[:, None]
+            == result.play_connections.focus_identity_mask[None, :]
+        )
+    )
+    current_obligation = jnp.any(
+        obligation_connection_match & current_connection[None, :], axis=1
+    )
+    matched_connection = jnp.argmax(obligation_connection_match, axis=1)
+    current_obligation_guard_ids = connection_guard_ids[matched_connection]
+    obligation_guard_ids = jnp.where(
+        current_obligation,
+        current_obligation_guard_ids,
+        jnp.where(
+            (result.obligations.source_transition_index >= 0)
+            & (result.obligations.source_transition_index < request.target_boundary),
+            historical_obligation_guard_ids,
+            -1,
+        ),
+    )
+    obligation_guard_ids = jnp.where(
+        (guarded_result_references.obligations.predicate_set_count > 0)
+        | (guarded_result_references.obligations.formula_id >= 0),
+        -1,
+        obligation_guard_ids,
+    )
+    return (
+        connection_source_ids,
+        obligation_source_ids,
+        connection_guard_ids,
+        obligation_connection_match,
+        obligation_guard_ids,
+    )
 
 
 def _append_relationship_decisions(

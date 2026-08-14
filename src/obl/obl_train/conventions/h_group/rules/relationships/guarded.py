@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ...projections.semantic import HSMResult
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -116,11 +115,11 @@ def _guarded_semantic_row_references(
 
 
 def append_guarded_finesse_relationships(
-    result: HSMResult,
+    result: Any,
     semantics: CompiledCluePhysicalSemantics,
     root_valid: jnp.ndarray,
     source_transition_by_root: jnp.ndarray,
-) -> tuple[HSMResult, GuardedResultSemanticReferences]:
+) -> tuple[Any, GuardedResultSemanticReferences]:
     """Append every root's owner-specific conditional Finesse relationship.
 
     Args:
@@ -442,7 +441,7 @@ class ConditionalEffectiveGeometry:
 def conditional_effective_geometry(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: Any,
     references: GuardedResultSemanticReferences,
     disabled_source_transitions: jnp.ndarray,
 ) -> ConditionalEffectiveGeometry:

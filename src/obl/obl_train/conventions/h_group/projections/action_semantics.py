@@ -38,7 +38,6 @@ _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..rules.relationships.projection import HistoricalSemanticReplay
-from ..solver.knowledge_plan import CompiledMultiRootSemantics
 from .action_context import (
     compact_projected_action_licenses,
     prepare_action_semantic_context,
@@ -68,6 +67,8 @@ def aggregate_projected_action_semantics(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
+    candidate_identity_masks: jnp.ndarray,
+    early_game: jnp.ndarray,
 ) -> HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
@@ -118,6 +119,8 @@ def aggregate_projected_action_semantics(
         catalogue_actions,
         selected_license_capacity,
         selected_physical_predicate_width,
+        candidate_identity_masks,
+        early_game,
     )
 
     (

@@ -3,6 +3,7 @@
 from enum import IntEnum
 
 NULL_ROW_ID = -1
+NUM_CLASSIFIERS = 9
 
 
 class DecisionKind(IntEnum):
@@ -81,3 +82,12 @@ class OutputKind(IntEnum):
     FOCUSED_MEANING = 4
     SEMANTIC_EVIDENCE = 5
     CLUE_FOCUS = 6
+
+
+class OutputSubjectKind(IntEnum):
+    """Stable subject kinds used to scope exact semantic outputs."""
+
+    STABLE_CARD = 1
+    PLAY_CONNECTION = 2
+    CONNECTION_OBLIGATION = 3
+    CANONICAL_ACTION = 4

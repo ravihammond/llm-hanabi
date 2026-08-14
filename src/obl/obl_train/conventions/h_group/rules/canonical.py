@@ -18,6 +18,7 @@ from ..solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
+from ..solver.physical_predicates import CanonicalSignedDNF, CanonicalSignedDNFTruth
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 
@@ -98,46 +99,6 @@ class CanonicalGTPDuplicateProjection(NamedTuple):
     correlated_new_card_id: jnp.ndarray
     correlated_gotten_card_id: jnp.ndarray
     correlated_identity_mask: jnp.ndarray
-
-
-class CanonicalSignedDNF(NamedTuple):
-    """Fixed-shape disjunction of signed physical-identity clauses.
-
-    ``atom_is_match=True`` means the referenced card must have an identity in
-    ``atom_identity_mask``. ``False`` is the complementary EXCLUDE polarity:
-    the card must have an identity outside that mask. Invalid atoms are padding
-    and do not participate in their clause; invalid clauses do not participate
-    in the disjunction.
-
-    Attributes:
-        clause_valid: Valid prefix mask on the disjunction's clause axis.
-        atom_valid: Per-clause mask selecting participating atom rows.
-        atom_card_id: Stable Card ID referenced by each valid atom.
-        atom_identity_mask: Candidate identities tested by each atom.
-        atom_is_match: Whether each atom requires membership rather than exclusion.
-    """
-
-    clause_valid: jnp.ndarray
-    atom_valid: jnp.ndarray
-    atom_card_id: jnp.ndarray
-    atom_identity_mask: jnp.ndarray
-    atom_is_match: jnp.ndarray
-
-
-class CanonicalSignedDNFTruth(NamedTuple):
-    """Possible and proven truth of a signed DNF under observer domains.
-
-    Attributes:
-        clause_possible: Per-clause flag that some represented world satisfies it.
-        clause_proven: Per-clause flag that every represented world satisfies it.
-        possible: Whether at least one valid clause remains possible.
-        proven: Whether at least one valid clause is established in every world.
-    """
-
-    clause_possible: jnp.ndarray
-    clause_proven: jnp.ndarray
-    possible: jnp.ndarray
-    proven: jnp.ndarray
 
 
 class CanonicalFinesseUniquenessProjection(NamedTuple):

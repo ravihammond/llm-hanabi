@@ -5,8 +5,6 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from ..rules.evidence import ActionClassification
-
 
 @struct.dataclass
 class HierarchyResult:
@@ -41,28 +39,3 @@ def reduce_hierarchy(
     violation = jnp.any(rule_violation, axis=0)
     follow = jnp.any(rule_follow, axis=0) & ~violation
     return HierarchyResult(follow=follow, violation=violation)
-
-
-def project_action_hierarchy(
-    classification: ActionClassification,
-    rule_follow: jnp.ndarray,
-    rule_violation: jnp.ndarray,
-) -> ActionClassification:
-    """Store the sole reducer's pair on the retained action table.
-
-    Args:
-        classification: Existing classification metadata and evidence.
-        rule_follow: Per-rule Follow facts for every action.
-        rule_violation: Per-rule Violation facts for every action.
-
-    Returns:
-        The classification with rule facts and final hierarchy masks replaced.
-    """
-
-    hierarchy = reduce_hierarchy(rule_follow, rule_violation)
-    return classification.replace(
-        final_follow_mask=hierarchy.follow,
-        final_violation_mask=hierarchy.violation,
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
-    )

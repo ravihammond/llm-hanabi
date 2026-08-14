@@ -20,7 +20,14 @@ from ..replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..rules.meaning import NUM_FOCUSED_MEANINGS, Classifier, EvidenceFlag
-from ..rules.play_discard.ownership import remove_provisional_play_discard_rows
+from ..rules.clues.availability import qualifying_clue_remains
+from ..rules.play_discard.classification import (
+    compile_current_play_discard_classification,
+)
+from ..rules.relationships.current import (
+    compile_current_relationship_catalogue,
+    install_current_relationship_rows,
+)
 from ..solver.capacities import license_contribution_count
 from .semantic import empty_hsm_result
 
@@ -54,10 +61,97 @@ from ..rules.relationships.guarded import (
     mask_invalid_projected_rows,
 )
 from ..rules.relationships.projection import pad_profile_decision_axis
-from ..solver.action_licenses import compact_action_licenses
+from ..solver.action_licenses import (
+    append_classification_licenses,
+    compact_action_licenses,
+)
 from ..solver.knowledge_plan import knowledge_frame_id
-from ..solver.source_formulas import attach_source_linked_predicate_formulas
+from .relationship_rows import relationship_source_references
+from .source_formulas import attach_source_linked_predicate_formulas
 from .work import merge_knowledge_work_diagnostics, scheduler_knowledge_work_counts
+
+
+def _compile_current_action_licenses(
+    program,
+    result,
+    boundary,
+    request,
+    candidate_identity_masks,
+    early_game,
+):
+    """Compile current classifier rows into the exact executable.
+
+    Args:
+        program: Fixed-capacity guarded program whose current-root Action
+            License prefix receives the owner-emitted rows.
+        result: Pre-solve semantic projection containing durable relationship
+            and clue facts, with no current Play/Discard finalization.
+        boundary: Prepared observer boundary for current physical predicates.
+        request: Authority legality and evaluation coordinate.
+        candidate_identity_masks: Exact current-actor Knowledge Frame masks on
+            the fixed HSM Hand Slot axis.
+        early_game: Scalar chronological Early Game fact.
+
+    Returns:
+        Updated program, result, and classification. The result's capacity proof
+        is cleared if the appended true Action Licenses exceed their allocated
+        prefix; no hidden physical identity is read during compilation.
+    """
+
+    relationships = compile_current_relationship_catalogue(
+        boundary,
+        request,
+        result.play_connections,
+        result.obligations,
+    )
+    classification = install_current_relationship_rows(
+        result.action_classification,
+        relationships,
+    )
+    clue_remains = qualifying_clue_remains(
+        boundary,
+        request,
+        classification,
+        result.obligations,
+    )
+    classification = compile_current_play_discard_classification(
+        boundary,
+        request,
+        classification,
+        result.card_notes,
+        relationships,
+        candidate_identity_masks,
+        clue_remains,
+        early_game,
+    )
+    current_classifier_ids = jnp.asarray(
+        (
+            int(Classifier.PLAY_RESPONSE),
+            int(Classifier.PROMPT_RESPONSE),
+            int(Classifier.FINESSE_RESPONSE),
+            int(Classifier.EARLY_GAME),
+            int(Classifier.TRASH_BEFORE_CHOP),
+        ),
+        dtype=jnp.int32,
+    )
+    current_licenses, current_licenses_fit = append_classification_licenses(
+        program.action_licenses,
+        root_boundary=request.target_boundary,
+        classifier_ids=current_classifier_ids,
+        rule_follow=classification.rule_follow_mask[current_classifier_ids],
+        rule_violation=classification.rule_violation_mask[current_classifier_ids],
+    )
+    program = program.replace(action_licenses=current_licenses)
+    result = result.replace(
+        action_classification=classification,
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            within_proven_capacity=(
+                result.capacity_diagnostics.within_proven_capacity
+                & current_licenses_fit
+            )
+        ),
+    )
+    return program, result, classification
 
 
 def prepare_action_semantic_context(
@@ -70,9 +164,30 @@ def prepare_action_semantic_context(
     catalogue_actions,
     selected_license_capacity,
     selected_physical_predicate_width,
+    candidate_identity_masks,
+    early_game,
 ):
-    """Prepare boundary-scoped roots, sources, guards, and focused meanings."""
+    """Prepare boundary-scoped roots, sources, guards, and focused meanings.
 
+    Args:
+        compiled: Chronological exact program and semantic root index.
+        boundary: Prepared observer-relative replay boundary.
+        request: Authority legality and target/evidence coordinates.
+        result: Pre-solve semantic result with historical rule facts.
+        historical_replay: Durable historical relationship projection.
+        disabled_source_transitions: Retracted Source mask by transition.
+        catalogue_actions: Whether to retain the full Canonical Action axis.
+        selected_license_capacity: Optional selected-row static capacity.
+        selected_physical_predicate_width: Optional selected predicate width.
+        candidate_identity_masks: Exact current actor Knowledge Frame masks.
+        early_game: Scalar chronological Early Game fact.
+
+    Returns:
+        Fixed-shape exact-program context used by license compaction, output-row
+        packing, and one selected or catalogue solve. The tuple retains owner-
+        produced classifications and relationships without hidden identity
+        reads or post-solve semantic evaluation.
+    """
     archive = boundary.replay
     program = compiled.program
     represented_decision_count = program.decisions.count.astype(jnp.int32)
@@ -196,6 +311,14 @@ def prepare_action_semantic_context(
             & conditional_geometry_licenses_fit
         )
     )
+    program, result, classification = _compile_current_action_licenses(
+        program,
+        result,
+        boundary,
+        request,
+        candidate_identity_masks,
+        early_game,
+    )
     program, guarded_result_references, predicate_formulas_within_capacity = (
         attach_source_linked_predicate_formulas(
             program, request, result, guarded_result_references, source_by_transition
@@ -225,101 +348,18 @@ def prepare_action_semantic_context(
             selected_physical_predicate_width if compact_selected_action else None
         ),
     )
-    safe_connection_sources = jnp.clip(
-        result.play_connections.source_transition_index, 0, MAX_TRANSITIONS - 1
-    )
-    connection_source_ids = jnp.where(
-        result.play_connections.source_transition_index >= 0,
-        source_by_transition[safe_connection_sources],
-        -1,
-    )
-    safe_obligation_sources = jnp.clip(
-        result.obligations.source_transition_index, 0, MAX_TRANSITIONS - 1
-    )
-    obligation_source_ids = jnp.where(
-        result.obligations.source_transition_index >= 0,
-        source_by_transition[safe_obligation_sources],
-        -1,
-    )
-    roots = compiled.roots
-    safe_connection_actions = jnp.clip(
-        roots.accepted_action_id[safe_connection_sources].astype(jnp.int32),
-        0,
-        MAX_ACTIONS - 1,
-    )
-    historical_connection_guard_ids = roots.clue_guard_id[
-        safe_connection_sources, safe_connection_actions
-    ]
-    current_connection = result.play_connections.valid & (
-        result.play_connections.source_transition_index == request.target_boundary
-    )
-    connection_guard_ids = jnp.where(
-        current_connection,
-        -1,
-        jnp.where(
-            (result.play_connections.source_transition_index >= 0)
-            & (
-                result.play_connections.source_transition_index
-                < request.target_boundary
-            ),
-            historical_connection_guard_ids,
-            -1,
-        ),
-    )
-    connection_guard_ids = jnp.where(
-        (guarded_result_references.connections.predicate_set_count > 0)
-        | (guarded_result_references.connections.formula_id >= 0),
-        -1,
+    (
+        connection_source_ids,
+        obligation_source_ids,
         connection_guard_ids,
-    )
-    safe_obligation_actions = jnp.clip(
-        roots.accepted_action_id[safe_obligation_sources].astype(jnp.int32),
-        0,
-        MAX_ACTIONS - 1,
-    )
-    historical_obligation_guard_ids = roots.clue_guard_id[
-        safe_obligation_sources, safe_obligation_actions
-    ]
-    obligation_connection_match = (
-        result.obligations.valid[:, None]
-        & result.play_connections.valid[None, :]
-        & (
-            result.obligations.source_transition_index[:, None]
-            == result.play_connections.source_transition_index[None, :]
-        )
-        & (
-            result.obligations.provenance_id[:, None]
-            == result.play_connections.provenance_id[None, :]
-        )
-        & (
-            result.obligations.focus_card_id[:, None]
-            == result.play_connections.focus_card_id[None, :]
-        )
-        & (
-            result.obligations.focus_identity_mask[:, None]
-            == result.play_connections.focus_identity_mask[None, :]
-        )
-    )
-    current_obligation = jnp.any(
-        obligation_connection_match & current_connection[None, :], axis=1
-    )
-    matched_connection = jnp.argmax(obligation_connection_match, axis=1)
-    current_obligation_guard_ids = connection_guard_ids[matched_connection]
-    obligation_guard_ids = jnp.where(
-        current_obligation,
-        current_obligation_guard_ids,
-        jnp.where(
-            (result.obligations.source_transition_index >= 0)
-            & (result.obligations.source_transition_index < request.target_boundary),
-            historical_obligation_guard_ids,
-            -1,
-        ),
-    )
-    obligation_guard_ids = jnp.where(
-        (guarded_result_references.obligations.predicate_set_count > 0)
-        | (guarded_result_references.obligations.formula_id >= 0),
-        -1,
+        obligation_connection_match,
         obligation_guard_ids,
+    ) = relationship_source_references(
+        compiled,
+        result,
+        request,
+        source_by_transition,
+        guarded_result_references,
     )
     return (
         program,
@@ -448,10 +488,6 @@ def compact_projected_action_licenses(
             semantic_evidence_mask=jnp.zeros_like(
                 classification.semantic_evidence_mask
             ),
-        )
-        selected_classification = remove_provisional_play_discard_rows(
-            selected_classification,
-            jnp.sum(result.card_notes.valid, dtype=jnp.int32),
         )
         solver_diagnostics = result.solver_diagnostics.replace(
             retained_interpretation_count=exact.retained_interpretation_count,
@@ -770,10 +806,6 @@ def solve_projected_action_semantics(
         exact.final_violation_mask,
         aggregate_output_active,
         aggregate_output_identity_mask,
-    )
-    exact_classification = remove_provisional_play_discard_rows(
-        exact_classification,
-        jnp.sum(result.card_notes.valid, dtype=jnp.int32),
     )
     solver_diagnostics = result.solver_diagnostics.replace(
         retained_interpretation_count=exact.retained_interpretation_count,

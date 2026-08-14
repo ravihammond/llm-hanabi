@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import jax.numpy as jnp
 from jax import lax
@@ -17,7 +17,6 @@ from ..replay.limits import (
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..rules.meaning import EvidenceFlag
 from ..solver.capacities import (
     license_contribution_count,
     selected_action_license_count,
@@ -28,8 +27,6 @@ from .semantic import HSMResult, empty_hsm_result
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
 
-from ..rules.play_discard.classification import select_play_discard_state
-from ..rules.relationships.current import select_relationship_state
 from ..solver.knowledge import solve_knowledge_frame
 from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.cache import (
@@ -49,27 +46,53 @@ _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..history.card_notes import project_historical_card_notes
-from ..history.source_projection import ProjectedBaseKnowledge
+from ..history.semantic_tape import compile_historical_semantic_tape
 from ..rules.clues.post_clue import compile_post_clue_projection
 from ..rules.relationships.historical import (
-    project_historical_connections,
     project_historical_connections_at_boundary,
     project_obligation_notes,
 )
 from ..rules.relationships.projection import HistoricalSemanticTape
 from ..solver.knowledge_plan import (
-    ChronologicalKnowledgeCompilation,
-    CompiledMultiRootSemantics,
-    SelectedKnowledgeProjection,
     apply_evidence_grounding,
     knowledge_frame_id,
 )
 from .action_semantics import aggregate_projected_action_semantics
-from .row_packing import append_valid_rows
+from ..solver.row_packing import append_valid_rows
 from .work import (
     _include_mistaken_action_knowledge_work,
     merge_knowledge_work_diagnostics,
 )
+
+
+class ProjectedBaseKnowledge(NamedTuple):
+    """Boundary result paired with relationship-owned historical replay."""
+
+    result: HSMResult
+    historical_replay: HistoricalSemanticReplay
+
+
+def _project_historical_relationships(
+    boundary,
+    request,
+    result,
+    disabled_source_transitions,
+    *,
+    transition_capacity,
+):
+    """Compile history once, then materialize relationship-owned rows."""
+
+    tape = compile_historical_semantic_tape(
+        boundary,
+        request.target_boundary,
+        disabled_source_transitions,
+        transition_capacity=transition_capacity,
+    )
+    return project_historical_connections_at_boundary(
+        tape,
+        request.target_boundary,
+        result,
+    )
 
 
 def _append_historical_semantics(
@@ -178,7 +201,7 @@ def project_base_knowledge(
     )
     transition_capacity = max(compilation.roots.valid.shape[0] - 1, 1)
     historical_replay = (
-        project_historical_connections(
+        _project_historical_relationships(
             boundary,
             request,
             result,
@@ -243,8 +266,8 @@ def _project_compiled_knowledge(
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
-    return_selected_context: bool = False,
-) -> HSMResult | SelectedKnowledgeProjection:
+    early_game: jnp.ndarray,
+) -> HSMResult:
     """Project compiled knowledge through one statically selected executable.
 
     Args:
@@ -265,11 +288,11 @@ def _project_compiled_knowledge(
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
             retained per selected-action license.
-        return_selected_context: Whether to retain the scalar clue dependency
-            needed by selected current-action classification.
+        early_game: Scalar chronological Early Game fact compiled into current
+            Action Licenses before exact solving.
 
     Returns:
-        An HSM Result or selected projection with its retained clue dependency.
+        Exact result with authoritative hierarchy-resolved action rows.
     """
 
     projection = boundary.replay
@@ -303,16 +326,6 @@ def _project_compiled_knowledge(
     )
     result = base.result
     historical_replay = base.historical_replay
-    clue_meaning = jnp.any(
-        result.action_classification.focused_meaning_mask,
-        axis=1,
-    )
-    tempo = result.action_classification.semantic_evidence_mask[
-        :, int(EvidenceFlag.TEMPO)
-    ]
-    qualifying_clue_remains = jnp.any(
-        result.action_classification.final_follow_mask & clue_meaning & ~tempo
-    )
     result = result.replace(
         capacity_diagnostics=result.capacity_diagnostics.replace(
             within_proven_capacity=(
@@ -335,18 +348,13 @@ def _project_compiled_knowledge(
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
+        candidate_identity_masks=compilation.candidate_identity_masks,
+        early_game=early_game,
     )
     projected = _include_mistaken_action_knowledge_work(
         aggregate.replace(mistaken_actions=mistaken_actions),
         mistaken_work,
     )
-    if return_selected_context:
-        assert selected_action_id is not None
-        return SelectedKnowledgeProjection(
-            semantics=select_play_discard_state(projected, selected_action_id),
-            relationships=select_relationship_state(projected),
-            qualifying_clue_remains=qualifying_clue_remains,
-        )
     return projected
 
 
@@ -356,9 +364,10 @@ def project_compiled_knowledge(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
+    early_game: jnp.ndarray,
     shape: RuntimeShape,
-) -> SelectedKnowledgeProjection:
-    """Project one selected action and its current-action clue dependency.
+) -> HSMResult:
+    """Project one selected action through its sole exact classifier.
 
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
@@ -366,11 +375,11 @@ def project_compiled_knowledge(
         compilation: Chronological knowledge shared by semantic roots.
         multi_root: Compiled historical and current semantic roots.
         selected_action_id: Authority-legal Canonical Action ID to solve.
+        early_game: Scalar chronological Early Game fact.
         shape: Static topology and solver capacities for this executable.
 
     Returns:
-        Width-one semantic state plus whether a non-Tempo focused clue remains
-        to veto an Early Game chop discard.
+        Exact result whose selected final rows are hierarchy-resolved.
     """
 
     selected_license_capacity = selected_action_license_count(
@@ -391,9 +400,9 @@ def project_compiled_knowledge(
         mistaken_iteration_bound=shape.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=shape.topology.hand_size,
-        return_selected_context=True,
+        early_game=early_game,
     )
-    assert isinstance(result, SelectedKnowledgeProjection)
+    assert isinstance(result, HSMResult)
     return result
 
 
@@ -402,6 +411,7 @@ def project_profiled_catalogue_knowledge(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    early_game: jnp.ndarray,
     shape: RuntimeShape,
 ) -> HSMResult:
     """Project all actions once without retaining correlated worlds."""
@@ -423,6 +433,7 @@ def project_profiled_catalogue_knowledge(
         historical_license_row_capacity=selected_license_capacity,
         historical_physical_predicate_width=shape.topology.hand_size,
         mistaken_iteration_bound=shape.history.target_bound,
+        early_game=early_game,
     )
     assert isinstance(result, HSMResult)
     return result
@@ -502,7 +513,7 @@ def project_modeled_self_beliefs(
         generation_id=projection.generation_id,
         request=request,
     ).card_notes
-    historical_replay = project_historical_connections(
+    historical_replay = _project_historical_relationships(
         boundary,
         request,
         empty_hsm_result(

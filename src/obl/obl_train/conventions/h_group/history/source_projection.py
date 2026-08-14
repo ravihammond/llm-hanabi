@@ -6,9 +6,6 @@ from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
-from flax import struct
-
-from ..projections.semantic import HSMResult
 from ..replay.limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
@@ -45,20 +42,6 @@ from ..rules.relationships.projection import (
     HistoricalSemanticTimeline,
     HistoricalSourceFacts,
 )
-
-
-@struct.dataclass
-class ProjectedBaseKnowledge:
-    """Projected result paired with the replay facts used to derive it.
-
-    Attributes:
-        result: Boundary-scoped semantic result after base knowledge projection.
-        historical_replay: Actor-relative historical facts used to derive
-            ``result`` and retained for subsequent rule projection.
-    """
-
-    result: HSMResult
-    historical_replay: HistoricalSemanticReplay
 
 
 def _empty_historical_source_facts() -> HistoricalSourceFacts:
