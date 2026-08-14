@@ -18,10 +18,7 @@ from ...replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from ...replay.projection import ObserverReplayProjection
-from ...replay.state import ActionKind
 from ...solver.capacities import license_contribution_count
-from ..evidence import CardNotes
 from .connections import (
     compile_prompt_connections,
     finesse_qualifying_owner_mask,
@@ -367,77 +364,6 @@ def identity_lanes(
     return lane_valid, identities, identity_masks
 
 
-def _historical_new_side_card_source_mask(
-    archive: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    current_cards: jnp.ndarray,
-    card_valid: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
-    timeline: HistoricalSemanticTimeline,
-) -> jnp.ndarray:
-    """Return active source clues that newly touched each current side card."""
-
-    source_count = timeline.focus_card_id.shape[0]
-    source_slice = slice(0, source_count)
-    transition_axis = jnp.arange(source_count, dtype=jnp.int16)
-    clue = (
-        (transition_axis < boundary)
-        & ~disabled_source_transitions[source_slice]
-        & (
-            (
-                archive.transition_action_kind[source_slice]
-                == int(ActionKind.REVEAL_COLOR)
-            )
-            | (
-                archive.transition_action_kind[source_slice]
-                == int(ActionKind.REVEAL_RANK)
-            )
-        )
-    )
-    safe_current_cards = jnp.clip(current_cards, 0, MAX_CARDS - 1)
-    return (
-        clue[:, None]
-        & card_valid[None, :]
-        & archive.touched_card_mask[source_slice, safe_current_cards]
-        & ~timeline.already_gotten_before[:source_count, safe_current_cards]
-        & (timeline.focus_card_id[:, None] != current_cards[None, :])
-    )
-
-
-def historical_side_good_touch_identity_masks(
-    archive: ObserverReplayProjection,
-    boundary: jnp.ndarray,
-    card_notes: CardNotes,
-    disabled_source_transitions: jnp.ndarray,
-    timeline: HistoricalSemanticTimeline,
-) -> jnp.ndarray:
-    """Return source-faithful side-card Good Touch contributions.
-
-    The returned axes are source transition and current hand slot. The tape
-    owns the source-boundary GTP calculation; this materializer only filters
-    those cached domains by current Card Notes and source retraction.
-    """
-
-    current_cards = card_notes.stable_card_id
-    source_side_card = _historical_new_side_card_source_mask(
-        archive,
-        boundary,
-        current_cards,
-        card_notes.valid,
-        disabled_source_transitions,
-        timeline,
-    )
-    safe_current_cards = jnp.clip(current_cards, 0, MAX_CARDS - 1)
-    cached_domains = timeline.good_touch_identity_mask_by_source_card[
-        :, safe_current_cards
-    ]
-    return jnp.where(
-        source_side_card,
-        cached_domains & card_notes.candidate_identity_mask[None, :],
-        jnp.uint32(0),
-    )
-
-
 @struct.dataclass
 class CanonicalPlayConnectionProjection:
     """Phase-independent Prompt/Finesse connector facts for focused identities.
@@ -479,8 +405,6 @@ class HistoricalSemanticTimeline:
 
     Attributes:
         focus_card_id: Stable focus card indexed by source transition.
-        good_touch_identity_mask_by_source_card: Good Touch support indexed by
-            source transition and Stable Card.
         already_gotten_before: Whether each Stable Card was effectively gotten
             before each Replay Boundary.
         effective_identity_mask_before: Effective gotten identities by boundary
@@ -490,7 +414,6 @@ class HistoricalSemanticTimeline:
     """
 
     focus_card_id: jnp.ndarray
-    good_touch_identity_mask_by_source_card: jnp.ndarray
     already_gotten_before: jnp.ndarray
     effective_identity_mask_before: jnp.ndarray
     blocked_finesse_owner_before: jnp.ndarray

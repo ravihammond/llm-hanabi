@@ -83,7 +83,7 @@ _EMISSION_TERMS = (
         "cards",
     ),
     _term(
-        "compile_clue_action_plan_counterfactual_identity_restriction",
+        "clue_branch_identity_restriction",
         "identity_restrictions",
         "compiled_clue_roots",
         "hand_slots",
@@ -144,7 +144,7 @@ _EMISSION_TERMS = (
         "license_contributions",
     ),
     _term(
-        "compile_clue_action_plan_good_touch_correlated_duplicate_license",
+        "good_touch_correlated_duplicate_license",
         "action_licenses",
         "compiled_clue_roots",
         "correlated_duplicate_predicates",
@@ -166,7 +166,7 @@ _EMISSION_TERMS = (
         "classifiers",
     ),
     _term(
-        "compile_clue_action_plan_focus_output_contribution",
+        "direct_clue_focus_output_contribution",
         "output_contributions",
         "compiled_clue_roots",
     ),
@@ -187,7 +187,7 @@ _EMISSION_TERMS = (
         "witness_kinds",
     ),
     _term(
-        "compile_clue_action_plan_physical_predicate_set",
+        "clue_physical_predicate_set",
         "physical_predicate_sets",
         "compiled_clue_roots",
         "clue_identity_lanes",
@@ -208,7 +208,7 @@ _EMISSION_TERMS = (
         children=2,
     ),
     _term(
-        "compile_clue_action_plan_physical_set_action_license",
+        "clue_physical_set_action_license",
         "action_licenses",
         "compiled_clue_roots",
         "clue_identity_lanes",
@@ -216,7 +216,7 @@ _EMISSION_TERMS = (
         rows=3,
     ),
     _term(
-        "compile_clue_action_plan_physical_set_output_contribution",
+        "clue_physical_set_output_contribution",
         "output_contributions",
         "clue_identity_lanes",
         "clue_physical_variants",
@@ -247,7 +247,7 @@ def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
         return replace(term, domains=("selected_sentinels",))
     overrides = {
         "decision_guard": ("selected_compiled_clue_roots",),
-        "compile_clue_action_plan_counterfactual_identity_restriction": (
+        "clue_branch_identity_restriction": (
             "selected_compiled_clue_roots",
             "hand_slots",
         ),
@@ -257,17 +257,17 @@ def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
             "classifiers",
             "license_contributions",
         ),
-        "compile_clue_action_plan_good_touch_correlated_duplicate_license": (
+        "good_touch_correlated_duplicate_license": (
             "boundaries",
             "selected_actions",
             "correlated_duplicate_predicates",
         ),
-        "compile_clue_action_plan_physical_predicate_set": (
+        "clue_physical_predicate_set": (
             "selected_compiled_clue_roots",
             "clue_identity_lanes",
             "clue_physical_variants",
         ),
-        "compile_clue_action_plan_physical_set_action_license": (
+        "clue_physical_set_action_license": (
             "selected_compiled_clue_roots",
             "clue_identity_lanes",
             "clue_physical_variants",

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax.numpy as jnp
 
-from ..canonical import canonical_hidden_source_finesse_uniqueness
-from ...solver.physical_predicates import CanonicalSignedDNF
+from ...solver.physical_predicates import CanonicalSignedDNF, signed_dnf_truth
 from ...solver.predicate_schema import PhysicalPredicateSetTable
 from ...replay.limits import (
     MAX_CARDS,
@@ -31,6 +32,95 @@ ROOT_PHYSICAL_SEMANTIC_SET_COUNT = (
 )
 from ..relationships.projection import CanonicalPlayConnectionProjection
 from .focused_saves import two_save_visible_copy_dnf
+
+
+class _FinesseUniquenessProjection(NamedTuple):
+    """Physical uniqueness clauses and observer-relative owner truth."""
+
+    clauses: CanonicalSignedDNF
+    possible_owner_mask: jnp.ndarray
+    proven_owner_mask: jnp.ndarray
+
+
+def _hidden_source_finesse_uniqueness(
+    *,
+    giver: jnp.ndarray,
+    recipient: jnp.ndarray,
+    num_players: jnp.ndarray,
+    finesse_card_by_owner: jnp.ndarray,
+    blocked_owner_mask: jnp.ndarray,
+    required_identity_mask: jnp.ndarray,
+    prompt_candidate_exists: jnp.ndarray,
+    outer_identity_domains: jnp.ndarray,
+) -> _FinesseUniquenessProjection:
+    """Build exact signed uniqueness clauses for a hidden Finesse."""
+
+    if finesse_card_by_owner.shape[-1:] != (MAX_PLAYERS,):
+        raise ValueError("finesse cards must use the fixed player axis")
+    if blocked_owner_mask.shape[-1:] != (MAX_PLAYERS,):
+        raise ValueError("blocked owners must use the fixed player axis")
+    if outer_identity_domains.shape[-1:] != (MAX_CARDS,):
+        raise ValueError("outer identity domains must use the Stable Card axis")
+
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    safe_num_players = jnp.clip(num_players, 1, MAX_PLAYERS).astype(jnp.int8)
+    turn_distance = (player_axis - giver[..., None]) % safe_num_players[..., None]
+    recipient_distance = (recipient - giver) % safe_num_players
+    topology_valid = (
+        (num_players >= 2)
+        & (num_players <= MAX_PLAYERS)
+        & (giver >= 0)
+        & (giver < num_players)
+        & (recipient >= 0)
+        & (recipient < num_players)
+        & (giver != recipient)
+    )
+    strictly_between = (turn_distance > 0) & (
+        turn_distance < recipient_distance[..., None]
+    )
+    eligible_owner_mask = (
+        topology_valid[..., None]
+        & (player_axis < num_players[..., None])
+        & (player_axis != giver[..., None])
+        & (player_axis != recipient[..., None])
+        & strictly_between
+        & ~blocked_owner_mask
+        & (finesse_card_by_owner >= 0)
+        & (finesse_card_by_owner < MAX_CARDS)
+    )
+    clause_valid = eligible_owner_mask & ~prompt_candidate_exists[..., None]
+
+    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
+    atom_owner = jnp.clip(atom_axis, 0, MAX_PLAYERS - 1)
+    atom_has_owner = atom_axis < MAX_PLAYERS
+    eligible_atom_owner = eligible_owner_mask[..., atom_owner] & atom_has_owner
+    card_by_atom = finesse_card_by_owner[..., atom_owner]
+    atom_valid = clause_valid[..., :, None] & eligible_atom_owner[..., None, :]
+    atom_is_match = jnp.broadcast_to(
+        player_axis[:, None] == atom_owner[None, :],
+        atom_valid.shape,
+    )
+    clauses = CanonicalSignedDNF(
+        clause_valid=clause_valid,
+        atom_valid=atom_valid,
+        atom_card_id=jnp.where(
+            atom_valid,
+            card_by_atom[..., None, :],
+            -1,
+        ).astype(jnp.int32),
+        atom_identity_mask=jnp.where(
+            atom_valid,
+            required_identity_mask[..., None, None],
+            jnp.uint32(0),
+        ).astype(jnp.uint32),
+        atom_is_match=atom_is_match,
+    )
+    truth = signed_dnf_truth(clauses, outer_identity_domains)
+    return _FinesseUniquenessProjection(
+        clauses=clauses,
+        possible_owner_mask=truth.clause_possible,
+        proven_owner_mask=truth.clause_proven,
+    )
 
 
 def _append_physical_predicate_sets(
@@ -312,7 +402,7 @@ def compile_clue_physical_semantics(
         (MAX_HISTORICAL_FOCUS_LANES, MAX_PLAYERS),
     )
     first_prerequisite_bits = lane_prerequisite_bits[:, 0]
-    finesse_projection = canonical_hidden_source_finesse_uniqueness(
+    finesse_projection = _hidden_source_finesse_uniqueness(
         giver=giver,
         recipient=recipient,
         num_players=num_players,

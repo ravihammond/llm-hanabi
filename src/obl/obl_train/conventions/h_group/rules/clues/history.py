@@ -9,11 +9,6 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from ..canonical import (
-    canonical_gtp,
-    canonical_gtp_payload,
-    canonical_gtp_unary_duplicate_identity_masks,
-)
 from ...replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -29,6 +24,7 @@ from ...solver.executable import GuardedTemporalConstraintProgram
 from ..relationships.state import ObligationKind
 from .context import ActionLocalClueContext, prepare_clue_context
 from .direct_play import direct_play_meaning
+from .good_touch import historical_good_touch_facts
 
 if TYPE_CHECKING:
     pass
@@ -119,7 +115,7 @@ def _historical_source_facts(
     already_gotten_by_card: jnp.ndarray,
     blocked_finesse_owner: jnp.ndarray,
     clue: ActionLocalClueContext,
-) -> tuple[HistoricalSourceFacts, jnp.ndarray]:
+) -> HistoricalSourceFacts:
     """Compile one clue from canonical prepared actor evidence."""
 
     actor = archive.transition_actor[source]
@@ -135,7 +131,6 @@ def _historical_source_facts(
     lane_valid, identities, identity_masks = identity_lanes(focus_domain)
     prompt_identity_domains = prepared.literal_owner_identity_domains[source]
     source_visible_domain = clue.source_identity_domains
-    source_post_clue_domain = clue.source_post_clue_identity_domains
     connection_projection = canonical_play_connection_projection(
         focus_identity=identities,
         focus_card_id=jnp.broadcast_to(focus, (_MAX_HISTORICAL_FOCUS_LANES,)),
@@ -159,46 +154,21 @@ def _historical_source_facts(
     prompt_owner = connection_projection.prompt_owner
     prompt_found = owner_count == 1
     finesse_owner = connection_projection.finesse_owner
-    finesse_found = connection_projection.finesse_found
     selected_owner = jnp.where(prompt_found, prompt_owner, finesse_owner[:, None])
     ordered_candidates = connection_projection.candidate_card_ids
     candidate_count = connection_projection.candidate_counts
     ready = prerequisite_count == 0
     waiting = connection_projection.waiting_play
     direct_play = direct_play_meaning(ready=ready, waiting=waiting)
-    identity_bits = clue.identity_bits
-    trash_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            prepared.trash_identity_membership[source],
-            identity_bits,
-            jnp.uint32(0),
-        )
+    good_touch, source_useful_domains = historical_good_touch_facts(
+        boundary,
+        clue,
+        card_axis,
+        touched_before,
     )
-    newly_touched = clue.touched_by_card & ~touched_before
-    post_clue_gotten = touched_before | newly_touched
-    outer_post_clue_domain = clue.outer_post_clue_identity_domains
-    duplicate_identity_masks = canonical_gtp_unary_duplicate_identity_masks(
-        source_identity_domains=source_post_clue_domain,
-        outer_identity_domains=outer_post_clue_domain,
-        card_in_hand=in_hand,
-        card_owner=owner,
-        already_gotten_after_clue=post_clue_gotten,
-        candidate_card_ids=card_axis,
-        giver=actor,
-    )
-    _, _, source_useful_domains, _ = canonical_gtp_payload(
-        candidate_identity_mask=source_post_clue_domain,
-        newly_touched=newly_touched,
-        duplicate_or_already_gotten_identity_mask=duplicate_identity_masks,
-        trash_identity_mask=trash_identity_mask,
-    )
-    no_good_touch_world = jnp.any(newly_touched & (source_useful_domains == 0))
-    good_touch, _ = canonical_gtp(clue.valid, no_good_touch_world)
     focus_useful_domain = source_useful_domains[safe_focus]
     focus_lane_is_good_touch = focus_useful_domain & identity_masks != 0
-    play_established = (
-        clue.valid & (focus >= 0) & lane_valid & direct_play.play
-    )
+    play_established = clue.valid & (focus >= 0) & lane_valid & direct_play.play
     good_touch_accepted = (
         clue.valid & lane_valid & good_touch & focus_lane_is_good_touch
     )
@@ -247,10 +217,7 @@ def _historical_source_facts(
             lane_valid[:, None], bounded_candidate_count, jnp.int8(0)
         ),
     )
-    source_good_touch_domains = jnp.where(
-        newly_touched, source_useful_domains, jnp.uint32(0)
-    )
-    return facts, source_good_touch_domains
+    return facts
 
 
 def _prepare_historical_clue_context(
@@ -264,9 +231,8 @@ def _prepare_historical_clue_context(
     """Prepare the sole action-local context for one historical clue Source."""
 
     archive = boundary.replay
-    noop_action_id = (
-        2 * archive.hand_size.astype(jnp.int32)
-        + 10 * (archive.num_players.astype(jnp.int32) - 1)
+    noop_action_id = 2 * archive.hand_size.astype(jnp.int32) + 10 * (
+        archive.num_players.astype(jnp.int32) - 1
     )
     return prepare_clue_context(
         boundary,
@@ -326,7 +292,6 @@ def compile_historical_semantic_tape(
         ),
         empty_historical_source_facts(),
     )
-    empty_source_good_touch_domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
     literal_gotten_before = archive.literal_gotten_before[:boundary_capacity]
     empty_context = _prepare_historical_clue_context(
         boundary,
@@ -350,7 +315,6 @@ def compile_historical_semantic_tape(
             gotten_before,
             effective_identity_before,
             blocked_finesse_owner_before,
-            good_touch_domains_by_source_card,
             clue_contexts,
         ) = state
         projection = project_historical_sources_at_boundary(
@@ -388,7 +352,7 @@ def compile_historical_semantic_tape(
             gotten,
             effective_identity,
         )
-        lanes, source_good_touch_domains = lax.cond(
+        lanes = lax.cond(
             active_source,
             lambda _: _historical_source_facts(
                 boundary,
@@ -400,15 +364,12 @@ def compile_historical_semantic_tape(
                 blocked_finesse_owner,
                 clue_context,
             ),
-            lambda _: (empty_source_lanes, empty_source_good_touch_domains),
+            lambda _: empty_source_lanes,
             operand=None,
         )
         sources = jax.tree.map(
             lambda values, value: values.at[source_boundary].set(value), sources, lanes
         )
-        good_touch_domains_by_source_card = good_touch_domains_by_source_card.at[
-            source_boundary
-        ].set(source_good_touch_domains)
         clue_contexts = jax.tree.map(
             lambda values, value: values.at[source_boundary].set(value),
             clue_contexts,
@@ -420,7 +381,6 @@ def compile_historical_semantic_tape(
             gotten_before,
             effective_identity_before,
             blocked_finesse_owner_before,
-            good_touch_domains_by_source_card,
             clue_contexts,
         )
 
@@ -442,7 +402,6 @@ def compile_historical_semantic_tape(
         already_gotten_before,
         effective_identity_before,
         blocked_finesse_owner_before,
-        good_touch_domains_by_source_card,
         historical_clue_contexts,
     ) = lax.fori_loop(
         0,
@@ -454,7 +413,6 @@ def compile_historical_semantic_tape(
             literal_gotten_before,
             jnp.zeros((boundary_capacity, MAX_CARDS), dtype=jnp.uint32),
             jnp.zeros((boundary_capacity, MAX_PLAYERS), dtype=jnp.bool_),
-            jnp.zeros((transition_capacity, MAX_CARDS), dtype=jnp.uint32),
             empty_contexts,
         ),
     )
@@ -496,7 +454,6 @@ def compile_historical_semantic_tape(
     )
     timeline = HistoricalSemanticTimeline(
         focus_card_id=canonical_focus,
-        good_touch_identity_mask_by_source_card=good_touch_domains_by_source_card,
         already_gotten_before=already_gotten_before,
         effective_identity_mask_before=effective_identity_before,
         blocked_finesse_owner_before=blocked_finesse_owner_before,
