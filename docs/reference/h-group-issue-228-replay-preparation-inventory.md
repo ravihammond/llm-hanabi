@@ -28,6 +28,13 @@ Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. 
       profile_protocol.py
       profile_supervisor.py
       profile_worker.py
+      profiler/__init__.py
+      profiler/catalogue.py
+      profiler/inspection.py
+      profiler/report.py
+      profiler/run.py
+      profiler/structured.py
+      profiler/terminal.py
       program.py
       replay/__init__.py
       replay/archive.py
@@ -54,6 +61,15 @@ Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. 
 - src/obl/obl_train/conventions/h_group/focused_clues.py
 - src/obl/obl_train/conventions/h_group/outcomes.py
 - src/obl/obl_train/conventions/h_group/pipeline.py
+- src/obl/obl_train/conventions/h_group/profile.py
+- src/obl/obl_train/conventions/h_group/profile_worker.py
+- src/obl/obl_train/conventions/h_group/profiler/__init__.py
+- src/obl/obl_train/conventions/h_group/profiler/catalogue.py
+- src/obl/obl_train/conventions/h_group/profiler/inspection.py
+- src/obl/obl_train/conventions/h_group/profiler/report.py
+- src/obl/obl_train/conventions/h_group/profiler/run.py
+- src/obl/obl_train/conventions/h_group/profiler/structured.py
+- src/obl/obl_train/conventions/h_group/profiler/terminal.py
 - src/obl/obl_train/conventions/h_group/replay/__init__.py
 - src/obl/obl_train/conventions/h_group/replay/archive.py
 - src/obl/obl_train/conventions/h_group/replay/copy_evidence.py
@@ -80,7 +96,7 @@ Every history, profiling, projections, rules, and solver package created by the 
 | Selected authority-legal action | runtime.evaluate_h_group_selected_action |
 | Installed profiler authority-legal catalogue | runtime.evaluate_h_group_profiled_catalogue |
 
-The selected and profiler runtime functions each call the same canonical prepare owner exactly once. The profiler's retained direct adapter imports are the real JAXMARL authority boundary; the architecture gate rejects every other replay implementation reach-through except approved durable schema types in unchanged algorithms.
+The selected and profiler runtime functions each call the same canonical prepare owner exactly once. The real JAXMARL adapter remains private to CanonicalReplay, which exposes its initialization, advancement, generation identity, and legal-action projection behavior to the profiler. The architecture gate rejects every cross-owner private replay import without exceptions.
 
 ## Final exports
 
@@ -91,7 +107,7 @@ The selected and profiler runtime functions each call the same canonical prepare
 
 - h-group-issue-228-module-map.md: final tree, responsibility/interface map, authoritative pre-refactor source and disposition, import-time module DAG, contracted PRD domain DAG, public exports, replay import boundary, adapter distinction, carrier and duplicate audits.
 - h-group-issue-228-physical-line-report.md: independent affected-file and callable physical counts with executable 1,000/300 limits and callable-specific reviews over 200 lines.
-- h-group-issue-228-zero-residue.md: every committed module, import, top-level definition, schema field, capacity/constant, adapter, and behavioral test disposed as final live ownership, unchanged branch-point ownership, or deletion.
+- h-group-issue-228-zero-residue.md: every committed module, import, top-level definition, schema field, capacity/constant, adapter, and behavioral test; every replay-slice surface is disposed as canonical or deleted.
 
 ## Behavioral validation commands
 

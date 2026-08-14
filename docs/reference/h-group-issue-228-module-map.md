@@ -7,7 +7,7 @@ Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. 
 Permitted direction: entrypoint/profiler -> composition -> semantics -> replay. Domains may depend on themselves.
 
 - entrypoint -> composition; entrypoint -> semantics; profiler -> composition; profiler -> semantics; profiler -> replay; composition -> semantics; composition -> replay; semantics -> replay
-- Raw module graph: 37 modules, 102 edges, zero cycles.
+- Raw module graph: 44 modules, 120 edges, zero cycles.
 - Contracted domain graph: zero cycles and zero reverse dependencies.
 
 ## Final folder tree
@@ -36,6 +36,13 @@ Permitted direction: entrypoint/profiler -> composition -> semantics -> replay. 
       profile_protocol.py
       profile_supervisor.py
       profile_worker.py
+      profiler/__init__.py
+      profiler/catalogue.py
+      profiler/inspection.py
+      profiler/report.py
+      profiler/run.py
+      profiler/structured.py
+      profiler/terminal.py
       program.py
       replay/__init__.py
       replay/archive.py
@@ -74,10 +81,17 @@ Permitted direction: entrypoint/profiler -> composition -> semantics -> replay. 
 | outcomes | semantics | Publication policy for exact profiler outcomes. | profiled_catalogue_status | outcomes.py; boundary-owner edit in #228 | contract, replay |
 | physical_semantics | semantics | Compiler-internal packing for canonical physical semantic predicates. | PhysicalPredicateSetOpportunities, PackedPhysicalPredicateSets, pack_physical_predicate_sets | physical_semantics.py; byte-for-byte retained from the branch point | canonical_semantics, contract, program |
 | pipeline | semantics | Pure selected-action and profiler composition. | HSMNamedRegion, evaluate_profiled_catalogue_jax, evaluate_selected_action_jax | pipeline.py; boundary-owner edit in #228 | _runtime_shapes, _shared_core.analyzer, compiler, contract, outcomes, program, replay |
-| profile | profiler | One-game read-only-boundary Hanabi convention profiler. | ProfileConfig, ProfileRun, run_profile, parse_profile_args, main | profile.py; byte-for-byte retained from the branch point | _runtime_shapes, contract, profile_supervisor, program, replay.archive, replay.normalization, replay.state, runtime |
+| profile | profiler | Compose the installed one-game read-only-boundary profiler command. | parse_profile_args, main | profile.py; boundary-owner edit in #228 | profile_supervisor, profiler.run, profiler.terminal |
 | profile_protocol | profiler | Define the private bounded wire contract for the profiler worker. | ProtocolFrameKind, ProfileWorkerPhase, ProfileWorkerFailureKind, encode_frame, decode_header, decode_payload | profile_protocol.py; byte-for-byte retained from the branch point | none |
 | profile_supervisor | profiler | Process-tree supervision and structured protocol for HSM Profiler Runs. | ProfilePhaseObservation, ProfileSupervisorEvidence, SupervisedProfileRun, supervise_profile_worker | profile_supervisor.py; byte-for-byte retained from the branch point | profile_protocol |
-| profile_worker | profiler | Worker entry point for one canonical HSM Profiler Run. | encode_profile_config, decode_profile_config, main | profile_worker.py; byte-for-byte retained from the branch point | profile_protocol |
+| profile_worker | profiler | Worker entry point for one canonical HSM Profiler Run. | encode_profile_config, decode_profile_config, main | profile_worker.py; boundary-owner edit in #228 | profile_protocol |
+| profiler | profiler | Private installed-profiler implementation ownership. | none | private profiler domain package extracted from profile.py | none |
+| profiler.catalogue | profiler | Build profiler-owned action, belief, and calculation catalogue rows. | none | action, belief, and work explanation projection extracted from profile.py | contract, program |
+| profiler.inspection | profiler | Replay preset authority history and inspect one unchanged boundary. | run_profile | authority replay and unchanged-boundary inspection extracted from profile.py | contract, profile_protocol, profiler.catalogue, profiler.report, profiler.run, profiler.structured, replay, runtime |
+| profiler.report | profiler | Project synchronized profiler data into one human-readable report. | none | human-readable report projection extracted from profile.py | contract, profiler.catalogue, profiler.run |
+| profiler.run | profiler | Own one profiler run's validated coordinates and worker outcome. | ProfileConfig, ProfileRun | run configuration and worker outcome extracted from profile.py | _runtime_shapes, profile_protocol, profile_supervisor |
+| profiler.structured | profiler | Project synchronized profiler data into the versioned structured report. | none | versioned structured projection extracted from profile.py | contract, profiler.catalogue, profiler.report, profiler.run |
+| profiler.terminal | profiler | Present one supervised profiler result in text or terminal form. | none | terminal presentation extracted from profile.py | profile_protocol, profiler.run, profiler.structured |
 | program | semantics | Typed fixed-shape Guarded Temporal Constraint Program schemas. | DecisionKind, KnowledgeFrameKind, KnowledgeQueryKind, WitnessKind, ProgressState, LicenseKind, PhysicalPredicatePolarity, PredicateFormulaKind, OutputKind, DecisionTable, GuardTable, KnowledgeFrameTable, IdentityRestrictionTable, KnowledgeQueryTable, CardinalityTable, FocusedInterpretationTable, PlayConnectionTable, PlayPrerequisiteTable, WitnessTable, ObligationTable, ProgressTable, ActionLicenseTable, SourceTable, EvidenceAvailabilityTable, ProvenanceTable, OutputContributionTable, PhysicalPredicateSetTable, PredicateFormulaTable, GuardedTemporalConstraintProgram, empty_constraint_program | program.py; byte-for-byte retained from the branch point | _runtime_shapes, contract |
 | replay | replay | Canonical chronology-to-observer-semantics boundary. | HGroupLaneState, HGroupAdvanceResult, StableCardLocation, CanonicalReplay | replay/__init__.py; boundary-owner edit in #228 | replay.archive, replay.hand_geometry, replay.limits, replay.normalization, replay.preparation, replay.projection, replay.state |
 | replay.archive | replay | Deterministic physical replay spine for one HSM Archive Generation. | ArchiveReplay | replay/archive.py; boundary-owner edit in #228 | replay.hand_geometry, replay.limits, replay.state |
@@ -96,7 +110,7 @@ Permitted direction: entrypoint/profiler -> composition -> semantics -> replay. 
 ## Enforced ownership conclusions
 
 - Both supported runtime functions call CanonicalReplay.prepare exactly once. Installed-command parity is separately proven behaviorally.
-- Replay implementation imports are rejected except approved durable schemas in unchanged algorithms and the installed profiler's real JAXMARLHSMAdapter boundary.
+- Every cross-owner private replay implementation import is rejected. Semantic owner-qualified schema imports must be published by the durable replay interface; profiler and composition consumers depend on that interface directly.
 - No compatibility, live-debug, synthetic-history, or forwarding adapter survives.
 - No changed module adds a generic result/context/state carrier. The pre-refactor contract.HSMResult is byte-for-byte unchanged and remains assigned to projection ticket #236.
 - Affected function bodies have no AST-equivalent duplicates and affected non-package modules are not forwarding-only.
