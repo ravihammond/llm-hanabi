@@ -12,6 +12,7 @@ PACKAGE = Path("src/obl/obl_train/conventions/h_group")
 TEST_PACKAGE = Path("tests/obl/obl_train/conventions/h_group")
 OUTPUT = ROOT / "docs/reference/h-group-issue-228-zero-residue.md"
 BASE = "c1bb4772f9657738bb0c91b5732467bfe7e7b753"
+REVIEW_BASE = "74eb83d36d998c4bdb6649c576dee10a21dc597b"
 REAL_ADAPTER = (
     "src/obl/obl_train/conventions/h_group/replay/normalization.py",
     "JAXMARLHSMAdapter",
@@ -135,12 +136,71 @@ def _assignment_names(node: ast.Assign | ast.AnnAssign) -> tuple[str, ...]:
     )
 
 
+def _replay_compatibility_exports(tree: ast.Module) -> dict[str, int]:
+    """Return public names forwarded from replay by a non-owner module."""
+
+    replay_bindings: set[str] = set()
+    replay_modules: set[str] = set()
+    exports: dict[str, int] = {}
+
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            imports_replay_module = (
+                module == "replay"
+                or module.startswith("replay.")
+                or ".h_group.replay" in module
+            )
+            for alias in node.names:
+                binding = alias.asname or alias.name
+                if imports_replay_module:
+                    replay_bindings.add(binding)
+                elif node.level and not module and alias.name == "replay":
+                    replay_modules.add(binding)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if ".h_group.replay" in alias.name:
+                    replay_modules.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = _assignment_names(node)
+            value = node.value
+            forwards_replay = (
+                isinstance(value, ast.Name) and value.id in replay_bindings
+            ) or (
+                isinstance(value, ast.Attribute)
+                and isinstance(value.value, ast.Name)
+                and value.value.id in replay_modules
+            )
+            if forwards_replay:
+                replay_bindings.update(targets)
+
+            if "__all__" not in targets or not isinstance(
+                value, (ast.List, ast.Tuple)
+            ):
+                continue
+            for element in value.elts:
+                if (
+                    isinstance(element, ast.Constant)
+                    and isinstance(element.value, str)
+                    and element.value in replay_bindings
+                ):
+                    exports[element.value] = node.lineno
+
+    return exports
+
+
 def _surfaces(path: str, source: str) -> set[tuple[str, str, int]]:
     """Extract modules, imports, top-level definitions/constants, and fields."""
 
     tree = ast.parse(source)
     result: set[tuple[str, str, int]] = {("module", path, 0)}
     is_test = path.startswith(TEST_PACKAGE.as_posix() + "/")
+    replay_folder = PACKAGE.as_posix() + "/replay/"
+    if not path.startswith(replay_folder):
+        result.update(
+            ("compatibility-re-export", name, line)
+            for name, line in _replay_compatibility_exports(tree).items()
+        )
     for node in tree.body:
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             kind = "class" if isinstance(node, ast.ClassDef) else "function"
@@ -241,6 +301,53 @@ def _changed_production_paths() -> set[str]:
         ).splitlines()
         if path.endswith(".py")
     }
+
+
+class _WithoutImports(ast.NodeTransformer):
+    """Remove dependency declarations before implementation comparison."""
+
+    def visit_Import(self, node: ast.Import) -> None:  # noqa: N802
+        """Remove an absolute import."""
+
+        return None
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:  # noqa: N802
+        """Remove a from-import."""
+
+        return None
+
+
+def _implementation_ast(source: str) -> str:
+    """Return source structure with imports removed."""
+
+    tree = _WithoutImports().visit(ast.parse(source))
+    return ast.dump(tree, include_attributes=False)
+
+
+def _is_boundary_only_consumer(relative: str) -> bool:
+    """Return whether final-review work changed a prior-unaffected consumer import."""
+
+    baseline = subprocess.run(
+        ["git", "show", f"{BASE}:{relative}"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    reviewed = subprocess.run(
+        ["git", "show", f"{REVIEW_BASE}:{relative}"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return (
+        baseline.returncode == 0
+        and reviewed.returncode == 0
+        and baseline.stdout == reviewed.stdout
+        and _implementation_ast(baseline.stdout)
+        == _implementation_ast((ROOT / relative).read_text(encoding="utf-8"))
+    )
 
 
 def _final_definitions() -> dict[str, list[tuple[str, str]]]:
@@ -405,6 +512,8 @@ def _disposition(
     identity = (surface.path, surface.kind, surface.name)
     if identity not in final:
         return "deleted; no forwarding or compatibility surface remains"
+    if surface.kind == "compatibility-re-export":
+        return "UNRESOLVED replay compatibility re-export"
     if surface.kind == "adapter":
         if (surface.path, surface.name) == REAL_ADAPTER:
             return (
@@ -433,6 +542,7 @@ def _is_replay_slice_surface(surface: Surface) -> bool:
     return (
         surface.path.startswith(replay_folder)
         or surface.kind == "adapter"
+        or surface.kind == "compatibility-re-export"
         or surface.name in CANONICAL_OWNERS
         or (surface.kind == "import" and "replay" in surface.name)
     )
@@ -444,6 +554,10 @@ def main() -> None:
     inventory = _historical_inventory()
     final = _working_surfaces()
     changed = _changed_production_paths()
+    implementation_changed = {
+        path for path in changed if not _is_boundary_only_consumer(path)
+    }
+    boundary_only = sorted(changed - implementation_changed)
     definitions = _final_definitions()
     referenced = _referenced_names()
     failures: list[str] = []
@@ -456,17 +570,27 @@ def main() -> None:
     )
     if adapters != [REAL_ADAPTER]:
         failures.append(f"adapter inventory is not singular: {adapters}")
+    compatibility_reexports = sorted(
+        (path, name)
+        for path, kind, name in final
+        if kind == "compatibility-re-export"
+    )
+    if compatibility_reexports:
+        failures.append(
+            "replay compatibility re-exports survive: "
+            f"{compatibility_reexports}"
+        )
     for name, expected in CANONICAL_OWNERS.items():
         actual = definitions.get(name, [])
         if actual != [expected]:
             failures.append(
                 f"canonical owner {name} is {actual}, expected {[expected]}"
             )
-    if dead := _dead_private_constants(changed):
+    if dead := _dead_private_constants(implementation_changed):
         failures.append(f"dead private constants in affected files: {dead}")
-    if unused := _unused_imports(changed):
+    if unused := _unused_imports(implementation_changed):
         failures.append(f"unused imports in affected files: {unused}")
-    if dead := _dead_affected_surfaces(changed, referenced):
+    if dead := _dead_affected_surfaces(implementation_changed, referenced):
         failures.append(f"unreferenced affected definitions/fields: {dead}")
     unresolved = [
         surface
@@ -514,13 +638,17 @@ def main() -> None:
         f"Generated from immutable branch point {BASE}, every issue commit that "
         "changed H-Group production/tests, and the final working tree. The "
         "inventory covers modules, imports, top-level public/private definitions, "
-        "schemas, capacities/constants, adapters, and behavioral tests.",
+        "schemas, capacities/constants, adapters, explicit compatibility "
+        "re-exports, and behavioral tests.",
         "",
         "A surviving same-name identity is not sufficient for retention: final "
         "canonical definitions have unique semantic-owner gates, affected private "
         "constants, definitions, and schema fields must be referenced, affected "
         "imports pass an independent unused-import audit, and branch-only modules "
         "may survive only in the explicit final affected scope.",
+        "Consumer files changed only to use the durable replay interface are "
+        "separately proven AST-identical after imports are removed: "
+        + (", ".join(boundary_only) if boundary_only else "none"),
         "",
         "| Historical surface | Kind | First / last commit | Final disposition |",
         "|---|---|---|---|",
@@ -553,8 +681,8 @@ def main() -> None:
             f"surfaces: {deleted}.",
             "- Every replay-slice row is hard-gated to a canonical or deleted "
             "disposition. Zero unresolved dispositions, duplicate canonical "
-            "owners, obsolete "
-            "adapters, dead affected definitions/constants/schema fields, or "
+            "owners, compatibility re-exports, obsolete adapters, dead affected "
+            "definitions/constants/schema fields, or "
             "branch-only modules outside the final affected scope.",
             "- CanonicalReplay, ArchiveReplay, observer projection, preparation, "
             "authority normalization, and JAXMARLHSMAdapter each have one explicit "

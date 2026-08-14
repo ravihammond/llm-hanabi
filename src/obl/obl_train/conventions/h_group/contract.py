@@ -14,7 +14,7 @@ import jax.numpy as jnp
 from flax import struct
 
 if TYPE_CHECKING:
-    from .replay.projection import HSMEvaluationRequest
+    from .replay import HSMEvaluationRequest
 
 
 MAX_PLAYERS = 5

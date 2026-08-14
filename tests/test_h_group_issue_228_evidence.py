@@ -43,12 +43,19 @@ def test_issue_228_evidence_is_deterministic_and_hard_gated(
     assert "Exact affected production scope" in reports["replay"]
     assert "Zero unresolved dispositions" in reports["residue"]
     assert "UNRESOLVED obsolete adapter" not in reports["residue"]
+    assert "select_chop_slot | compatibility-re-export" in reports["residue"]
+    assert "select_focus_slot | compatibility-re-export" in reports["residue"]
+    assert "UNRESOLVED replay compatibility re-export" not in reports["residue"]
 
 
 def test_physical_limits_are_independently_reconciled() -> None:
     """Independently count affected physical files and every callable."""
 
     paths = line_report._affected_files()
+    boundary_only = line_report._boundary_only_consumers()
+    assert set(line_report._changed_files()) == set(paths) | set(boundary_only)
+    assert set(paths).isdisjoint(boundary_only)
+    assert all(line_report._is_boundary_only_consumer(path) for path in boundary_only)
     assert paths
     for path in paths:
         source = path.read_text(encoding="utf-8")
@@ -61,3 +68,35 @@ def test_physical_limits_are_independently_reconciled() -> None:
                 if size > 200:
                     relative = path.relative_to(line_report.PACKAGE).as_posix()
                     assert (relative, node.name) in line_report.REVIEWS
+
+
+def test_replay_compatibility_reexports_are_classified_and_rejected() -> None:
+    """A non-owner cannot preserve a replay symbol through ``__all__``."""
+
+    path = "src/obl/obl_train/conventions/h_group/focused_clues.py"
+    surfaces = zero_residue._surfaces(
+        path,
+        "from .replay import select_chop_slot\n"
+        "__all__ = ['select_chop_slot']\n",
+    )
+    compatibility_surface = zero_residue.Surface(
+        path=path,
+        kind="compatibility-re-export",
+        name="select_chop_slot",
+        line=2,
+        first="first",
+        last="last",
+        existed_at_base=False,
+    )
+
+    assert (
+        compatibility_surface.kind,
+        compatibility_surface.name,
+        compatibility_surface.line,
+    ) in surfaces
+    assert zero_residue._is_replay_slice_surface(compatibility_surface)
+    assert zero_residue._disposition(
+        compatibility_surface,
+        {(path, "compatibility-re-export", "select_chop_slot")},
+        {path},
+    ) == "UNRESOLVED replay compatibility re-export"

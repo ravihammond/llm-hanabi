@@ -50,7 +50,7 @@ def test_private_replay_imports_are_unconditionally_rejected(tmp_path) -> None:
         "replay.state": architecture.ast.parse(""),
     }
 
-    _, violations = architecture._imports(modules, trees, set())
+    _, violations = architecture._imports(modules, trees)
 
     assert violations == [
         "consumer -> replay.archive: ['ArchiveReplay']",

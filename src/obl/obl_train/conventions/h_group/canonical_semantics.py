@@ -6,7 +6,6 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from .replay.projection import ObserverReplayProjection
 from .contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -16,7 +15,7 @@ from .contract import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .focused_clues import select_chop_slot
+from .replay import ObserverReplayProjection, select_chop_slot
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_COUNTS_BY_COLOR_RANK = jnp.asarray(

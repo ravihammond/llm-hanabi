@@ -1,16 +1,13 @@
-"""Retained Level-1 Finesse geometry and replay-owned focus consumers."""
+"""Retained Level-1 Finesse-position geometry."""
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
 from .contract import MAX_HAND_SIZE
-from .replay import select_chop_slot, select_focus_slot
 
 __all__ = [
-    "select_chop_slot",
     "select_finesse_position_slot",
-    "select_focus_slot",
 ]
 
 

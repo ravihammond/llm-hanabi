@@ -99,7 +99,6 @@ def _resolve(module: str, path: Path, node: ast.ImportFrom) -> str:
 def _imports(
     modules: dict[str, Path],
     trees: dict[str, ast.Module],
-    durable_replay_exports: set[str],
 ) -> tuple[dict[str, set[str]], list[str]]:
     """Return the module graph and every private implementation reach-through."""
 
@@ -122,14 +121,7 @@ def _imports(
                 and target != "replay"
             ):
                 names = {alias.name for alias in node.names}
-                owner_schema_import = (
-                    _domain(module) == "semantics"
-                    and names <= durable_replay_exports
-                )
-                if not owner_schema_import:
-                    violations.append(
-                        f"{module} -> {target}: {sorted(names)}"
-                    )
+                violations.append(f"{module} -> {target}: {sorted(names)}")
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
                 continue
@@ -140,12 +132,8 @@ def _imports(
                 and target != "replay"
             ):
                 names = {alias.name for alias in node.names}
-                owner_schema_import = (
-                    _domain(module) == "semantics"
-                    and names <= durable_replay_exports
-                )
                 detail = f"{module} -> {target}: {sorted(names)}"
-                if not owner_schema_import and detail not in violations:
+                if detail not in violations:
                     violations.append(detail)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Import):
@@ -350,11 +338,7 @@ def main() -> None:
         module: ast.parse(path.read_text(encoding="utf-8"))
         for module, path in modules.items()
     }
-    edges, reach_through = _imports(
-        modules,
-        trees,
-        set(_root_exports(trees["replay"])),
-    )
+    edges, reach_through = _imports(modules, trees)
     changed_paths = _changed_paths()
     changed_modules = {
         module
