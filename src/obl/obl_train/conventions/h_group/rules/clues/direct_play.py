@@ -8,7 +8,13 @@ import jax.numpy as jnp
 
 
 class DirectPlayMeaning(NamedTuple):
-    """Action-local direct Play meaning and its two existing forms."""
+    """Action-local direct Play meaning and its two existing forms.
+
+    Attributes:
+        play: Whether either supported direct-Play form applies.
+        ready: Whether the focused identity is immediately playable.
+        waiting: Whether an established connection supports a waiting Play.
+    """
 
     play: jnp.ndarray
     ready: jnp.ndarray

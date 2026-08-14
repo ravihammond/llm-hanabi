@@ -38,9 +38,8 @@ _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-from ..rules.clues.licenses import compile_clue_action_plan
+from ..rules.clues.action_plan import compile_clue_action_plan
 from ..rules.relationships.projection import map_valid_prefix
-from ..rules.relationships.projection import HistoricalSemanticTape
 from ..rules.relationships.historical import project_historical_connections_at_boundary
 from ..solver.knowledge_plan import (
     CompiledSemanticRootIndex,
@@ -75,14 +74,12 @@ class CompiledMultiRootSemantics:
         roots: Boundary, actor, and action coordinates for compiled roots.
         historical_dependencies: Chronological Source relation used by the
             Mistaken Action fixed point.
-        historical_tape: Shared prepared historical clue chronology.
         within_capacity: Whether every clue-owned canonical row fit.
     """
 
     program: GuardedTemporalConstraintProgram
     roots: CompiledSemanticRootIndex
     historical_dependencies: HistoricalSourceDependencies
-    historical_tape: HistoricalSemanticTape
     within_capacity: jnp.ndarray
 
 
@@ -288,12 +285,11 @@ def compile_multi_root_semantics(
     early_game: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None = None,
-    selected_license_capacity: int | None = None,
 ) -> CompiledMultiRootSemantics:
     """Build the fixed root/action/source index for semantic row compilation.
 
-    Base semantics stage one independent Counterfactual Post-Clue Projection
-    for each authority-provided legal action. Historical roots expose exactly
+    Base semantics emit one action-local clue plan for each authority-provided
+    legal action. Historical roots expose exactly
     their accepted Canonical Action. When ``selected_action_id`` is supplied,
     only that current-root action is packed into the exact-solver license table;
     sibling candidate meanings are not part of its relevance slice.
@@ -305,7 +301,6 @@ def compile_multi_root_semantics(
         request,
         early_game,
         selected_action_id=selected_action_id,
-        selected_license_capacity=selected_license_capacity,
     )
 
 
@@ -316,11 +311,9 @@ def _compile_multi_root_semantics(
     early_game: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None,
-    selected_license_capacity: int | None,
 ) -> CompiledMultiRootSemantics:
     """Emit every historical/current clue root into one canonical program."""
 
-    del selected_license_capacity
     projection = boundary.replay
     roots = compilation.roots
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
@@ -387,7 +380,7 @@ def _compile_multi_root_semantics(
                 if selected_action_id is not None
                 else None
             )
-            emitted_program, start, count, within_capacity = compile_clue_action_plan(
+            emitted_program, within_capacity = compile_clue_action_plan(
                 boundary,
                 root_request,
                 current_program,
@@ -399,32 +392,27 @@ def _compile_multi_root_semantics(
             return (
                 emitted_program,
                 all_within_capacity & within_capacity,
-                start,
-                count,
             )
 
         def emit_invalid(_: None):
             return (
                 current_program,
                 all_within_capacity,
-                current_program.action_licenses.count.astype(jnp.int32),
-                jnp.asarray(0, dtype=jnp.int32),
             )
 
-        emitted_program, within_capacity, start, count = lax.cond(
+        emitted_program, within_capacity = lax.cond(
             root_valid,
             emit_valid,
             emit_invalid,
             operand=None,
         )
-        return (emitted_program, within_capacity), (start, count)
+        return (emitted_program, within_capacity), None
 
-    (program, within_capacity), (license_start, license_count) = lax.scan(
+    (program, within_capacity), _ = lax.scan(
         emit_root,
         (program, sources_within_capacity),
         jnp.arange(root_count, dtype=jnp.int32),
     )
-    del license_start, license_count
     current_seed = empty_hsm_result(
         generation_id=projection.generation_id,
         request=request,
@@ -455,6 +443,5 @@ def _compile_multi_root_semantics(
             root_legal_action_mask=root_legal_action_mask,
             root_source_transition_mask=root_source_transition_mask,
         ),
-        historical_tape=historical_tape,
         within_capacity=within_capacity & current_within_capacity,
     )

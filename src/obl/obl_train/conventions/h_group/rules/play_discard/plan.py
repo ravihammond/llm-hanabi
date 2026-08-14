@@ -10,7 +10,7 @@ from ...replay.projection import HSMEvaluationRequest
 from ...solver.action_licenses import append_classification_licenses
 from ...solver.executable import GuardedTemporalConstraintProgram
 from ...solver.vocabulary import LicenseKind
-from ..clues.availability import qualifying_clue_remains
+from ..clues.availability import direct_qualifying_clue_remains
 from ..evidence import ActionClassification
 from ..meaning import Classifier, FocusedMeaning
 from ..relationships.current import (
@@ -229,10 +229,9 @@ def append_current_play_discard_plan(
         historical_replay.result.obligations,
     )
     classification = install_current_relationship_rows(classification, relationships)
-    clue_remains = qualifying_clue_remains(
+    clue_remains = direct_qualifying_clue_remains(
         boundary,
         request,
-        classification,
         historical_replay.result.obligations,
     )
     classification = compile_current_play_discard_classification(

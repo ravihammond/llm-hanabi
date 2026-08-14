@@ -34,7 +34,6 @@ from .profile_result import (
 from .selected import FollowViolation
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..rules.clues.licenses import clue_action_license_capacity
 from ..rules.play_discard.early_game import is_early_game
 from ..solver.capacities import RuntimeShape
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
@@ -80,14 +79,12 @@ def _compile_multi_root_semantics(
     request: HSMEvaluationRequest,
     early_game: jnp.ndarray,
     selected_action_id: jnp.ndarray | None = None,
-    *,
-    runtime_shape: RuntimeShape,
 ) -> CompiledMultiRootSemantics:
     """Compile trusted multi-root semantics.
 
     ``selected_action_id`` limits current-root license materialization. Base
-    semantic construction retains fixed-shape, independently indexed
-    counterfactual projections for every authority-legal action.
+    semantic construction emits independently indexed action-local plans for
+    every authority-legal action.
     """
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
@@ -97,14 +94,6 @@ def _compile_multi_root_semantics(
             request,
             early_game,
             selected_action_id=selected_action_id,
-            selected_license_capacity=(
-                clue_action_license_capacity(
-                    runtime_shape.topology.num_players,
-                    runtime_shape.topology.hand_size,
-                )
-                if selected_action_id is not None
-                else None
-            ),
         )
 
 
@@ -520,7 +509,6 @@ def evaluate_profiled_catalogue_jax(
             request,
             early_game,
             selected_action_id=None,
-            runtime_shape=runtime_shape,
         )
         return _solve_and_project_profiled_catalogue(
             boundary,
@@ -576,7 +564,6 @@ def _evaluate_selected_action_computation_jax(
             request,
             early_game,
             selected_action_id,
-            runtime_shape=runtime_shape,
         )
         return _solve_and_project_selected_action(
             boundary,

@@ -17,10 +17,7 @@ from ...solver.limits import (
     MAX_PHYSICAL_PREDICATE_ATOMS,
     MAX_PHYSICAL_PREDICATE_CLAUSES,
 )
-from ..meaning import Classifier
-
 from ...solver.vocabulary import (
-    LicenseKind,
     NULL_ROW_ID,
     PhysicalPredicatePolarity,
 )
@@ -31,10 +28,6 @@ PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 TWO_SAVE_PHYSICAL_SEMANTIC_VARIANT = MAX_PLAYERS
 ROOT_PHYSICAL_SEMANTIC_SET_COUNT = (
     MAX_HISTORICAL_FOCUS_LANES * PHYSICAL_SEMANTIC_VARIANT_COUNT
-)
-GUARDED_CLUE_LICENSE_ROWS_PER_SET = 3
-GUARDED_CLUE_LICENSE_COUNT = (
-    ROOT_PHYSICAL_SEMANTIC_SET_COUNT * GUARDED_CLUE_LICENSE_ROWS_PER_SET
 )
 from ..relationships.projection import CanonicalPlayConnectionProjection
 from .focused_saves import two_save_visible_copy_dnf
@@ -262,13 +255,6 @@ def compile_clue_physical_semantics(
     jnp.ndarray,
     jnp.ndarray,
     jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
-    jnp.ndarray,
 ]:
     """Compile guarded Finesse-owner and visible-copy 2-Save packages.
 
@@ -278,6 +264,7 @@ def compile_clue_physical_semantics(
     the sole executable physical-predicate relation.
 
     Args:
+        table: Canonical physical-predicate relation receiving signed DNFs.
         active: Whether this is a visible historical clue branch.
         focus_card_id: Focused Stable Card.
         focus_identity_domain: Outer-observer identity domain of the focus.
@@ -436,27 +423,6 @@ def compile_clue_physical_semantics(
         & two_save_projection.possible
         & ~two_save_projection.proven
     )
-    finesse_prerequisite_cards = jnp.broadcast_to(
-        lane_candidate_cards[:, :, 0][:, None, :],
-        (MAX_HISTORICAL_FOCUS_LANES, MAX_PLAYERS, _MAX_PLAY_PREREQUISITES),
-    )
-    finesse_prerequisite_cards = finesse_prerequisite_cards.at[:, :, 0].set(
-        finesse_cards
-    )
-    finesse_prerequisite_masks = jnp.broadcast_to(
-        lane_prerequisite_bits[:, None, :], finesse_prerequisite_cards.shape
-    )
-    prerequisite_valid = (
-        prerequisite_axis[None, None, :] < lane_prerequisite_count[:, None, None]
-    )
-    finesse_prerequisite_cards = jnp.where(
-        finesse_valid[..., None] & prerequisite_valid, finesse_prerequisite_cards, -1
-    ).astype(jnp.int8)
-    finesse_prerequisite_masks = jnp.where(
-        finesse_valid[..., None] & prerequisite_valid,
-        finesse_prerequisite_masks,
-        jnp.uint32(0),
-    )
     clauses, set_valid = _combine_physical_semantic_variants(
         owner_clause_valid=owner_clause_valid,
         owner_atom_valid=owner_atoms_valid,
@@ -478,90 +444,7 @@ def compile_clue_physical_semantics(
             MAX_HISTORICAL_FOCUS_LANES,
             PHYSICAL_SEMANTIC_VARIANT_COUNT,
         ),
-        lane_bits,
-        focus_card_id.astype(jnp.int8),
         finesse_valid,
-        jnp.where(
-            finesse_valid, jnp.arange(MAX_PLAYERS, dtype=jnp.int8)[None, :], -1
-        ),
-        jnp.where(finesse_valid, finesse_cards, -1).astype(jnp.int8),
-        jnp.where(
-            finesse_valid, lane_prerequisite_count[:, None], 0
-        ).astype(jnp.int8),
-        finesse_prerequisite_cards,
-        finesse_prerequisite_masks,
         two_save_valid,
         within_capacity,
-    )
-
-
-def guarded_clue_license_rows(
-    *,
-    predicate_set_ids: jnp.ndarray,
-    action_id: jnp.ndarray,
-    save_principle_by_lane: jnp.ndarray,
-) -> tuple[jnp.ndarray, ...]:
-    """Compile classifier rows that share guarded clue predicate sets.
-
-    Each package asserts focused-clue Follow and retracts the base projected
-    Violation in exactly the same physical worlds. A third contribution
-    asserts Save Principle when the canonical non-copy conditions hold.
-
-    Args:
-        predicate_set_ids: Canonical physical-predicate rows for one clue.
-        action_id: Canonical clue action owned by the root.
-        save_principle_by_lane: Save Principle truth when the guarded package
-            supplies the protective focused meaning.
-
-    Returns:
-        Canonical Action License column arrays ready for direct table emission.
-    """
-
-    row_axis = jnp.arange(GUARDED_CLUE_LICENSE_COUNT, dtype=jnp.int32)
-    set_handle = row_axis // GUARDED_CLUE_LICENSE_ROWS_PER_SET
-    contribution = row_axis % GUARDED_CLUE_LICENSE_ROWS_PER_SET
-    lane = set_handle // PHYSICAL_SEMANTIC_VARIANT_COUNT
-    predicate_set_id = predicate_set_ids.reshape(-1)[set_handle]
-    set_valid = predicate_set_id >= 0
-    save_row = contribution == 2
-    valid = set_valid & (~save_row | save_principle_by_lane[lane])
-    positive = contribution != 1
-    kind = jnp.where(
-            contribution == 1,
-            int(LicenseKind.VIOLATION),
-            int(LicenseKind.FOLLOW),
-        ).astype(jnp.uint8)
-    action_ids = jnp.where(valid, action_id, -1).astype(jnp.int8)
-    classifier_ids = jnp.where(
-            valid,
-            jnp.where(
-                save_row,
-                int(Classifier.SAVE_PRINCIPLE),
-                int(Classifier.FOCUSED_CLUE),
-            ),
-            -1,
-        ).astype(jnp.int8)
-    physical_predicate_set_count = valid.astype(jnp.int32)
-    physical_predicate_set_ids = (
-            jnp.full(
-                (GUARDED_CLUE_LICENSE_COUNT, MAX_HAND_SIZE),
-                -1,
-                dtype=jnp.int32,
-            )
-            .at[:, 0]
-            .set(jnp.where(valid, predicate_set_id, -1))
-        )
-    physical_predicate_set_expected = jnp.ones(
-            (GUARDED_CLUE_LICENSE_COUNT, MAX_HAND_SIZE),
-            dtype=jnp.bool_,
-        )
-    return (
-        valid,
-        positive,
-        kind,
-        action_ids,
-        classifier_ids,
-        physical_predicate_set_count,
-        physical_predicate_set_ids,
-        physical_predicate_set_expected,
     )

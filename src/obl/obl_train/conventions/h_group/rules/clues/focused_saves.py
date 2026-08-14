@@ -16,7 +16,13 @@ from ...solver.physical_predicates import CanonicalSignedDNF, signed_dnf_truth
 
 
 class FocusedSaveMeanings(NamedTuple):
-    """Focused Save meanings for one action-local identity domain."""
+    """Focused Save meanings for one action-local identity domain.
+
+    Attributes:
+        five_save: Whether each identity has focused Five-Save meaning.
+        two_save: Whether each identity has focused Two-Save meaning.
+        critical_save: Whether each identity has focused Critical-Save meaning.
+    """
 
     five_save: jnp.ndarray
     two_save: jnp.ndarray
@@ -24,7 +30,15 @@ class FocusedSaveMeanings(NamedTuple):
 
 
 class TwoSaveVisibleCopyProjection(NamedTuple):
-    """Signed visible-copy clauses and observer-relative truth."""
+    """Signed visible-copy clauses and observer-relative truth.
+
+    Attributes:
+        clauses: Canonical signed DNF encoding exact visible-copy alternatives.
+        clause_possible: Whether each clause has an observer-possible witness.
+        clause_proven: Whether each clause is true in every possible identity world.
+        possible: Whether any visible-copy clause can hold.
+        proven: Whether the visible-copy requirement holds in every world.
+    """
 
     clauses: CanonicalSignedDNF
     clause_possible: jnp.ndarray
@@ -126,7 +140,13 @@ def two_save_visible_copy_dnf(
     giver_visible_is_chop: jnp.ndarray,
     outer_identity_domains: jnp.ndarray,
 ) -> TwoSaveVisibleCopyProjection:
-    """Build exact visible-copy clauses for one possible 2-Save identity."""
+    """Build exact visible-copy clauses for one possible 2-Save identity.
+
+    Raises:
+        ValueError: If visible cards or chop flags do not use the canonical
+            physical-predicate atom axis, or outer domains do not use the
+            Stable Card axis.
+    """
 
     expected_visible_shape = (MAX_PHYSICAL_PREDICATE_ATOMS,)
     if giver_visible_card_ids.shape[-1:] != expected_visible_shape:

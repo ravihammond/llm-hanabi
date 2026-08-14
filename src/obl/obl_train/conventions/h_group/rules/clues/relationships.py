@@ -5,13 +5,10 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from ...replay.limits import (
-    MAX_ACTIONS,
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    MAX_TRANSITIONS,
-)
+from ...replay.limits import MAX_HAND_SIZE, MAX_PLAYERS, MAX_TRANSITIONS, NUM_IDENTITIES
+from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
+from ...replay.state import CardZone
 from ...solver.executable import GuardedTemporalConstraintProgram
 from ...solver.vocabulary import (
     DecisionKind,
@@ -20,13 +17,16 @@ from ...solver.vocabulary import (
     ProgressState,
     WitnessKind,
 )
-from ..evidence import ActionClassification
 from ..meaning import (
-    FocusedMeaning,
     HSMApplicationMeaning,
     HSMApplicationRule,
 )
-from ..relationships.projection import CanonicalPlayConnectionProjection
+from ..relationships.projection import (
+    CanonicalPlayConnectionProjection,
+    HistoricalSemanticReplay,
+    canonical_play_connection_projection,
+)
+from ..relationships.state import ObligationKind
 from .context import ActionLocalClueContext
 
 
@@ -718,6 +718,58 @@ def _append_relationship_outputs(
     return program.replace(output_contributions=outputs, provenance=provenance)
 
 
+def project_clue_play_connections(
+    boundary: PreparedReplayBoundary,
+    request: HSMEvaluationRequest,
+    historical_replay: HistoricalSemanticReplay,
+    clue: ActionLocalClueContext,
+) -> tuple[CanonicalPlayConnectionProjection, jnp.ndarray]:
+    """Project identity-lane connections from one action-local clue context.
+
+    Args:
+        boundary: Prepared observer-relative replay evidence.
+        request: Root Replay Boundary and observer coordinate.
+        historical_replay: Canonical historical relationship projection.
+        clue: One prepared current or accepted historical clue action.
+
+    Returns:
+        Canonical identity-lane connection facts and the blocked-Finesse owner
+        mask used by their physical predicates.
+    """
+
+    archive = boundary.replay
+    target = historical_replay.target
+    owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    owner_has_unresolved_finesse = jnp.any(
+        target.obligation_valid[..., None]
+        & (target.obligation_kind[..., None] == int(ObligationKind.FINESSE))
+        & (target.obligation_owner[..., None] == owner_axis),
+        axis=(0, 1),
+    )
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    transition = request.target_boundary.astype(jnp.int32)
+    projection = canonical_play_connection_projection(
+        focus_identity=identity_axis,
+        focus_card_id=jnp.broadcast_to(clue.focus_card_id, identity_axis.shape),
+        giver=clue.giver,
+        recipient=jnp.broadcast_to(clue.recipient, identity_axis.shape),
+        num_players=archive.num_players,
+        fireworks=archive.fireworks[transition],
+        hand_card_ids=archive.hand_card_ids[transition],
+        card_in_hand=archive.card_zone[transition] == int(CardZone.HAND),
+        card_owner=archive.card_owner_seat[transition],
+        card_slot=archive.card_slot[transition],
+        already_gotten_by_card=clue.already_gotten_by_card,
+        prompt_candidate_gotten_by_card=archive.literal_gotten_before[transition],
+        prompt_identity_domains=(
+            boundary.actors.literal_owner_identity_domains[transition]
+        ),
+        finesse_identity_domains=clue.source_identity_domains,
+        blocked_finesse_owner=owner_has_unresolved_finesse,
+    )
+    return projection, owner_has_unresolved_finesse
+
+
 def append_clue_relationship_rows(
     program: GuardedTemporalConstraintProgram,
     *,
@@ -726,14 +778,12 @@ def append_clue_relationship_rows(
     outer_observer: jnp.ndarray,
     guard_id: jnp.ndarray,
     clue: ActionLocalClueContext,
-    classification: ActionClassification,
+    focused_play: jnp.ndarray,
     connection_projection: CanonicalPlayConnectionProjection,
     source_by_transition: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
     """Append one action's canonical connection package from identity facts."""
 
-    safe_action = jnp.clip(clue.action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    focused_play = classification.focused_meaning_mask[:, int(FocusedMeaning.PLAY)]
     focus_identity = jnp.argmax(
         (clue.outer_focus_post_clue_identity_domain & clue.identity_bits) != 0
     ).astype(jnp.int32)
@@ -746,7 +796,7 @@ def append_clue_relationship_rows(
     historical_source_id = source_by_transition[safe_transition]
     source_id = jnp.where(historical, historical_source_id, -1)
     publishable = jnp.where(historical, historical_source_id >= 0, guard_id >= 0)
-    publish_connection = publishable & clue.valid & focused_play[safe_action]
+    publish_connection = publishable & clue.valid & focused_play
     prerequisite_count = jnp.where(
         publish_connection,
         jnp.minimum(facts.prerequisite_count, MAX_HAND_SIZE),
@@ -847,11 +897,7 @@ def append_clue_relationship_rows(
         provenance_start=provenance_start,
         preceding_output_count=1 + prerequisite_count,
     )
-    result_index = jnp.sum(
-        focused_play
-        & (jnp.arange(MAX_ACTIONS, dtype=jnp.int32) < safe_action),
-        dtype=jnp.int32,
-    )
+    result_index = connection_start
     program = _append_relationship_outputs(
         program,
         request=request,

@@ -29,6 +29,52 @@ class ActionLocalClueContext:
     final hand, card, player, and identity axes retain their canonical fixed
     widths. Current candidates and accepted historical actions construct this
     same value; only their action, actor, and pre-action Replay Boundary differ.
+
+    Attributes:
+        valid: Whether the clue action is structurally active.
+        source_boundary: Pre-action Replay Boundary supplying literal evidence.
+        action_id: Canonical Action ID of the clue.
+        giver: Seat ID of the clue giver.
+        recipient: Seat ID of the clue recipient.
+        clue_value: Zero-based color or rank component named by the clue.
+        clue_is_color: Whether the clue names color rather than rank.
+        clue_identity_mask: Candidate Identity Mask named by the clue.
+        hand_card_ids: Recipient Stable Card IDs on the HSM Hand Slot axis.
+        hand_valid: Valid recipient HSM Hand Slots.
+        safe_hand_card_ids: Clipped Stable Card IDs for indexed operations.
+        hand_identity_domains: Giver-visible identity domains for the hand.
+        touched: Slot-local literal clue touches.
+        touched_by_card: Literal clue touches on the Stable Card axis.
+        already_gotten: Pre-clue effective gotten state by recipient slot.
+        already_gotten_by_card: Pre-clue effective gotten state by Stable Card.
+        newly_touched: Recipient slots newly gotten by this clue.
+        focus_slot: Focused HSM Hand Slot, or the invalid sentinel.
+        focus_card_id: Focused Stable Card ID, or the invalid sentinel.
+        safe_focus_card_id: Clipped focus ID for indexed operations.
+        source_focus_identity_domain: Giver-relative pre-clue focus domain.
+        outer_focus_identity_domain: Outer-observer pre-clue focus domain.
+        source_focus_post_clue_identity_domain: Giver-relative focus domain after
+            applying the literal clue.
+        outer_focus_post_clue_identity_domain: Outer-observer focus domain after
+            applying the literal clue.
+        chop_slot: Recipient chop HSM Hand Slot before the clue.
+        focus_on_chop: Whether the clue focuses the recipient chop.
+        visible_card_ids: Stable Cards visible to each player.
+        visible_identity_domains: Giver-relative domains aligned with visible cards.
+        visible_to_giver: Visibility mask excluding the giver's own hand.
+        visible_already_gotten: Effective gotten state aligned with visible cards.
+        giver_visible_card_ids: Flattened non-giver Stable Card axis.
+        giver_visible_is_chop: Chop membership aligned with giver-visible cards.
+        identity_bits: Singleton Candidate Identity Masks in canonical order.
+        identity_ready: Whether each identity is immediately playable.
+        identity_five_save: Five-Save meaning by focus identity.
+        identity_two_save: Observer-proven Two-Save meaning by focus identity.
+        identity_critical_save: Critical-Save meaning by focus identity.
+        identity_two_save_structural: Two-Save meaning before visible-copy proof.
+        source_identity_domains: Effective giver-relative domains before the clue.
+        outer_identity_domains: Effective outer-observer domains before the clue.
+        source_post_clue_identity_domains: Giver-relative domains after the clue.
+        outer_post_clue_identity_domains: Outer-observer domains after the clue.
     """
 
     valid: jnp.ndarray
@@ -77,22 +123,19 @@ class ActionLocalClueContext:
 
 @struct.dataclass
 class LiteralClueAction:
-    """Canonical literal coordinates decoded from one clue action."""
+    """Canonical literal coordinates decoded from one clue action.
+
+    Attributes:
+        valid: Whether the Canonical Action is an active clue.
+        recipient: Seat ID receiving the clue.
+        clue_value: Zero-based color or rank component named by the clue.
+        clue_is_color: Whether the clue names color rather than rank.
+    """
 
     valid: jnp.ndarray
     recipient: jnp.ndarray
     clue_value: jnp.ndarray
     clue_is_color: jnp.ndarray
-
-
-@struct.dataclass
-class CounterfactualClueRestrictions:
-    """Counterfactual Post-Clue restrictions owned by one literal clue."""
-
-    valid: jnp.ndarray
-    recipient: jnp.ndarray
-    card_id: jnp.ndarray
-    allowed_identity_mask: jnp.ndarray
 
 
 def prepare_literal_clue_action(
@@ -134,77 +177,6 @@ def prepare_literal_clue_action(
         recipient=recipient,
         clue_value=clue_value,
         clue_is_color=clue_is_color,
-    )
-
-
-def prepare_counterfactual_clue_restrictions(
-    replay: ObserverReplayProjection,
-    *,
-    target_boundary: jnp.ndarray,
-    noop_action_id: jnp.ndarray,
-    source_boundary: jnp.ndarray,
-    action_id: jnp.ndarray,
-    giver: jnp.ndarray,
-    active: jnp.ndarray,
-    hand_slot: jnp.ndarray,
-) -> CounterfactualClueRestrictions:
-    """Prepare literal identity restrictions for Counterfactual Post-Clue.
-
-    Args:
-        replay: Observer-relative replay evidence for the target compilation.
-        target_boundary: Greatest Replay Boundary represented by the compilation.
-        noop_action_id: Exclusive upper bound of authority actions.
-        source_boundary: Pre-action Replay Boundary for each clue.
-        action_id: Canonical clue Action ID.
-        giver: Acting Seat ID at ``source_boundary``.
-        active: Whether each clue/action slot pair is represented.
-        hand_slot: Recipient HSM Hand Slot restricted by the clue.
-
-    Returns:
-        Canonical recipient, Stable Card, and positive-or-negative literal clue
-        restriction. Invalid rows retain structural padding through ``valid``.
-    """
-
-    literal = prepare_literal_clue_action(
-        replay,
-        target_boundary,
-        noop_action_id,
-        source_boundary,
-        action_id,
-        giver,
-        active,
-    )
-    card_id = replay.hand_card_ids[source_boundary, literal.recipient, hand_slot]
-    safe_card_id = jnp.clip(card_id, 0, MAX_CARDS - 1)
-    card_domain = replay.card_identity_mask[safe_card_id]
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
-    representative_identity = jnp.argmax(
-        (card_domain[..., None] & identity_bits) != 0,
-        axis=-1,
-    ).astype(jnp.int32)
-    representative_attribute = jnp.where(
-        literal.clue_is_color,
-        representative_identity // 5,
-        representative_identity % 5,
-    )
-    positive_mask = clue_identity_mask(literal.clue_value, literal.clue_is_color)
-    allowed_identity_mask = jnp.where(
-        representative_attribute == literal.clue_value,
-        positive_mask,
-        jnp.bitwise_xor(positive_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
-    )
-    valid = (
-        literal.valid
-        & (hand_slot >= 0)
-        & (hand_slot < replay.hand_size)
-        & (card_id >= 0)
-    )
-    return CounterfactualClueRestrictions(
-        valid=valid,
-        recipient=literal.recipient,
-        card_id=card_id,
-        allowed_identity_mask=allowed_identity_mask,
     )
 
 

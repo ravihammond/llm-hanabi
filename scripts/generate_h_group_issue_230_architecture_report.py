@@ -25,11 +25,9 @@ AFFECTED_PRODUCTION = (
     "rules/clues/availability.py",
     "rules/clues/branch.py",
     "rules/clues/context.py",
-    "rules/clues/counterfactual.py",
     "rules/clues/direct_play.py",
     "rules/clues/focused_saves.py",
     "rules/clues/history.py",
-    "rules/clues/license_rows.py",
     "rules/clues/licenses.py",
     "rules/clues/outputs.py",
     "rules/clues/physical.py",
@@ -54,6 +52,8 @@ REMOVED_PATHS = (
     "projections/relationship_rows.py",
     "projections/source_formulas.py",
     "rules/clues/post_clue.py",
+    "rules/clues/counterfactual.py",
+    "rules/clues/license_rows.py",
     "rules/clues/license_context.py",
     "rules/clues/predicate_truth.py",
     "rules/clues/plan_evidence.py",
@@ -86,6 +86,16 @@ class ResidueInventoryItem(NamedTuple):
     legacy: str
     disposition: str
     forbidden_tokens: tuple[str, ...] = ()
+
+
+class ImportEdge(NamedTuple):
+    """One statically resolved cross-module import binding."""
+
+    consumer: str
+    target_module: str
+    target_symbol: str
+    bound_name: str
+    line: int
 
 
 RESIDUE_INVENTORY = (
@@ -337,6 +347,42 @@ RESIDUE_INVENTORY = (
         "tests coupled to provisional schemas, capacities, or forwarding routes",
         "deleted or rewritten through selected/profiler behavior; test residue is scanned",
     ),
+    ResidueInventoryItem(
+        "final-result translation",
+        "`ActionClassification` supplied to clue Program writers",
+        "deleted; `ActionClassification` is projected only after the exact solve",
+        ("_PreparedLicenseSemantics", "_ClueOutputRows"),
+    ),
+    ResidueInventoryItem(
+        "duplicate meaning route",
+        "`counterfactual.py` classification-state Direct Play, Good Touch, and Save calculation",
+        "deleted; the action-local plan calculates each rule family once and supplies every canonical writer",
+        ("interpret_clue_contexts",),
+    ),
+    ResidueInventoryItem(
+        "dormant post-clue route",
+        "`CounterfactualClueRestrictions` and `prepare_counterfactual_clue_restrictions`",
+        "deleted; `context.py` owns post-clue domains and `branch.py` is the sole restriction writer",
+        (
+            "CounterfactualClueRestrictions",
+            "prepare_counterfactual_clue_restrictions",
+        ),
+    ),
+    ResidueInventoryItem(
+        "license forwarding file",
+        "`license_rows.py` implementation reached through `licenses.py`",
+        "deleted; `licenses.py` directly owns its capacity, derivation, and canonical Action License writes",
+    ),
+    ResidueInventoryItem(
+        "discarded capacity route",
+        "`selected_license_capacity` chronological forwarding parameter",
+        "deleted from chronological composition; result projection receives capacity only where it bounds selected rows",
+    ),
+    ResidueInventoryItem(
+        "discarded license coordinates",
+        "root-license start/count returned through clue composition",
+        "deleted; the Action License owner retains only the canonical Program and capacity proof",
+    ),
 )
 
 FORBIDDEN_RESIDUE = tuple(
@@ -349,22 +395,24 @@ SOLE_OWNER_SYMBOLS = {
     "prepare_clue_context": "rules/clues/context.py",
     "direct_play_meaning": "rules/clues/direct_play.py",
     "focused_save_meanings": "rules/clues/focused_saves.py",
-    "compile_clue_action_plan": "rules/clues/licenses.py",
+    "compile_clue_action_plan": "rules/clues/action_plan.py",
+    "clue_action_license_capacity": "rules/clues/licenses.py",
 }
 
 # Non-clue composition code may consume only these narrow, responsibility-owned
 # interfaces. Private clue implementations and context/formula owners stay inside
 # ``rules/clues``.
 PUBLIC_CLUE_MODULES = {
+    "rules.clues.action_plan",
     "rules.clues.availability",
     "rules.clues.history",
     "rules.clues.licenses",
 }
 
 ALLOWED_CONTEXT_CALLERS = {
+    "rules/clues/action_plan.py",
     "rules/clues/availability.py",
     "rules/clues/history.py",
-    "rules/clues/licenses.py",
 }
 
 FORBIDDEN_DEPENDENCY_PREFIXES = {
@@ -383,27 +431,19 @@ DECOMPOSITION_REVIEWS = {
         "Existing telemetry materializer remains one typed field mapping; the issue-230 "
         "change only threads the compiled clue plan into modeled beliefs."
     ),
-    ("rules/clues/action_plan.py", "_prepare_license_semantics"): (
-        "The clue owner derives the mutually dependent branch, output, physical, and "
-        "license columns once from one prepared context before canonical writes."
+    ("rules/clues/action_plan.py", "_append_action_local_clue"): (
+        "The action-local composer calculates each clue rule family once and routes "
+        "those facts to cohesive canonical writers without a result or row carrier."
     ),
     ("rules/clues/context.py", "prepare_clue_context"): (
         "Cohesive action-local preparation of literal geometry, observer domains, "
         "visibility, focus/chop, and direct/focused rule inputs."
     ),
-    ("rules/clues/counterfactual.py", "interpret_clue_contexts"): (
-        "One observer-relative rule-family evaluation produces classification facts and "
-        "the exact canonical connection projection without a provisional result."
-    ),
     ("rules/clues/history.py", "compile_historical_semantic_tape"): (
         "One chronological scan prepares accepted clue contexts and their Sources at "
         "pre-action Replay Boundaries for reuse by the shared clue compiler."
     ),
-    ("rules/clues/license_rows.py", "compile_physical_license_rows"): (
-        "Canonical Action License row construction keeps jointly indexed validity, "
-        "Sources, Guards, provenance, and physical predicates together."
-    ),
-    ("rules/clues/outputs.py", "_prepare_clue_output_rows"): (
+    ("rules/clues/outputs.py", "_append_clue_output_rows"): (
         "The output owner derives Card Notes, focused meanings, classifier outputs, and "
         "provenance as aligned canonical Program columns."
     ),
@@ -451,24 +491,20 @@ RESPONSIBILITIES = (
         "genuinely solver-level signed-DNF truth and bounded predicate packing",
     ),
     (
-        "rules/clues/counterfactual.py",
-        "private observer-relative Counterfactual Post-Clue Projection",
-    ),
-    (
         "rules/clues/availability.py",
         "sole selected-width scalar sibling-clue availability query for Early Game; no result, opportunity, or executable-plan copy",
     ),
     (
-        "rules/clues/licenses.py",
-        "sole root-facing clue interface; emits Sources, Guards, provenance, relationships, physical predicates, and Action Licenses directly into the canonical plan",
+        "rules/clues/action_plan.py",
+        "sole root-facing clue compiler; calculates one action-local meaning and composes direct canonical writers",
     ),
     (
         "rules/clues/physical.py",
         "direct clue-owned signed-DNF and physical-predicate table emission",
     ),
     (
-        "rules/clues/branch.py + license_rows.py + outputs.py + relationships.py",
-        "cohesive direct writers for branch restrictions, Action Licenses, semantic outputs/provenance, and canonical Play relationships",
+        "rules/clues/branch.py + licenses.py + outputs.py + relationships.py",
+        "cohesive direct owners for branch restrictions, Action Licenses/capacity, semantic outputs/provenance, and canonical Play relationships",
     ),
     (
         "rules/clues/history.py",
@@ -486,8 +522,9 @@ RESPONSIBILITIES = (
 
 DEPENDENCY_DIRECTION = (
     "replay/preparation",
-    "rules/clues/context + direct_play + focused_saves + counterfactual",
-    "rules/clues/branch + physical + relationships + license_rows + outputs + licenses",
+    "rules/clues/context + direct_play + focused_saves",
+    "rules/clues/branch + physical + relationships + licenses + outputs",
+    "rules/clues/action_plan",
     "projections/chronological_knowledge",
     "exact solver",
     "projections/declared_notes + program_result + knowledge",
@@ -495,18 +532,14 @@ DEPENDENCY_DIRECTION = (
 )
 
 LEDGER_EVIDENCE = (
-    ("#2 — one Direct Play owner", "`direct_play_meaning` is the sole ready/waiting formula; the profiler parity node proves an accepted Source response and a current ready-Play clue in one compiled plan."),
-    ("#5 — direct canonical emission", "`compile_clue_action_plan` writes Action Licenses, predicates, Sources, Guards, provenance, focused meanings, and relationships directly into the canonical Program."),
-    ("#6 — prepare clue evidence once", "Historical roots reuse the context stored by the chronological history owner; current roots prepare one context in the plan entrypoint, and every downstream clue consumer receives its geometry, domains, chop, visibility, and visible-copy inputs."),
-    ("#8 — identical current/history rule families", "Both roots enter `compile_clue_action_plan`, `interpret_clue_contexts`, and the same direct canonical writers; only actor, action, and pre-action Replay Boundary inputs differ."),
-    ("#12 — delete parallel meaning routes", "Executable checks reject separate current, historical, Card Note, post-clue, physical-opportunity, guarded-clue, and root-license routes."),
-    ("#13 — delete provisional carriers/adapters", "`CluePlanEvidence`, `RootActionLicenseOpportunities`, result translators, packers, and the relationship forwarding module are absent from production and tests."),
-    ("#14 — delete representation-owned residue", "The item inventory and token scans cover route-only schemas, capacities, allocators, proof rows, diagnostics, caches, imports, and compatibility tests."),
-    ("#17 — zero-residue inventory", "Every named old/transitional compiler, context, result, note, opportunity, Guard, license, adapter, schema, capacity, import, and test category is classified below as sole owner or deleted."),
-    ("#18 — approved clue ownership", "Clue behavior lives under `rules/clues/` behind `compile_clue_action_plan`; non-clue modules consume only the three narrow durable clue interfaces."),
-    ("#19 — acyclic colocated package", "The generated full import graph is acyclic, enforces dependency direction and private-import boundaries, and rejects clue schemas or capacities in `solver/`."),
-    ("#20 — no facade or distributed monolith", "Cohesive owners replace the cross-boundary carrier chain; generic module-name, forwarding export, file/function size, and direct trace checks pass."),
-    ("#22 — complete ticket evidence", "This deterministic report contains the affected tree, maps, dependency direction, line evidence, deletions, exports, root traces, and negative-architecture proofs."),
+    ("#5 — direct canonical emission", "`compile_clue_action_plan` calculates clue facts and invokes direct owners for branch restrictions, physical predicates, relationships, Action Licenses, outputs, Sources, Guards, and provenance; the executable scan rejects any final-result dependency in that closure."),
+    ("#12 — delete parallel meaning routes", "The former counterfactual classifier calculation and dormant post-clue restriction implementation are deleted; the executable call-graph check requires exactly one Direct Play, Good Touch, and Save calculation in the canonical clue-plan closure."),
+    ("#13 — delete provisional carriers/adapters", "Structural carrier-handoff checks reject replacement dataclass/NamedTuple result carriers, and the named provisional carriers, translators, and parallel-plan adapters are absent."),
+    ("#17 — zero-residue inventory", "Every old or transitional compiler, context, result, note, opportunity, Guard, license, adapter, schema, capacity, import, and compatibility-test route is recorded below as the sole canonical owner or deleted."),
+    ("#19 — acyclic colocated package", "The generated full import graph is acyclic; every externally consumed clue symbol is checked against its direct defining owner, private reach-through is rejected, and the capacity is defined by the license behavior owner."),
+    ("#20 — no facade or distributed monolith", "Reachability, discarded-parameter, forwarding-import, generic-module, private-access, line-size, and direct root-to-plan checks reject dormant seams and shallow wrappers."),
+    ("#22 — complete ticket evidence", "This deterministic report contains the final affected tree, responsibility/interface maps, permitted direction, physical and logical line evidence, deletions, every consumed clue export, root traces, and negative-architecture proofs."),
+    ("Standards — Google-style contracts", "Public clue data carriers document their attributes, and `two_save_visible_copy_dnf` documents its meaningful `ValueError` contract."),
 )
 
 
@@ -581,6 +614,59 @@ def module_imports(path: Path, known: set[str]) -> set[str]:
     return imports
 
 
+def resolved_import_edges(path: Path, known: set[str]) -> list[ImportEdge]:
+    """Return resolved H-Group imports with their declared symbol owners."""
+
+    current = module_name(path)
+    package = current.split(".")[:-1]
+    prefix = "obl.obl_train.conventions.h_group."
+    edges: list[ImportEdge] = []
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                keep = len(package) - (node.level - 1)
+                base = package[: max(keep, 0)]
+                target_module = ".".join(
+                    (*base, *(node.module or "").split("."))
+                ).strip(".")
+            else:
+                target_module = (node.module or "").removeprefix(prefix).strip(".")
+            for alias in node.names:
+                declared_module = target_module
+                declared_symbol = alias.name
+                possible_module = ".".join(
+                    part for part in (target_module, alias.name) if part
+                )
+                if not node.module and possible_module in known:
+                    declared_module = possible_module
+                    declared_symbol = ""
+                if declared_module in known:
+                    edges.append(
+                        ImportEdge(
+                            consumer=current,
+                            target_module=declared_module,
+                            target_symbol=declared_symbol,
+                            bound_name=alias.asname or alias.name,
+                            line=node.lineno,
+                        )
+                    )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                target_module = alias.name.removeprefix(prefix)
+                if target_module in known:
+                    edges.append(
+                        ImportEdge(
+                            consumer=current,
+                            target_module=target_module,
+                            target_symbol="",
+                            bound_name=alias.asname or alias.name,
+                            line=node.lineno,
+                        )
+                    )
+    return edges
+
+
 def find_cycles(graph: dict[str, set[str]]) -> list[tuple[str, ...]]:
     """Return deterministic directed cycles from an import graph."""
 
@@ -620,6 +706,208 @@ def direct_public_symbols(tree: ast.Module) -> list[str]:
             if not node.name.startswith("_"):
                 symbols.add(node.name)
     return sorted(symbols)
+
+
+def directly_owned_symbols(tree: ast.Module) -> set[str]:
+    """Return top-level definitions and assignments owned by one module."""
+
+    owned: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            owned.add(node.name)
+        elif isinstance(node, ast.Assign):
+            owned.update(
+                target.id for target in node.targets if isinstance(target, ast.Name)
+            )
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            owned.add(node.target.id)
+    return owned
+
+
+def _annotation_names(node: ast.AST | None) -> set[str]:
+    """Return terminal names referenced by one annotation."""
+
+    if node is None:
+        return set()
+    return {
+        child.id
+        for child in ast.walk(node)
+        if isinstance(child, ast.Name)
+    } | {
+        child.attr
+        for child in ast.walk(node)
+        if isinstance(child, ast.Attribute)
+    }
+
+
+def _top_level_functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Return top-level function nodes keyed by their local names."""
+
+    return {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _call_name(node: ast.Call) -> str | None:
+    """Return the statically visible binding name for one call."""
+
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return None
+
+
+def clue_call_graph(
+    clue_paths: list[Path],
+    known: set[str],
+) -> tuple[
+    dict[tuple[str, str], set[tuple[str, str]]],
+    dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+]:
+    """Build a resolved call graph for top-level clue functions."""
+
+    functions: dict[
+        tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef
+    ] = {}
+    bindings: dict[str, dict[str, tuple[str, str]]] = {}
+    local_functions: dict[str, set[str]] = {}
+    for path in clue_paths:
+        module = module_name(path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        local = _top_level_functions(tree)
+        local_functions[module] = set(local)
+        functions.update(((module, name), node) for name, node in local.items())
+        bindings[module] = {
+            edge.bound_name: (edge.target_module, edge.target_symbol)
+            for edge in resolved_import_edges(path, known)
+            if edge.target_symbol
+        }
+
+    graph: dict[tuple[str, str], set[tuple[str, str]]] = {
+        key: set() for key in functions
+    }
+    for (module, _name), function in functions.items():
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            called = _call_name(node)
+            if called is None:
+                continue
+            if called in local_functions[module]:
+                target = (module, called)
+            else:
+                target = bindings[module].get(called)
+            if target in functions:
+                graph[(module, function.name)].add(target)
+    return graph, functions
+
+
+def reachable_functions(
+    graph: dict[tuple[str, str], set[tuple[str, str]]],
+    roots: set[tuple[str, str]],
+) -> set[tuple[str, str]]:
+    """Return the transitive function closure from resolved production roots."""
+
+    reached: set[tuple[str, str]] = set()
+    pending = list(sorted(roots))
+    while pending:
+        current = pending.pop()
+        if current in reached:
+            continue
+        reached.add(current)
+        pending.extend(sorted(graph.get(current, ())))
+    return reached
+
+
+def carrier_handoffs(path: Path) -> list[str]:
+    """Return local aggregate carriers handed from producers to other writers."""
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    carrier_names: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        named_tuple = any(
+            (isinstance(base, ast.Name) and base.id == "NamedTuple")
+            or (isinstance(base, ast.Attribute) and base.attr == "NamedTuple")
+            for base in node.bases
+        )
+        structured = any(
+            (isinstance(decorator, ast.Name) and decorator.id == "dataclass")
+            or (isinstance(decorator, ast.Attribute) and decorator.attr == "dataclass")
+            for decorator in node.decorator_list
+        )
+        if named_tuple or structured:
+            carrier_names.add(node.name)
+
+    producer_names: set[str] = set()
+    for function in _top_level_functions(tree).values():
+        if _annotation_names(function.returns) & carrier_names:
+            producer_names.add(function.name)
+            continue
+        if any(
+            isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Call)
+            and _call_name(node.value) in carrier_names
+            for node in ast.walk(function)
+        ):
+            producer_names.add(function.name)
+
+    handoffs: list[str] = []
+    for function in _top_level_functions(tree).values():
+        carrier_variables: dict[str, str] = {}
+        for node in ast.walk(function):
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Call)
+                and _call_name(node.value) in producer_names
+            ):
+                carrier_variables[node.targets[0].id] = _call_name(node.value) or ""
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            consumer = _call_name(node)
+            if consumer is None or consumer in producer_names:
+                continue
+            passed = {
+                value.id
+                for value in (*node.args, *(keyword.value for keyword in node.keywords))
+                if isinstance(value, ast.Name) and value.id in carrier_variables
+            }
+            for variable in sorted(passed):
+                handoffs.append(
+                    f"{function.name}:{node.lineno} passes {variable} from "
+                    f"{carrier_variables[variable]} to {consumer}"
+                )
+    return handoffs
+
+
+def deleted_parameters(path: Path) -> list[str]:
+    """Return function parameters explicitly accepted and discarded."""
+
+    deleted: list[str] = []
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        parameters = {
+            argument.arg
+            for argument in (
+                *function.args.posonlyargs,
+                *function.args.args,
+                *function.args.kwonlyargs,
+            )
+        }
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Delete):
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in parameters:
+                    deleted.append(f"{function.name}:{target.id}:{node.lineno}")
+    return sorted(deleted)
 
 
 def imported_public_symbols(tree: ast.Module) -> list[str]:
@@ -739,6 +1027,17 @@ def render_report() -> str:
         architecture_errors.append(f"generic clue modules remain: {generic_files}")
 
     source_files = sorted(SOURCE.rglob("*.py"))
+    all_modules = {
+        module_name(path): path
+        for path in source_files
+        if module_name(path)
+    }
+    known_modules = set(all_modules)
+    all_import_edges = [
+        edge
+        for path in source_files
+        for edge in resolved_import_edges(path, known_modules)
+    ]
     source_text = "\n".join(
         path.read_text(encoding="utf-8")
         for path in source_files
@@ -779,16 +1078,29 @@ def render_report() -> str:
                 private_reachthrough.append(
                     f"{relative_source_path(path)} reaches through {imported_module}.{symbol}"
                 )
+    for path in source_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_bindings = {
+            edge.bound_name: edge.target_module
+            for edge in resolved_import_edges(path, known_modules)
+            if not edge.target_symbol
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr.startswith("_")
+                and isinstance(node.value, ast.Name)
+                and node.value.id in module_bindings
+            ):
+                private_reachthrough.append(
+                    f"{relative_source_path(path)} reaches through "
+                    f"{module_bindings[node.value.id]}.{node.attr}"
+                )
     if private_reachthrough:
         architecture_errors.append(
             f"private or non-interface clue reach-through: {sorted(private_reachthrough)}"
         )
 
-    all_modules = {
-        module_name(path): path
-        for path in source_files
-        if module_name(path)
-    }
     graph = {
         name: module_imports(path, set(all_modules))
         for name, path in all_modules.items()
@@ -825,6 +1137,165 @@ def render_report() -> str:
                 f"{symbol} must be defined only by {owner}; found {actual}"
             )
 
+    directly_owned = {
+        name: directly_owned_symbols(
+            ast.parse(path.read_text(encoding="utf-8"))
+        )
+        for name, path in all_modules.items()
+    }
+    forwarding_imports = sorted(
+        f"{edge.consumer}:{edge.line} imports "
+        f"{edge.target_module}.{edge.target_symbol}"
+        for edge in all_import_edges
+        if edge.target_module.startswith("rules.clues")
+        and edge.target_symbol
+        and edge.target_symbol not in directly_owned[edge.target_module]
+    )
+    if forwarding_imports:
+        architecture_errors.append(
+            "clue symbols must be imported from their direct owner; forwarding "
+            f"routes remain: {forwarding_imports}"
+        )
+
+    unused_public_imports: list[str] = []
+    for path in clue_files:
+        module = module_name(path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        loaded = {
+            node.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        }
+        for edge in resolved_import_edges(path, known_modules):
+            if (
+                edge.target_module.startswith("rules.clues")
+                and
+                edge.target_symbol
+                and not edge.bound_name.startswith("_")
+                and edge.bound_name not in loaded
+            ):
+                unused_public_imports.append(
+                    f"{module}:{edge.line} imports unused public binding "
+                    f"{edge.target_module}.{edge.target_symbol}"
+                )
+    if unused_public_imports:
+        architecture_errors.append(
+            "unused public clue imports create implicit forwarding surfaces: "
+            f"{sorted(unused_public_imports)}"
+        )
+
+    clue_graph, clue_functions = clue_call_graph(clue_files, known_modules)
+    external_clue_edges = [
+        edge
+        for edge in all_import_edges
+        if edge.target_module.startswith("rules.clues")
+        and not edge.consumer.startswith("rules.clues")
+        and edge.target_symbol
+    ]
+    production_roots = {
+        (edge.target_module, edge.target_symbol)
+        for edge in external_clue_edges
+        if (edge.target_module, edge.target_symbol) in clue_functions
+    }
+    clue_reachable = reachable_functions(clue_graph, production_roots)
+    unreachable_public_functions = sorted(
+        f"{module}.{name}"
+        for (module, name) in clue_functions
+        if not name.startswith("_") and (module, name) not in clue_reachable
+    )
+    if unreachable_public_functions:
+        architecture_errors.append(
+            "unreachable public clue seams remain: "
+            f"{unreachable_public_functions}"
+        )
+
+    compile_owner = module_name(SOURCE / SOLE_OWNER_SYMBOLS["compile_clue_action_plan"])
+    plan_root = (compile_owner, "compile_clue_action_plan")
+    plan_closure = reachable_functions(clue_graph, {plan_root})
+    result_taint: list[str] = []
+    for module, function_name in sorted(plan_closure):
+        function = clue_functions[(module, function_name)]
+        if any(
+            isinstance(node, ast.Attribute) and node.attr == "action_classification"
+            for node in ast.walk(function)
+        ):
+            result_taint.append(
+                f"{module}.{function_name} reads final ActionClassification"
+            )
+        annotations = set().union(
+            _annotation_names(function.returns),
+            *(
+                _annotation_names(argument.annotation)
+                for argument in (
+                    *function.args.posonlyargs,
+                    *function.args.args,
+                    *function.args.kwonlyargs,
+                )
+            ),
+        )
+        if "ActionClassification" in annotations:
+            result_taint.append(
+                f"{module}.{function_name} accepts final ActionClassification"
+            )
+    if result_taint:
+        architecture_errors.append(
+            "final-result-to-Program dependency remains in clue plan closure: "
+            f"{sorted(set(result_taint))}"
+        )
+
+    meaning_primitives = {
+        "canonical_gtp",
+        "direct_play_meaning",
+        "canonical_gtp_payload",
+        "canonical_save_principle",
+    }
+    meaning_stages: dict[str, list[str]] = defaultdict(list)
+    for module, function_name in sorted(plan_closure):
+        function = clue_functions[(module, function_name)]
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and _call_name(node) in meaning_primitives:
+                primitive = _call_name(node)
+                assert primitive is not None
+                meaning_stages[primitive].append(
+                    f"{module}.{function_name}:{node.lineno}"
+                )
+    duplicate_meaning_stages = {
+        primitive: locations
+        for primitive, locations in meaning_stages.items()
+        if len(locations) != 1
+    }
+    if duplicate_meaning_stages:
+        architecture_errors.append(
+            "clue meaning must be calculated once in the direct plan closure: "
+            f"{duplicate_meaning_stages}"
+        )
+
+    carrier_routes = {
+        relative_source_path(path): carrier_handoffs(path)
+        for path in clue_files
+        if carrier_handoffs(path)
+    }
+    if carrier_routes:
+        architecture_errors.append(
+            "provisional clue carriers are handed to later Program writers: "
+            f"{carrier_routes}"
+        )
+
+    discarded_capacities = {
+        relative_source_path(path): [
+            item for item in deleted_parameters(path) if "capacity" in item
+        ]
+        for path in source_files
+    }
+    discarded_capacities = {
+        path: items for path, items in discarded_capacities.items() if items
+    }
+    if discarded_capacities:
+        architecture_errors.append(
+            "capacity parameters are accepted and discarded: "
+            f"{discarded_capacities}"
+        )
+
     actual_context_callers = set(call_sites.get("prepare_clue_context", ()))
     if actual_context_callers != ALLOWED_CONTEXT_CALLERS:
         architecture_errors.append(
@@ -842,17 +1313,21 @@ def render_report() -> str:
             "prepare_clue_context",
             "direct_play_meaning",
         },
-        "rules/clues/licenses.py": {
-            "prepare_clue_context",
-            "interpret_clue_contexts",
-            "append_clue_action_plan_relations",
-        },
         "rules/clues/action_plan.py": {
+            "prepare_clue_context",
+            "direct_play_meaning",
+            "canonical_gtp_payload",
+            "canonical_save_principle",
             "append_clue_branch",
             "compile_clue_physical_semantics",
-            "append_action_license_rows",
+            "append_clue_action_licenses",
             "append_clue_relationship_rows",
             "append_clue_outputs",
+        },
+        "rules/clues/licenses.py": {
+            "_derive_ordinary_license_columns",
+            "_guarded_clue_license_rows",
+            "_append_action_license_rows",
         },
         "projections/program_result.py": {
             "solve_exact_selected_program",
@@ -955,6 +1430,16 @@ def render_report() -> str:
         parent = str(Path(relative).parent)
         grouped_tree[parent].append(Path(relative).name)
 
+    external_interface_rows = sorted(
+        (
+            edge.consumer,
+            edge.target_module,
+            edge.target_symbol,
+            edge.line,
+        )
+        for edge in external_clue_edges
+    )
+
     lines = [
         "# H-Group issue #230 architecture evidence",
         "",
@@ -1001,14 +1486,30 @@ def render_report() -> str:
         f"| `{module}` | `{interface}` | {contract} |"
         for module, interface, contract in interface_rows
     )
+    lines.extend(
+        [
+            "",
+            "### Every externally consumed clue interface",
+            "",
+            "Each row is resolved from the static import binding and verified to be "
+            "defined directly by the declared owner.",
+            "",
+            "| Consumer | Declared owner | Imported interface | Import line |",
+            "| --- | --- | --- | ---: |",
+        ]
+    )
+    lines.extend(
+        f"| `{consumer}` | `{owner}` | `{symbol}` | {line} |"
+        for consumer, owner, symbol, line in external_interface_rows
+    )
 
     lines.extend(
         [
             "",
             "## Direct root-to-plan architecture traces",
             "",
-            "- Current clue: `chronological_knowledge.compile_multi_root_semantics` → `clues.compile_clue_action_plan` → one `prepare_clue_context` → `interpret_clue_contexts` → `append_clue_action_plan_relations` → clue-owned branch restrictions, physical predicates, canonical relationships, Action Licenses, Outputs, and provenance → generic exact solve/result projection.",
-            "- Accepted historical clue: `clues.history.compile_historical_semantic_tape` prepares the pre-action `ActionLocalClueContext` and Direct Play Source through `direct_play_meaning`; the historical root then enters the same `compile_clue_action_plan`, reuses that context, and follows the identical interpretation and canonical-write calls. Only actor, accepted action, and pre-action Replay Boundary inputs differ.",
+            "- Current clue: `chronological_knowledge.compile_multi_root_semantics` → `action_plan.compile_clue_action_plan` → one `prepare_clue_context` → one Direct Play/Good Touch/Save calculation → clue-owned branch, physical-predicate, relationship, Action License, Output, Source, Guard, and provenance writes → generic exact solve/result projection.",
+            "- Accepted historical clue: `clues.history.compile_historical_semantic_tape` prepares the pre-action `ActionLocalClueContext` and Direct Play Source through `direct_play_meaning`; the historical root then enters the same `compile_clue_action_plan`, reuses that context, and follows the identical one-calculation and canonical-write calls. Only actor, accepted action, and pre-action Replay Boundary inputs differ.",
             "- Card Notes: accepted clue Output Contributions → `declared_notes.project_declared_card_notes`; no `HSMResult`, note compiler, opportunity schema, or packer is traversed before the canonical plan.",
             "- Current and historical focused 2 Save: the selected workflow compiles an accepted rank-2 clue beside a current rank-2 candidate; the installed profiler projects the accepted note and current focus/meaning from the same plan, and selected/profiler classifications agree.",
         ]
@@ -1094,18 +1595,18 @@ def render_report() -> str:
             "- no generic `common`/`compiler`/`contract`/`core`/`engine`/`facade`/`helpers`/`models`/`utils` module exists in `rules/clues/`",
             "- no clue module imports a private symbol from another module",
             "- no static H-Group import cycle exists",
-            "- no forwarding export exists in `rules/clues/__init__.py`",
+            "- no forwarding import or export exists in any clue module; every external import resolves to its direct owner",
             "- no function or method in an affected production file exceeds 300 lines",
             "",
             "## Final public exports",
             "",
             "- H-Group root: `FollowViolation`, `HGroupRuntime` (unchanged narrow public contract).",
             "- `rules/clues/__init__.py`: no re-exports; consumers import the owning module directly.",
-            "- Direct clue-owner interfaces are listed in the interface table above.",
+            "- Every externally consumed clue interface and its direct owner is listed in the dedicated table above.",
             "",
             "## Distributed-monolith and façade proof",
             "",
-            "`ActionLocalClueContext` is a data-preparation boundary, not an evaluator façade: it owns the clue geometry and evidence fields and does not solve or project results. Direct Play and focused Save formulas live in their cohesive rule-family modules. Branch, relationship, physical, license, output, and historical owners write the canonical Program directly. `program_result.py` only disables Sources, compacts already-emitted rows, solves, and projects canonical tables; it has no clue import and cannot reconstruct solver rows. The acyclic graph, exact interface inventory, private-import check, item-level residue checks, line gates, and direct current/historical call trace prove that no forwarding façade, parallel carrier, or distributed clue compiler remains.",
+            "`ActionLocalClueContext` is a data-preparation boundary, not an evaluator façade: it owns clue geometry and observer domains but does not calculate final meaning, solve, or project results. Direct Play and focused Save formulas live in their cohesive rule-family modules and are called once by the action-local composer. Branch, relationship, physical, license, output, and historical owners write their canonical Program tables directly. `program_result.py` only disables Sources, compacts already-emitted rows, solves, and projects canonical tables; it has no clue import and cannot reconstruct solver rows. The acyclic graph, complete consumed-interface inventory, direct-owner and private-access checks, structural carrier scan, reachability scan, item-level residue checks, line gates, and direct current/historical trace prove that no forwarding façade, parallel carrier, or distributed clue compiler remains.",
             "",
         ]
     )

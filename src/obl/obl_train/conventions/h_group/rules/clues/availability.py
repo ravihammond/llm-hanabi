@@ -18,8 +18,6 @@ from ...replay.limits import (
 )
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ..evidence import ActionClassification
-from ..meaning import EvidenceFlag
 from ..relationships.availability import direct_clue_connector_found
 from ..relationships.connections import effective_gotten
 from ..relationships.state import Obligations
@@ -148,34 +146,3 @@ def direct_qualifying_clue_remains(
     tempo = direct_play.ready & ~has_new_touch & ~direct_play.waiting
     qualifying = clue_valid & (focus_slot >= 0) & direct_meaning & ~tempo
     return jnp.any(qualifying)
-
-
-def qualifying_clue_remains(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    classification: ActionClassification,
-    obligations: Obligations,
-) -> jnp.ndarray:
-    """Return the durable non-Tempo clue dependency for Early Game.
-
-    Args:
-        boundary: Prepared observer-relative current boundary.
-        request: Authority legality and action coordinate.
-        classification: Already projected clue-family rows and evidence.
-        obligations: Relationship-owned obligations used by direct sibling clue
-            availability.
-
-    Returns:
-        Whether an already projected or authority-legal direct sibling clue has
-        a non-Tempo Play/Save meaning. This scalar is compiled before exact
-        Play/Discard solving and contains no hidden physical identity.
-    """
-
-    clue_meaning = jnp.any(classification.focused_meaning_mask, axis=1)
-    tempo = classification.semantic_evidence_mask[:, int(EvidenceFlag.TEMPO)]
-    retained = jnp.any(classification.final_follow_mask & clue_meaning & ~tempo)
-    return retained | direct_qualifying_clue_remains(
-        boundary,
-        request,
-        obligations,
-    )
