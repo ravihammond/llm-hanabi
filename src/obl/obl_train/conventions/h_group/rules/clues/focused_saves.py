@@ -49,6 +49,18 @@ def clue_identity_bits(
     return jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
 
 
+def clue_identity_mask(
+    clue_value: jnp.ndarray,
+    clue_is_color: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return the complete Candidate Identity Mask named by one clue."""
+
+    return jnp.bitwise_or.reduce(
+        clue_identity_bits(clue_value, clue_is_color),
+        axis=-1,
+    )
+
+
 def visible_copy_matches(
     *,
     visible_to_giver: jnp.ndarray,

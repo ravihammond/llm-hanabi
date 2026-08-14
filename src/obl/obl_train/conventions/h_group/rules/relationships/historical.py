@@ -335,6 +335,7 @@ def project_historical_connections_at_boundary(
         target=target_projection,
         timeline=timeline,
         ready_play_source_by_card=ready_play_source_by_card,
+        contexts=tape.contexts,
     )
 
 

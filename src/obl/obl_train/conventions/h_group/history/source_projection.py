@@ -44,7 +44,7 @@ from ..rules.relationships.projection import (
 )
 
 
-def _empty_historical_source_facts() -> HistoricalSourceFacts:
+def empty_historical_source_facts() -> HistoricalSourceFacts:
     """Return padding for one historical clue source."""
 
     return HistoricalSourceFacts(
@@ -80,7 +80,7 @@ def _empty_historical_source_facts() -> HistoricalSourceFacts:
     )
 
 
-def _batch_historical_source_facts(
+def batch_historical_source_facts(
     source_capacity: int,
 ) -> HistoricalSourceFacts:
     """Return empty guarded lanes for every bounded clue transition."""
@@ -94,11 +94,11 @@ def _batch_historical_source_facts(
             )
             + value.shape,
         ),
-        _empty_historical_source_facts(),
+        empty_historical_source_facts(),
     )
 
 
-def _successful_play_by_boundary(
+def successful_play_by_boundary(
     archive: ObserverReplayProjection,
     transition_capacity: int,
 ) -> jnp.ndarray:
@@ -143,7 +143,7 @@ def empty_historical_semantic_timeline(
     )
 
 
-def _project_historical_sources_at_boundary(
+def project_historical_sources_at_boundary(
     archive: ObserverReplayProjection,
     boundary: jnp.ndarray,
     sources: HistoricalSourceFacts,
@@ -444,7 +444,7 @@ def _project_historical_sources_at_boundary(
     )
 
 
-def _effective_geometry_from_projection(
+def effective_geometry_from_projection(
     literal_gotten: jnp.ndarray,
     sources: HistoricalSourceFacts,
     projection: HistoricalBoundaryProjection,

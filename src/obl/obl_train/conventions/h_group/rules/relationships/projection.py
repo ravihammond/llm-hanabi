@@ -568,12 +568,14 @@ class HistoricalSemanticTape:
         sources: Source facts indexed by historical clue transition.
         boundary_projections: Surviving relationships indexed by Replay Boundary.
         timeline: Effective gotten and focus geometry through the built prefix.
+        contexts: Prepared clue context indexed by historical transition.
     """
 
     built_through_boundary: jnp.ndarray
     sources: HistoricalSourceFacts
     boundary_projections: HistoricalBoundaryProjection
     timeline: HistoricalSemanticTimeline
+    contexts: Any
 
 
 @struct.dataclass
@@ -586,6 +588,7 @@ class HistoricalSemanticReplay:
         target: Relationship projection for exactly the target boundary.
         timeline: Effective historical geometry through that boundary.
         ready_play_source_by_card: Establishing Source indexed by ready Stable Card.
+        contexts: Prepared clue context indexed by historical transition.
     """
 
     result: Any
@@ -593,3 +596,4 @@ class HistoricalSemanticReplay:
     target: HistoricalBoundaryProjection
     timeline: HistoricalSemanticTimeline
     ready_play_source_by_card: jnp.ndarray
+    contexts: Any

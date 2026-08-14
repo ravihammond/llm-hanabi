@@ -8,10 +8,11 @@ from flax import struct
 from ...replay.hand_geometry import select_chop_slot, select_focus_slot
 from ...replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
+from ...replay.projection import ObserverReplayProjection
 from ...replay.state import ActionKind, CardZone
 from ..relationships.projection import apply_effective_identity_restrictions
 from .focused_saves import (
-    clue_identity_bits,
+    clue_identity_mask,
     focused_save_meanings,
     two_save_visible_copy_eligibility,
     visible_copy_matches,
@@ -60,6 +61,8 @@ class ActionLocalClueContext:
     visible_identity_domains: jnp.ndarray
     visible_to_giver: jnp.ndarray
     visible_already_gotten: jnp.ndarray
+    giver_visible_card_ids: jnp.ndarray
+    giver_visible_is_chop: jnp.ndarray
     identity_bits: jnp.ndarray
     identity_ready: jnp.ndarray
     identity_five_save: jnp.ndarray
@@ -72,18 +75,37 @@ class ActionLocalClueContext:
     outer_post_clue_identity_domains: jnp.ndarray
 
 
-def _decode_action(
-    boundary: PreparedReplayBoundary,
+@struct.dataclass
+class LiteralClueAction:
+    """Canonical literal coordinates decoded from one clue action."""
+
+    valid: jnp.ndarray
+    recipient: jnp.ndarray
+    clue_value: jnp.ndarray
+    clue_is_color: jnp.ndarray
+
+
+@struct.dataclass
+class CounterfactualClueRestrictions:
+    """Counterfactual Post-Clue restrictions owned by one literal clue."""
+
+    valid: jnp.ndarray
+    recipient: jnp.ndarray
+    card_id: jnp.ndarray
+    allowed_identity_mask: jnp.ndarray
+
+
+def prepare_literal_clue_action(
+    replay: ObserverReplayProjection,
     target_boundary: jnp.ndarray,
     noop_action_id: jnp.ndarray,
     source_boundary: jnp.ndarray,
     action_id: jnp.ndarray,
     giver: jnp.ndarray,
     active: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> LiteralClueAction:
     """Decode one Canonical Action ID into literal clue coordinates."""
 
-    replay = boundary.replay
     hand_size = replay.hand_size.astype(jnp.int32)
     clue_start = 2 * hand_size
     color_span = 5 * (replay.num_players.astype(jnp.int32) - 1)
@@ -107,7 +129,83 @@ def _decode_action(
         & (source_boundary >= 0)
         & (source_boundary <= target_boundary)
     )
-    return valid, recipient, clue_value, clue_is_color
+    return LiteralClueAction(
+        valid=valid,
+        recipient=recipient,
+        clue_value=clue_value,
+        clue_is_color=clue_is_color,
+    )
+
+
+def prepare_counterfactual_clue_restrictions(
+    replay: ObserverReplayProjection,
+    *,
+    target_boundary: jnp.ndarray,
+    noop_action_id: jnp.ndarray,
+    source_boundary: jnp.ndarray,
+    action_id: jnp.ndarray,
+    giver: jnp.ndarray,
+    active: jnp.ndarray,
+    hand_slot: jnp.ndarray,
+) -> CounterfactualClueRestrictions:
+    """Prepare literal identity restrictions for Counterfactual Post-Clue.
+
+    Args:
+        replay: Observer-relative replay evidence for the target compilation.
+        target_boundary: Greatest Replay Boundary represented by the compilation.
+        noop_action_id: Exclusive upper bound of authority actions.
+        source_boundary: Pre-action Replay Boundary for each clue.
+        action_id: Canonical clue Action ID.
+        giver: Acting Seat ID at ``source_boundary``.
+        active: Whether each clue/action slot pair is represented.
+        hand_slot: Recipient HSM Hand Slot restricted by the clue.
+
+    Returns:
+        Canonical recipient, Stable Card, and positive-or-negative literal clue
+        restriction. Invalid rows retain structural padding through ``valid``.
+    """
+
+    literal = prepare_literal_clue_action(
+        replay,
+        target_boundary,
+        noop_action_id,
+        source_boundary,
+        action_id,
+        giver,
+        active,
+    )
+    card_id = replay.hand_card_ids[source_boundary, literal.recipient, hand_slot]
+    safe_card_id = jnp.clip(card_id, 0, MAX_CARDS - 1)
+    card_domain = replay.card_identity_mask[safe_card_id]
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    representative_identity = jnp.argmax(
+        (card_domain[..., None] & identity_bits) != 0,
+        axis=-1,
+    ).astype(jnp.int32)
+    representative_attribute = jnp.where(
+        literal.clue_is_color,
+        representative_identity // 5,
+        representative_identity % 5,
+    )
+    positive_mask = clue_identity_mask(literal.clue_value, literal.clue_is_color)
+    allowed_identity_mask = jnp.where(
+        representative_attribute == literal.clue_value,
+        positive_mask,
+        jnp.bitwise_xor(positive_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
+    )
+    valid = (
+        literal.valid
+        & (hand_slot >= 0)
+        & (hand_slot < replay.hand_size)
+        & (card_id >= 0)
+    )
+    return CounterfactualClueRestrictions(
+        valid=valid,
+        recipient=literal.recipient,
+        card_id=card_id,
+        allowed_identity_mask=allowed_identity_mask,
+    )
 
 
 def _current_touch_geometry(
@@ -164,8 +262,8 @@ def prepare_clue_context(
     """Prepare every direct/focused clue input exactly once for one action."""
 
     replay = boundary.replay
-    valid, recipient, clue_value, clue_is_color = _decode_action(
-        boundary,
+    literal = prepare_literal_clue_action(
+        replay,
         target_boundary,
         noop_action_id,
         source_boundary,
@@ -173,6 +271,10 @@ def prepare_clue_context(
         giver,
         active,
     )
+    valid = literal.valid
+    recipient = literal.recipient
+    clue_value = literal.clue_value
+    clue_is_color = literal.clue_is_color
     hand_card_ids = replay.hand_card_ids[source_boundary, recipient]
     hand_valid = hand_card_ids >= 0
     safe_hand_card_ids = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
@@ -231,16 +333,15 @@ def prepare_clue_context(
     safe_focus_card_id = jnp.clip(focus_card_id, 0, MAX_CARDS - 1)
     source_focus_identity_domain = actor_identity_domains[safe_focus_card_id]
     outer_focus_identity_domain = narrowed_outer_identity_domains[safe_focus_card_id]
-    identity_lanes = clue_identity_bits(clue_value, clue_is_color)
-    clue_identity_mask = jnp.bitwise_or.reduce(identity_lanes)
+    named_identity_mask = clue_identity_mask(clue_value, clue_is_color)
     literal_recipient_domains = replay.literal_identity_mask_before[
         source_boundary, recipient
     ]
     literal_hand_domains = literal_recipient_domains[safe_hand_card_ids]
     literal_post_clue_hand_domains = literal_hand_domains & jnp.where(
         touched,
-        clue_identity_mask,
-        jnp.bitwise_xor(clue_identity_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
+        named_identity_mask,
+        jnp.bitwise_xor(named_identity_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
     )
     source_focus_post_clue_identity_domain = (
         source_focus_identity_domain & literal_post_clue_hand_domains[safe_focus_slot]
@@ -263,6 +364,23 @@ def prepare_clue_context(
     visible_already_gotten = (
         already_gotten_by_card[visible_safe_card_ids] & visible_valid
     )
+    visible_chop_slot = select_chop_slot(visible_valid, visible_already_gotten)
+    visible_chop_card_id = jnp.take_along_axis(
+        visible_card_ids,
+        jnp.clip(visible_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
+        axis=1,
+    )[:, 0]
+    visible_is_chop = (
+        visible_to_giver
+        & (visible_card_ids == visible_chop_card_id[:, None])
+    )
+    visible_players = jnp.nonzero(
+        jnp.arange(MAX_PLAYERS, dtype=jnp.int8) != giver,
+        size=MAX_PLAYERS - 1,
+        fill_value=0,
+    )[0]
+    giver_visible_card_ids = visible_card_ids[visible_players].reshape(-1)
+    giver_visible_is_chop = visible_is_chop[visible_players].reshape(-1)
 
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
@@ -324,8 +442,8 @@ def prepare_clue_context(
     )
     clue_restriction = jnp.where(
         touched_by_card,
-        clue_identity_mask,
-        jnp.bitwise_xor(clue_identity_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
+        named_identity_mask,
+        jnp.bitwise_xor(named_identity_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
     )
     source_post_clue_identity_domains = source_identity_domains & jnp.where(
         recipient_hand_card,
@@ -343,12 +461,12 @@ def prepare_clue_context(
     return ActionLocalClueContext(
         valid=valid,
         source_boundary=source_boundary,
-        action_id=action_id,
+        action_id=action_id.astype(jnp.int8),
         giver=giver,
         recipient=recipient,
         clue_value=clue_value,
         clue_is_color=clue_is_color,
-        clue_identity_mask=clue_identity_mask,
+        clue_identity_mask=named_identity_mask,
         hand_card_ids=hand_card_ids,
         hand_valid=hand_valid,
         safe_hand_card_ids=safe_hand_card_ids,
@@ -375,6 +493,8 @@ def prepare_clue_context(
         visible_identity_domains=visible_identity_domains,
         visible_to_giver=visible_to_giver,
         visible_already_gotten=visible_already_gotten,
+        giver_visible_card_ids=giver_visible_card_ids,
+        giver_visible_is_chop=giver_visible_is_chop,
         identity_bits=identity_bits,
         identity_ready=identity_ready,
         identity_five_save=meanings.five_save,

@@ -7,43 +7,56 @@ All physical line counts include comments and docstrings.
 
 | Initially unchecked criteria | Direct implementation/validation evidence |
 | --- | --- |
-| 1, 6, 8 | ActionLocalClueContext is constructed by current candidates, historical tape, availability, and plan evidence; current/history differ only by actor/action/boundary inputs. |
-| 2-4 | direct_play.py, focused_saves.py, and counterfactual.py are the authoritative rule-family owners; compiled historical roots consume those same owners. |
-| 5 | licenses.py emits ordinary and guarded Action Licenses with predicates, Sources, Guards, provenance, focused meanings, and relationship dependencies before exact solving. |
-| 7, 16, 18, 20 | Cohesive clue modules replace the root catchall; forbidden generic module-name and forwarding checks pass. |
-| 9 | Selected-action tests exercise the authority-legal width-one training seam and return only hierarchy Follow/Violation. |
-| 10 | Installed-profiler tests exercise authority-legal catalogues, one exact solve per legal action, and compiled-plan Card Note evidence. |
-| 11, 15 | The implementation is a mechanical move/decomposition; targeted Level-1, privacy, chronology, physical, and hierarchy regressions remain passing. |
-| 12-14, 17 | Legacy current/history formula copies, post_clue.py, license_context.py, canonical focused-save helpers, and Card Note save reconstruction are absent by executable residue checks. |
-| 19 | The generated import graph is acyclic; clue-owner dependencies and direct interfaces are reported below. |
-| 21 | Every affected handwritten production file and function/method is physically counted; files are <=1000, reviewed functions are <=300. |
-| 22 | This generated report contains the required tree, maps, dependencies, line evidence, deletions, exports, and negative-architecture proofs. |
+| #2 — one Direct Play owner | `direct_play_meaning` is the sole ready/waiting formula; the profiler parity node proves an accepted Source response and a current ready-Play clue in one compiled plan. |
+| #5 — direct canonical emission | `compile_clue_action_plan` writes Action Licenses, predicates, Sources, Guards, provenance, focused meanings, and relationships directly into the canonical Program. |
+| #6 — prepare clue evidence once | Historical roots reuse the context stored by the chronological history owner; current roots prepare one context in the plan entrypoint, and every downstream clue consumer receives its geometry, domains, chop, visibility, and visible-copy inputs. |
+| #8 — identical current/history rule families | Both roots enter `compile_clue_action_plan`, `interpret_clue_contexts`, and the same direct canonical writers; only actor, action, and pre-action Replay Boundary inputs differ. |
+| #12 — delete parallel meaning routes | Executable checks reject separate current, historical, Card Note, post-clue, physical-opportunity, guarded-clue, and root-license routes. |
+| #13 — delete provisional carriers/adapters | `CluePlanEvidence`, `RootActionLicenseOpportunities`, result translators, packers, and the relationship forwarding module are absent from production and tests. |
+| #14 — delete representation-owned residue | The item inventory and token scans cover route-only schemas, capacities, allocators, proof rows, diagnostics, caches, imports, and compatibility tests. |
+| #17 — zero-residue inventory | Every named old/transitional compiler, context, result, note, opportunity, Guard, license, adapter, schema, capacity, import, and test category is classified below as sole owner or deleted. |
+| #18 — approved clue ownership | Clue behavior lives under `rules/clues/` behind `compile_clue_action_plan`; non-clue modules consume only the three narrow durable clue interfaces. |
+| #19 — acyclic colocated package | The generated full import graph is acyclic, enforces dependency direction and private-import boundaries, and rejects clue schemas or capacities in `solver/`. |
+| #20 — no facade or distributed monolith | Cohesive owners replace the cross-boundary carrier chain; generic module-name, forwarding export, file/function size, and direct trace checks pass. |
+| #22 — complete ticket evidence | This deterministic report contains the affected tree, maps, dependency direction, line evidence, deletions, exports, root traces, and negative-architecture proofs. |
 
 ## Final affected folder tree
 
 - `history/`
-  - `card_notes.py`
-  - `semantic_tape.py`
+  - `source_projection.py`
 - `projections/`
+  - `chronological_knowledge.py`
+  - `declared_notes.py`
   - `evaluation.py`
   - `knowledge.py`
-  - `output_rows.py`
+  - `program_result.py`
 - `rules/`
   - `canonical.py`
 - `rules/clues/`
+  - `action_plan.py`
   - `availability.py`
+  - `branch.py`
   - `context.py`
   - `counterfactual.py`
   - `direct_play.py`
   - `focused_saves.py`
+  - `history.py`
+  - `license_rows.py`
   - `licenses.py`
-  - `notes.py`
+  - `outputs.py`
   - `physical.py`
-  - `plan_evidence.py`
+  - `relationships.py`
+- `rules/play_discard/`
+  - `classification.py`
+  - `plan.py`
 - `rules/relationships/`
-  - `conditional.py`
+  - `historical.py`
+  - `projection.py`
 - `solver/`
+  - `capacities.py`
+  - `knowledge_plan.py`
   - `physical_predicates.py`
+  - `relations.py`
 
 ## Responsibility and interface map
 
@@ -53,115 +66,188 @@ All physical line counts include comments and docstrings.
 | `rules/clues/direct_play.py` | sole Direct Play ready/waiting formula |
 | `rules/clues/focused_saves.py` | sole 5 Save, 2 Save, Critical Save, visible-copy, and clue-identity formulas |
 | `solver/physical_predicates.py` | genuinely solver-level signed-DNF truth and bounded predicate packing |
-| `rules/clues/counterfactual.py` | current observer-relative counterfactual candidate interpretation |
-| `rules/clues/plan_evidence.py + licenses.py + physical.py` | direct ordinary/guarded clue Action License, provenance, and physical-predicate emission |
-| `rules/clues/notes.py` | Card Note projection from the already compiled clue-plan meaning rows |
-| `history/semantic_tape.py` | chronology and relationship Source state; clue geometry is delegated to context.py |
-| `projections/output_rows.py + knowledge.py` | final exact-output and modeled-belief consumers of the same compiled clue plan |
+| `rules/clues/counterfactual.py` | private observer-relative Counterfactual Post-Clue Projection |
+| `rules/clues/availability.py` | sole selected-width scalar sibling-clue availability query for Early Game; no result, opportunity, or executable-plan copy |
+| `rules/clues/licenses.py` | sole root-facing clue interface; emits Sources, Guards, provenance, relationships, physical predicates, and Action Licenses directly into the canonical plan |
+| `rules/clues/physical.py` | direct clue-owned signed-DNF and physical-predicate table emission |
+| `rules/clues/branch.py + license_rows.py + outputs.py + relationships.py` | cohesive direct writers for branch restrictions, Action Licenses, semantic outputs/provenance, and canonical Play relationships |
+| `rules/clues/history.py` | accepted historical Source chronology using the same clue contexts and rule-family owners |
+| `projections/declared_notes.py + program_result.py + knowledge.py` | generic chronological note and exact Program-to-HSMResult projection; never constructs plan rows |
+| `solver/relations.py` | exact solver consumes each canonical connection's bounded prerequisite slice without a dense relationship adapter |
 
 ### Direct interfaces of affected modules
 
 | Module | Direct public interface | Module contract |
 | --- | --- | --- |
-| `history/card_notes.py` | `project_historical_card_notes; project_observer_card_notes` | Project literal and convention-derived Card Notes across chronology. |
-| `history/semantic_tape.py` | `compile_historical_semantic_tape` | Build the immutable chronological tape of literal and semantic Sources. |
+| `history/source_projection.py` | `batch_historical_source_facts; effective_geometry_from_projection; empty_historical_semantic_timeline; empty_historical_source_facts; project_historical_sources_at_boundary; successful_play_by_boundary` | Project accepted chronology into boundary-scoped Source facts. |
+| `projections/chronological_knowledge.py` | `ChronologicalKnowledgeCompilation; CompiledMultiRootSemantics; compile_chronological_knowledge; compile_multi_root_semantics` | Compile observer-relative chronological knowledge into exact solver input. |
+| `projections/declared_notes.py` | `project_declared_card_notes` | Project chronological Program declarations onto current Card Notes. |
 | `projections/evaluation.py` | `HSMNamedRegion; evaluate_profiled_catalogue_jax; evaluate_selected_action_jax` | Compose the two workflow projections over one prepared exact evaluation. |
-| `projections/knowledge.py` | `ProjectedBaseKnowledge; project_base_knowledge; project_compiled_knowledge; project_modeled_self_beliefs; project_profiled_catalogue_knowledge` | Project exact chronological knowledge into workflow-owned semantic rows. |
-| `projections/output_rows.py` | `PreparedOutputSemanticContext; build_output_semantic_references; pack_output_contribution_rows; prepare_output_semantic_context` | Build and pack semantic output contributions for exact solving. |
+| `projections/knowledge.py` | `project_base_knowledge; project_compiled_knowledge; project_modeled_self_beliefs; project_profiled_catalogue_knowledge` | Project exact chronological knowledge into workflow-owned semantic rows. |
+| `projections/program_result.py` | `solve_compiled_action_plan` | Solve one canonical action plan and project its supported public result. |
 | `rules/canonical.py` | `CanonicalFinesseUniquenessProjection; CanonicalGTPDuplicateProjection; canonical_gtp; canonical_gtp_duplicate_projection; canonical_gtp_identity_domain; canonical_gtp_payload; canonical_gtp_unary_duplicate_identity_masks; canonical_hidden_source_finesse_uniqueness; canonical_save_principle; useful_later_identity_mask` | Own phase-independent Level-1 H-Group semantic predicates. |
+| `rules/clues/action_plan.py` | `append_clue_action_plan_relations` | Compose one prepared clue action into canonical plan relations. |
 | `rules/clues/availability.py` | `direct_qualifying_clue_remains; qualifying_clue_remains` | Classify sibling clue availability needed by selected Early Game. |
-| `rules/clues/context.py` | `ActionLocalClueContext; prepare_clue_context` | Prepare one observer-relative action-local clue context. |
-| `rules/clues/counterfactual.py` | `compile_counterfactual_clue_interpretation` | Interpret observer-relative counterfactual clue candidates. |
+| `rules/clues/branch.py` | `append_clue_branch` | Own the guarded Counterfactual Post-Clue branch. |
+| `rules/clues/context.py` | `ActionLocalClueContext; CounterfactualClueRestrictions; LiteralClueAction; prepare_clue_context; prepare_counterfactual_clue_restrictions; prepare_literal_clue_action` | Prepare one observer-relative action-local clue context. |
+| `rules/clues/counterfactual.py` | `interpret_clue_contexts` | Interpret observer-relative counterfactual clue candidates. |
 | `rules/clues/direct_play.py` | `DirectPlayMeaning; direct_play_meaning` | Own direct Play interpretation shared by current and historical clues. |
-| `rules/clues/focused_saves.py` | `FocusedSaveMeanings; TwoSaveVisibleCopyProjection; clue_identity_bits; focused_save_meanings; two_save_eligible; two_save_visible_copy_dnf; two_save_visible_copy_eligibility; visible_copy_matches` | Own focused 5 Save, 2 Save, and Critical Save interpretation. |
-| `rules/clues/licenses.py` | `compile_clue_action_license_opportunities` | Compile historical clue, Good Touch, and Save Action Licenses. |
-| `rules/clues/notes.py` | `project_compiled_focused_clue_notes` | Project compiled direct/focused clue relationships into profiler Card Notes. |
-| `rules/clues/physical.py` | `compile_clue_physical_semantic_opportunities; compile_guarded_clue_license_opportunities; empty_clue_physical_semantic_opportunities; empty_guarded_clue_license_opportunities; giver_visible_hand_geometry` | Compile clue-owned physical predicates from observer-legal evidence. |
-| `rules/clues/plan_evidence.py` | `CluePlanEvidence; prepare_clue_plan_evidence` | Derive physical and relationship evidence for canonical clue plans. |
-| `rules/relationships/conditional.py` | `append_conditional_geometry_action_licenses; append_conditional_ready_focus_connections` | Expand conditionally ready Play Connections under symbolic guards. |
-| `solver/physical_predicates.py` | `CanonicalSignedDNF; CanonicalSignedDNFTruth; PackedPhysicalPredicateSets; PhysicalPredicateSetOpportunities; pack_physical_predicate_sets; signed_dnf_truth` | Own bounded packing of canonical physical predicate opportunities. |
+| `rules/clues/focused_saves.py` | `FocusedSaveMeanings; TwoSaveVisibleCopyProjection; clue_identity_bits; clue_identity_mask; focused_save_meanings; two_save_eligible; two_save_visible_copy_dnf; two_save_visible_copy_eligibility; visible_copy_matches` | Own focused 5 Save, 2 Save, and Critical Save interpretation. |
+| `rules/clues/history.py` | `compile_historical_semantic_tape; install_clue_sources` | Build the immutable chronological tape of literal and semantic Sources. |
+| `rules/clues/license_rows.py` | `append_action_license_rows; attach_waiting_fallback_rows; clue_action_license_capacity; compile_physical_license_rows; correlated_clue_duplicate_capacity; known_trash_slots; ordinary_license_coordinates; response_dependency_rows` | Own clue Action License row derivation and canonical-table emission. |
+| `rules/clues/licenses.py` | `compile_clue_action_plan` | Compile clue behavior directly into the canonical executable plan. |
+| `rules/clues/outputs.py` | `append_clue_outputs` | Own clue semantic outputs and their canonical provenance. |
+| `rules/clues/physical.py` | `compile_clue_physical_semantics; guarded_clue_license_rows` | Compile clue-owned physical predicates from observer-legal evidence. |
+| `rules/clues/relationships.py` | `append_clue_relationship_rows` | Emit clue-owned Play relationships into the canonical executable plan. |
+| `rules/play_discard/classification.py` | `CurrentPlayDiscardFacts; compile_current_play_discard_classification` | Compile canonical current Play and Discard rows before exact solving. |
+| `rules/play_discard/plan.py` | `append_current_play_discard_plan` | Emit current Play/Discard behavior into the canonical executable plan. |
+| `rules/relationships/historical.py` | `project_historical_connections_at_boundary; project_obligation_notes` | Project Play Connections at each actor-relative historical boundary. |
+| `rules/relationships/projection.py` | `CanonicalPlayConnectionProjection; HistoricalBoundaryProjection; HistoricalSemanticReplay; HistoricalSemanticTape; HistoricalSemanticTimeline; HistoricalSourceFacts; apply_effective_identity_restrictions; canonical_play_connection_projection; historical_side_good_touch_identity_masks; identity_lanes; map_valid_prefix; pack_public_play_prerequisites; pad_profile_decision_axis` | Own immutable current and historical Play Connection projections. |
+| `solver/capacities.py` | `CacheShape; CompilerShape; ProgramTable; RetainedProjection; RuntimeShape; StaticHistoryShape; TopologyShape; license_contribution_count; retained_runtime_shape; standard_topology_shape` | Define proven fixed capacities for the two retained H-Group projections. |
+| `solver/knowledge_plan.py` | `CompiledSemanticRootIndex; apply_evidence_grounding; compile_guarded_program; knowledge_frame_id; representative_identity` | Own bounded compilation records for chronological exact knowledge. |
+| `solver/physical_predicates.py` | `CanonicalSignedDNF; CanonicalSignedDNFTruth; signed_dnf_truth` | Canonical signed physical predicates shared by behavioral owners. |
+| `solver/relations.py` | `compile_exact_static_plan; prepare_knowledge_frame_domains` | Compile and propagate exact identity and Play Connection relations. |
+
+## Direct root-to-plan architecture traces
+
+- Current clue: `chronological_knowledge.compile_multi_root_semantics` → `clues.compile_clue_action_plan` → one `prepare_clue_context` → `interpret_clue_contexts` → `append_clue_action_plan_relations` → clue-owned branch restrictions, physical predicates, canonical relationships, Action Licenses, Outputs, and provenance → generic exact solve/result projection.
+- Accepted historical clue: `clues.history.compile_historical_semantic_tape` prepares the pre-action `ActionLocalClueContext` and Direct Play Source through `direct_play_meaning`; the historical root then enters the same `compile_clue_action_plan`, reuses that context, and follows the identical interpretation and canonical-write calls. Only actor, accepted action, and pre-action Replay Boundary inputs differ.
+- Card Notes: accepted clue Output Contributions → `declared_notes.project_declared_card_notes`; no `HSMResult`, note compiler, opportunity schema, or packer is traversed before the canonical plan.
+- Current and historical focused 2 Save: the selected workflow compiles an accepted rank-2 clue beside a current rank-2 candidate; the installed profiler projects the accepted note and current focus/meaning from the same plan, and selected/profiler classifications agree.
 
 ## Dependency direction
 
-`replay/preparation → rules/clues/context → rules/clues/direct_play + focused_saves + counterfactual → solver/physical_predicates → rules/clues/plan_evidence + physical + licenses → projections/chronological_knowledge → exact solver → projections/output_rows + rules/clues/notes → selected training / installed profiler`
+`replay/preparation → rules/clues/context + direct_play + focused_saves + counterfactual → rules/clues/branch + physical + relationships + license_rows + outputs + licenses → projections/chronological_knowledge → exact solver → projections/declared_notes + program_result + knowledge → selected training / installed profiler`
 
 The full H-Group static import graph is acyclic. Dependencies for every affected module:
 
 | Consumer | Direct H-Group module dependencies |
 | --- | --- |
-| `history.card_notes` | `replay.limits; replay.preparation; replay.projection; replay.state; rules.canonical; rules.evidence; rules.relationships.projection; solver.knowledge_plan` |
-| `history.semantic_tape` | `history.source_projection; replay.limits; replay.preparation; replay.projection; replay.state; rules.canonical; rules.clues.context; rules.relationships.projection; rules.relationships.state; solver.capacities; solver.vocabulary` |
-| `projections.evaluation` | `projections.chronological_knowledge; projections.knowledge; projections.profile_result; projections.profile_status; projections.selected; replay.preparation; replay.projection; rules.play_discard.early_game; solver.capacities; solver.decisions; solver.limits; solver.vocabulary` |
-| `projections.knowledge` | `history.card_notes; history.chronology; history.semantic_tape; projections.action_semantics; projections.profile_result; projections.semantic; projections.work; replay.limits; replay.preparation; replay.projection; rules.clues.counterfactual; rules.clues.notes; rules.relationships.historical; rules.relationships.projection; solver.cache; solver.capacities; solver.knowledge; solver.knowledge_plan; solver.row_packing; solver.vocabulary; solver.work` |
-| `projections.output_rows` | `history.card_notes; history.source_projection; replay.limits; rules.clues.notes; rules.meaning; rules.relationships.projection; solver.capacities; solver.license_opportunities; solver.vocabulary` |
+| `history.source_projection` | `replay.limits; replay.projection; replay.state; rules.relationships.connections; rules.relationships.projection; rules.relationships.state; solver.capacities; solver.vocabulary` |
+| `projections.chronological_knowledge` | `history.chronology; projections.semantic; replay.limits; replay.preparation; replay.projection; replay.state; rules.clues.history; rules.clues.licenses; rules.play_discard.plan; rules.relationships.historical; rules.relationships.projection; solver.capacities; solver.executable; solver.knowledge; solver.knowledge_plan; solver.state; solver.vocabulary` |
+| `projections.declared_notes` | `replay.limits; rules.evidence; rules.meaning; solver.executable; solver.vocabulary` |
+| `projections.evaluation` | `projections.chronological_knowledge; projections.knowledge; projections.profile_result; projections.profile_status; projections.selected; replay.preparation; replay.projection; rules.clues.licenses; rules.play_discard.early_game; solver.capacities; solver.decisions; solver.limits; solver.vocabulary` |
+| `projections.knowledge` | `history.chronology; projections.declared_notes; projections.profile_result; projections.program_result; projections.semantic; projections.work; replay.limits; replay.preparation; replay.projection; rules.clues.licenses; solver.cache; solver.capacities; solver.knowledge; solver.knowledge_plan; solver.vocabulary; solver.work` |
+| `projections.program_result` | `projections.semantic; projections.work; replay.limits; replay.preparation; replay.projection; rules.meaning; rules.relationships.state; solver.action_licenses; solver.cache; solver.catalogue; solver.executable; solver.knowledge_plan; solver.limits; solver.vocabulary` |
 | `rules.canonical` | `replay.limits; solver.limits; solver.physical_predicates` |
+| `rules.clues.action_plan` | `replay.limits; replay.preparation; replay.projection; replay.state; rules.canonical; rules.clues.branch; rules.clues.context; rules.clues.direct_play; rules.clues.focused_saves; rules.clues.license_rows; rules.clues.outputs; rules.clues.physical; rules.clues.relationships; rules.evidence; rules.meaning; rules.relationships.projection; solver.executable; solver.vocabulary` |
 | `rules.clues.availability` | `replay.limits; replay.preparation; replay.projection; rules.clues.context; rules.clues.direct_play; rules.evidence; rules.meaning; rules.relationships.availability; rules.relationships.connections; rules.relationships.state` |
-| `rules.clues.context` | `replay.hand_geometry; replay.limits; replay.preparation; replay.state; rules.clues.focused_saves; rules.relationships.projection` |
+| `rules.clues.branch` | `replay.limits; replay.projection; rules.clues.context; solver.executable; solver.knowledge_plan; solver.vocabulary` |
+| `rules.clues.context` | `replay.hand_geometry; replay.limits; replay.preparation; replay.projection; replay.state; rules.clues.focused_saves; rules.relationships.projection` |
 | `rules.clues.counterfactual` | `replay.limits; replay.preparation; replay.projection; replay.state; rules.canonical; rules.clues.context; rules.clues.direct_play; rules.meaning; rules.relationships.projection; rules.relationships.state` |
 | `rules.clues.direct_play` | `—` |
 | `rules.clues.focused_saves` | `replay.hand_geometry; replay.limits; solver.limits; solver.physical_predicates` |
-| `rules.clues.licenses` | `replay.limits; replay.preparation; replay.projection; rules.canonical; rules.clues.physical; rules.clues.plan_evidence; rules.meaning; rules.relationships.licenses; rules.relationships.projection; solver.capacities; solver.license_opportunities` |
-| `rules.clues.notes` | `replay.limits; rules.evidence; rules.meaning` |
-| `rules.clues.physical` | `replay.hand_geometry; replay.limits; rules.canonical; rules.clues.focused_saves; rules.meaning; rules.relationships.projection; solver.capacities; solver.license_opportunities; solver.limits; solver.physical_predicates; solver.vocabulary` |
-| `rules.clues.plan_evidence` | `replay.limits; replay.preparation; replay.state; rules.canonical; rules.clues.context; rules.clues.direct_play; rules.clues.focused_saves; rules.clues.physical; rules.evidence; rules.relationships.clue_context; rules.relationships.projection; solver.license_opportunities` |
-| `rules.relationships.conditional` | `replay.hand_geometry; replay.limits; replay.preparation; replay.projection; rules.clues.counterfactual; rules.evidence; rules.meaning; rules.relationships.guarded; rules.relationships.projection; solver.capacities; solver.executable; solver.knowledge_plan; solver.row_packing; solver.vocabulary` |
-| `solver.physical_predicates` | `replay.limits; solver.limits; solver.predicate_schema; solver.vocabulary` |
+| `rules.clues.history` | `history.source_projection; replay.limits; replay.preparation; replay.projection; replay.state; rules.canonical; rules.clues.context; rules.clues.direct_play; rules.relationships.projection; rules.relationships.state; solver.capacities; solver.executable; solver.vocabulary` |
+| `rules.clues.license_rows` | `replay.limits; rules.meaning; rules.relationships.state; solver.executable; solver.vocabulary` |
+| `rules.clues.licenses` | `replay.limits; replay.preparation; replay.projection; rules.clues.action_plan; rules.clues.context; rules.clues.counterfactual; rules.clues.license_rows; rules.relationships.projection; solver.executable` |
+| `rules.clues.outputs` | `replay.limits; replay.projection; rules.clues.context; rules.clues.direct_play; rules.clues.physical; rules.evidence; rules.meaning; solver.executable; solver.vocabulary` |
+| `rules.clues.physical` | `replay.limits; rules.canonical; rules.clues.focused_saves; rules.meaning; rules.relationships.projection; solver.limits; solver.physical_predicates; solver.predicate_schema; solver.vocabulary` |
+| `rules.clues.relationships` | `replay.limits; replay.projection; rules.clues.context; rules.evidence; rules.meaning; rules.relationships.projection; solver.executable; solver.vocabulary` |
+| `rules.play_discard.classification` | `replay.limits; replay.preparation; replay.projection; rules.evidence; rules.meaning; rules.relationships.current` |
+| `rules.play_discard.plan` | `replay.limits; replay.preparation; replay.projection; rules.clues.availability; rules.evidence; rules.meaning; rules.play_discard.classification; rules.relationships.current; rules.relationships.projection; solver.action_licenses; solver.executable; solver.vocabulary` |
+| `rules.relationships.historical` | `replay.limits; replay.projection; rules.relationships.connections; rules.relationships.projection; rules.relationships.state; solver.capacities; solver.vocabulary` |
+| `rules.relationships.projection` | `replay.limits; replay.projection; replay.state; rules.evidence; rules.relationships.connections; solver.capacities; solver.limits; solver.vocabulary` |
+| `solver.capacities` | `—` |
+| `solver.knowledge_plan` | `replay.limits; replay.projection; solver.capacities; solver.executable; solver.knowledge_schema; solver.program_initialization; solver.vocabulary` |
+| `solver.physical_predicates` | `replay.limits; solver.limits` |
+| `solver.relations` | `replay.limits; solver.executable; solver.predicates; solver.state` |
 
 ## Physical file line report
 
 | Affected handwritten production file | Lines | Gate |
 | --- | ---: | --- |
-| `history/card_notes.py` | 213 | PASS (<=1000) |
-| `history/semantic_tape.py` | 412 | PASS (<=1000) |
-| `projections/evaluation.py` | 620 | PASS (<=1000) |
-| `projections/knowledge.py` | 600 | PASS (<=1000) |
-| `projections/output_rows.py` | 912 | PASS (<=1000) |
+| `history/source_projection.py` | 569 | PASS (<=1000) |
+| `projections/chronological_knowledge.py` | 460 | PASS (<=1000) |
+| `projections/declared_notes.py` | 98 | PASS (<=1000) |
+| `projections/evaluation.py` | 615 | PASS (<=1000) |
+| `projections/knowledge.py` | 405 | PASS (<=1000) |
+| `projections/program_result.py` | 931 | PASS (<=1000) |
 | `rules/canonical.py` | 532 | PASS (<=1000) |
+| `rules/clues/action_plan.py` | 586 | PASS (<=1000) |
 | `rules/clues/availability.py` | 181 | PASS (<=1000) |
-| `rules/clues/context.py` | 388 | PASS (<=1000) |
-| `rules/clues/counterfactual.py` | 488 | PASS (<=1000) |
+| `rules/clues/branch.py` | 141 | PASS (<=1000) |
+| `rules/clues/context.py` | 508 | PASS (<=1000) |
+| `rules/clues/counterfactual.py` | 327 | PASS (<=1000) |
 | `rules/clues/direct_play.py` | 33 | PASS (<=1000) |
-| `rules/clues/focused_saves.py` | 222 | PASS (<=1000) |
-| `rules/clues/licenses.py` | 525 | PASS (<=1000) |
-| `rules/clues/notes.py` | 83 | PASS (<=1000) |
-| `rules/clues/physical.py` | 534 | PASS (<=1000) |
-| `rules/clues/plan_evidence.py` | 369 | PASS (<=1000) |
-| `rules/relationships/conditional.py` | 622 | PASS (<=1000) |
-| `solver/physical_predicates.py` | 318 | PASS (<=1000) |
+| `rules/clues/focused_saves.py` | 234 | PASS (<=1000) |
+| `rules/clues/history.py` | 510 | PASS (<=1000) |
+| `rules/clues/license_rows.py` | 582 | PASS (<=1000) |
+| `rules/clues/licenses.py` | 178 | PASS (<=1000) |
+| `rules/clues/outputs.py` | 613 | PASS (<=1000) |
+| `rules/clues/physical.py` | 567 | PASS (<=1000) |
+| `rules/clues/relationships.py` | 876 | PASS (<=1000) |
+| `rules/play_discard/classification.py` | 265 | PASS (<=1000) |
+| `rules/play_discard/plan.py` | 279 | PASS (<=1000) |
+| `rules/relationships/historical.py` | 397 | PASS (<=1000) |
+| `rules/relationships/projection.py` | 599 | PASS (<=1000) |
+| `solver/capacities.py` | 370 | PASS (<=1000) |
+| `solver/knowledge_plan.py` | 419 | PASS (<=1000) |
+| `solver/physical_predicates.py` | 107 | PASS (<=1000) |
+| `solver/relations.py` | 647 | PASS (<=1000) |
 
 ## Function and method line report
 
 | File | Function/method | Start | End | Lines | Gate |
 | --- | --- | ---: | ---: | ---: | --- |
-| `history/card_notes.py` | `project_historical_card_notes` | 27 | 163 | 137 | PASS |
-| `history/card_notes.py` | `project_historical_card_notes.source_identity_masks_by_transition` | 89 | 101 | 13 | PASS |
-| `history/card_notes.py` | `project_historical_card_notes.collect` | 113 | 121 | 9 | PASS |
-| `history/card_notes.py` | `project_observer_card_notes` | 166 | 213 | 48 | PASS |
-| `history/semantic_tape.py` | `_historical_source_facts` | 57 | 211 | 155 | PASS |
-| `history/semantic_tape.py` | `compile_historical_semantic_tape` | 215 | 412 | 198 | PASS |
-| `history/semantic_tape.py` | `compile_historical_semantic_tape.compile_source` | 262 | 330 | 69 | PASS |
-| `projections/evaluation.py` | `_compile_chronological_knowledge` | 58 | 73 | 16 | PASS |
-| `projections/evaluation.py` | `_compile_multi_root_semantics` | 76 | 105 | 30 | PASS |
-| `projections/evaluation.py` | `_solve_and_project_selected_action` | 108 | 158 | 51 | PASS |
-| `projections/evaluation.py` | `_solve_and_project_profiled_catalogue` | 161 | 221 | 61 | PASS |
-| `projections/evaluation.py` | `_profile_telemetry_from_result` | 224 | 487 | 264 | reviewed below |
-| `projections/evaluation.py` | `evaluate_profiled_catalogue_jax` | 490 | 537 | 48 | PASS |
-| `projections/evaluation.py` | `_evaluate_selected_action_computation_jax` | 540 | 593 | 54 | PASS |
-| `projections/evaluation.py` | `evaluate_selected_action_jax` | 596 | 620 | 25 | PASS |
-| `projections/knowledge.py` | `_project_historical_relationships` | 76 | 96 | 21 | PASS |
-| `projections/knowledge.py` | `_append_historical_semantics` | 99 | 136 | 38 | PASS |
-| `projections/knowledge.py` | `project_base_knowledge` | 139 | 250 | 112 | PASS |
-| `projections/knowledge.py` | `_project_compiled_knowledge` | 253 | 359 | 107 | PASS |
-| `projections/knowledge.py` | `project_compiled_knowledge` | 362 | 407 | 46 | PASS |
-| `projections/knowledge.py` | `project_profiled_catalogue_knowledge` | 410 | 440 | 31 | PASS |
-| `projections/knowledge.py` | `project_modeled_self_beliefs` | 443 | 600 | 158 | PASS |
-| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player` | 470 | 508 | 39 | PASS |
-| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player.solve` | 475 | 498 | 24 | PASS |
-| `projections/knowledge.py` | `project_modeled_self_beliefs.annotate_player` | 529 | 572 | 44 | PASS |
-| `projections/output_rows.py` | `prepare_output_semantic_context` | 137 | 415 | 279 | reviewed below |
-| `projections/output_rows.py` | `_output_subject_references` | 418 | 470 | 53 | PASS |
-| `projections/output_rows.py` | `build_output_semantic_references` | 473 | 761 | 289 | reviewed below |
-| `projections/output_rows.py` | `pack_output_contribution_rows` | 764 | 912 | 149 | PASS |
+| `history/source_projection.py` | `empty_historical_source_facts` | 47 | 80 | 34 | PASS |
+| `history/source_projection.py` | `batch_historical_source_facts` | 83 | 98 | 16 | PASS |
+| `history/source_projection.py` | `successful_play_by_boundary` | 101 | 117 | 17 | PASS |
+| `history/source_projection.py` | `empty_historical_semantic_timeline` | 120 | 143 | 24 | PASS |
+| `history/source_projection.py` | `project_historical_sources_at_boundary` | 146 | 444 | 299 | reviewed below |
+| `history/source_projection.py` | `project_historical_sources_at_boundary.matches_first_supported_lane` | 322 | 337 | 16 | PASS |
+| `history/source_projection.py` | `effective_geometry_from_projection` | 447 | 569 | 123 | PASS |
+| `history/source_projection.py` | `effective_geometry_from_projection.selected_reference` | 498 | 510 | 13 | PASS |
+| `projections/chronological_knowledge.py` | `compile_chronological_knowledge` | 89 | 118 | 30 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge` | 121 | 281 | 161 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand` | 160 | 249 | 90 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_valid` | 182 | 231 | 50 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_valid.reuse_current` | 191 | 196 | 6 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_valid.solve_historical` | 198 | 224 | 27 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_invalid` | 233 | 242 | 10 | PASS |
+| `projections/chronological_knowledge.py` | `compile_multi_root_semantics` | 284 | 309 | 26 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics` | 312 | 460 | 149 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root` | 354 | 420 | 67 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root.emit_valid` | 367 | 404 | 38 | PASS |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root.emit_invalid` | 406 | 412 | 7 | PASS |
+| `projections/declared_notes.py` | `project_declared_card_notes` | 15 | 98 | 84 | PASS |
+| `projections/declared_notes.py` | `project_declared_card_notes.add_row` | 53 | 85 | 33 | PASS |
+| `projections/evaluation.py` | `_compile_chronological_knowledge` | 59 | 74 | 16 | PASS |
+| `projections/evaluation.py` | `_compile_multi_root_semantics` | 77 | 108 | 32 | PASS |
+| `projections/evaluation.py` | `_solve_and_project_selected_action` | 111 | 156 | 46 | PASS |
+| `projections/evaluation.py` | `_solve_and_project_profiled_catalogue` | 159 | 216 | 58 | PASS |
+| `projections/evaluation.py` | `_profile_telemetry_from_result` | 219 | 482 | 264 | reviewed below |
+| `projections/evaluation.py` | `evaluate_profiled_catalogue_jax` | 485 | 532 | 48 | PASS |
+| `projections/evaluation.py` | `_evaluate_selected_action_computation_jax` | 535 | 588 | 54 | PASS |
+| `projections/evaluation.py` | `evaluate_selected_action_jax` | 591 | 615 | 25 | PASS |
+| `projections/knowledge.py` | `project_base_knowledge` | 55 | 108 | 54 | PASS |
+| `projections/knowledge.py` | `_project_compiled_knowledge` | 111 | 209 | 99 | PASS |
+| `projections/knowledge.py` | `project_compiled_knowledge` | 212 | 254 | 43 | PASS |
+| `projections/knowledge.py` | `project_profiled_catalogue_knowledge` | 257 | 285 | 29 | PASS |
+| `projections/knowledge.py` | `project_modeled_self_beliefs` | 288 | 405 | 118 | PASS |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player` | 315 | 353 | 39 | PASS |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player.solve` | 320 | 343 | 24 | PASS |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.annotate_player` | 363 | 377 | 15 | PASS |
+| `projections/program_result.py` | `_pad_diagnostic_axis` | 43 | 54 | 12 | PASS |
+| `projections/program_result.py` | `_disable_nonliteral_sources` | 57 | 84 | 28 | PASS |
+| `projections/program_result.py` | `_compact_target_action_licenses` | 87 | 129 | 43 | PASS |
+| `projections/program_result.py` | `_diagnostics_from_scheduler` | 132 | 182 | 51 | PASS |
+| `projections/program_result.py` | `_project_selected_action` | 185 | 281 | 97 | PASS |
+| `projections/program_result.py` | `_accumulate_output_masks` | 284 | 316 | 33 | PASS |
+| `projections/program_result.py` | `_accumulate_output_masks.add_row` | 298 | 314 | 17 | PASS |
+| `projections/program_result.py` | `_accumulate_output_flags` | 319 | 349 | 31 | PASS |
+| `projections/program_result.py` | `_accumulate_output_flags.add_row` | 332 | 347 | 16 | PASS |
+| `projections/program_result.py` | `_project_notes_and_action_outputs` | 352 | 464 | 113 | PASS |
+| `projections/program_result.py` | `_project_notes_and_action_outputs.add_focused_note` | 388 | 399 | 12 | PASS |
+| `projections/program_result.py` | `_project_notes_and_action_outputs.add_clue_focus` | 413 | 427 | 15 | PASS |
+| `projections/program_result.py` | `_canonical_connection_output_ids` | 467 | 480 | 14 | PASS |
+| `projections/program_result.py` | `_first_relation_output_values` | 483 | 527 | 45 | PASS |
+| `projections/program_result.py` | `_first_relation_output_values.add_row` | 497 | 525 | 29 | PASS |
+| `projections/program_result.py` | `_source_metadata` | 530 | 554 | 25 | PASS |
+| `projections/program_result.py` | `_project_connections` | 557 | 645 | 89 | PASS |
+| `projections/program_result.py` | `_canonical_obligation_output_ids` | 648 | 671 | 24 | PASS |
+| `projections/program_result.py` | `_project_obligations` | 674 | 797 | 124 | PASS |
+| `projections/program_result.py` | `_project_catalogue` | 800 | 856 | 57 | PASS |
+| `projections/program_result.py` | `solve_compiled_action_plan` | 859 | 931 | 73 | PASS |
 | `rules/canonical.py` | `canonical_gtp` | 25 | 40 | 16 | PASS |
 | `rules/canonical.py` | `canonical_gtp_identity_domain` | 43 | 65 | 23 | PASS |
 | `rules/canonical.py` | `canonical_gtp_unary_duplicate_identity_masks` | 105 | 181 | 77 | PASS |
@@ -170,42 +256,103 @@ The full H-Group static import graph is acyclic. Dependencies for every affected
 | `rules/canonical.py` | `useful_later_identity_mask` | 367 | 385 | 19 | PASS |
 | `rules/canonical.py` | `canonical_hidden_source_finesse_uniqueness` | 388 | 492 | 105 | PASS |
 | `rules/canonical.py` | `canonical_save_principle` | 495 | 532 | 38 | PASS |
+| `rules/clues/action_plan.py` | `_prepare_license_semantics` | 76 | 316 | 241 | reviewed below |
+| `rules/clues/action_plan.py` | `_append_prepared_license_rows` | 319 | 496 | 178 | PASS |
+| `rules/clues/action_plan.py` | `_append_prepared_license_rows.combine` | 413 | 423 | 11 | PASS |
+| `rules/clues/action_plan.py` | `append_clue_action_plan_relations` | 499 | 586 | 88 | PASS |
 | `rules/clues/availability.py` | `direct_qualifying_clue_remains` | 30 | 150 | 121 | PASS |
 | `rules/clues/availability.py` | `qualifying_clue_remains` | 153 | 181 | 29 | PASS |
-| `rules/clues/context.py` | `_decode_action` | 75 | 110 | 36 | PASS |
-| `rules/clues/context.py` | `_current_touch_geometry` | 113 | 135 | 23 | PASS |
-| `rules/clues/context.py` | `_touches_by_card` | 138 | 149 | 12 | PASS |
-| `rules/clues/context.py` | `prepare_clue_context` | 152 | 388 | 237 | reviewed below |
-| `rules/clues/counterfactual.py` | `_emit_clue_interpretation` | 37 | 233 | 197 | PASS |
-| `rules/clues/counterfactual.py` | `_historical_clue_context` | 236 | 245 | 10 | PASS |
-| `rules/clues/counterfactual.py` | `compile_counterfactual_clue_interpretation` | 249 | 488 | 240 | reviewed below |
+| `rules/clues/branch.py` | `append_clue_branch` | 17 | 141 | 125 | PASS |
+| `rules/clues/context.py` | `prepare_literal_clue_action` | 98 | 137 | 40 | PASS |
+| `rules/clues/context.py` | `prepare_counterfactual_clue_restrictions` | 140 | 208 | 69 | PASS |
+| `rules/clues/context.py` | `_current_touch_geometry` | 211 | 233 | 23 | PASS |
+| `rules/clues/context.py` | `_touches_by_card` | 236 | 247 | 12 | PASS |
+| `rules/clues/context.py` | `prepare_clue_context` | 250 | 508 | 259 | reviewed below |
+| `rules/clues/counterfactual.py` | `_classify_clue_contexts` | 33 | 105 | 73 | PASS |
+| `rules/clues/counterfactual.py` | `interpret_clue_contexts` | 109 | 327 | 219 | reviewed below |
+| `rules/clues/counterfactual.py` | `interpret_clue_contexts.project_action_connections` | 163 | 184 | 22 | PASS |
 | `rules/clues/direct_play.py` | `direct_play_meaning` | 18 | 33 | 16 | PASS |
 | `rules/clues/focused_saves.py` | `clue_identity_bits` | 36 | 49 | 14 | PASS |
-| `rules/clues/focused_saves.py` | `visible_copy_matches` | 52 | 67 | 16 | PASS |
-| `rules/clues/focused_saves.py` | `two_save_eligible` | 70 | 78 | 9 | PASS |
-| `rules/clues/focused_saves.py` | `two_save_visible_copy_eligibility` | 81 | 106 | 26 | PASS |
-| `rules/clues/focused_saves.py` | `two_save_visible_copy_dnf` | 109 | 175 | 67 | PASS |
-| `rules/clues/focused_saves.py` | `focused_save_meanings` | 178 | 222 | 45 | PASS |
-| `rules/clues/licenses.py` | `_compile_physical_license_rows` | 33 | 275 | 243 | reviewed below |
-| `rules/clues/licenses.py` | `compile_clue_action_license_opportunities` | 281 | 525 | 245 | reviewed below |
-| `rules/clues/notes.py` | `project_compiled_focused_clue_notes` | 12 | 83 | 72 | PASS |
-| `rules/clues/physical.py` | `empty_clue_physical_semantic_opportunities` | 54 | 123 | 70 | PASS |
-| `rules/clues/physical.py` | `empty_guarded_clue_license_opportunities` | 126 | 146 | 21 | PASS |
-| `rules/clues/physical.py` | `giver_visible_hand_geometry` | 149 | 181 | 33 | PASS |
-| `rules/clues/physical.py` | `compile_clue_physical_semantic_opportunities` | 184 | 469 | 286 | reviewed below |
-| `rules/clues/physical.py` | `compile_guarded_clue_license_opportunities` | 472 | 534 | 63 | PASS |
-| `rules/clues/plan_evidence.py` | `_known_trash_slots` | 91 | 111 | 21 | PASS |
-| `rules/clues/plan_evidence.py` | `_historical_clue_active` | 114 | 148 | 35 | PASS |
-| `rules/clues/plan_evidence.py` | `prepare_clue_plan_evidence` | 151 | 369 | 219 | reviewed below |
-| `rules/relationships/conditional.py` | `append_conditional_ready_focus_connections` | 50 | 340 | 291 | reviewed below |
-| `rules/relationships/conditional.py` | `_conditional_clue_classifications` | 343 | 432 | 90 | PASS |
-| `rules/relationships/conditional.py` | `_conditional_clue_classifications.project_condition` | 354 | 422 | 69 | PASS |
-| `rules/relationships/conditional.py` | `_conditional_clue_classifications.project_condition.project` | 369 | 415 | 47 | PASS |
-| `rules/relationships/conditional.py` | `append_conditional_geometry_action_licenses` | 435 | 622 | 188 | PASS |
-| `solver/physical_predicates.py` | `signed_dnf_truth` | 52 | 118 | 67 | PASS |
-| `solver/physical_predicates.py` | `_empty_table` | 150 | 169 | 20 | PASS |
-| `solver/physical_predicates.py` | `pack_physical_predicate_sets` | 172 | 318 | 147 | PASS |
-| `solver/physical_predicates.py` | `pack_physical_predicate_sets.pack_clause_axis` | 236 | 243 | 8 | PASS |
+| `rules/clues/focused_saves.py` | `clue_identity_mask` | 52 | 61 | 10 | PASS |
+| `rules/clues/focused_saves.py` | `visible_copy_matches` | 64 | 79 | 16 | PASS |
+| `rules/clues/focused_saves.py` | `two_save_eligible` | 82 | 90 | 9 | PASS |
+| `rules/clues/focused_saves.py` | `two_save_visible_copy_eligibility` | 93 | 118 | 26 | PASS |
+| `rules/clues/focused_saves.py` | `two_save_visible_copy_dnf` | 121 | 187 | 67 | PASS |
+| `rules/clues/focused_saves.py` | `focused_save_meanings` | 190 | 234 | 45 | PASS |
+| `rules/clues/history.py` | `install_clue_sources` | 60 | 110 | 51 | PASS |
+| `rules/clues/history.py` | `_historical_source_facts` | 113 | 253 | 141 | PASS |
+| `rules/clues/history.py` | `_prepare_historical_clue_context` | 256 | 281 | 26 | PASS |
+| `rules/clues/history.py` | `compile_historical_semantic_tape` | 285 | 510 | 226 | reviewed below |
+| `rules/clues/history.py` | `compile_historical_semantic_tape.compile_source` | 344 | 425 | 82 | PASS |
+| `rules/clues/license_rows.py` | `correlated_clue_duplicate_capacity` | 22 | 27 | 6 | PASS |
+| `rules/clues/license_rows.py` | `clue_action_license_capacity` | 30 | 37 | 8 | PASS |
+| `rules/clues/license_rows.py` | `compile_physical_license_rows` | 45 | 257 | 213 | reviewed below |
+| `rules/clues/license_rows.py` | `known_trash_slots` | 260 | 269 | 10 | PASS |
+| `rules/clues/license_rows.py` | `_response_license_source_values` | 272 | 348 | 77 | PASS |
+| `rules/clues/license_rows.py` | `response_dependency_rows` | 351 | 379 | 29 | PASS |
+| `rules/clues/license_rows.py` | `attach_waiting_fallback_rows` | 382 | 430 | 49 | PASS |
+| `rules/clues/license_rows.py` | `append_action_license_rows` | 433 | 564 | 132 | PASS |
+| `rules/clues/license_rows.py` | `ordinary_license_coordinates` | 567 | 582 | 16 | PASS |
+| `rules/clues/licenses.py` | `_prepare_root_clue_contexts` | 23 | 93 | 71 | PASS |
+| `rules/clues/licenses.py` | `_prepare_root_clue_contexts.reuse_historical` | 34 | 54 | 21 | PASS |
+| `rules/clues/licenses.py` | `_prepare_root_clue_contexts.prepare_current` | 56 | 86 | 31 | PASS |
+| `rules/clues/licenses.py` | `compile_clue_action_plan` | 96 | 178 | 83 | PASS |
+| `rules/clues/licenses.py` | `compile_clue_action_plan.emit_action` | 138 | 170 | 33 | PASS |
+| `rules/clues/licenses.py` | `compile_clue_action_plan.emit_action.emit_valid` | 143 | 163 | 21 | PASS |
+| `rules/clues/outputs.py` | `_prepare_card_note_coordinates` | 45 | 115 | 71 | PASS |
+| `rules/clues/outputs.py` | `_prepare_clue_output_rows` | 118 | 388 | 271 | reviewed below |
+| `rules/clues/outputs.py` | `_append_output_contributions` | 391 | 499 | 109 | PASS |
+| `rules/clues/outputs.py` | `_append_focused_interpretations` | 502 | 548 | 47 | PASS |
+| `rules/clues/outputs.py` | `append_clue_outputs` | 551 | 613 | 63 | PASS |
+| `rules/clues/physical.py` | `_append_physical_predicate_sets` | 43 | 163 | 121 | PASS |
+| `rules/clues/physical.py` | `_append_physical_predicate_sets.pack_clause_axis` | 93 | 97 | 5 | PASS |
+| `rules/clues/physical.py` | `_combine_physical_semantic_variants` | 166 | 240 | 75 | PASS |
+| `rules/clues/physical.py` | `compile_clue_physical_semantics` | 243 | 495 | 253 | reviewed below |
+| `rules/clues/physical.py` | `guarded_clue_license_rows` | 498 | 567 | 70 | PASS |
+| `rules/clues/relationships.py` | `_append_connection_tables` | 33 | 267 | 235 | reviewed below |
+| `rules/clues/relationships.py` | `_append_obligation_tables` | 270 | 464 | 195 | PASS |
+| `rules/clues/relationships.py` | `_append_relationship_outputs` | 467 | 718 | 252 | reviewed below |
+| `rules/clues/relationships.py` | `append_clue_relationship_rows` | 721 | 876 | 156 | PASS |
+| `rules/play_discard/classification.py` | `_classify_play_discard` | 51 | 153 | 103 | PASS |
+| `rules/play_discard/classification.py` | `_install_rule_rows` | 156 | 208 | 53 | PASS |
+| `rules/play_discard/classification.py` | `compile_current_play_discard_classification` | 211 | 265 | 55 | PASS |
+| `rules/play_discard/classification.py` | `compile_current_play_discard_classification.classify_action` | 241 | 261 | 21 | PASS |
+| `rules/play_discard/plan.py` | `_append_historical_save_response_licenses` | 24 | 189 | 166 | PASS |
+| `rules/play_discard/plan.py` | `append_current_play_discard_plan` | 192 | 279 | 88 | PASS |
+| `rules/relationships/historical.py` | `project_historical_connections_at_boundary` | 43 | 339 | 297 | reviewed below |
+| `rules/relationships/historical.py` | `project_obligation_notes` | 343 | 397 | 55 | PASS |
+| `rules/relationships/projection.py` | `pack_public_play_prerequisites` | 46 | 91 | 46 | PASS |
+| `rules/relationships/projection.py` | `pad_profile_decision_axis` | 94 | 107 | 14 | PASS |
+| `rules/relationships/projection.py` | `map_valid_prefix` | 110 | 153 | 44 | PASS |
+| `rules/relationships/projection.py` | `map_valid_prefix.store_row` | 138 | 146 | 9 | PASS |
+| `rules/relationships/projection.py` | `apply_effective_identity_restrictions` | 156 | 178 | 23 | PASS |
+| `rules/relationships/projection.py` | `canonical_play_connection_projection` | 181 | 326 | 146 | PASS |
+| `rules/relationships/projection.py` | `identity_lanes` | 329 | 367 | 39 | PASS |
+| `rules/relationships/projection.py` | `_historical_new_side_card_source_mask` | 370 | 404 | 35 | PASS |
+| `rules/relationships/projection.py` | `historical_side_good_touch_identity_masks` | 407 | 438 | 32 | PASS |
+| `solver/capacities.py` | `license_contribution_count` | 299 | 309 | 11 | PASS |
+| `solver/capacities.py` | `standard_topology_shape` | 312 | 335 | 24 | PASS |
+| `solver/capacities.py` | `retained_runtime_shape` | 339 | 370 | 32 | PASS |
+| `solver/knowledge_plan.py` | `knowledge_frame_id` | 68 | 79 | 12 | PASS |
+| `solver/knowledge_plan.py` | `representative_identity` | 82 | 93 | 12 | PASS |
+| `solver/knowledge_plan.py` | `_grounded_domains` | 96 | 104 | 9 | PASS |
+| `solver/knowledge_plan.py` | `apply_evidence_grounding` | 108 | 195 | 88 | PASS |
+| `solver/knowledge_plan.py` | `_compile_knowledge_frames` | 198 | 223 | 26 | PASS |
+| `solver/knowledge_plan.py` | `_compile_copy_cardinalities` | 226 | 281 | 56 | PASS |
+| `solver/knowledge_plan.py` | `compile_guarded_program` | 284 | 419 | 136 | PASS |
+| `solver/physical_predicates.py` | `signed_dnf_truth` | 41 | 107 | 67 | PASS |
+| `solver/relations.py` | `_compile_play_connection_package_static_relations` | 67 | 120 | 54 | PASS |
+| `solver/relations.py` | `compile_exact_static_plan` | 123 | 143 | 21 | PASS |
+| `solver/relations.py` | `_play_connection_package_relations` | 160 | 269 | 110 | PASS |
+| `solver/relations.py` | `_play_connection_package_holds` | 272 | 320 | 49 | PASS |
+| `solver/relations.py` | `_apply_identity_relations` | 323 | 572 | 250 | reviewed below |
+| `solver/relations.py` | `_apply_identity_relations.apply_table` | 334 | 400 | 67 | PASS |
+| `solver/relations.py` | `_apply_identity_relations.apply_table.apply_row` | 352 | 398 | 47 | PASS |
+| `solver/relations.py` | `_apply_identity_relations.apply_package_group` | 500 | 541 | 42 | PASS |
+| `solver/relations.py` | `_apply_identity_relations.package_condition` | 545 | 549 | 5 | PASS |
+| `solver/relations.py` | `_apply_identity_relations.package_body` | 551 | 561 | 11 | PASS |
+| `solver/relations.py` | `prepare_knowledge_frame_domains` | 575 | 647 | 73 | PASS |
+| `solver/relations.py` | `prepare_knowledge_frame_domains.apply_restriction` | 589 | 617 | 29 | PASS |
 
 ### Explicit cohesion/decomposition reviews (>200 lines)
 
@@ -213,34 +360,67 @@ Every reviewed function remains <=300 physical lines.
 
 | File/function | Review |
 | --- | --- |
+| `history/source_projection.py:project_historical_sources_at_boundary` | The replay-owned Source projection keeps the fixed canonical Source fields and their boundary/evidence gates aligned in one vectorized transaction. |
 | `projections/evaluation.py:_profile_telemetry_from_result` | Existing telemetry materializer remains one typed field mapping; the issue-230 change only threads the compiled clue plan into modeled beliefs. |
-| `projections/output_rows.py:build_output_semantic_references` | Existing one-to-one reference-table construction; unchanged by issue #230. |
-| `projections/output_rows.py:prepare_output_semantic_context` | One bounded coordinate-preparation phase; clue notes are read from compiled meaning rows beside the existing note-output preparation. |
+| `rules/clues/action_plan.py:_prepare_license_semantics` | The clue owner derives the mutually dependent branch, output, physical, and license columns once from one prepared context before canonical writes. |
 | `rules/clues/context.py:prepare_clue_context` | Cohesive action-local preparation of literal geometry, observer domains, visibility, focus/chop, and direct/focused rule inputs. |
-| `rules/clues/counterfactual.py:compile_counterfactual_clue_interpretation` | Single current-candidate interpretation phase; relationship and Good Touch branches are retained for later PRD slices, while clue inputs come from context. |
-| `rules/clues/licenses.py:_compile_physical_license_rows` | Fixed-shape Action License row construction with one output schema; splitting would separate jointly indexed validity and physical predicates. |
-| `rules/clues/licenses.py:compile_clue_action_license_opportunities` | One canonical plan-emission transaction for ordinary, guarded, provenance, and relationship-linked clue licenses. |
-| `rules/clues/physical.py:compile_clue_physical_semantic_opportunities` | One fixed-capacity signed-DNF construction whose lane/variant axes must remain aligned across predicates and guarded meanings. |
-| `rules/clues/plan_evidence.py:prepare_clue_plan_evidence` | Cohesive derivation of Good Touch and relationship evidence around the shared ActionLocalClueContext; it does not copy action-local fields. |
-| `rules/relationships/conditional.py:append_conditional_ready_focus_connections` | Existing conditional relationship owner; issue #230 only renames its direct counterfactual-clue dependency. |
+| `rules/clues/counterfactual.py:interpret_clue_contexts` | One observer-relative rule-family evaluation produces classification facts and the exact canonical connection projection without a provisional result. |
+| `rules/clues/history.py:compile_historical_semantic_tape` | One chronological scan prepares accepted clue contexts and their Sources at pre-action Replay Boundaries for reuse by the shared clue compiler. |
+| `rules/clues/license_rows.py:compile_physical_license_rows` | Canonical Action License row construction keeps jointly indexed validity, Sources, Guards, provenance, and physical predicates together. |
+| `rules/clues/outputs.py:_prepare_clue_output_rows` | The output owner derives Card Notes, focused meanings, classifier outputs, and provenance as aligned canonical Program columns. |
+| `rules/clues/physical.py:compile_clue_physical_semantics` | One direct fixed-capacity signed-DNF emission whose lane/variant axes remain aligned across predicates and guarded meanings. |
+| `rules/clues/relationships.py:_append_connection_tables` | The relationship owner writes connections, ordered prerequisites, and witness rows together because they share canonical connection IDs. |
+| `rules/clues/relationships.py:_append_relationship_outputs` | Relationship outputs and provenance are written together from the canonical connection/obligation IDs they expose to result projection. |
+| `rules/relationships/historical.py:project_historical_connections_at_boundary` | The replay relationship projection remains one fixed-schema temporal filter over canonical rows and does not decode or reconstruct clue meaning. |
+| `solver/relations.py:_apply_identity_relations` | The exact solver jointly propagates canonical card, connection, obligation, and output identity relations; connection prerequisites are consumed through their bounded canonical child slices rather than a dense adapter matrix. |
 
 ## Deleted legacy representations and zero-residue inventory
 
-| Removed representation | Final disposition |
-| --- | --- |
-| `rules/clues/post_clue.py` / `compile_post_clue_projection` | deleted; `counterfactual.py` names the one surviving observer-relative interpretation |
-| `rules/clues/license_context.py` / `HistoricalClueLicenseContext` | deleted; `ActionLocalClueContext` is referenced by derived `CluePlanEvidence` without copied fields |
-| Root `canonical_*` focused-save, clue-identity, visible-copy, and signed-DNF helpers | deleted; cohesive owners are `focused_saves.py` and solver-owned `physical_predicates.py` |
-| Historical Card Note 5/2/Critical formula replay | deleted; `notes.py` consumes compiled ordinary/guarded meaning rows |
-| Historical semantic-tape focus/touch/post-clue reconstruction | deleted; it calls `prepare_clue_context` |
-| Availability focus/touch/save reconstruction | deleted; it maps `prepare_clue_context` |
-| Separate current clue geometry helper | deleted; counterfactual candidates map `prepare_clue_context` |
+| Category | Legacy item or route | Final disposition |
+| --- | --- | --- |
+| current clue route | current/post-clue `HSMResult` compiler route | deleted; current roots call the sole `compile_clue_action_plan` interface |
+| current sibling availability | selected Early Game's authority-legal sibling clue dependency | retained as the sole scalar owner in `rules/clues/availability.py`; it prepares one context per sibling, uses the canonical rule-family owners, and emits no parallel result or plan |
+| historical compiler file | `history/semantic_tape.py` clue-owned Source interpretation | deleted; accepted-source behavior is owned by `rules/clues/history.py` |
+| card-note paths | `history/card_notes.py` and `rules/clues/notes.py` meaning reconstruction | deleted; generic result projection consumes canonical output rows |
+| parallel composition | `projections/action_context.py` / `action_semantics.py` clue recompilation | deleted; `program_result.py` is a one-way Program-to-result consumer |
+| output opportunity path | `output_metadata.py` / `output_rows.py` result-to-output packing | deleted; behavioral owners emit Output Contributions and provenance |
+| source formula adapter | `source_formulas.py` reconstructed Source-linked predicate formulas | deleted; direct canonical rows carry their Source and predicate gates |
+| old file | `rules/clues/post_clue.py` | deleted; Counterfactual Post-Clue Projection is private clue behavior |
+| relationship adapter | `pack_projected_relationship_rows` result-to-program reconstruction | deleted; the clue owner emits canonical relationship tables |
+| relationship adapter | `relationship_source_references` reconstructed clue Sources and Guards | deleted; canonical relationship rows carry their own references |
+| guarded relationship carrier | `GuardedResultSemanticReferences` side metadata | deleted; physical guards live on canonical relationship/output rows |
+| generic clue forwarding module | `rules/relationships/clue_context.py` historical clue forwarding context | deleted; accepted and current roots consume `ActionLocalClueContext` inside the clue owner |
+| guarded relationship reconstruction | guarded Finesse append and conditional effective geometry | deleted; clue relationships are emitted in the action-local plan |
+| context builder | `HistoricalClueLicenseContext` and its preparation function | deleted; `ActionLocalClueContext` is the sole action-local context |
+| provisional result | `CluePlanEvidence` / `prepare_clue_plan_evidence` | deleted; clue behavior writes the canonical action-local plan directly |
+| current compiler | `compile_counterfactual_clue_interpretation` returning an `HSMResult` | deleted; current roots call `compile_clue_action_plan` |
+| opportunity schema | `ActionLicenseOpportunities` | deleted; clue owners write `ActionLicenseTable` rows |
+| opportunity schema | `CluePhysicalSemanticOpportunities` | deleted; clue physical behavior writes `PhysicalPredicateSetTable` rows |
+| guard schema | `GuardedClueLicenseOpportunities` | deleted; guarded clue relationships are emitted into the canonical plan |
+| physical opportunity | `CorrelatedGoodTouchDuplicateOpportunities` | deleted; correlated predicates are canonical Action License rows |
+| parallel-plan adapter | `RootActionLicenseOpportunities` | deleted; one action-local plan is updated in place |
+| root-license adapter | root opportunity validation, combination, and resolved-row packer | deleted; clue action-plan writers append canonical license rows in place |
+| license path | `compile_clue_action_license_opportunities` | deleted; `compile_clue_action_plan` is the sole behavioral entrypoint |
+| packing adapter | `pack_action_license_opportunities` and its representation boundary | deleted; no result-to-opportunity-to-program packing remains |
+| compiled schema | `CompiledCluePhysicalSemantics` | deleted; retained output references canonical plan rows |
+| guard path | conditional clue decoding/focus and geometry-license reconstruction | deleted; guarded relationships are emitted by the clue owner |
+| physical-opportunity path | clue physical and guarded opportunity constructors | deleted; the physical clue owner writes canonical predicate tables |
+| detached capacity | solver-owned guarded-clue and conditional-geometry capacities | deleted or colocated with the clue behavior that allocates the rows |
+| root helper copy | root `canonical_*` clue/focused-save and signed-DNF helpers | deleted; sole owners are focused clue modules and physical predicates |
+| current geometry copy | `_candidate_clue_geometry` | deleted; geometry is prepared only in `ActionLocalClueContext` |
+| card-note meaning path | historical ready/waiting and focused-Save reconstruction | deleted with `history/card_notes.py` and `rules/clues/notes.py`; Card Notes project canonical Program outputs |
+| implementation-coupled proof | conditional-geometry opportunity capacity proof rows | deleted from test oracles with the displaced allocator route |
+| route-owned allocator | opportunity and output packer allocation coordinates | deleted with the displaced opportunity/output packing routes |
+| route-owned diagnostic | opportunity/packing representation-boundary diagnostics | deleted; diagnostics now report only canonical Program and exact-solver state |
+| route-owned cache | provisional clue-result or opportunity cache | absent; retained caches are generic exact-solver work caches |
+| route-owned import | imports of provisional clue results, opportunities, and packers | deleted and checked by forbidden-token plus narrow-interface scans |
+| compatibility test | tests coupled to provisional schemas, capacities, or forwarding routes | deleted or rewritten through selected/profiler behavior; test residue is scanned |
 
 Executable negative checks passed:
 
-- legacy paths absent: `rules/clues/post_clue.py`, `rules/clues/license_context.py`, `rules/clues/predicate_truth.py`
-- legacy symbol residue absent: `HistoricalClueLicenseContext`, `prepare_historical_clue_license_context`, `compile_post_clue_projection`, `_candidate_clue_geometry`, `canonical_clue_identity_bits`, `canonical_focused_save_meanings`, `canonical_signed_dnf_truth`, `canonical_two_save_eligible`, `canonical_two_save_visible_copy_dnf`, `canonical_two_save_visible_copy_eligibility`, `canonical_visible_copy_matches`
-- no generic `common`/`compiler`/`contract`/`core`/`facade`/`helpers`/`utils` module exists in `rules/clues/`
+- legacy paths absent: `history/card_notes.py`, `history/semantic_tape.py`, `projections/action_context.py`, `projections/action_semantics.py`, `projections/output_metadata.py`, `projections/output_rows.py`, `projections/relationship_rows.py`, `projections/source_formulas.py`, `rules/clues/post_clue.py`, `rules/clues/license_context.py`, `rules/clues/predicate_truth.py`, `rules/clues/plan_evidence.py`, `rules/clues/notes.py`, `rules/relationships/conditional.py`, `rules/relationships/clue_context.py`, `rules/relationships/guarded.py`, `rules/relationships/licenses.py`, `rules/relationships/license_packing.py`, `solver/license_opportunities.py`
+- legacy symbol residue absent: `_compile_current_action_licenses`, `solve_projected_action_semantics`, `aggregate_projected_action_semantics`, `prepare_action_semantic_context`, `build_output_semantic_metadata`, `pack_output_contribution_rows`, `attach_source_linked_predicate_formulas`, `compile_post_clue_projection`, `pack_projected_relationship_rows`, `relationship_source_references`, `GuardedResultSemanticReferences`, `HistoricalClueRelationshipContext`, `prepare_historical_clue_relationship_context`, `append_guarded_finesse_relationships`, `conditional_effective_geometry`, `HistoricalClueLicenseContext`, `prepare_historical_clue_license_context`, `CluePlanEvidence`, `prepare_clue_plan_evidence`, `ClueOutputPayload`, `_emit_clue_relationships`, `compile_counterfactual_clue_interpretation`, `ActionLicenseOpportunities`, `CluePhysicalSemanticOpportunities`, `GuardedClueLicenseOpportunities`, `CorrelatedGoodTouchDuplicateOpportunities`, `RootActionLicenseOpportunities`, `_validate_opportunity_axes`, `_combine_root_rows`, `_pack_resolved_license_rows`, `PackedActionLicenses`, `compile_clue_action_license_opportunities`, `pack_action_license_opportunities`, `CompiledCluePhysicalSemantics`, `append_conditional_ready_focus_connections`, `_conditional_clue_classifications`, `append_conditional_geometry_action_licenses`, `empty_clue_physical_semantic_opportunities`, `empty_guarded_clue_license_opportunities`, `compile_clue_physical_semantic_opportunities`, `compile_guarded_clue_license_opportunities`, `guarded_clue_physical_predicate_set_count`, `guarded_clue_action_license_count`, `conditional_geometry_action_license_count`, `canonical_clue_identity_bits`, `canonical_focused_save_meanings`, `canonical_signed_dnf_truth`, `canonical_two_save_eligible`, `canonical_two_save_visible_copy_dnf`, `canonical_two_save_visible_copy_eligibility`, `canonical_visible_copy_matches`, `_candidate_clue_geometry`, `conditional_geometry_action_license`, `compact_projected_action_licenses`, `prepare_output_semantic_context`
+- no generic `common`/`compiler`/`contract`/`core`/`engine`/`facade`/`helpers`/`models`/`utils` module exists in `rules/clues/`
 - no clue module imports a private symbol from another module
 - no static H-Group import cycle exists
 - no forwarding export exists in `rules/clues/__init__.py`
@@ -254,4 +434,4 @@ Executable negative checks passed:
 
 ## Distributed-monolith and façade proof
 
-The shared context is a data preparation boundary, not an evaluator façade: it owns the fields required by the ticket and does not call plan compilation, exact solving, or output projection. Direct Play and focused Save formulas live in separate cohesive rule-family modules; only generic signed-DNF truth lives with the solver's physical-predicate schema and packing. Plan evidence adds only Good Touch/relationship evidence and retains the context by reference. License and physical modules emit bounded solver relations directly. Final Card Note consumers read compiled meaning rows and do not reconstruct formulas. The acyclic graph, direct-interface inventory, private-import check, generic-name check, <=300 function gate, and deleted-symbol scan together provide executable evidence that the final tree contains neither a replacement catchall nor a distributed copy of direct/focused clue interpretation.
+`ActionLocalClueContext` is a data-preparation boundary, not an evaluator façade: it owns the clue geometry and evidence fields and does not solve or project results. Direct Play and focused Save formulas live in their cohesive rule-family modules. Branch, relationship, physical, license, output, and historical owners write the canonical Program directly. `program_result.py` only disables Sources, compacts already-emitted rows, solves, and projects canonical tables; it has no clue import and cannot reconstruct solver rows. The acyclic graph, exact interface inventory, private-import check, item-level residue checks, line gates, and direct current/historical call trace prove that no forwarding façade, parallel carrier, or distributed clue compiler remains.

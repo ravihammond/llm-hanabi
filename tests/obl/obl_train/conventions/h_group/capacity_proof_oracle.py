@@ -83,9 +83,9 @@ _EMISSION_TERMS = (
         "cards",
     ),
     _term(
-        "counterfactual_clue_identity_restriction",
+        "compile_clue_action_plan_counterfactual_identity_restriction",
         "identity_restrictions",
-        "clue_root_actions",
+        "compiled_clue_roots",
         "hand_slots",
     ),
     _term(
@@ -144,9 +144,9 @@ _EMISSION_TERMS = (
         "license_contributions",
     ),
     _term(
-        "good_touch_correlated_duplicate_license",
+        "compile_clue_action_plan_good_touch_correlated_duplicate_license",
         "action_licenses",
-        "clue_root_actions",
+        "compiled_clue_roots",
         "correlated_duplicate_predicates",
     ),
     _term("convention_source", "sources", "transitions"),
@@ -166,6 +166,11 @@ _EMISSION_TERMS = (
         "classifiers",
     ),
     _term(
+        "compile_clue_action_plan_focus_output_contribution",
+        "output_contributions",
+        "compiled_clue_roots",
+    ),
+    _term(
         "card_output_contribution", "output_contributions", "cards", "card_note_kinds"
     ),
     _term(
@@ -182,11 +187,11 @@ _EMISSION_TERMS = (
         "witness_kinds",
     ),
     _term(
-        "physical_predicate_set",
+        "compile_clue_action_plan_physical_predicate_set",
         "physical_predicate_sets",
-        "clue_root_actions",
+        "compiled_clue_roots",
         "clue_identity_lanes",
-        "physical_semantic_variants",
+        "clue_physical_variants",
     ),
     _term(
         "predicate_formula",
@@ -203,26 +208,18 @@ _EMISSION_TERMS = (
         children=2,
     ),
     _term(
-        "guarded_clue_action_license",
+        "compile_clue_action_plan_physical_set_action_license",
         "action_licenses",
-        "clue_root_actions",
+        "compiled_clue_roots",
         "clue_identity_lanes",
-        "physical_semantic_variants",
+        "clue_physical_variants",
         rows=3,
     ),
     _term(
-        "conditional_geometry_action_license",
-        "action_licenses",
-        "clue_actions",
-        "hand_slots",
-        "classifiers",
-        rows=2,
-    ),
-    _term(
-        "guarded_clue_output_contribution",
+        "compile_clue_action_plan_physical_set_output_contribution",
         "output_contributions",
         "clue_identity_lanes",
-        "physical_semantic_variants",
+        "clue_physical_variants",
         rows=4,
     ),
 )
@@ -231,13 +228,7 @@ REVIEWED_EMISSION_SITE_COUNT = len(_EMISSION_TERMS)
 
 _SELECTED_INACTIVE_TABLES = {
     "knowledge_queries",
-    "focused_interpretations",
-    "witnesses",
-    "obligations",
-    "progress",
     "evidence_availability",
-    "provenance",
-    "output_contributions",
 }
 
 # Both retained runtime compositions compile chronological and exact work with
@@ -255,9 +246,9 @@ def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
     if term.table in _SELECTED_INACTIVE_TABLES:
         return replace(term, domains=("selected_sentinels",))
     overrides = {
-        "decision_guard": ("selected_clue_branches",),
-        "counterfactual_clue_identity_restriction": (
-            "selected_clue_branches",
+        "decision_guard": ("selected_compiled_clue_roots",),
+        "compile_clue_action_plan_counterfactual_identity_restriction": (
+            "selected_compiled_clue_roots",
             "hand_slots",
         ),
         "action_license": (
@@ -266,25 +257,20 @@ def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
             "classifiers",
             "license_contributions",
         ),
-        "good_touch_correlated_duplicate_license": (
+        "compile_clue_action_plan_good_touch_correlated_duplicate_license": (
             "boundaries",
             "selected_actions",
             "correlated_duplicate_predicates",
         ),
-        "physical_predicate_set": (
-            "selected_clue_branches",
+        "compile_clue_action_plan_physical_predicate_set": (
+            "selected_compiled_clue_roots",
             "clue_identity_lanes",
-            "physical_semantic_variants",
+            "clue_physical_variants",
         ),
-        "guarded_clue_action_license": (
-            "selected_clue_branches",
+        "compile_clue_action_plan_physical_set_action_license": (
+            "selected_compiled_clue_roots",
             "clue_identity_lanes",
-            "physical_semantic_variants",
-        ),
-        "conditional_geometry_action_license": (
-            "selected_actions",
-            "hand_slots",
-            "classifiers",
+            "clue_physical_variants",
         ),
     }
     return replace(term, domains=overrides.get(term.site, term.domains))
@@ -320,14 +306,13 @@ def _domain_sizes(players: int) -> dict[str, int]:
         "license_contributions": 2 + hand_slots,
         "correlated_duplicate_predicates": correlated_duplicates,
         "semantic_root_actions": transitions + 2 * hand_slots + clue_actions + 1,
-        "clue_root_actions": transitions + clue_actions,
+        "compiled_clue_roots": transitions + clue_actions,
         "clue_identity_lanes": 5,
-        "physical_semantic_variants": players + 1,
+        "clue_physical_variants": players + 1,
         "result_relation_rows": 50,
         "predicate_conjunction_stages": 4,
-        "clue_actions": clue_actions,
         "selected_actions": 1,
-        "selected_clue_branches": transitions + clue_actions,
+        "selected_compiled_clue_roots": transitions + clue_actions,
         "selected_sentinels": 1,
     }
 
