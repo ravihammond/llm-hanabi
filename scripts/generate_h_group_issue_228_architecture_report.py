@@ -13,23 +13,6 @@ OUTPUT = ROOT / "docs/reference/h-group-issue-228-module-map.md"
 BASE = "c1bb4772f9657738bb0c91b5732467bfe7e7b753"
 PACKAGE_IMPORT = "obl.obl_train.conventions.h_group"
 
-APPROVED_REPLAY_IMPORTS = {
-    ("canonical_semantics", "replay.projection"): {"ObserverReplayProjection"},
-    ("contract", "replay.projection"): {"HSMEvaluationRequest"},
-    ("compiler", "replay.preparation"): {"PreparedReplayBoundary"},
-    ("compiler", "replay.projection"): {
-        "HSMEvaluationRequest",
-        "ObserverReplayProjection",
-    },
-    ("compiler", "replay.state"): {"ActionKind", "CardZone"},
-    ("_shared_core.history", "replay.projection"): {"HSMEvaluationRequest"},
-    ("profile", "replay.archive"): {"ArchiveReplay"},
-    ("profile", "replay.state"): {"generation_id_from_game_seed_key"},
-    ("profile", "replay.normalization"): {
-        "JAXMARLHSMAdapter",
-        "boundary_zero_from_jaxmarl_state",
-    },
-}
 DOMAIN_ORDER = {
     "replay": 0,
     "semantics": 1,
@@ -38,6 +21,19 @@ DOMAIN_ORDER = {
     "profiler": 3,
 }
 NEW_MODULE_SOURCES = {
+    "profiler": "private profiler domain package extracted from profile.py",
+    "profiler.catalogue": (
+        "action, belief, and work explanation projection extracted from profile.py"
+    ),
+    "profiler.inspection": (
+        "authority replay and unchanged-boundary inspection extracted from profile.py"
+    ),
+    "profiler.report": "human-readable report projection extracted from profile.py",
+    "profiler.run": "run configuration and worker outcome extracted from profile.py",
+    "profiler.structured": (
+        "versioned structured projection extracted from profile.py"
+    ),
+    "profiler.terminal": "terminal presentation extracted from profile.py",
     "replay.copy_evidence": (
         "replay preparation extracted from pre-refactor canonical_semantics.py"
     ),
@@ -103,8 +99,9 @@ def _resolve(module: str, path: Path, node: ast.ImportFrom) -> str:
 def _imports(
     modules: dict[str, Path],
     trees: dict[str, ast.Module],
+    durable_replay_exports: set[str],
 ) -> tuple[dict[str, set[str]], list[str]]:
-    """Return the module graph and unapproved replay reach-throughs."""
+    """Return the module graph and every private implementation reach-through."""
 
     edges = {module: set() for module in modules}
     violations: list[str] = []
@@ -125,11 +122,13 @@ def _imports(
                 and target != "replay"
             ):
                 names = {alias.name for alias in node.names}
-                approved = APPROVED_REPLAY_IMPORTS.get((module, target), set())
-                if names != approved:
+                owner_schema_import = (
+                    _domain(module) == "semantics"
+                    and names <= durable_replay_exports
+                )
+                if not owner_schema_import:
                     violations.append(
-                        f"{module} -> {target}: {sorted(names)} "
-                        f"(approved {sorted(approved)})"
+                        f"{module} -> {target}: {sorted(names)}"
                     )
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
@@ -141,12 +140,13 @@ def _imports(
                 and target != "replay"
             ):
                 names = {alias.name for alias in node.names}
-                approved = APPROVED_REPLAY_IMPORTS.get((module, target), set())
+                owner_schema_import = (
+                    _domain(module) == "semantics"
+                    and names <= durable_replay_exports
+                )
                 detail = f"{module} -> {target}: {sorted(names)}"
-                if names != approved and detail not in violations:
-                    violations.append(
-                        f"{detail} (approved {sorted(approved)})"
-                    )
+                if not owner_schema_import and detail not in violations:
+                    violations.append(detail)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Import):
                 continue
@@ -159,7 +159,7 @@ def _imports(
                     edges[module].add(target)
                 if _domain(module) != "replay" and target.startswith("replay."):
                     violations.append(
-                        f"{module} -> {target}: module import (approved [])"
+                        f"{module} -> {target}: module import"
                     )
     return edges, violations
 
@@ -243,6 +243,33 @@ def _root_exports(tree: ast.Module) -> tuple[str, ...]:
     raise RuntimeError("durable package roots must declare literal __all__")
 
 
+def _definition_changed(path: Path, node: ast.ClassDef) -> bool:
+    """Return whether one class is new or differs from its branch-point body."""
+
+    relative = path.relative_to(ROOT).as_posix()
+    baseline = subprocess.run(
+        ["git", "show", f"{BASE}:{relative}"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if baseline.returncode != 0:
+        return True
+    baseline_tree = ast.parse(baseline.stdout)
+    baseline_node = next(
+        (
+            candidate
+            for candidate in baseline_tree.body
+            if isinstance(candidate, ast.ClassDef) and candidate.name == node.name
+        ),
+        None,
+    )
+    return baseline_node is None or ast.dump(
+        baseline_node, include_attributes=False
+    ) != ast.dump(node, include_attributes=False)
+
+
 def _call_count(tree: ast.Module, function: str, attribute: str) -> int:
     """Count calls to one attribute within one top-level function."""
 
@@ -323,7 +350,11 @@ def main() -> None:
         module: ast.parse(path.read_text(encoding="utf-8"))
         for module, path in modules.items()
     }
-    edges, reach_through = _imports(modules, trees)
+    edges, reach_through = _imports(
+        modules,
+        trees,
+        set(_root_exports(trees["replay"])),
+    )
     changed_paths = _changed_paths()
     changed_modules = {
         module
@@ -353,7 +384,7 @@ def main() -> None:
     if reversed_edges:
         failures.append(f"reversed domain dependencies: {reversed_edges}")
     if reach_through:
-        failures.append(f"unapproved replay imports: {reach_through}")
+        failures.append(f"private replay reach-throughs: {reach_through}")
     if duplicates := _duplicate_functions(trees, changed_modules):
         failures.append(f"duplicate affected functions: {duplicates}")
     if forwarders := _forwarders(modules, trees, changed_modules):
@@ -364,6 +395,7 @@ def main() -> None:
         for node in trees[module].body
         if isinstance(node, ast.ClassDef)
         and node.name in {"HSMResult", "Result", "Context", "StateCarrier"}
+        and _definition_changed(modules[module], node)
     ]
     if added_carriers:
         failures.append(f"generic affected state carriers: {added_carriers}")
@@ -444,9 +476,10 @@ def main() -> None:
             "",
             "- Both supported runtime functions call CanonicalReplay.prepare exactly "
             "once. Installed-command parity is separately proven behaviorally.",
-            "- Replay implementation imports are rejected except approved durable "
-            "schemas in unchanged algorithms and the installed profiler's real "
-            "JAXMARLHSMAdapter boundary.",
+            "- Every cross-owner private replay implementation import is rejected. "
+            "Semantic owner-qualified schema imports must be published by the "
+            "durable replay interface; profiler and composition consumers depend "
+            "on that interface directly.",
             "- No compatibility, live-debug, synthetic-history, or forwarding adapter "
             "survives.",
             "- No changed module adds a generic result/context/state carrier. The "

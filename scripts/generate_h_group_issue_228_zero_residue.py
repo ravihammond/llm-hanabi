@@ -37,6 +37,14 @@ CANONICAL_OWNERS = {
         "src/obl/obl_train/conventions/h_group/replay/normalization.py",
         "function",
     ),
+    "boundary_zero_from_jaxmarl_state": (
+        "src/obl/obl_train/conventions/h_group/replay/normalization.py",
+        "function",
+    ),
+    "generation_id_from_game_seed_key": (
+        "src/obl/obl_train/conventions/h_group/replay/state.py",
+        "function",
+    ),
     "JAXMARLHSMAdapter": (
         REAL_ADAPTER[0],
         "adapter",
@@ -399,17 +407,35 @@ def _disposition(
         return "deleted; no forwarding or compatibility surface remains"
     if surface.kind == "adapter":
         if (surface.path, surface.name) == REAL_ADAPTER:
-            return "retained necessary real Game Authority adapter; live owner"
+            return (
+                "canonical; sole necessary real Game Authority adapter, private "
+                "to CanonicalReplay"
+            )
         return "UNRESOLVED obsolete adapter"
+    if not _is_replay_slice_surface(surface):
+        return "unaffected branch-point surface outside the replay slice"
+    owner = CANONICAL_OWNERS.get(surface.name)
+    if owner == (surface.path, surface.kind):
+        return "canonical; sole canonical definition owner"
     if surface.kind == "test":
-        return "live supported-seam behavioral evidence"
-    if surface.path not in changed and surface.existed_at_base:
-        return "byte-for-byte retained pre-refactor owner; outside #228 edit scope"
+        return "canonical; supported-seam behavioral evidence"
     if surface.kind == "module":
-        return "live final module; reachable in the enforced architecture graph"
+        return "canonical; final cohesive module in the enforced architecture graph"
     if surface.kind == "import":
-        return "live final import; affected files pass the unused-import audit"
-    return "live final owner or consumer; referenced by production/test AST"
+        return "canonical; sole durable or owner-internal import route"
+    return "canonical; live owner or consumer referenced by production/test AST"
+
+
+def _is_replay_slice_surface(surface: Surface) -> bool:
+    """Return whether one historical identity belongs to replay ownership."""
+
+    replay_folder = PACKAGE.as_posix() + "/replay/"
+    return (
+        surface.path.startswith(replay_folder)
+        or surface.kind == "adapter"
+        or surface.name in CANONICAL_OWNERS
+        or (surface.kind == "import" and "replay" in surface.name)
+    )
 
 
 def main() -> None:
@@ -449,6 +475,19 @@ def main() -> None:
     ]
     if unresolved:
         failures.append(f"unresolved surfaces: {unresolved}")
+    invalid_replay_dispositions = [
+        surface
+        for surface in inventory
+        if _is_replay_slice_surface(surface)
+        and not _disposition(surface, final, changed).startswith(
+            ("canonical;", "deleted;")
+        )
+    ]
+    if invalid_replay_dispositions:
+        failures.append(
+            "replay surfaces without canonical/deleted disposition: "
+            f"{invalid_replay_dispositions}"
+        )
     branch_only_modules = {
         surface.path
         for surface in inventory
@@ -496,19 +535,25 @@ def main() -> None:
             f"{_disposition(surface, final, changed)} |"
         )
 
+    replay_surfaces = [
+        surface for surface in inventory if _is_replay_slice_surface(surface)
+    ]
     deleted = sum(
-        _disposition(surface, final, changed).startswith("deleted")
-        for surface in inventory
+        _disposition(surface, final, changed).startswith("deleted;")
+        for surface in replay_surfaces
     )
-    retained = len(inventory) - deleted
+    canonical = len(replay_surfaces) - deleted
     lines.extend(
         [
             "",
             "## Executable semantic ownership and use gates",
             "",
-            f"- Total historical surfaces: {len(inventory)}; retained live or "
-            f"unchanged baseline surfaces: {retained}; deleted surfaces: {deleted}.",
-            "- Zero unresolved dispositions, duplicate canonical owners, obsolete "
+            f"- Total historical surfaces: {len(inventory)}; replay-slice surfaces: "
+            f"{len(replay_surfaces)}; canonical surfaces: {canonical}; deleted "
+            f"surfaces: {deleted}.",
+            "- Every replay-slice row is hard-gated to a canonical or deleted "
+            "disposition. Zero unresolved dispositions, duplicate canonical "
+            "owners, obsolete "
             "adapters, dead affected definitions/constants/schema fields, or "
             "branch-only modules outside the final affected scope.",
             "- CanonicalReplay, ArchiveReplay, observer projection, preparation, "

@@ -25,9 +25,6 @@ from obl.obl_train.conventions.h_group.replay import (
     GroundedRepair,
     HGroupLaneState,
 )
-from obl.obl_train.conventions.h_group.replay.normalization import (
-    boundary_zero_from_jaxmarl_state,
-)
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     PhysicalCSPCase,
@@ -171,29 +168,22 @@ def _seed_deck(
     """Return one profiler Game Seed's Deck Order and first seat."""
 
     authority = jaxmarl.make("hanabi", num_agents=num_players)
-    _, state = authority.reset(keys_from_game_seed_range(game_seed, 1)[0])
-    game = boundary_zero_from_jaxmarl_state(state)
-    identities = [
-        int(identity)
-        for identity, valid in zip(
-            game.initial_hand_identity.reshape(-1).tolist(),
-            game.initial_hand_valid.reshape(-1).tolist(),
-            strict=True,
-        )
-        if valid
-    ]
+    reset_key = keys_from_game_seed_range(game_seed, 1)[0]
+    _, state = authority.reset(reset_key)
+    lane = h_group_runtime.initialize_h_group_lane_from_authority(
+        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+        authority_state=state,
+    )
+    archive = lane.archive
+    dealt = int(archive.num_players) * int(archive.hand_size)
+    identities = [int(identity) for identity in archive.card_identity[:dealt]]
     identities.extend(
         int(identity)
-        for identity, valid in zip(
-            game.draw_pile_identity.tolist(),
-            game.draw_pile_valid.tolist(),
-            strict=True,
-        )
-        if valid
+        for identity in archive.draw_pile_identity[: int(archive.draw_count)]
     )
     return (
         [(identity // 5, identity % 5) for identity in identities],
-        int(game.first_player),
+        int(archive.current_player[0]),
     )
 
 

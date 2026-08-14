@@ -45,6 +45,13 @@ REVIEWS = {
         "memory must commit as one archive replacement. Its local calculations "
         "do not define reusable interfaces and remain below the hard maximum."
     ),
+    ("profiler/inspection.py", "run_profile"): (
+        "Owns the installed worker's single lifecycle from authority reset through "
+        "two separately compiled dispatches and one failure-atomic report result. "
+        "Replay scanning, boundary inspection, report projection, and structured "
+        "projection are already cohesive extracted owners; splitting the remaining "
+        "phase sequence would expose partially synchronized device state."
+    ),
 }
 
 

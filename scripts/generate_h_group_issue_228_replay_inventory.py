@@ -116,10 +116,11 @@ def main() -> None:
         "| Installed profiler authority-legal catalogue | runtime.evaluate_h_group_profiled_catalogue |",
         "",
         "The selected and profiler runtime functions each call the same canonical "
-        "prepare owner exactly once. The profiler's retained direct adapter imports "
-        "are the real JAXMARL authority boundary; the architecture gate rejects "
-        "every other replay implementation reach-through except approved durable "
-        "schema types in unchanged algorithms.",
+        "prepare owner exactly once. The real JAXMARL adapter remains private to "
+        "CanonicalReplay, which exposes its initialization, advancement, generation "
+        "identity, and legal-action projection behavior to the profiler. The "
+        "architecture gate rejects every cross-owner private replay import without "
+        "exceptions.",
         "",
         "## Final exports",
         "",
@@ -137,8 +138,8 @@ def main() -> None:
         "callable-specific reviews over 200 lines.",
         "- h-group-issue-228-zero-residue.md: every committed module, import, "
         "top-level definition, schema field, capacity/constant, adapter, and "
-        "behavioral test disposed as final live ownership, unchanged branch-point "
-        "ownership, or deletion.",
+        "behavioral test; every replay-slice surface is disposed as canonical or "
+        "deleted.",
         "",
         "## Behavioral validation commands",
         "",

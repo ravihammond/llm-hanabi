@@ -15,7 +15,7 @@ from .profile_protocol import (
 )
 
 if TYPE_CHECKING:
-    from .profile import ProfileConfig
+    from .profiler.run import ProfileConfig
 
 
 def encode_profile_config(config: ProfileConfig) -> str:
@@ -41,7 +41,7 @@ def encode_profile_config(config: ProfileConfig) -> str:
 def decode_profile_config(encoded: str) -> ProfileConfig:
     """Decode and validate public profiler arguments in the worker."""
 
-    from .profile import ProfileConfig
+    from .profiler.run import ProfileConfig
 
     raw: dict[str, Any] = json.loads(
         base64.urlsafe_b64decode(encoded.encode("ascii")).decode()
@@ -80,12 +80,10 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     protocol_fd = int(os.environ[PROTOCOL_FD_ENV])
     os.set_inheritable(protocol_fd, False)
-    from .profile import (
-        ProfileRun,
-        _failure_structured_result,
-        _format_production_failure_report,
-        run_profile,
-    )
+    from .profiler.inspection import run_profile
+    from .profiler.report import _format_production_failure_report
+    from .profiler.run import ProfileRun
+    from .profiler.structured import _failure_structured_result
 
     exit_status = 0
     config: ProfileConfig | None = None
