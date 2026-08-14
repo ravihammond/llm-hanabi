@@ -55,9 +55,13 @@ Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. 
 - src/obl/obl_train/conventions/h_group/_runtime_shapes.py
 - src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py
 - src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py
+- src/obl/obl_train/conventions/h_group/_shared_core/history.py
 - src/obl/obl_train/conventions/h_group/_shared_core/physical.py
 - src/obl/obl_train/conventions/h_group/_shared_core/plan.py
 - src/obl/obl_train/conventions/h_group/_shared_core/solver.py
+- src/obl/obl_train/conventions/h_group/canonical_semantics.py
+- src/obl/obl_train/conventions/h_group/compiler.py
+- src/obl/obl_train/conventions/h_group/contract.py
 - src/obl/obl_train/conventions/h_group/focused_clues.py
 - src/obl/obl_train/conventions/h_group/outcomes.py
 - src/obl/obl_train/conventions/h_group/pipeline.py

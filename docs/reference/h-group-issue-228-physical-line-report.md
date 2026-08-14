@@ -1,6 +1,6 @@
 # H-Group issue #228 physical line report
 
-Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753. Only final handwritten production files physically changed by issue #228 are affected. Blank lines, comments, decorators, and docstrings are counted; tests, generated reports, and vendored files are excluded.
+Generated from immutable branch point c1bb4772f9657738bb0c91b5732467bfe7e7b753 and failed-review fixed point 74eb83d36d998c4bdb6649c576dee10a21dc597b. Affected files are final handwritten production files whose AST differs beyond imports. Consumers changed only to replace a private replay path with the durable interface are separately enumerated and proven to have no implementation change. Blank lines, comments, decorators, and docstrings are counted; tests, generated reports, and vendored files are excluded.
 
 Hard gates: every affected file is at most 1,000 physical lines; every function or method is at most 300; every callable over 200 has an explicit cohesion review.
 
@@ -14,7 +14,7 @@ Hard gates: every affected file is at most 1,000 physical lines; every function 
 | _shared_core/physical.py | 300 | _matching_reachability | 75 |
 | _shared_core/plan.py | 171 | compile_action | 73 |
 | _shared_core/solver.py | 549 | _fold_feasible_worlds | 248 |
-| focused_clues.py | 33 | select_finesse_position_slot | 17 |
+| focused_clues.py | 30 | select_finesse_position_slot | 17 |
 | outcomes.py | 138 | _unsatisfiable_core | 49 |
 | pipeline.py | 620 | _profile_telemetry_from_result | 277 |
 | profile.py | 281 | parse_profile_args | 126 |
@@ -36,6 +36,17 @@ Hard gates: every affected file is at most 1,000 physical lines; every function 
 | replay/projection.py | 360 | build_observer_projection | 131 |
 | runtime.py | 272 | evaluate_h_group_profiled_catalogue | 57 |
 | wrapper.py | 197 | step | 98 |
+
+## Boundary-only dependency rewires
+
+These complete files differ from the branch point only in import declarations; their function and method ASTs are unchanged.
+
+| Consumer file | Physical lines | Changed functions or methods |
+|---|---:|---|
+| _shared_core/history.py | 263 | none |
+| canonical_semantics.py | 1098 | none |
+| compiler.py | 10425 | none |
+| contract.py | 1121 | none |
 
 ## Explicit cohesion reviews for callables over 200 lines
 
@@ -99,7 +110,7 @@ Hard gates: every affected file is at most 1,000 physical lines; every function 
 | _shared_core/solver.py | 465 | scan_choice | 7 |
 | _shared_core/solver.py | 526 | fold_training_worlds | 11 |
 | _shared_core/solver.py | 539 | fold_profiler_worlds | 11 |
-| focused_clues.py | 17 | select_finesse_position_slot | 17 |
+| focused_clues.py | 14 | select_finesse_position_slot | 17 |
 | outcomes.py | 19 | _topology_id_from_action_count | 19 |
 | outcomes.py | 40 | _unsatisfiable_core | 49 |
 | outcomes.py | 91 | profiled_catalogue_status | 48 |
