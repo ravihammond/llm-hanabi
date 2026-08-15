@@ -17,7 +17,6 @@ from jax import lax
 
 from ..replay.limits import (
     MAX_ACTIONS,
-    MAX_TRANSITIONS,
 )
 from .action_licenses import compact_action_licenses
 from .hierarchy import reduce_hierarchy
@@ -685,7 +684,7 @@ def solve_selected_action_plan(
     frame_id: jnp.ndarray,
     root_boundary: jnp.ndarray,
     selected_action_id: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
     license_row_capacity: int,
     physical_predicate_width: int,
     reverse_values: bool = False,
@@ -706,7 +705,7 @@ def solve_selected_action_plan(
         frame_id: Observer-relative physical Knowledge Frame for exact solving.
         root_boundary: Exact pre-action Replay Boundary owned by the root.
         selected_action_id: Authority-accepted Canonical Action ID.
-        disabled_source_transitions: Monotone Mistaken Action Source mask.
+        disabled_sources: Monotone canonical Source-row mask.
         license_row_capacity: Static selected-action license bound.
         physical_predicate_width: Static predicates retained per license.
         reverse_values: Whether finite values are traversed in reverse.
@@ -724,15 +723,13 @@ def solve_selected_action_plan(
         raise ValueError("performance cache capacities must be non-negative")
     if not 0 < license_row_capacity <= program.action_licenses.valid.size:
         raise ValueError("selected Action License capacity is invalid")
+    if disabled_sources.shape != program.sources.valid.shape:
+        raise ValueError("disabled Source mask must match the canonical Source axis")
     source_transition = program.sources.source_transition_index.astype(jnp.int32)
-    source_in_range = (source_transition >= 0) & (
-        source_transition < MAX_TRANSITIONS
-    )
-    safe_source_transition = jnp.clip(source_transition, 0, MAX_TRANSITIONS - 1)
     source_active = program.sources.literal | (
-        source_in_range
+        (source_transition >= 0)
         & (source_transition < root_boundary)
-        & ~disabled_source_transitions[safe_source_transition]
+        & ~disabled_sources
     )
     program = program.replace(
         sources=program.sources.replace(valid=program.sources.valid & source_active)
@@ -745,8 +742,7 @@ def solve_selected_action_plan(
     )
     raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
     predicate_width_fits = jnp.all(
-        ~selected_rows
-        | (licenses.physical_predicate_count <= physical_predicate_width)
+        ~selected_rows | (licenses.physical_predicate_count <= physical_predicate_width)
     )
     compact = compact_action_licenses(
         licenses,

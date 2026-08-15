@@ -103,10 +103,6 @@ def append_rule_outputs(
         identity_mask=outputs.identity_mask.at[target].set(
             jnp.where(write, identity_mask[packed], jnp.uint32(0)), mode="drop"
         ),
-        source_transition_index=outputs.source_transition_index.at[target].set(
-            jnp.where(write, request.target_boundary, -1).astype(jnp.int16),
-            mode="drop",
-        ),
         historical_actor=outputs.historical_actor.at[target].set(
             jnp.where(write, acting_player, -1).astype(jnp.int8), mode="drop"
         ),

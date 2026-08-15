@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import lax
 
-from ..replay.limits import MAX_HAND_SIZE, MAX_TRANSITIONS
+from ..replay.limits import MAX_HAND_SIZE
 from ..rules.evidence import CardNotes
 from ..rules.meaning import NUM_FOCUSED_MEANINGS
 from ..solver.executable import GuardedTemporalConstraintProgram
@@ -17,19 +17,26 @@ def project_declared_card_notes(
     template_notes: CardNotes,
     *,
     target_boundary: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
 ) -> CardNotes:
     """Project prior declared outputs onto candidate-bounded current slots."""
 
     outputs = program.output_contributions
-    transition = outputs.source_transition_index.astype(jnp.int32)
-    safe_transition = jnp.clip(transition, 0, MAX_TRANSITIONS - 1)
+    sources = program.sources
+    if disabled_sources.shape != sources.valid.shape:
+        raise ValueError("disabled Source mask must match the canonical Source axis")
+    source_id = outputs.source_id.astype(jnp.int32)
+    source_in_range = (source_id >= 0) & (source_id < sources.valid.size)
+    safe_source = jnp.clip(source_id, 0, sources.valid.size - 1)
+    transition = sources.source_transition_index[safe_source].astype(jnp.int32)
     declared = (
         outputs.valid
         & outputs.positive
+        & source_in_range
+        & sources.valid[safe_source]
         & (transition >= 0)
         & (transition < target_boundary)
-        & ~disabled_source_transitions[safe_transition]
+        & ~disabled_sources[safe_source]
     )
     masks = jnp.stack(
         (

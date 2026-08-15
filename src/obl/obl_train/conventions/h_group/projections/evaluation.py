@@ -57,36 +57,28 @@ PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
 def _active_source_rows(
     program: Any,
     row_source_ids: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return rows whose canonical Source survives Mistaken retraction.
 
     Source-less current rows remain active. Historical rows require a valid
-    Source whose transition is not present in the resolved disabled mask.
+    Source row outside the resolved disabled set.
 
     Args:
         program: Canonical program containing the Source table.
         row_source_ids: Source row per projected item; ``-1`` means current.
-        disabled_source_transitions: Resolved ``[MAX_TRANSITIONS]`` mask.
+        disabled_sources: Resolved canonical Source-row mask.
 
     Returns:
         Boolean activity with the same leading shape as ``row_source_ids``.
     """
 
     sources = program.sources
+    if disabled_sources.shape != sources.valid.shape:
+        raise ValueError("disabled Source mask must match the canonical Source axis")
     has_source = row_source_ids >= 0
     safe_source = jnp.clip(row_source_ids, 0, sources.valid.size - 1)
-    transition = sources.source_transition_index[safe_source].astype(jnp.int32)
-    safe_transition = jnp.clip(
-        transition,
-        0,
-        disabled_source_transitions.size - 1,
-    )
-    source_active = (
-        sources.valid[safe_source]
-        & (transition >= 0)
-        & ~disabled_source_transitions[safe_transition]
-    )
+    source_active = sources.valid[safe_source] & ~disabled_sources[safe_source]
     return ~has_source | source_active
 
 
@@ -266,14 +258,14 @@ def _profile_telemetry_from_result(
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
     program = history.program
-    historical_roots = history.accepted_actions.valid
+    historical_roots = history.historical_roots.valid
     current_root_count = jnp.asarray(1, dtype=jnp.int32)
     represented_decisions = jnp.sum(
         program.decisions.valid
         & _active_source_rows(
             program,
             program.decisions.source_id,
-            result.mistaken_actions.valid,
+            history.disabled_sources,
         ),
         dtype=jnp.int32,
     )
@@ -338,7 +330,7 @@ def _profile_telemetry_from_result(
         decision_active = _active_source_rows(
             program,
             program.decisions.source_id,
-            result.mistaken_actions.valid,
+            history.disabled_sources,
         )
         decision_card, decision_source, decision_root, decision_rule = (
             profile_decision_coordinates(program)
@@ -489,7 +481,7 @@ def _profile_telemetry_from_result(
                 & _active_source_rows(
                     program,
                     program.action_licenses.source_id,
-                    result.mistaken_actions.valid,
+                    history.disabled_sources,
                 ),
                 dtype=jnp.int32,
             ),
@@ -498,7 +490,7 @@ def _profile_telemetry_from_result(
                 & _active_source_rows(
                     program,
                     program.play_connections.source_id,
-                    result.mistaken_actions.valid,
+                    history.disabled_sources,
                 ),
                 dtype=jnp.int32,
             ),
@@ -507,7 +499,7 @@ def _profile_telemetry_from_result(
                 & _active_source_rows(
                     program,
                     program.obligations.source_id,
-                    result.mistaken_actions.valid,
+                    history.disabled_sources,
                 ),
                 dtype=jnp.int32,
             ),

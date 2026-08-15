@@ -31,7 +31,6 @@ class OutputContributionTable:
             contributions are not convention-source dependent.
         auxiliary_index: Secondary fixed-result axis index.
         identity_mask: Contributed Physical Card Identity mask.
-        source_transition_index: Canonical Transition that declared the application.
         historical_actor: Actor at the originating transition.
         outer_observer: Observer whose convention meaning is compiled.
         application_rule_id: Stable compiler-declared application rule.
@@ -59,7 +58,6 @@ class OutputContributionTable:
     source_id: jnp.ndarray
     auxiliary_index: jnp.ndarray
     identity_mask: jnp.ndarray
-    source_transition_index: jnp.ndarray
     historical_actor: jnp.ndarray
     outer_observer: jnp.ndarray
     application_rule_id: jnp.ndarray

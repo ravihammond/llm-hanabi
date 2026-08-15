@@ -146,9 +146,9 @@ def _convention_source_nodes(
         ),
         focus_card_id=jnp.where(lane_valid, focus_card_id, -1).astype(jnp.int8),
         focus_identity_mask=identity_masks,
-        prerequisite_count=jnp.where(
-            lane_valid, prerequisite_count, 0
-        ).astype(jnp.int16),
+        prerequisite_count=jnp.where(lane_valid, prerequisite_count, 0).astype(
+            jnp.int16
+        ),
         prerequisite_identities=jnp.where(
             lane_valid[:, None] & prerequisite_valid,
             projection.prerequisite_identities,
@@ -325,7 +325,8 @@ def _compile_source_node(
 def compile_source_graph(
     boundary: PreparedReplayBoundary,
     target_boundary: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
+    source_by_transition: jnp.ndarray,
     *,
     transition_capacity: int,
 ) -> ChronologicalSourceGraph:
@@ -334,8 +335,10 @@ def compile_source_graph(
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
         target_boundary: Greatest Replay Boundary represented by the graph.
-        disabled_source_transitions: Historical sources removed by universal
+        disabled_sources: Canonical nonliteral Source rows removed by universal
             violation proofs.
+        source_by_transition: Canonical Source row for each accepted transition,
+            or ``-1`` when the transition emits no Convention Application.
         transition_capacity: Static historical transition prefix represented
             by this compilation's semantic roots.
 
@@ -346,6 +349,15 @@ def compile_source_graph(
     transition_slice = slice(0, transition_capacity)
     boundary_capacity = transition_capacity + 1
     transition_axis = jnp.arange(transition_capacity, dtype=jnp.int16)
+    transition_source = source_by_transition[:transition_capacity]
+    source_in_range = (transition_source >= 0) & (
+        transition_source < disabled_sources.size
+    )
+    safe_transition_source = jnp.clip(
+        transition_source,
+        0,
+        disabled_sources.size - 1,
+    )
     past_clue = (transition_axis < target_boundary) & (
         (
             archive.transition_action_kind[transition_slice]
@@ -361,12 +373,11 @@ def compile_source_graph(
     successful_play_before = successful_play_by_boundary(archive, transition_capacity)
 
     empty_source_lanes = jax.tree.map(
-        lambda value: jnp.broadcast_to(
-            value, (_FOCUS_IDENTITY_LANES,) + value.shape
-        ),
+        lambda value: jnp.broadcast_to(value, (_FOCUS_IDENTITY_LANES,) + value.shape),
         empty_convention_source_nodes(),
     )
     literal_gotten_before = archive.literal_gotten_before[:boundary_capacity]
+
     def compile_source(source_boundary, state):
         """Compile one chronological Source into the immutable graph state."""
 
@@ -401,8 +412,9 @@ def compile_source_graph(
             projections,
             projection,
         )
-        active_source = (
-            past_clue[source_boundary] & ~disabled_source_transitions[source_boundary]
+        active_source = past_clue[source_boundary] & ~(
+            source_in_range[source_boundary]
+            & disabled_sources[safe_transition_source[source_boundary]]
         )
         noop_action_id = 2 * archive.hand_size.astype(jnp.int32) + 10 * (
             archive.num_players.astype(jnp.int32) - 1

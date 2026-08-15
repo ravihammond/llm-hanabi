@@ -7,11 +7,10 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from jax import lax
 
-from ..history.chronology import resolve_mistaken_actions
+from ..history.fixed_point import resolve_mistaken_actions
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
-    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
@@ -118,15 +117,13 @@ def _project_compiled_knowledge(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     history: PreparedHistory,
+    shape: RuntimeShape,
     *,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-    action_license_row_capacity: int | None = None,
-    action_physical_predicate_width: int | None = None,
-    mistaken_iteration_bound: int = MAX_TRANSITIONS,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
 ) -> tuple[HSMResult, PreparedHistory]:
@@ -137,15 +134,12 @@ def _project_compiled_knowledge(
         request: Target/evidence coordinate being evaluated.
         compilation: Chronological Knowledge compilation for the request.
         history: Accepted action plans and their chronological Source ownership.
+        shape: Private proof-derived topology and solver bounds.
         catalogue_actions: Whether to retain all current legal actions.
         selected_action_id: Optional Canonical Action ID for projection mode.
         merge_cache_capacity: Request-local completed-state rows.
         knowledge_cache_capacity: Request-local exact-knowledge cache rows.
         knowledge_queries_enabled: Whether exact Knowledge Queries are present.
-        action_license_row_capacity: Static Action License rows per history root.
-        action_physical_predicate_width: Physical predicates per history license.
-        mistaken_iteration_bound: Static maximum number of Mistaken Action
-            passes for this request's target history class.
         selected_license_capacity: Static selected-action license rows retained
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
@@ -157,31 +151,21 @@ def _project_compiled_knowledge(
     """
 
     projection = boundary.replay
-    seed_result = empty_hsm_result(
-        generation_id=projection.generation_id,
-        request=request,
-    )
     (
-        mistaken_actions,
+        fixed_point,
         mistaken_work,
-        accepted_actions_within_capacity,
+        historical_roots_within_capacity,
     ) = resolve_mistaken_actions(
         request,
-        history.program,
-        history.accepted_actions,
-        seed_result.mistaken_actions,
-        iteration_bound=mistaken_iteration_bound,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        knowledge_queries_enabled=knowledge_queries_enabled,
-        license_row_capacity=action_license_row_capacity,
-        physical_predicate_width=action_physical_predicate_width,
+        history,
+        shape,
     )
     finalized_history = append_current_action_plans(
         boundary,
         compilation,
         request,
         history,
-        mistaken_actions.valid,
+        fixed_point.disabled_sources,
         selected_action_id=selected_action_id,
     )
     semantic_actor = projection.current_player[request.target_boundary]
@@ -195,7 +179,7 @@ def _project_compiled_knowledge(
         capacity_diagnostics=result.capacity_diagnostics.replace(
             within_proven_capacity=(
                 result.capacity_diagnostics.within_proven_capacity
-                & accepted_actions_within_capacity
+                & historical_roots_within_capacity
             )
         )
     )
@@ -205,7 +189,7 @@ def _project_compiled_knowledge(
         request,
         result,
         catalogue_actions=catalogue_actions,
-        disabled_source_transitions=mistaken_actions.valid,
+        disabled_sources=fixed_point.disabled_sources,
         selected_action_id=selected_action_id,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=selected_physical_predicate_width,
@@ -215,7 +199,7 @@ def _project_compiled_knowledge(
         within_capacity=finalized_history.within_capacity,
     )
     projected = _include_mistaken_action_knowledge_work(
-        aggregate.replace(mistaken_actions=mistaken_actions),
+        aggregate.replace(mistaken_actions=fixed_point.mistaken_actions),
         mistaken_work,
     )
     return projected, finalized_history
@@ -252,13 +236,11 @@ def project_compiled_knowledge(
         request,
         compilation,
         history,
+        shape,
         selected_action_id=selected_action_id,
         merge_cache_capacity=shape.caches.merges,
         knowledge_cache_capacity=shape.caches.knowledge_queries,
         knowledge_queries_enabled=False,
-        action_license_row_capacity=selected_license_capacity,
-        action_physical_predicate_width=shape.topology.hand_size,
-        mistaken_iteration_bound=shape.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=shape.topology.hand_size,
     )
@@ -287,23 +269,17 @@ def project_profiled_catalogue_knowledge(
         current rows derived after Source retraction.
     """
 
-    selected_license_capacity = clue_action_license_capacity(
-        shape.topology.num_players,
-        shape.topology.hand_size,
-    )
     result, finalized_history = _project_compiled_knowledge(
         boundary,
         request,
         compilation,
         history,
+        shape,
         catalogue_actions=True,
         selected_action_id=None,
         merge_cache_capacity=shape.caches.merges,
         knowledge_cache_capacity=shape.caches.knowledge_queries,
         knowledge_queries_enabled=False,
-        action_license_row_capacity=selected_license_capacity,
-        action_physical_predicate_width=shape.topology.hand_size,
-        mistaken_iteration_bound=shape.history.target_bound,
     )
     assert isinstance(result, HSMResult)
     return result, finalized_history
@@ -384,6 +360,7 @@ def project_modeled_self_beliefs(
         generation_id=projection.generation_id,
         request=request,
     ).card_notes
+
     def annotate_player(coordinate):
         """Project canonical historical Program outputs onto one hand."""
 
@@ -397,7 +374,7 @@ def project_modeled_self_beliefs(
             history.program,
             notes,
             target_boundary=request.target_boundary,
-            disabled_source_transitions=result.mistaken_actions.valid,
+            disabled_sources=history.disabled_sources,
         )
 
     notes = lax.map(

@@ -18,7 +18,6 @@ from obl.obl_train.conventions.h_group import FollowViolation, HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.replay import (
     BoundaryZeroGame,
-    CanonicalReplay,
     GroundedRepair,
     HGroupLaneState,
 )
@@ -858,6 +857,37 @@ def test_direct_clue_rules_share_selected_action_projection() -> None:
     assert classify((10, 11, 12, 13, 14, 5, 5, 6, 7, 8), 15) == (False, True)
     # An unplayable chop 5 is protected by its exact focused rank clue.
     assert classify((5, 6, 7, 8, 9, 4, 5, 6, 7, 8), 19) == (True, False)
+
+
+@pytest.mark.jax
+def test_hidden_duplicate_truth_does_not_retroactively_disable_clue_source() -> None:
+    """Keep a clue trusted when its recipient cannot prove the hidden mistake."""
+
+    history = _initialize_lane(
+        generation_id=234,
+        deck_order=_deck_with_prefix((10, 11, 12, 13, 14, 5, 5, 6, 7, 8)),
+        num_players=2,
+        source_id="mistaken-clue-source-selected-seam",
+    )
+    history = _record_action(history, action_id=15)
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True).at[6].set(True)
+
+    outcomes = tuple(
+        _evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=1,
+            legal_action_mask=legal,
+            selected_action_id=action_id,
+        )
+        for action_id in (5, 6)
+    )
+
+    assert tuple((bool(row.follows), bool(row.violates)) for row in outcomes) == (
+        (True, False),
+        (True, False),
+    )
 
 
 @pytest.mark.jax
