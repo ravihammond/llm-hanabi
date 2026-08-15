@@ -6,7 +6,6 @@ import ast
 from collections import defaultdict
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/obl/obl_train/conventions/h_group"
 HISTORY = PACKAGE / "history"
@@ -54,9 +53,7 @@ FORBIDDEN_TOKENS = {
     "compile_current_play_discard_classification": (
         "current-only Play/Discard classifier"
     ),
-    "compile_current_relationship_catalogue": (
-        "current-only relationship classifier"
-    ),
+    "compile_current_relationship_catalogue": ("current-only relationship classifier"),
 }
 FORBIDDEN_BASENAMES = {
     "common.py",
@@ -98,6 +95,173 @@ AFFECTED_CURRENT_PATHS = {
     "solver/results.py",
     "solver/selected.py",
     "solver/work.py",
+}
+AFFECTED_MODULE_RESPONSIBILITIES = {
+    "history/chronology.py": (
+        "Accepted-action roots and the monotone Mistaken Action fixed point over "
+        "action-local exact solves.",
+        ("AcceptedActions", "resolve_mistaken_actions"),
+    ),
+    "history/interpretation.py": (
+        "Accepted action roots, exact pre-action boundaries, actor-relative "
+        "evidence, and action-local plan orchestration.",
+        (
+            "compile_chronological_knowledge",
+            "interpret_accepted_actions",
+            "append_current_action_plans",
+        ),
+    ),
+    "history/source_advancement.py": (
+        "Chronological relationship and Derived Belief creation, advancement, "
+        "retraction, and effective geometry.",
+        (
+            "project_source_graph_boundary",
+            "effective_geometry_from_projection",
+        ),
+    ),
+    "history/source_graph.py": (
+        "Deterministic chronological Source nodes and dependency edges.",
+        ("compile_source_graph", "install_clue_sources"),
+    ),
+    "history/source_schema.py": (
+        "Executable Source, evidence-availability, and provenance relations.",
+        ("SourceTable", "EvidenceAvailabilityTable", "ProvenanceTable"),
+    ),
+    "history/source_types.py": (
+        "Chronological Source graph schemas and their structural invariants.",
+        ("SourceNodeKind", "ChronologicalSourceGraph", "SourceGraphView"),
+    ),
+    "history/source_view.py": (
+        "Actor-relative boundary view of surviving graph relationships.",
+        ("source_graph_view",),
+    ),
+    "profiling/rendering.py": (
+        "Command-owned text projection after deletion of obsolete historical "
+        "multi-root telemetry.",
+        ("technical_telemetry_rows", "format_production_success_report"),
+    ),
+    "projections/evaluation.py": (
+        "Composition of prepared history and exact solving into the two "
+        "workflow-owned projections.",
+        ("evaluate_selected_action_jax", "evaluate_profiled_catalogue_jax"),
+    ),
+    "projections/knowledge.py": (
+        "Projection of exact chronological knowledge into workflow-owned "
+        "semantic rows and HSM Card Beliefs.",
+        (
+            "project_compiled_knowledge",
+            "project_profiled_catalogue_knowledge",
+            "project_modeled_self_beliefs",
+        ),
+    ),
+    "projections/profile_result.py": (
+        "Profiler-only result, fixed-shape telemetry, and typed failure records.",
+        (
+            "HSMProfiledCatalogueComputation",
+            "HSMProfileTelemetry",
+            "HSMEvaluationFailure",
+        ),
+    ),
+    "projections/program_result.py": (
+        "One canonical action-plan solve and reduction into supported output, "
+        "relationship, and belief rows.",
+        ("solve_compiled_action_plan",),
+    ),
+    "projections/semantic.py": (
+        "Private semantic projection assembled for downstream workflow owners.",
+        ("HSMResult", "empty_hsm_result"),
+    ),
+    "projections/work.py": (
+        "Projection of exact knowledge-solving work into bounded workflow "
+        "diagnostics.",
+        ("merge_knowledge_work_diagnostics",),
+    ),
+    "rules/clues/action_plan.py": (
+        "One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship "
+        "plan for current and accepted actions.",
+        ("compile_clue_action_plan",),
+    ),
+    "rules/clues/good_touch.py": (
+        "Good Touch, known-Trash side touches, and correlated duplicate " "conditions.",
+        ("append_good_touch", "project_source_good_touch"),
+    ),
+    "rules/play_discard/classification.py": (
+        "Canonical action-local Play and Discard classification rows and "
+        "explanation facts.",
+        ("PlayDiscardFacts", "compile_play_discard_classification"),
+    ),
+    "rules/play_discard/plan.py": (
+        "One Play/Discard and relationship-response plan for current and "
+        "accepted actions.",
+        ("append_play_discard_action_plan",),
+    ),
+    "rules/relationships/ownership.py": (
+        "Play Connection prerequisites, Prompt candidates, Finesse ownership, "
+        "and stable relationship creation.",
+        (
+            "PromptConnectionPlan",
+            "create_play_connections",
+            "project_clue_play_connections",
+        ),
+    ),
+    "rules/relationships/responses.py": (
+        "Current Prompt/Finesse responses, Play readiness, and relationship-owned "
+        "action-plan rows.",
+        (
+            "ActionRelationshipFacts",
+            "classify_current_relationships",
+            "install_action_relationship_rows",
+        ),
+    ),
+    "rules/relationships/schema.py": (
+        "Relationship-owned executable, replay, and Source-boundary schemas.",
+        (
+            "PlayConnectionTable",
+            "ObligationTable",
+            "RelationshipState",
+            "SourceGraphBoundary",
+        ),
+    ),
+    "solver/catalogue.py": (
+        "Profiler catalogue collection over independent canonical action plans.",
+        ("solve_exact_catalogue_program",),
+    ),
+    "solver/diagnostics.py": (
+        "Exact-solver completion and capacity diagnostic records.",
+        ("SolverDiagnostics", "CapacityDiagnostics"),
+    ),
+    "solver/executable.py": (
+        "Canonical Guarded Temporal Constraint Program composed from behavioral "
+        "owner relations.",
+        ("GuardedTemporalConstraintProgram",),
+    ),
+    "solver/knowledge_plan.py": (
+        "Bounded Knowledge Frame, grounded-domain, and physical-copy cardinality "
+        "compilation.",
+        ("compile_guarded_program",),
+    ),
+    "solver/program_initialization.py": (
+        "Fixed-capacity exact-solver Program initialization for one topology.",
+        ("empty_constraint_program",),
+    ),
+    "solver/results.py": (
+        "Immutable exact-solver Program, traversal-state, result, and scheduler "
+        "records.",
+        ("ExactSemanticProgram", "ExactSolveResult", "ExactSelectedSolveResult"),
+    ),
+    "solver/selected.py": (
+        "One selected-action exact-solve collector shared by training and "
+        "historical trust checks.",
+        ("solve_selected_action_plan",),
+    ),
+    "solver/work.py": (
+        "Saturating exact-solver work counters and bounded capacity diagnostics.",
+        (
+            "empty_knowledge_work_counts",
+            "knowledge_work_counts",
+            "add_knowledge_work_counts",
+        ),
+    ),
 }
 COHESION_REVIEWS = {
     "history/source_advancement.py:project_source_graph_boundary": (
@@ -193,7 +357,9 @@ def _module_name(path: Path) -> str:
 
 
 def _resolve_import(module: str, path: Path, node: ast.ImportFrom) -> str | None:
-    current = module.split(".") if path.name == "__init__.py" else module.split(".")[:-1]
+    current = (
+        module.split(".") if path.name == "__init__.py" else module.split(".")[:-1]
+    )
     if node.level:
         if node.level > len(current) + 1:
             return None
@@ -287,8 +453,12 @@ def _function_rows(path: Path) -> list[tuple[str, int]]:
 
         def _record(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
             name = ".".join((*self.scope, node.name))
+            start = min(
+                (decorator.lineno for decorator in node.decorator_list),
+                default=node.lineno,
+            )
             end = node.end_lineno or node.lineno
-            rows.append((name, end - node.lineno + 1))
+            rows.append((name, end - start + 1))
             self.scope.append(node.name)
             self.generic_visit(node)
             self.scope.pop()
@@ -358,6 +528,41 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
             "affected production paths are absent: "
             + ", ".join(sorted(absent_affected_paths))
         )
+    mapped_paths = set(AFFECTED_MODULE_RESPONSIBILITIES)
+    if mapped_paths != AFFECTED_CURRENT_PATHS:
+        missing_responsibilities = AFFECTED_CURRENT_PATHS - mapped_paths
+        unexpected_responsibilities = mapped_paths - AFFECTED_CURRENT_PATHS
+        if missing_responsibilities:
+            failures.append(
+                "affected modules lack responsibility/interface entries: "
+                + ", ".join(sorted(missing_responsibilities))
+            )
+        if unexpected_responsibilities:
+            failures.append(
+                "responsibility/interface entries are not affected modules: "
+                + ", ".join(sorted(unexpected_responsibilities))
+            )
+    for relative, (responsibility, interfaces) in sorted(
+        AFFECTED_MODULE_RESPONSIBILITIES.items()
+    ):
+        if not responsibility.strip() or not interfaces:
+            failures.append(f"empty responsibility/interface entry: {relative}")
+            continue
+        path = PACKAGE / relative
+        if not path.is_file():
+            continue
+        module_tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        owned_names = {
+            node.name
+            for node in module_tree.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        missing_interfaces = set(interfaces) - owned_names
+        if missing_interfaces:
+            failures.append(
+                f"mapped interfaces are not owned by {relative}: "
+                + ", ".join(sorted(missing_interfaces))
+            )
     missing = REQUIRED_HISTORY_MODULES - {path.name for path in HISTORY.glob("*.py")}
     if missing:
         failures.append("missing history owners: " + ", ".join(sorted(missing)))
@@ -381,7 +586,9 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
             tree = ast.parse(source, filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):
-                    private = [name.name for name in node.names if name.name.startswith("_")]
+                    private = [
+                        name.name for name in node.names if name.name.startswith("_")
+                    ]
                     if private:
                         failures.append(
                             f"private reach-through from {relative}: {', '.join(private)}"
@@ -419,7 +626,9 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
         if forwarder in interpretation:
             failures.append(f"history forwarding wrapper remains: {forwarder}")
     if interpretation.count("compile_clue_action_plan(") != 2:
-        failures.append("current and accepted clues do not share exactly one plan owner")
+        failures.append(
+            "current and accepted clues do not share exactly one plan owner"
+        )
     if interpretation.count("append_play_discard_action_plan(") != 2:
         failures.append("current and accepted Play/Discard do not share one plan owner")
     source_types = (HISTORY / "source_types.py").read_text(encoding="utf-8")
@@ -440,7 +649,9 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
     for cycle in _cycles(_dependency_graph(files)):
         failures.append("dependency cycle: " + " -> ".join(cycle))
     if failures:
-        raise RuntimeError("issue #233 architecture gate failed:\n- " + "\n- ".join(failures))
+        raise RuntimeError(
+            "issue #233 architecture gate failed:\n- " + "\n- ".join(failures)
+        )
     return line_counts, function_counts
 
 
@@ -482,23 +693,22 @@ def _render(
         "",
         "| Owner | Responsibility | Narrow interface |",
         "| --- | --- | --- |",
-        "| `history/interpretation.py` | Accepted action roots, exact pre-action boundaries, actor-relative evidence, and action-local plan orchestration. | `interpret_accepted_actions`, `append_current_action_plans` |",
-        "| `history/source_graph.py` | Deterministic chronological Source nodes and dependency edges. | `compile_source_graph`, `install_clue_sources` |",
-        "| `history/source_advancement.py` | Chronological relationship and Derived Belief advancement/retraction. | `project_source_graph_boundary`, `effective_geometry_from_projection` |",
-        "| `history/source_view.py` | Boundary view of surviving graph relationships. | `source_graph_view` |",
-        "| `history/chronology.py` | Monotone Mistaken Action fixed point over accepted action-local solves. | `resolve_mistaken_actions` |",
-        "| `rules/clues/action_plan.py` | One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship plan for current and accepted actions. | `compile_clue_action_plan` |",
-        "| `rules/play_discard/plan.py` | One Play/Discard and response plan for current and accepted actions. | `append_play_discard_action_plan` |",
-        "| `solver/selected.py` | One selected action exact-solve interface shared by training and historical trust checks. | `solve_selected_action_plan` |",
-        "| `profiling/rendering.py` | Command-owned text projection after deletion of obsolete historical multi-root telemetry. | `technical_telemetry_rows`, `format_production_success_report` |",
-        "",
-        "## Permitted dependency direction",
-        "",
-        "Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections → profiler rendering. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, profiler rendering remains downstream of semantic calculation, and the static import graph is acyclic.",
-        "",
-        "## Direct history and affected-module import graph",
-        "",
     ]
+    for relative in sorted(AFFECTED_MODULE_RESPONSIBILITIES):
+        responsibility, interfaces = AFFECTED_MODULE_RESPONSIBILITIES[relative]
+        interface_list = ", ".join(f"`{interface}`" for interface in interfaces)
+        lines.append(f"| `{relative}` | {responsibility} | {interface_list} |")
+    lines.extend(
+        [
+            "",
+            "## Permitted dependency direction",
+            "",
+            "Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections → profiler rendering. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, profiler rendering remains downstream of semantic calculation, and the static import graph is acyclic.",
+            "",
+            "## Direct history and affected-module import graph",
+            "",
+        ]
+    )
     graph = _dependency_graph(files)
     affected_modules = {
         _module_name(PACKAGE / relative) for relative in AFFECTED_CURRENT_PATHS
@@ -521,6 +731,22 @@ def _render(
     for path in affected:
         relative = _relative(path)
         lines.append(f"| `{relative}` | {line_counts[relative]} |")
+    lines.extend(
+        [
+            "",
+            "### Affected function and method line counts",
+            "",
+            "Every function and method in every affected production module is "
+            "listed, including definitions at or below 200 lines. Inclusive "
+            "physical spans count decorators, comments, and docstrings.",
+            "",
+            "| File | Function or method | Physical lines |",
+            "| --- | --- | ---: |",
+        ]
+    )
+    for relative, name, length in function_counts:
+        if relative in AFFECTED_CURRENT_PATHS:
+            lines.append(f"| `{relative}` | `{name}` | {length} |")
     lines.extend(["", "### Explicit decomposition and cohesion review", ""])
     for relative, name, length in function_counts:
         if length > 200:

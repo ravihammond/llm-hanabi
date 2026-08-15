@@ -49,15 +49,35 @@ h_group/
 
 | Owner | Responsibility | Narrow interface |
 | --- | --- | --- |
-| `history/interpretation.py` | Accepted action roots, exact pre-action boundaries, actor-relative evidence, and action-local plan orchestration. | `interpret_accepted_actions`, `append_current_action_plans` |
+| `history/chronology.py` | Accepted-action roots and the monotone Mistaken Action fixed point over action-local exact solves. | `AcceptedActions`, `resolve_mistaken_actions` |
+| `history/interpretation.py` | Accepted action roots, exact pre-action boundaries, actor-relative evidence, and action-local plan orchestration. | `compile_chronological_knowledge`, `interpret_accepted_actions`, `append_current_action_plans` |
+| `history/source_advancement.py` | Chronological relationship and Derived Belief creation, advancement, retraction, and effective geometry. | `project_source_graph_boundary`, `effective_geometry_from_projection` |
 | `history/source_graph.py` | Deterministic chronological Source nodes and dependency edges. | `compile_source_graph`, `install_clue_sources` |
-| `history/source_advancement.py` | Chronological relationship and Derived Belief advancement/retraction. | `project_source_graph_boundary`, `effective_geometry_from_projection` |
-| `history/source_view.py` | Boundary view of surviving graph relationships. | `source_graph_view` |
-| `history/chronology.py` | Monotone Mistaken Action fixed point over accepted action-local solves. | `resolve_mistaken_actions` |
-| `rules/clues/action_plan.py` | One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship plan for current and accepted actions. | `compile_clue_action_plan` |
-| `rules/play_discard/plan.py` | One Play/Discard and response plan for current and accepted actions. | `append_play_discard_action_plan` |
-| `solver/selected.py` | One selected action exact-solve interface shared by training and historical trust checks. | `solve_selected_action_plan` |
+| `history/source_schema.py` | Executable Source, evidence-availability, and provenance relations. | `SourceTable`, `EvidenceAvailabilityTable`, `ProvenanceTable` |
+| `history/source_types.py` | Chronological Source graph schemas and their structural invariants. | `SourceNodeKind`, `ChronologicalSourceGraph`, `SourceGraphView` |
+| `history/source_view.py` | Actor-relative boundary view of surviving graph relationships. | `source_graph_view` |
 | `profiling/rendering.py` | Command-owned text projection after deletion of obsolete historical multi-root telemetry. | `technical_telemetry_rows`, `format_production_success_report` |
+| `projections/evaluation.py` | Composition of prepared history and exact solving into the two workflow-owned projections. | `evaluate_selected_action_jax`, `evaluate_profiled_catalogue_jax` |
+| `projections/knowledge.py` | Projection of exact chronological knowledge into workflow-owned semantic rows and HSM Card Beliefs. | `project_compiled_knowledge`, `project_profiled_catalogue_knowledge`, `project_modeled_self_beliefs` |
+| `projections/profile_result.py` | Profiler-only result, fixed-shape telemetry, and typed failure records. | `HSMProfiledCatalogueComputation`, `HSMProfileTelemetry`, `HSMEvaluationFailure` |
+| `projections/program_result.py` | One canonical action-plan solve and reduction into supported output, relationship, and belief rows. | `solve_compiled_action_plan` |
+| `projections/semantic.py` | Private semantic projection assembled for downstream workflow owners. | `HSMResult`, `empty_hsm_result` |
+| `projections/work.py` | Projection of exact knowledge-solving work into bounded workflow diagnostics. | `merge_knowledge_work_diagnostics` |
+| `rules/clues/action_plan.py` | One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship plan for current and accepted actions. | `compile_clue_action_plan` |
+| `rules/clues/good_touch.py` | Good Touch, known-Trash side touches, and correlated duplicate conditions. | `append_good_touch`, `project_source_good_touch` |
+| `rules/play_discard/classification.py` | Canonical action-local Play and Discard classification rows and explanation facts. | `PlayDiscardFacts`, `compile_play_discard_classification` |
+| `rules/play_discard/plan.py` | One Play/Discard and relationship-response plan for current and accepted actions. | `append_play_discard_action_plan` |
+| `rules/relationships/ownership.py` | Play Connection prerequisites, Prompt candidates, Finesse ownership, and stable relationship creation. | `PromptConnectionPlan`, `create_play_connections`, `project_clue_play_connections` |
+| `rules/relationships/responses.py` | Current Prompt/Finesse responses, Play readiness, and relationship-owned action-plan rows. | `ActionRelationshipFacts`, `classify_current_relationships`, `install_action_relationship_rows` |
+| `rules/relationships/schema.py` | Relationship-owned executable, replay, and Source-boundary schemas. | `PlayConnectionTable`, `ObligationTable`, `RelationshipState`, `SourceGraphBoundary` |
+| `solver/catalogue.py` | Profiler catalogue collection over independent canonical action plans. | `solve_exact_catalogue_program` |
+| `solver/diagnostics.py` | Exact-solver completion and capacity diagnostic records. | `SolverDiagnostics`, `CapacityDiagnostics` |
+| `solver/executable.py` | Canonical Guarded Temporal Constraint Program composed from behavioral owner relations. | `GuardedTemporalConstraintProgram` |
+| `solver/knowledge_plan.py` | Bounded Knowledge Frame, grounded-domain, and physical-copy cardinality compilation. | `compile_guarded_program` |
+| `solver/program_initialization.py` | Fixed-capacity exact-solver Program initialization for one topology. | `empty_constraint_program` |
+| `solver/results.py` | Immutable exact-solver Program, traversal-state, result, and scheduler records. | `ExactSemanticProgram`, `ExactSolveResult`, `ExactSelectedSolveResult` |
+| `solver/selected.py` | One selected-action exact-solve collector shared by training and historical trust checks. | `solve_selected_action_plan` |
+| `solver/work.py` | Saturating exact-solver work counters and bounded capacity diagnostics. | `empty_knowledge_work_counts`, `knowledge_work_counts`, `add_knowledge_work_counts` |
 
 ## Permitted dependency direction
 
@@ -133,11 +153,184 @@ Comments and docstrings are counted; no production file is excluded from the 1,0
 | `solver/selected.py` | 776 |
 | `solver/work.py` | 397 |
 
+### Affected function and method line counts
+
+Every function and method in every affected production module is listed, including definitions at or below 200 lines. Inclusive physical spans count decorators, comments, and docstrings.
+
+| File | Function or method | Physical lines |
+| --- | --- | ---: |
+| `history/chronology.py` | `_prove_mistaken_actions` | 57 |
+| `history/chronology.py` | `_solve_accepted_actions` | 118 |
+| `history/chronology.py` | `_solve_accepted_actions.solve_root` | 78 |
+| `history/chronology.py` | `_solve_accepted_actions.solve_root.solve_valid` | 46 |
+| `history/chronology.py` | `resolve_mistaken_actions` | 142 |
+| `history/chronology.py` | `resolve_mistaken_actions.continue_resolving` | 13 |
+| `history/chronology.py` | `resolve_mistaken_actions.solve_pass` | 53 |
+| `history/interpretation.py` | `_map_valid_prefix` | 21 |
+| `history/interpretation.py` | `_map_valid_prefix.store_row` | 5 |
+| `history/interpretation.py` | `_action_local_boundary` | 23 |
+| `history/interpretation.py` | `compile_chronological_knowledge` | 165 |
+| `history/interpretation.py` | `compile_chronological_knowledge.project_root_hand` | 90 |
+| `history/interpretation.py` | `compile_chronological_knowledge.project_root_hand.project_valid` | 50 |
+| `history/interpretation.py` | `compile_chronological_knowledge.project_root_hand.project_valid.reuse_current` | 6 |
+| `history/interpretation.py` | `compile_chronological_knowledge.project_root_hand.project_valid.solve_historical` | 27 |
+| `history/interpretation.py` | `compile_chronological_knowledge.project_root_hand.project_invalid` | 10 |
+| `history/interpretation.py` | `interpret_accepted_actions` | 126 |
+| `history/interpretation.py` | `interpret_accepted_actions.emit_root` | 69 |
+| `history/interpretation.py` | `interpret_accepted_actions.emit_root.emit_valid` | 43 |
+| `history/interpretation.py` | `interpret_accepted_actions.emit_root.emit_invalid` | 5 |
+| `history/interpretation.py` | `append_current_action_plans` | 82 |
+| `history/interpretation.py` | `append_current_action_plans.append_current_clue` | 19 |
+| `history/source_advancement.py` | `successful_play_identity_outcome` | 23 |
+| `history/source_advancement.py` | `empty_convention_source_nodes` | 35 |
+| `history/source_advancement.py` | `batch_convention_source_nodes` | 16 |
+| `history/source_advancement.py` | `successful_play_by_boundary` | 17 |
+| `history/source_advancement.py` | `empty_source_chronology` | 20 |
+| `history/source_advancement.py` | `_same_connection_semantics` | 36 |
+| `history/source_advancement.py` | `_same_connection_semantics.matches` | 11 |
+| `history/source_advancement.py` | `project_source_graph_boundary` | 295 |
+| `history/source_advancement.py` | `effective_geometry_from_projection` | 121 |
+| `history/source_advancement.py` | `effective_geometry_from_projection.selected_reference` | 13 |
+| `history/source_graph.py` | `install_clue_sources` | 51 |
+| `history/source_graph.py` | `_convention_source_nodes` | 75 |
+| `history/source_graph.py` | `_dependency_rows` | 78 |
+| `history/source_graph.py` | `_compile_source_node` | 64 |
+| `history/source_graph.py` | `compile_source_graph` | 217 |
+| `history/source_graph.py` | `compile_source_graph.compile_source` | 76 |
+| `history/source_view.py` | `_pack_replay_prerequisites` | 29 |
+| `history/source_view.py` | `source_graph_view` | 237 |
+| `profiling/rendering.py` | `render_seconds` | 4 |
+| `profiling/rendering.py` | `_identity_possibilities` | 9 |
+| `profiling/rendering.py` | `action_description` | 41 |
+| `profiling/rendering.py` | `action_catalogue_rows` | 46 |
+| `profiling/rendering.py` | `canonical_action_ids` | 24 |
+| `profiling/rendering.py` | `action_calculation_rows` | 106 |
+| `profiling/rendering.py` | `action_calculation_rows.glyph` | 4 |
+| `profiling/rendering.py` | `_format_decision_ledger` | 101 |
+| `profiling/rendering.py` | `_format_decision_ledger.ordinal_reference` | 4 |
+| `profiling/rendering.py` | `card_belief_rows` | 46 |
+| `profiling/rendering.py` | `_rate_record` | 8 |
+| `profiling/rendering.py` | `profile_rate_records` | 26 |
+| `profiling/rendering.py` | `_format_rate` | 8 |
+| `profiling/rendering.py` | `technical_telemetry_rows` | 93 |
+| `profiling/rendering.py` | `format_production_success_report` | 121 |
+| `profiling/rendering.py` | `format_production_failure_report` | 124 |
+| `projections/evaluation.py` | `_active_source_rows` | 34 |
+| `projections/evaluation.py` | `_compile_chronological_knowledge` | 16 |
+| `projections/evaluation.py` | `_interpret_accepted_actions` | 17 |
+| `projections/evaluation.py` | `_solve_and_project_selected_action` | 46 |
+| `projections/evaluation.py` | `_solve_and_project_profiled_catalogue` | 58 |
+| `projections/evaluation.py` | `_profile_telemetry_from_result` | 294 |
+| `projections/evaluation.py` | `evaluate_profiled_catalogue_jax` | 39 |
+| `projections/evaluation.py` | `_evaluate_selected_action_computation_jax` | 45 |
+| `projections/evaluation.py` | `evaluate_selected_action_jax` | 25 |
+| `projections/knowledge.py` | `project_base_knowledge` | 54 |
+| `projections/knowledge.py` | `_project_compiled_knowledge` | 106 |
+| `projections/knowledge.py` | `project_compiled_knowledge` | 43 |
+| `projections/knowledge.py` | `project_profiled_catalogue_knowledge` | 41 |
+| `projections/knowledge.py` | `project_modeled_self_beliefs` | 118 |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player` | 39 |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.solve_player.solve` | 24 |
+| `projections/knowledge.py` | `project_modeled_self_beliefs.annotate_player` | 15 |
+| `projections/profile_result.py` | `empty_hsm_profile_telemetry` | 208 |
+| `projections/program_result.py` | `_pad_diagnostic_axis` | 12 |
+| `projections/program_result.py` | `_disable_nonliteral_sources` | 28 |
+| `projections/program_result.py` | `_compact_target_action_licenses` | 43 |
+| `projections/program_result.py` | `_diagnostics_from_scheduler` | 51 |
+| `projections/program_result.py` | `_project_selected_action` | 106 |
+| `projections/program_result.py` | `_accumulate_output_masks` | 33 |
+| `projections/program_result.py` | `_accumulate_output_masks.add_row` | 17 |
+| `projections/program_result.py` | `_accumulate_output_flags` | 31 |
+| `projections/program_result.py` | `_accumulate_output_flags.add_row` | 16 |
+| `projections/program_result.py` | `_project_notes_and_action_outputs` | 113 |
+| `projections/program_result.py` | `_project_notes_and_action_outputs.add_focused_note` | 12 |
+| `projections/program_result.py` | `_project_notes_and_action_outputs.add_clue_focus` | 15 |
+| `projections/program_result.py` | `_project_catalogue` | 49 |
+| `projections/program_result.py` | `solve_compiled_action_plan` | 77 |
+| `projections/semantic.py` | `empty_hsm_result` | 127 |
+| `projections/work.py` | `merge_knowledge_work_diagnostics` | 92 |
+| `projections/work.py` | `_include_mistaken_action_knowledge_work` | 12 |
+| `rules/clues/action_plan.py` | `_prepare_root_clue_contexts` | 32 |
+| `rules/clues/action_plan.py` | `_append_action_local_clue` | 191 |
+| `rules/clues/action_plan.py` | `compile_clue_action_plan` | 61 |
+| `rules/clues/action_plan.py` | `compile_clue_action_plan.emit_action` | 26 |
+| `rules/clues/action_plan.py` | `compile_clue_action_plan.emit_action.emit_valid` | 11 |
+| `rules/clues/good_touch.py` | `correlated_duplicate_capacity` | 6 |
+| `rules/clues/good_touch.py` | `good_touch_license_capacity` | 4 |
+| `rules/clues/good_touch.py` | `known_trash_slots` | 10 |
+| `rules/clues/good_touch.py` | `_identity_domains` | 14 |
+| `rules/clues/good_touch.py` | `_unary_duplicate_identity_masks` | 48 |
+| `rules/clues/good_touch.py` | `_duplicate_conditions` | 77 |
+| `rules/clues/good_touch.py` | `_good_touch_payload` | 23 |
+| `rules/clues/good_touch.py` | `project_source_good_touch` | 43 |
+| `rules/clues/good_touch.py` | `append_good_touch` | 196 |
+| `rules/play_discard/classification.py` | `_classify_play_discard` | 103 |
+| `rules/play_discard/classification.py` | `_install_rule_rows` | 53 |
+| `rules/play_discard/classification.py` | `compile_play_discard_classification` | 55 |
+| `rules/play_discard/classification.py` | `compile_play_discard_classification.classify_action` | 21 |
+| `rules/play_discard/plan.py` | `_append_source_save_response_licenses` | 166 |
+| `rules/play_discard/plan.py` | `append_play_discard_action_plan` | 85 |
+| `rules/relationships/ownership.py` | `select_finesse_position_slot` | 17 |
+| `rules/relationships/ownership.py` | `finesse_qualifying_owner_mask` | 33 |
+| `rules/relationships/ownership.py` | `select_finesse_owner` | 38 |
+| `rules/relationships/ownership.py` | `_prefer_exact_identity_candidates` | 31 |
+| `rules/relationships/ownership.py` | `compile_prompt_connections` | 115 |
+| `rules/relationships/ownership.py` | `create_play_connections` | 152 |
+| `rules/relationships/ownership.py` | `identity_lanes` | 19 |
+| `rules/relationships/ownership.py` | `project_clue_play_connections` | 41 |
+| `rules/relationships/responses.py` | `compile_action_relationships` | 48 |
+| `rules/relationships/responses.py` | `compile_action_relationships.compile_action` | 26 |
+| `rules/relationships/responses.py` | `_ready_play_slot` | 47 |
+| `rules/relationships/responses.py` | `classify_current_relationships` | 67 |
+| `rules/relationships/responses.py` | `relationship_rule_rows` | 9 |
+| `rules/relationships/responses.py` | `install_action_relationship_rows` | 25 |
+| `rules/relationships/schema.py` | `empty_relationship_tables` | 114 |
+| `rules/relationships/schema.py` | `empty_relationship_tables.base` | 5 |
+| `rules/relationships/schema.py` | `empty_relationship_tables.refs` | 3 |
+| `solver/catalogue.py` | `solve_exact_catalogue_program` | 237 |
+| `solver/catalogue.py` | `solve_exact_catalogue_program.solve_action` | 113 |
+| `solver/catalogue.py` | `solve_exact_catalogue_program.solve_action.solve` | 100 |
+| `solver/knowledge_plan.py` | `knowledge_frame_id` | 12 |
+| `solver/knowledge_plan.py` | `representative_identity` | 12 |
+| `solver/knowledge_plan.py` | `_grounded_domains` | 9 |
+| `solver/knowledge_plan.py` | `_compile_knowledge_frames` | 26 |
+| `solver/knowledge_plan.py` | `_compile_copy_cardinalities` | 56 |
+| `solver/knowledge_plan.py` | `compile_guarded_program` | 106 |
+| `solver/program_initialization.py` | `_base` | 7 |
+| `solver/program_initialization.py` | `_refs` | 5 |
+| `solver/program_initialization.py` | `_empty_tables` | 239 |
+| `solver/program_initialization.py` | `empty_constraint_program` | 13 |
+| `solver/selected.py` | `_compute_selected_leaf_contribution` | 87 |
+| `solver/selected.py` | `_compute_selected_leaf_contribution.retain_verified` | 62 |
+| `solver/selected.py` | `_retain_selected_leaf` | 192 |
+| `solver/selected.py` | `_retain_selected_leaf.compute` | 59 |
+| `solver/selected.py` | `_retain_selected_leaf.compute.store` | 18 |
+| `solver/selected.py` | `_retain_selected_leaf.skip_identical` | 14 |
+| `solver/selected.py` | `_retain_selected_leaf.replay` | 25 |
+| `solver/selected.py` | `_merge_selected_contribution` | 76 |
+| `solver/selected.py` | `_merge_selected_contribution.merge` | 55 |
+| `solver/selected.py` | `_selected_contribution_row` | 15 |
+| `solver/selected.py` | `_store_selected_contribution` | 23 |
+| `solver/selected.py` | `_enumerate_selected_program_with_work` | 176 |
+| `solver/selected.py` | `_enumerate_selected_program_with_work.masked` | 4 |
+| `solver/selected.py` | `_enumerate_selected_program` | 26 |
+| `solver/selected.py` | `solve_selected_action_plan` | 105 |
+| `solver/work.py` | `empty_knowledge_work_counts` | 57 |
+| `solver/work.py` | `scheduler_knowledge_work_counts` | 51 |
+| `solver/work.py` | `saturating_add_count` | 5 |
+| `solver/work.py` | `saturating_add_with_overflow` | 9 |
+| `solver/work.py` | `_empty_scheduler_diagnostics` | 54 |
+| `solver/work.py` | `_add_scheduler_diagnostics` | 77 |
+| `solver/work.py` | `pad_profile_decision_axis` | 14 |
+| `solver/work.py` | `_saturating_sum_counts` | 9 |
+| `solver/work.py` | `knowledge_work_counts` | 56 |
+| `solver/work.py` | `add_knowledge_work_counts` | 16 |
+
 ### Explicit decomposition and cohesion review
 
 - `history/source_advancement.py:project_source_graph_boundary` (295 lines): One chronological lifecycle transition over correlated connection and obligation lanes; splitting it would create an intermediate carrier.
-- `history/source_graph.py:compile_source_graph` (216 lines): One ordered Source scan that creates stable nodes, advances earlier relationships, and records deterministic dependency edges.
-- `history/source_view.py:source_graph_view` (236 lines): One boundary projection that compacts surviving connection and obligation nodes without rebuilding convention meaning.
+- `history/source_graph.py:compile_source_graph` (217 lines): One ordered Source scan that creates stable nodes, advances earlier relationships, and records deterministic dependency edges.
+- `history/source_view.py:source_graph_view` (237 lines): One boundary projection that compacts surviving connection and obligation nodes without rebuilding convention meaning.
 - `profiling/execution.py:run_profile` (280 lines): Existing command lifecycle coordinator; phases are explicit and it owns no H-Group interpretation semantics.
 - `profiling/supervision.py:_project_supervised_outcome` (211 lines): Existing terminal supervision projection kept cohesive around one result.
 - `profiling/supervision.py:supervise_profile_worker` (299 lines): Existing worker lifetime boundary kept atomic for process cleanup.
@@ -151,7 +344,7 @@ Comments and docstrings are counted; no production file is excluded from the 1,0
 - `rules/relationships/emission.py:_append_obligation_tables` (229 lines): Atomic obligation, witness, Decision, and provenance append.
 - `rules/relationships/emission.py:_append_relationship_outputs` (275 lines): Atomic paired output/provenance append for stable relationship subjects.
 - `solver/activation.py:_reduce_output_contributions` (232 lines): Existing exact leaf reducer over one aligned output schema.
-- `solver/catalogue.py:solve_exact_catalogue_program` (230 lines): Sole profiler catalogue collector over independent canonical action plans.
+- `solver/catalogue.py:solve_exact_catalogue_program` (237 lines): Sole profiler catalogue collector over independent canonical action plans.
 - `solver/decisions.py:_scoped_relevant_decisions` (262 lines): Existing backward relevance closure over the Decision DAG.
 - `solver/decisions.py:_advance_sequential_search` (259 lines): Existing depth-first state-machine transition with one durable state.
 - `solver/decisions.py:_advance_sequential_search.advance_active` (237 lines): Nested active-state branch remains within its owning DFS transition.
