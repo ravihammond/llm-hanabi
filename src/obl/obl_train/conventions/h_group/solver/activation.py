@@ -2,7 +2,7 @@
 
 This module combines Source, Guard, predicate, and Play Connection truth for one
 solver state. Its reducers operate on fixed-shape JAX tables and preserve the
-program's destination ordering while producing hierarchy-ready contributions.
+plan's destination ordering while producing hierarchy-ready contributions.
 """
 
 from __future__ import annotations
@@ -17,8 +17,7 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .hierarchy import reduce_hierarchy
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .vocabulary import LicenseKind, NUM_CLASSIFIERS, OutputSubjectKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -32,29 +31,24 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
 )
 
 from .predicates import (
-    _license_required_sources_are_active,
-    _physical_predicate_conjunction_holds,
-    _physical_predicate_set_conjunction_truth,
-    _predicate_formula_gate_holds,
-    _provenance_activation,
-    _source_is_active,
+    license_required_sources_are_active,
+    physical_predicate_conjunction_holds,
+    physical_predicate_set_conjunction_truth,
+    predicate_formula_gate_holds,
+    provenance_activation,
+    source_is_active,
     physical_predicate_set_truth,
     predicate_formula_truth,
 )
-from .relations import (
-    _ExactStaticPlan,
-    _play_connection_package_holds,
-    compile_exact_static_plan,
-)
+from .propagation import play_connection_package_holds
 from .state import GuardStatus, SolverState
 
 
 def _reduce_output_contributions(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     semantic_domains: jnp.ndarray,
-    static_plan: _ExactStaticPlan,
     formula_truth: jnp.ndarray,
     predicate_set_truth: jnp.ndarray,
     physical_identity_domains: jnp.ndarray | None,
@@ -68,24 +62,24 @@ def _reduce_output_contributions(
     their Canonical Action ID. Card and relationship outputs remain shared.
     """
 
-    outputs = program.output_contributions
+    outputs = plan.output_contributions
     safe_output_guards = jnp.maximum(outputs.guard_id, 0)
-    output_guard_active = (outputs.guard_id < 0) | program.guards.valid[
+    output_guard_active = (outputs.guard_id < 0) | plan.guards.valid[
         safe_output_guards
     ] & (state.guard_status[safe_output_guards] == int(GuardStatus.TRUE))
     output_source_active = jax.vmap(
-        lambda source_id: _source_is_active(program, state, source_id, frame_id)
+        lambda source_id: source_is_active(plan, state, source_id, frame_id)
     )(outputs.source_id)
     safe_provenance = jnp.maximum(outputs.provenance_id, 0)
-    provenance_active = _provenance_activation(program, state, frame_id)
+    provenance_active = provenance_activation(plan, state, frame_id)
     output_provenance_active = (outputs.provenance_id < 0) | provenance_active[
         safe_provenance
     ]
     output_predicate_sets_active = (
         outputs.physical_predicate_set_count == 0
         if physical_identity_domains is None
-        else _physical_predicate_set_conjunction_truth(
-            program.physical_predicate_sets,
+        else physical_predicate_set_conjunction_truth(
+            plan.physical_predicate_sets,
             outputs.physical_predicate_set_count,
             outputs.physical_predicate_set_ids,
             outputs.physical_predicate_set_expected,
@@ -93,17 +87,16 @@ def _reduce_output_contributions(
             predicate_set_truth,
         )[1]
     )
-    output_formula_active = _predicate_formula_gate_holds(
+    output_formula_active = predicate_formula_gate_holds(
         formula_truth, outputs.formula_id, outputs.formula_expected
     )
     safe_output_connections = jnp.maximum(outputs.connection_id, 0)
     has_connection_package = outputs.connection_id >= 0
-    connection_package_holds = _play_connection_package_holds(
-        program,
+    connection_package_holds = play_connection_package_holds(
+        plan,
         frame_id,
         state,
         semantic_domains,
-        static_plan.connection_packages,
         formula_truth,
         predicate_set_truth,
     )
@@ -151,7 +144,16 @@ def _reduce_output_contributions(
         & outputs.positive
         & ((outputs.physical_card_id < 0) | (contributed_identity_mask != 0))
     )
-    order = static_plan.output_destination_order
+    row_ids = jnp.arange(outputs.valid.shape[0], dtype=jnp.int32)
+    order = jnp.lexsort(
+        (
+            row_ids,
+            outputs.auxiliary_index,
+            outputs.target_index,
+            outputs.kind.astype(jnp.int32),
+            ~outputs.valid,
+        )
+    )
     ordered_valid = outputs.valid[order]
     ordered_kind = outputs.kind[order]
     ordered_target = outputs.target_index[order]
@@ -283,13 +285,12 @@ def _reduce_output_contributions(
     return application_active, output_active, output_identity_mask
 
 
-def interpretation_reducers(
-    program: GuardedTemporalConstraintProgram,
+def activate_action_licenses(
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray | None = None,
     *,
-    static_plan: _ExactStaticPlan | None = None,
     license_row_active: jnp.ndarray | None = None,
     source_row_active: jnp.ndarray | None = None,
     selected_action_id: jnp.ndarray | None = None,
@@ -302,42 +303,39 @@ def interpretation_reducers(
     This preserves compatible semantic support while preventing incompatible
     connections or beliefs from being unioned into an impossible result.
     """
-    static_plan = (
-        compile_exact_static_plan(program) if static_plan is None else static_plan
-    )
     semantic_domains = (
         jnp.full((MAX_CARDS,), jnp.uint32(_FULL_IDENTITY_MASK))
         if physical_identity_domains is None
         else physical_identity_domains
     )
     predicate_set_truth = physical_predicate_set_truth(
-        program.physical_predicate_sets, semantic_domains
+        plan.physical_predicate_sets, semantic_domains
     )
     formula_truth = predicate_formula_truth(
-        program,
+        plan,
         frame_id,
         state,
         semantic_domains,
         predicate_set_truth=predicate_set_truth,
     )
-    licenses = program.action_licenses
+    licenses = plan.action_licenses
     license_row_active = (
         licenses.valid if license_row_active is None else license_row_active
     )
     source_row_active = (
-        program.sources.valid if source_row_active is None else source_row_active
+        plan.sources.valid if source_row_active is None else source_row_active
     )
     safe_guards = jnp.maximum(licenses.guard_id, 0)
-    guard_active = (licenses.guard_id < 0) | program.guards.valid[safe_guards] & (
+    guard_active = (licenses.guard_id < 0) | plan.guards.valid[safe_guards] & (
         state.guard_status[safe_guards] == int(GuardStatus.TRUE)
     )
     source_active = jax.vmap(
-        lambda source_id: _source_is_active(program, state, source_id, frame_id)
+        lambda source_id: source_is_active(plan, state, source_id, frame_id)
     )(licenses.source_id)
     safe_source_ids = jnp.maximum(licenses.source_id, 0)
     source_active &= (licenses.source_id < 0) | source_row_active[safe_source_ids]
-    required_sources_active = _license_required_sources_are_active(
-        program, state, licenses, frame_id
+    required_sources_active = license_required_sources_are_active(
+        plan, state, licenses, frame_id
     )
     required_source_ids = licenses.required_source_ids
     required_source_slots = (
@@ -355,7 +353,7 @@ def interpretation_reducers(
     license_physical_active = (
         licenses.physical_predicate_count == 0
         if physical_identity_domains is None
-        else _physical_predicate_conjunction_holds(
+        else physical_predicate_conjunction_holds(
             licenses.physical_predicate_count,
             licenses.physical_card_ids,
             licenses.physical_identity_masks,
@@ -365,8 +363,8 @@ def interpretation_reducers(
     license_predicate_sets_active = (
         licenses.physical_predicate_set_count == 0
         if physical_identity_domains is None
-        else _physical_predicate_set_conjunction_truth(
-            program.physical_predicate_sets,
+        else physical_predicate_set_conjunction_truth(
+            plan.physical_predicate_sets,
             licenses.physical_predicate_set_count,
             licenses.physical_predicate_set_ids,
             licenses.physical_predicate_set_expected,
@@ -374,7 +372,7 @@ def interpretation_reducers(
             predicate_set_truth,
         )[1]
     )
-    license_formula_active = _predicate_formula_gate_holds(
+    license_formula_active = predicate_formula_gate_holds(
         formula_truth, licenses.formula_id, licenses.formula_expected
     )
     active = (
@@ -411,24 +409,21 @@ def interpretation_reducers(
 
     application_active, output_active, output_identity_mask = (
         _reduce_output_contributions(
-            program,
+            plan,
             frame_id,
             state,
             semantic_domains,
-            static_plan,
             formula_truth,
             predicate_set_truth,
             physical_identity_domains,
             selected_action_id,
         )
     )
-    hierarchy = reduce_hierarchy(
-        scatter_kind(LicenseKind.FOLLOW)[None],
-        scatter_kind(LicenseKind.VIOLATION)[None],
-    )
+    rule_violation = scatter_kind(LicenseKind.VIOLATION)
+    rule_follow = scatter_kind(LicenseKind.FOLLOW) & ~rule_violation
     return (
-        hierarchy.follow,
-        hierarchy.violation,
+        rule_follow,
+        rule_violation,
         application_active,
         output_active,
         output_identity_mask,

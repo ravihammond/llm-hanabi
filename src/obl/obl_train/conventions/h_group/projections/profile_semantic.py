@@ -1,4 +1,4 @@
-"""Private semantic projection assembled for downstream workflows."""
+"""Profiler-owned semantic projection assembled from one exact catalogue."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from ..rules.evidence import (
     CardNotes,
     empty_action_classification,
 )
-from ..solver.diagnostics import CapacityDiagnostics, SolverDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
 if TYPE_CHECKING:
@@ -27,7 +26,61 @@ if TYPE_CHECKING:
 
 
 @struct.dataclass
-class HSMResult:
+class SolverDiagnostics:
+    """Profiler projection of exact-solver completion and work evidence."""
+
+    retained_interpretation_count: jnp.ndarray
+    decision_count: jnp.ndarray
+    propagation_count: jnp.ndarray
+    exact_knowledge_query_count: jnp.ndarray
+    completed_branch_count: jnp.ndarray
+    reused_residual_count: jnp.ndarray
+    distinct_guard_reuse_count: jnp.ndarray
+    cache_miss_count: jnp.ndarray
+    cache_fallback_count: jnp.ndarray
+    knowledge_frame_solve_request_count: jnp.ndarray
+    knowledge_frame_cache_hit_count: jnp.ndarray
+    knowledge_frame_cache_miss_count: jnp.ndarray
+    knowledge_frame_cache_fallback_count: jnp.ndarray
+    knowledge_query_cache_hit_count: jnp.ndarray
+    knowledge_query_cache_miss_count: jnp.ndarray
+    knowledge_query_cache_fallback_count: jnp.ndarray
+    cardinality_pass_avoided_count: jnp.ndarray
+    cardinality_propagation_pass_count: jnp.ndarray
+    matching_request_count: jnp.ndarray
+    complete_matching_traversal_count: jnp.ndarray
+    exact_matching_reused_result_count: jnp.ndarray
+    supported_identity_edge_count: jnp.ndarray
+    matching_avoided_duplicate_work_count: jnp.ndarray
+    selected_exact_solver_invocation_count: jnp.ndarray
+    mistaken_action_fixed_point_pass_count: jnp.ndarray
+    historical_root_evaluation_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    semantic_cell_attempt_count: jnp.ndarray
+    semantic_cell_verified_count: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    per_decision_choice_attempt_count: jnp.ndarray
+    per_decision_feasible_child_count: jnp.ndarray
+    per_decision_contradictory_child_count: jnp.ndarray
+    per_decision_completed_residual_count: jnp.ndarray
+    search_counter_overflow: jnp.ndarray
+    per_decision_counter_overflow: jnp.ndarray
+
+
+@struct.dataclass
+class CapacityDiagnostics:
+    """Profiler projection of usage against frozen structural bounds."""
+
+    within_proven_capacity: jnp.ndarray
+    transition_count: jnp.ndarray
+    card_count: jnp.ndarray
+    transition_capacity: jnp.ndarray
+    card_capacity: jnp.ndarray
+
+
+@struct.dataclass
+class ProfileSemanticResult:
     """The profiler's private complete result before command projection.
 
     Attributes:
@@ -53,11 +106,11 @@ class HSMResult:
     capacity_diagnostics: CapacityDiagnostics
 
 
-def empty_hsm_result(
+def empty_profile_semantic_result(
     *,
     generation_id: jnp.ndarray,
     request: HSMEvaluationRequest,
-) -> HSMResult:
+) -> ProfileSemanticResult:
     """Construct a canonically padded private profiler result.
 
     This helper allocates internal schema storage only. An empty result is not
@@ -75,7 +128,7 @@ def empty_hsm_result(
     hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
     hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
 
-    return HSMResult(
+    return ProfileSemanticResult(
         generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
         target_boundary=request.target_boundary,
         evidence_boundary=request.evidence_boundary,

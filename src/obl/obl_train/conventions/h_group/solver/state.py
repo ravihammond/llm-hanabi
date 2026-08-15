@@ -13,7 +13,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -50,15 +50,15 @@ class SolverState:
 
 
 def _guard_statuses(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     decision_domains: jnp.ndarray,
 ) -> jnp.ndarray:
     """Classify all guards from the complete referenced decision domains."""
 
-    decision_ids = program.guards.decision_id
+    decision_ids = plan.guards.decision_id
     safe_decisions = jnp.maximum(decision_ids, 0)
     domains = decision_domains[safe_decisions]
-    allowed = program.guards.allowed_value_mask
+    allowed = plan.guards.allowed_value_mask
     supported = domains & allowed
     resolved_true = (domains != 0) & ((domains & ~allowed) == 0)
     status = jnp.where(
@@ -71,35 +71,35 @@ def _guard_statuses(
         ),
     )
     return jnp.where(
-        program.guards.valid,
+        plan.guards.valid,
         status,
         int(GuardStatus.UNRESOLVED),
     ).astype(jnp.int8)
 
 
 def initialize_solver_state(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
 ) -> SolverState:
     """Initialize one immutable root search node from compiled decisions.
 
     Args:
-        program: Compiled Guarded Temporal Constraint Program.
+        plan: Compiled Guarded Temporal Constraint Plan.
 
     Returns:
         The root Solver State with all guards classified.
     """
 
-    domains = program.decisions.domain_mask
-    consistent = jnp.all(jnp.where(program.decisions.valid, domains != 0, True))
+    domains = plan.decisions.domain_mask
+    consistent = jnp.all(jnp.where(plan.decisions.valid, domains != 0, True))
     return SolverState(
         decision_domains=domains,
-        guard_status=_guard_statuses(program, domains),
+        guard_status=_guard_statuses(plan, domains),
         consistent=consistent,
     )
 
 
-def _restore_solver_state(
-    program: GuardedTemporalConstraintProgram,
+def restore_solver_state(
+    plan: ActionLocalPlan,
     decision_domains: jnp.ndarray,
 ) -> SolverState:
     """Restore a checkpoint and conservatively reschedule dependent work.
@@ -114,16 +114,16 @@ def _restore_solver_state(
 
     return SolverState(
         decision_domains=decision_domains,
-        guard_status=_guard_statuses(program, decision_domains),
+        guard_status=_guard_statuses(plan, decision_domains),
         consistent=jnp.all(
-            jnp.where(program.decisions.valid, decision_domains != 0, True)
+            jnp.where(plan.decisions.valid, decision_domains != 0, True)
         ),
     )
 
 
 def narrow_decision(
     state: SolverState,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     decision_id: jnp.ndarray,
     allowed_value_mask: jnp.ndarray,
 ) -> SolverState:
@@ -131,7 +131,7 @@ def narrow_decision(
 
     Args:
         state: Parent Solver State.
-        program: Compiled Guarded Temporal Constraint Program.
+        plan: Compiled Guarded Temporal Constraint Plan.
         decision_id: Decision row to narrow.
         allowed_value_mask: Values retained by the child assumption.
 
@@ -144,5 +144,5 @@ def narrow_decision(
         jnp.uint32
     )
     domains = state.decision_domains.at[safe_decision].set(narrowed)
-    child = _restore_solver_state(program, domains)
+    child = restore_solver_state(plan, domains)
     return child.replace(consistent=state.consistent & child.consistent)

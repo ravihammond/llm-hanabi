@@ -19,7 +19,8 @@ from ..replay.projection import HSMEvaluationRequest
 from ..rules.clues.licenses import clue_action_license_capacity
 from ..solver.capacities import license_contribution_count
 from .profile_result import ModeledSelfBeliefs
-from .semantic import HSMResult, empty_hsm_result
+from .profile_semantic import ProfileSemanticResult, empty_profile_semantic_result
+from .selected import FollowViolation
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
@@ -30,11 +31,8 @@ if TYPE_CHECKING:
 
 from ..solver.knowledge import solve_knowledge_frame
 from ..solver.vocabulary import KnowledgeFrameKind
-from ..solver.cache import (
-    DEFAULT_COMPLETED_STATE_CAPACITY,
-    DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-)
 from ..solver.work import (
+    KnowledgeWorkCounts,
     empty_knowledge_work_counts,
 )
 
@@ -46,13 +44,13 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _FOCUS_IDENTITY_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..solver.knowledge_plan import knowledge_frame_id
+from ..solver.plan_compilation import knowledge_frame_id
+from ..solver.solve import solve_action_plan
 from .declared_notes import project_declared_card_notes
 from ..history.interpretation import append_current_action_plans
-from .program_result import solve_compiled_action_plan
+from .profile_projection import project_profiled_plan
 from .work import (
-    _include_mistaken_action_knowledge_work,
-    merge_knowledge_work_diagnostics,
+    include_knowledge_work,
 )
 
 
@@ -61,23 +59,23 @@ def project_base_knowledge(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     semantic_actor: jnp.ndarray,
-) -> HSMResult:
-    """Prepare the literal result template for canonical Program projection.
+) -> ProfileSemanticResult:
+    """Prepare the literal result template for canonical Plan projection.
 
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
         request: Target/evidence boundaries and selected observer perspective.
-        compilation: Transient program and observer-facing hand projection.
+        compilation: Transient plan and observer-facing hand projection.
         semantic_actor: Roster Player whose convention meaning is projected.
 
     Returns:
         Literal hand coordinates and capacity diagnostics. Convention notes,
         relationships, and action meaning are projected only from the solved
-        canonical Program.
+        canonical Plan.
     """
 
     archive = boundary.replay
-    result = empty_hsm_result(
+    result = empty_profile_semantic_result(
         generation_id=archive.generation_id,
         request=request,
     )
@@ -112,22 +110,14 @@ def project_base_knowledge(
     )
 
 
-def _project_compiled_knowledge(
+def project_profiled_catalogue_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     history: PreparedHistory,
     shape: RuntimeShape,
-    *,
-    catalogue_actions: bool = False,
-    selected_action_id: jnp.ndarray | None = None,
-    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    knowledge_queries_enabled: bool = True,
-    selected_license_capacity: int | None = None,
-    selected_physical_predicate_width: int | None = None,
-) -> tuple[HSMResult, PreparedHistory]:
-    """Project compiled knowledge through one statically selected executable.
+) -> tuple[ProfileSemanticResult, PreparedHistory, ModeledSelfBeliefs]:
+    """Project compiled knowledge through the concrete profiler collector.
 
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
@@ -135,18 +125,8 @@ def _project_compiled_knowledge(
         compilation: Chronological Knowledge compilation for the request.
         history: Accepted action plans and their chronological Source ownership.
         shape: Private proof-derived topology and solver bounds.
-        catalogue_actions: Whether to retain all current legal actions.
-        selected_action_id: Optional Canonical Action ID for projection mode.
-        merge_cache_capacity: Request-local completed-state rows.
-        knowledge_cache_capacity: Request-local exact-knowledge cache rows.
-        knowledge_queries_enabled: Whether exact Knowledge Queries are present.
-        selected_license_capacity: Static selected-action license rows retained
-            for one semantic root.
-        selected_physical_predicate_width: Static physical predicate slots
-            retained per selected-action license.
-
     Returns:
-        Exact hierarchy-resolved result and the canonical program finalized
+        Exact hierarchy-resolved result and the canonical plan finalized
         from the resolved disabled-Source mask.
     """
 
@@ -166,7 +146,7 @@ def _project_compiled_knowledge(
         request,
         history,
         fixed_point.disabled_sources,
-        selected_action_id=selected_action_id,
+        selected_action_id=None,
     )
     semantic_actor = projection.current_player[request.target_boundary]
     result = project_base_knowledge(
@@ -183,36 +163,38 @@ def _project_compiled_knowledge(
             )
         )
     )
-    aggregate = solve_compiled_action_plan(
-        finalized_history.program,
+    aggregate = project_profiled_plan(
+        finalized_history.plan,
         boundary,
         request,
         result,
-        catalogue_actions=catalogue_actions,
         disabled_sources=fixed_point.disabled_sources,
-        selected_action_id=selected_action_id,
-        selected_license_capacity=selected_license_capacity,
-        selected_physical_predicate_width=selected_physical_predicate_width,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        knowledge_queries_enabled=knowledge_queries_enabled,
+        merge_cache_capacity=shape.caches.merges,
+        knowledge_cache_capacity=shape.caches.knowledge_queries,
         within_capacity=finalized_history.within_capacity,
     )
-    projected = _include_mistaken_action_knowledge_work(
+    projected = include_knowledge_work(
         aggregate.replace(mistaken_actions=fixed_point.mistaken_actions),
         mistaken_work,
     )
-    return projected, finalized_history
+    modeled_self_beliefs, modeled_work = _project_modeled_self_beliefs(
+        boundary,
+        request,
+        compilation,
+        finalized_history,
+    )
+    projected = include_knowledge_work(projected, modeled_work)
+    return projected, finalized_history, modeled_self_beliefs
 
 
-def project_compiled_knowledge(
+def classify_selected_action_plan(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     history: PreparedHistory,
     selected_action_id: jnp.ndarray,
     shape: RuntimeShape,
-) -> HSMResult:
+) -> FollowViolation:
     """Project one selected action through its sole exact classifier.
 
     Args:
@@ -227,71 +209,49 @@ def project_compiled_knowledge(
         Exact result whose selected final rows are hierarchy-resolved.
     """
 
+    fixed_point, _, _ = resolve_mistaken_actions(request, history, shape)
+    finalized_history = append_current_action_plans(
+        boundary,
+        compilation,
+        request,
+        history,
+        fixed_point.disabled_sources,
+        selected_action_id=selected_action_id,
+    )
     selected_license_capacity = clue_action_license_capacity(
         shape.topology.num_players,
         shape.topology.hand_size,
     )
-    result, _finalized_history = _project_compiled_knowledge(
-        boundary,
-        request,
-        compilation,
-        history,
-        shape,
+    frame_id = knowledge_frame_id(
+        request.target_boundary,
+        request.perspective_player,
+        boundary.replay.num_players,
+        KnowledgeFrameKind.ONTIC,
+    )
+    exact, _ = solve_action_plan(
+        finalized_history.plan,
+        frame_id=frame_id,
+        root_boundary=request.target_boundary,
         selected_action_id=selected_action_id,
-        merge_cache_capacity=shape.caches.merges,
-        knowledge_cache_capacity=shape.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-        selected_license_capacity=selected_license_capacity,
-        selected_physical_predicate_width=shape.topology.hand_size,
-    )
-    assert isinstance(result, HSMResult)
-    return result
-
-
-def project_profiled_catalogue_knowledge(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    history: PreparedHistory,
-    shape: RuntimeShape,
-) -> tuple[HSMResult, PreparedHistory]:
-    """Project all actions and return their finalized canonical program.
-
-    Args:
-        boundary: Prepared observer-relative replay and physical evidence.
-        request: Catalogue boundary, observer, and legal action coordinates.
-        compilation: Shared literal chronological knowledge.
-        history: Accepted action plans used by the Mistaken fixed point.
-        shape: Static topology and solver capacities.
-
-    Returns:
-        Hierarchy-resolved catalogue result and the same canonical program with
-        current rows derived after Source retraction.
-    """
-
-    result, finalized_history = _project_compiled_knowledge(
-        boundary,
-        request,
-        compilation,
-        history,
-        shape,
-        catalogue_actions=True,
-        selected_action_id=None,
+        disabled_sources=fixed_point.disabled_sources,
+        license_row_capacity=selected_license_capacity,
+        physical_predicate_width=shape.topology.hand_size,
         merge_cache_capacity=shape.caches.merges,
         knowledge_cache_capacity=shape.caches.knowledge_queries,
         knowledge_queries_enabled=False,
     )
-    assert isinstance(result, HSMResult)
-    return result, finalized_history
+    return FollowViolation(
+        follows=exact.final_follow,
+        violates=exact.final_violation,
+    )
 
 
-def project_modeled_self_beliefs(
+def _project_modeled_self_beliefs(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     history: PreparedHistory,
-    result: HSMResult,
-) -> tuple[HSMResult, ModeledSelfBeliefs]:
+) -> tuple[ModeledSelfBeliefs, KnowledgeWorkCounts]:
     """Project every player's modeled self-beliefs within one outer perspective.
 
     Current-action counterfactual meanings are deliberately excluded. The
@@ -321,7 +281,7 @@ def project_modeled_self_beliefs(
             """Project exact hand domains and matching work for one player."""
 
             solution = solve_knowledge_frame(
-                compilation.program,
+                compilation.plan,
                 frame_id,
                 compilation.solver_state,
             )
@@ -356,13 +316,13 @@ def project_modeled_self_beliefs(
         solve_player,
         (player_valid, current_frame_ids, hand_card_ids, hand_valid),
     )
-    seed_notes = empty_hsm_result(
+    seed_notes = empty_profile_semantic_result(
         generation_id=projection.generation_id,
         request=request,
     ).card_notes
 
     def annotate_player(coordinate):
-        """Project canonical historical Program outputs onto one hand."""
+        """Project canonical historical Plan outputs onto one hand."""
 
         _player, cards_valid, cards, masks = coordinate
         notes = seed_notes.replace(
@@ -371,7 +331,7 @@ def project_modeled_self_beliefs(
             candidate_identity_mask=masks,
         )
         return project_declared_card_notes(
-            history.program,
+            history.plan,
             notes,
             target_boundary=request.target_boundary,
             disabled_sources=history.disabled_sources,
@@ -393,14 +353,9 @@ def project_modeled_self_beliefs(
         matching_avoided_duplicate_work=work_totals[4],
     )
     return (
-        result.replace(
-            solver_diagnostics=merge_knowledge_work_diagnostics(
-                result.solver_diagnostics,
-                extra_work,
-            )
-        ),
         ModeledSelfBeliefs(
             player_valid=player_valid,
             card_notes=notes,
         ),
+        extra_work,
     )

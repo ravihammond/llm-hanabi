@@ -1,8 +1,7 @@
-"""Compile and propagate exact identity and Play Connection relations.
+"""Propagate exact identity and Play Connection relations.
 
-Static package relations align executable connection rows before search.
-Frame preparation then applies guarded equalities, restrictions, cardinalities,
-and copy feasibility monotonically to produce one consistent identity domain.
+Frame preparation applies guarded equalities, restrictions, cardinalities, and
+copy feasibility monotonically to produce one consistent identity domain.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from ..replay.limits import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -32,116 +31,15 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
 
 from .predicates import (
     PredicateFormulaTruth,
-    _evidence_is_available,
-    _guard_is_true,
-    _physical_predicate_set_conjunction_truth,
-    _predicate_formula_gate_holds,
-    _provenance_activation,
-    _source_is_active,
+    evidence_is_available,
+    guard_is_true,
+    physical_predicate_set_conjunction_truth,
+    predicate_formula_gate_holds,
+    provenance_activation,
+    source_is_active,
     predicate_formula_truth,
 )
 from .state import SolverState
-
-
-@struct.dataclass
-class _PlayConnectionPackageStaticRelations:
-    """Program-static indices for canonical Play Connection packages."""
-
-    prerequisite_connection_exists: jnp.ndarray
-    safe_connection_decisions: jnp.ndarray
-    safe_prerequisite_decisions: jnp.ndarray
-    safe_connection_cards: jnp.ndarray
-    safe_prerequisite_cards: jnp.ndarray
-    owned_prerequisite_id: jnp.ndarray
-    owned_prerequisite_valid: jnp.ndarray
-
-
-@struct.dataclass
-class _ExactStaticPlan:
-    """Program-static structure shared by every exact semantic cell."""
-
-    output_destination_order: jnp.ndarray
-    connection_packages: _PlayConnectionPackageStaticRelations
-
-
-def _compile_play_connection_package_static_relations(
-    program: GuardedTemporalConstraintProgram,
-) -> _PlayConnectionPackageStaticRelations:
-    """Compile structural Play Connection relations once per exact program."""
-
-    connections = program.play_connections
-    prerequisites = program.play_prerequisites
-    connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
-    safe_prerequisite_connections = jnp.clip(
-        prerequisites.connection_id,
-        0,
-        connections.valid.size - 1,
-    )
-    prerequisite_connection_exists = (
-        (prerequisites.connection_id >= 0)
-        & (prerequisites.connection_id < connections.valid.size)
-        & connections.valid[safe_prerequisite_connections]
-    )
-    prerequisite_slot = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    owned_prerequisite_id = (
-        connections.prerequisite_start[:, None] + prerequisite_slot[None, :]
-    )
-    safe_owned_prerequisite_id = jnp.clip(
-        owned_prerequisite_id,
-        0,
-        prerequisites.valid.size - 1,
-    )
-    owned_prerequisite_valid = (
-        connections.valid[:, None]
-        & (prerequisite_slot[None, :] < connections.prerequisite_count[:, None])
-        & (owned_prerequisite_id >= 0)
-        & (owned_prerequisite_id < prerequisites.valid.size)
-        & prerequisites.valid[safe_owned_prerequisite_id]
-        & prerequisite_connection_exists[safe_owned_prerequisite_id]
-        & (
-            prerequisites.connection_id[safe_owned_prerequisite_id]
-            == connection_axis[:, None]
-        )
-    )
-    return _PlayConnectionPackageStaticRelations(
-        prerequisite_connection_exists=prerequisite_connection_exists,
-        safe_connection_decisions=jnp.maximum(
-            connections.identity_decision_id,
-            0,
-        ),
-        safe_prerequisite_decisions=jnp.maximum(
-            prerequisites.identity_decision_id,
-            0,
-        ),
-        safe_connection_cards=jnp.maximum(connections.focus_card_id, 0),
-        safe_prerequisite_cards=jnp.maximum(prerequisites.card_id, 0),
-        owned_prerequisite_id=safe_owned_prerequisite_id,
-        owned_prerequisite_valid=owned_prerequisite_valid,
-    )
-
-
-def compile_exact_static_plan(
-    program: GuardedTemporalConstraintProgram,
-) -> _ExactStaticPlan:
-    """Compile exact reducer structure that is invariant across search cells."""
-
-    outputs = program.output_contributions
-    row_ids = jnp.arange(outputs.valid.shape[0], dtype=jnp.int32)
-    return _ExactStaticPlan(
-        output_destination_order=jnp.lexsort(
-            (
-                row_ids,
-                outputs.auxiliary_index,
-                outputs.target_index,
-                outputs.kind.astype(jnp.int32),
-                ~outputs.valid,
-            )
-        ),
-        connection_packages=(
-            _compile_play_connection_package_static_relations(program)
-        ),
-    )
-
 
 @struct.dataclass
 class _PlayConnectionPackageRelations:
@@ -158,11 +56,10 @@ class _PlayConnectionPackageRelations:
 
 
 def _play_connection_package_relations(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
-    static_relations: _PlayConnectionPackageStaticRelations | None = None,
     formula_truth: PredicateFormulaTruth | None = None,
     predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> _PlayConnectionPackageRelations:
@@ -174,26 +71,55 @@ def _play_connection_package_relations(
     Knowledge Frame and to test a verified exact symbolic cell.
     """
 
-    connections = program.play_connections
-    prerequisites = program.play_prerequisites
-    static_relations = (
-        _compile_play_connection_package_static_relations(program)
-        if static_relations is None
-        else static_relations
+    connections = plan.play_connections
+    prerequisites = plan.play_prerequisites
+    connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
+    safe_prerequisite_connections = jnp.clip(
+        prerequisites.connection_id, 0, connections.valid.size - 1
     )
+    prerequisite_connection_exists = (
+        (prerequisites.connection_id >= 0)
+        & (prerequisites.connection_id < connections.valid.size)
+        & connections.valid[safe_prerequisite_connections]
+    )
+    prerequisite_slot = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    owned_prerequisite_id = (
+        connections.prerequisite_start[:, None] + prerequisite_slot[None, :]
+    )
+    safe_owned_prerequisite_id = jnp.clip(
+        owned_prerequisite_id, 0, prerequisites.valid.size - 1
+    )
+    owned_prerequisite_valid = (
+        connections.valid[:, None]
+        & (prerequisite_slot[None, :] < connections.prerequisite_count[:, None])
+        & (owned_prerequisite_id >= 0)
+        & (owned_prerequisite_id < prerequisites.valid.size)
+        & prerequisites.valid[safe_owned_prerequisite_id]
+        & prerequisite_connection_exists[safe_owned_prerequisite_id]
+        & (
+            prerequisites.connection_id[safe_owned_prerequisite_id]
+            == connection_axis[:, None]
+        )
+    )
+    safe_connection_decisions = jnp.maximum(connections.identity_decision_id, 0)
+    safe_prerequisite_decisions = jnp.maximum(
+        prerequisites.identity_decision_id, 0
+    )
+    safe_connection_cards = jnp.maximum(connections.focus_card_id, 0)
+    safe_prerequisite_cards = jnp.maximum(prerequisites.card_id, 0)
     card_valid = physical_identity_domains != 0
     focus_identity_mask = connections.focus_identity_mask & jnp.where(
         connections.identity_decision_id >= 0,
-        state.decision_domains[static_relations.safe_connection_decisions],
+        state.decision_domains[safe_connection_decisions],
         jnp.uint32(_FULL_IDENTITY_MASK),
     )
     prerequisite_identity_mask = prerequisites.identity_mask & jnp.where(
         prerequisites.identity_decision_id >= 0,
-        state.decision_domains[static_relations.safe_prerequisite_decisions],
+        state.decision_domains[safe_prerequisite_decisions],
         jnp.uint32(_FULL_IDENTITY_MASK),
     )
-    connection_predicate_sets_proven = _physical_predicate_set_conjunction_truth(
-        program.physical_predicate_sets,
+    connection_predicate_sets_proven = physical_predicate_set_conjunction_truth(
+        plan.physical_predicate_sets,
         connections.physical_predicate_set_count,
         connections.physical_predicate_set_ids,
         connections.physical_predicate_set_expected,
@@ -202,7 +128,7 @@ def _play_connection_package_relations(
     )[1]
     formula_truth = (
         predicate_formula_truth(
-            program,
+            plan,
             frame_id,
             state,
             physical_identity_domains,
@@ -211,26 +137,26 @@ def _play_connection_package_relations(
         if formula_truth is None
         else formula_truth
     )
-    connection_formula_active = _predicate_formula_gate_holds(
+    connection_formula_active = predicate_formula_gate_holds(
         formula_truth,
         connections.formula_id,
         connections.formula_expected,
     )
     connection_active = (
         connections.valid
-        & card_valid[static_relations.safe_connection_cards]
+        & card_valid[safe_connection_cards]
         & connection_predicate_sets_proven
         & connection_formula_active
         & jax.vmap(
-            lambda guard_id: _guard_is_true(
-                program,
+            lambda guard_id: guard_is_true(
+                plan,
                 state.decision_domains,
                 guard_id,
             )
         )(connections.guard_id)
         & jax.vmap(
-            lambda source_id: _source_is_active(
-                program,
+            lambda source_id: source_is_active(
+                plan,
                 state,
                 source_id,
                 frame_id,
@@ -239,18 +165,18 @@ def _play_connection_package_relations(
     )
     prerequisite_active = (
         prerequisites.valid
-        & static_relations.prerequisite_connection_exists
-        & card_valid[static_relations.safe_prerequisite_cards]
+        & prerequisite_connection_exists
+        & card_valid[safe_prerequisite_cards]
         & jax.vmap(
-            lambda guard_id: _guard_is_true(
-                program,
+            lambda guard_id: guard_is_true(
+                plan,
                 state.decision_domains,
                 guard_id,
             )
         )(prerequisites.guard_id)
         & jax.vmap(
-            lambda source_id: _source_is_active(
-                program,
+            lambda source_id: source_is_active(
+                plan,
                 state,
                 source_id,
                 frame_id,
@@ -259,33 +185,31 @@ def _play_connection_package_relations(
     )
     return _PlayConnectionPackageRelations(
         connection_active=connection_active,
-        focus_card_id=static_relations.safe_connection_cards,
+        focus_card_id=safe_connection_cards,
         focus_identity_mask=focus_identity_mask,
         prerequisite_active=prerequisite_active,
-        prerequisite_card_id=static_relations.safe_prerequisite_cards,
+        prerequisite_card_id=safe_prerequisite_cards,
         prerequisite_identity_mask=prerequisite_identity_mask,
-        owned_prerequisite_id=static_relations.owned_prerequisite_id,
-        owned_prerequisite_valid=static_relations.owned_prerequisite_valid,
+        owned_prerequisite_id=safe_owned_prerequisite_id,
+        owned_prerequisite_valid=owned_prerequisite_valid,
     )
 
 
-def _play_connection_package_holds(
-    program: GuardedTemporalConstraintProgram,
+def play_connection_package_holds(
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
-    static_relations: _PlayConnectionPackageStaticRelations | None = None,
     formula_truth: PredicateFormulaTruth | None = None,
     predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> jnp.ndarray:
     """Return which canonical Play Connection packages hold in one exact cell."""
 
     relations = _play_connection_package_relations(
-        program,
+        plan,
         frame_id,
         state,
         physical_identity_domains,
-        static_relations,
         formula_truth,
         predicate_set_truth,
     )
@@ -303,7 +227,7 @@ def _play_connection_package_holds(
     )
     complete_package = (
         jnp.sum(owned_prerequisite_active, axis=1, dtype=jnp.int32)
-        == program.play_connections.prerequisite_count
+        == plan.play_connections.prerequisite_count
     )
     owned_prerequisite_supported = prerequisite_supported[
         relations.owned_prerequisite_id
@@ -321,7 +245,7 @@ def _play_connection_package_holds(
 
 
 def _apply_identity_relations(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     identity_domains: jnp.ndarray,
@@ -329,7 +253,7 @@ def _apply_identity_relations(
 ) -> jnp.ndarray:
     """Apply active typed card--Identity relations without guessing guards."""
 
-    provenance_active = _provenance_activation(program, state, frame_id)
+    provenance_active = provenance_activation(plan, state, frame_id)
 
     def apply_table(
         table,
@@ -372,13 +296,13 @@ def _apply_identity_relations(
             safe_provenance = jnp.maximum(provenance_id, 0)
             base_active = (
                 card_valid[safe_card]
-                & _guard_is_true(
-                    program,
+                & guard_is_true(
+                    plan,
                     state.decision_domains,
                     table.guard_id[index],
                 )
-                & _source_is_active(
-                    program,
+                & source_is_active(
+                    plan,
                     state,
                     table.source_id[index],
                     frame_id,
@@ -399,8 +323,8 @@ def _apply_identity_relations(
 
         return lax.fori_loop(0, table.count, apply_row, identity_domains)
 
-    connections = program.play_connections
-    prerequisites = program.play_prerequisites
+    connections = plan.play_connections
+    prerequisites = plan.play_prerequisites
     connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
     safe_prerequisite_connections = jnp.clip(
         prerequisites.connection_id,
@@ -423,7 +347,7 @@ def _apply_identity_relations(
         & packaged_connections[safe_prerequisite_connections]
     )
     relations = _play_connection_package_relations(
-        program,
+        plan,
         frame_id,
         state,
         identity_domains,
@@ -448,7 +372,7 @@ def _apply_identity_relations(
         resolved_masks=relations.prerequisite_identity_mask,
     )
     identity_domains = apply_table(
-        program.witnesses,
+        plan.witnesses,
         "card_id",
         "identity_mask",
         "identity_decision_id",
@@ -573,7 +497,7 @@ def _apply_identity_relations(
 
 
 def prepare_knowledge_frame_domains(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     assumed_card_id: jnp.ndarray,
@@ -582,7 +506,7 @@ def prepare_knowledge_frame_domains(
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Build the exact domains entering cardinality propagation."""
 
-    restrictions = program.identity_restrictions
+    restrictions = plan.identity_restrictions
     domains = jnp.full((MAX_CARDS,), _FULL_IDENTITY_MASK, dtype=jnp.uint32)
     card_valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
 
@@ -595,12 +519,12 @@ def prepare_knowledge_frame_domains(
         applies = (
             restrictions.valid[index]
             & (restrictions.frame_id[index] == frame_id)
-            & _guard_is_true(
-                program, state.decision_domains, restrictions.guard_id[index]
+            & guard_is_true(
+                plan, state.decision_domains, restrictions.guard_id[index]
             )
-            & _source_is_active(program, state, restrictions.source_id[index], frame_id)
-            & _evidence_is_available(
-                program, state, restrictions.evidence_id[index], frame_id
+            & source_is_active(plan, state, restrictions.source_id[index], frame_id)
+            & evidence_is_available(
+                plan, state, restrictions.evidence_id[index], frame_id
             )
             & (card >= 0)
             & (card < MAX_CARDS)
@@ -642,6 +566,6 @@ def prepare_knowledge_frame_domains(
         domains,
     )
     card_valid |= assumed_valid
-    domains = _apply_identity_relations(program, frame_id, state, domains, card_valid)
+    domains = _apply_identity_relations(plan, frame_id, state, domains, card_valid)
     nonempty = jnp.all(jnp.where(card_valid, domains != 0, True))
     return domains, card_valid, nonempty

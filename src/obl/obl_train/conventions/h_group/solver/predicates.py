@@ -2,7 +2,7 @@
 
 Predicate truth is gated by Replay Boundary, Source, Guard, and provenance
 availability. Formula evaluation preserves three-valued possible/proven truth
-and the canonical topological order encoded by the executable program.
+and the canonical topological order encoded by the executable plan.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .license_schema import ActionLicenseTable
 from .predicate_schema import PhysicalPredicateSetTable
 from .vocabulary import (
@@ -35,37 +35,37 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
 from .state import SolverState
 
 
-def _guard_is_true(
-    program: GuardedTemporalConstraintProgram,
+def guard_is_true(
+    plan: ActionLocalPlan,
     decision_domains: jnp.ndarray,
     guard_id: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return whether a guard is unconditionally active in current domains."""
 
     safe_guard = jnp.maximum(guard_id, 0)
-    decision_id = program.guards.decision_id[safe_guard]
+    decision_id = plan.guards.decision_id[safe_guard]
     safe_decision = jnp.maximum(decision_id, 0)
     domain = decision_domains[safe_decision]
-    allowed = program.guards.allowed_value_mask[safe_guard]
+    allowed = plan.guards.allowed_value_mask[safe_guard]
     resolved_true = (domain != 0) & ((domain & ~allowed) == 0)
     return (guard_id < 0) | (
-        program.guards.valid[safe_guard]
-        & program.decisions.valid[safe_decision]
+        plan.guards.valid[safe_guard]
+        & plan.decisions.valid[safe_decision]
         & resolved_true
     )
 
 
 def _frame_boundary(
-    program: GuardedTemporalConstraintProgram, frame_id: jnp.ndarray
+    plan: ActionLocalPlan, frame_id: jnp.ndarray
 ) -> jnp.ndarray:
     """Return the selected frame boundary through a padded-safe lookup."""
 
     safe_frame = jnp.maximum(frame_id, 0)
-    return program.knowledge_frames.boundary[safe_frame]
+    return plan.knowledge_frames.boundary[safe_frame]
 
 
-def _source_is_active(
-    program: GuardedTemporalConstraintProgram,
+def source_is_active(
+    plan: ActionLocalPlan,
     state: SolverState,
     source_id: jnp.ndarray,
     frame_id: jnp.ndarray,
@@ -73,15 +73,15 @@ def _source_is_active(
     """Resolve boundary availability for one enabled semantic source."""
 
     safe_source = jnp.maximum(source_id, 0)
-    source_valid = program.sources.valid[safe_source]
-    available = program.sources.available_from_boundary[safe_source] <= _frame_boundary(
-        program, frame_id
+    source_valid = plan.sources.valid[safe_source]
+    available = plan.sources.available_from_boundary[safe_source] <= _frame_boundary(
+        plan, frame_id
     )
     return (source_id < 0) | (source_valid & available)
 
 
 def _required_sources_are_active(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     state: SolverState,
     required_source_ids: jnp.ndarray,
     required_source_count: jnp.ndarray,
@@ -92,13 +92,13 @@ def _required_sources_are_active(
     arity = required_source_ids.shape[0]
     count = required_source_count.astype(jnp.int32)
     required = jnp.arange(arity, dtype=jnp.int32) < count
-    source_capacity = program.sources.valid.shape[0]
+    source_capacity = plan.sources.valid.shape[0]
     source_ids = required_source_ids.astype(jnp.int32)
     in_range = (source_ids >= 0) & (source_ids < source_capacity)
     safe_source_ids = jnp.clip(source_ids, 0, source_capacity - 1)
     source_active = jax.vmap(
-        lambda source_id: _source_is_active(
-            program,
+        lambda source_id: source_is_active(
+            plan,
             state,
             source_id,
             frame_id,
@@ -111,8 +111,8 @@ def _required_sources_are_active(
     )
 
 
-def _license_required_sources_are_active(
-    program: GuardedTemporalConstraintProgram,
+def license_required_sources_are_active(
+    plan: ActionLocalPlan,
     state: SolverState,
     licenses: ActionLicenseTable,
     frame_id: jnp.ndarray,
@@ -121,7 +121,7 @@ def _license_required_sources_are_active(
 
     return jax.vmap(
         lambda source_ids, source_count: _required_sources_are_active(
-            program,
+            plan,
             state,
             source_ids,
             source_count,
@@ -130,7 +130,7 @@ def _license_required_sources_are_active(
     )(licenses.required_source_ids, licenses.required_source_count)
 
 
-def _physical_predicate_conjunction_holds(
+def physical_predicate_conjunction_holds(
     predicate_count: jnp.ndarray,
     physical_card_ids: jnp.ndarray,
     physical_identity_masks: jnp.ndarray,
@@ -218,7 +218,7 @@ class PredicateFormulaTruth:
 
 
 def predicate_formula_truth(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
@@ -232,10 +232,10 @@ def predicate_formula_truth(
     three-valued truth of their shared DNF set.
     """
 
-    formulas = program.predicate_formulas
+    formulas = plan.predicate_formulas
     set_possible, set_proven = (
         physical_predicate_set_truth(
-            program.physical_predicate_sets,
+            plan.physical_predicate_sets,
             physical_identity_domains,
         )
         if predicate_set_truth is None
@@ -259,7 +259,7 @@ def predicate_formula_truth(
         safe_source = jnp.clip(
             formulas.source_id[row_id],
             0,
-            program.sources.valid.size - 1,
+            plan.sources.valid.size - 1,
         )
         safe_left = jnp.clip(formulas.left_id[row_id], 0, formulas.valid.size - 1)
         safe_right = jnp.clip(
@@ -267,8 +267,8 @@ def predicate_formula_truth(
             0,
             formulas.valid.size - 1,
         )
-        source_active = _source_is_active(
-            program,
+        source_active = source_is_active(
+            plan,
             state,
             safe_source,
             frame_id,
@@ -321,7 +321,7 @@ def predicate_formula_truth(
     return PredicateFormulaTruth(possible=possible, proven=proven)
 
 
-def _predicate_formula_gate_holds(
+def predicate_formula_gate_holds(
     truth: PredicateFormulaTruth,
     formula_id: jnp.ndarray,
     expected: jnp.ndarray,
@@ -338,7 +338,7 @@ def _predicate_formula_gate_holds(
     return (formula_id < 0) | (in_range & expected_holds)
 
 
-def _physical_predicate_set_conjunction_truth(
+def physical_predicate_set_conjunction_truth(
     predicate_sets: PhysicalPredicateSetTable,
     reference_count: jnp.ndarray,
     predicate_set_ids: jnp.ndarray,
@@ -382,8 +382,8 @@ def _physical_predicate_set_conjunction_truth(
     )
 
 
-def _evidence_is_available(
-    program: GuardedTemporalConstraintProgram,
+def evidence_is_available(
+    plan: ActionLocalPlan,
     state: SolverState,
     evidence_id: jnp.ndarray,
     frame_id: jnp.ndarray,
@@ -391,25 +391,25 @@ def _evidence_is_available(
     """Resolve one explicit frame-local Evidence Availability row."""
 
     safe_evidence = jnp.maximum(evidence_id, 0)
-    row = program.evidence_availability
+    row = plan.evidence_availability
     available = (
         row.valid[safe_evidence]
         & row.available[safe_evidence]
         & (row.frame_id[safe_evidence] == frame_id)
-        & _guard_is_true(program, state.decision_domains, row.guard_id[safe_evidence])
-        & _source_is_active(program, state, row.source_id[safe_evidence], frame_id)
+        & guard_is_true(plan, state.decision_domains, row.guard_id[safe_evidence])
+        & source_is_active(plan, state, row.source_id[safe_evidence], frame_id)
     )
     return (evidence_id < 0) | available
 
 
-def _provenance_activation(
-    program: GuardedTemporalConstraintProgram,
+def provenance_activation(
+    plan: ActionLocalPlan,
     state: SolverState,
     frame_id: jnp.ndarray,
 ) -> jnp.ndarray:
     """Evaluate acyclic provenance rows in compiler order."""
 
-    table = program.provenance
+    table = plan.provenance
     parent_axis = jnp.arange(table.parent_ids.shape[1], dtype=jnp.int32)
     active = jnp.zeros_like(table.valid)
 
@@ -422,11 +422,11 @@ def _provenance_activation(
         parents_active = jnp.all(jnp.where(parent_valid, current[safe_parents], True))
         row_active = (
             table.valid[index]
-            & (table.boundary[index] <= _frame_boundary(program, frame_id))
+            & (table.boundary[index] <= _frame_boundary(plan, frame_id))
             & parents_active
-            & _guard_is_true(program, state.decision_domains, table.guard_id[index])
-            & _source_is_active(program, state, table.source_id[index], frame_id)
-            & _evidence_is_available(program, state, table.evidence_id[index], frame_id)
+            & guard_is_true(plan, state.decision_domains, table.guard_id[index])
+            & source_is_active(plan, state, table.source_id[index], frame_id)
+            & evidence_is_available(plan, state, table.evidence_id[index], frame_id)
         )
         return current.at[index].set(row_active)
 

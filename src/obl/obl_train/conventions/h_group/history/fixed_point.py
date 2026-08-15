@@ -18,8 +18,8 @@ from ..replay.projection import HSMEvaluationRequest
 from ..rules.clues.licenses import clue_action_license_capacity
 from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.capacities import RuntimeShape
-from ..solver.results import KnowledgeWorkCounts
-from ..solver.selected import solve_selected_action_plan
+from ..solver.work import KnowledgeWorkCounts
+from ..solver.solve import solve_action_plan
 from ..solver.vocabulary import KnowledgeFrameKind, LicenseKind
 from ..solver.work import (
     add_knowledge_work_counts,
@@ -236,7 +236,7 @@ def _disable_proven_sources(
         .at[safe_source]
         .max(affected_transition & source_in_range)
     )
-    sources = history.program.sources
+    sources = history.plan.sources
     authorized = sources.valid & ~sources.literal
     return disabled_sources | (newly_disabled & authorized)
 
@@ -256,9 +256,9 @@ def _evaluate_historical_roots(
     """Evaluate canonical historical roots through the sole exact solver."""
 
     roots = history.historical_roots
-    program = history.program
+    plan = history.plan
     root_count = roots.valid.size
-    frames = program.knowledge_frames
+    frames = plan.knowledge_frames
     satisfiable = jnp.zeros((root_count,), dtype=jnp.bool_)
     universal_final = jnp.zeros((root_count,), dtype=jnp.bool_)
     universal_rule = jnp.zeros((root_count, NUM_CLASSIFIERS), dtype=jnp.bool_)
@@ -293,8 +293,8 @@ def _evaluate_historical_roots(
             current_satisfiable, current_final, current_rule, current_work, fit = (
                 current
             )
-            exact, root_fit = solve_selected_action_plan(
-                program,
+            exact, root_fit = solve_action_plan(
+                plan,
                 frame_id=frame_id,
                 root_boundary=boundary,
                 selected_action_id=roots.action_id[root_id],
@@ -359,8 +359,8 @@ def resolve_mistaken_actions(
         Completed fixed-point state, exact work, and capacity status.
     """
 
-    program = history.program
-    licenses = program.action_licenses
+    plan = history.plan
+    licenses = plan.action_licenses
     historical_violation_possible = jnp.any(
         licenses.valid
         & licenses.positive
@@ -372,7 +372,7 @@ def resolve_mistaken_actions(
         request.target_boundary.astype(jnp.int32) + 1,
         jnp.asarray(shape.history.target_bound + 1, dtype=jnp.int32),
     )
-    empty_sources = jnp.zeros_like(program.sources.valid)
+    empty_sources = jnp.zeros_like(plan.sources.valid)
     empty_proven_roots = jnp.zeros_like(history.historical_roots.valid)
     empty_rule_violation = jnp.zeros(
         (history.historical_roots.valid.size, NUM_CLASSIFIERS),

@@ -6,11 +6,11 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE, MAX_TRANSITIONS
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 
 
 def append_rule_outputs(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     acting_player: jnp.ndarray,
@@ -28,20 +28,20 @@ def append_rule_outputs(
     subject_kind: jnp.ndarray,
     subject_id: jnp.ndarray,
 ) -> tuple[
-    GuardedTemporalConstraintProgram,
+    ActionLocalPlan,
     jnp.ndarray,
     jnp.ndarray,
     jnp.ndarray,
 ]:
     """Pack rule-owned output columns without classifying their meaning."""
 
-    outputs = program.output_contributions
+    outputs = plan.output_contributions
     local_count = valid.size
     emitted_count = jnp.sum(valid, dtype=jnp.int32)
     start = outputs.count.astype(jnp.int32)
-    provenance_start = program.provenance.count.astype(jnp.int32)
+    provenance_start = plan.provenance.count.astype(jnp.int32)
     within_capacity = (start + emitted_count <= outputs.valid.size) & (
-        provenance_start + emitted_count <= program.provenance.valid.size
+        provenance_start + emitted_count <= plan.provenance.valid.size
     )
     packed = jnp.nonzero(valid, size=local_count, fill_value=0)[0]
     local_axis = jnp.arange(local_count, dtype=jnp.int32)
@@ -134,33 +134,33 @@ def append_rule_outputs(
         ),
     )
     provenance_target = jnp.where(
-        write, provenance_start + local_axis, program.provenance.valid.size
+        write, provenance_start + local_axis, plan.provenance.valid.size
     )
-    provenance = program.provenance.replace(
+    provenance = plan.provenance.replace(
         count=jnp.where(
             within_capacity, provenance_start + emitted_count, provenance_start
         ),
-        valid=program.provenance.valid.at[provenance_target].set(write, mode="drop"),
-        source_id=program.provenance.source_id.at[provenance_target].set(
+        valid=plan.provenance.valid.at[provenance_target].set(write, mode="drop"),
+        source_id=plan.provenance.source_id.at[provenance_target].set(
             jnp.where(write & historical_source, source_id, -1), mode="drop"
         ),
-        guard_id=program.provenance.guard_id.at[provenance_target].set(-1, mode="drop"),
-        parent_count=program.provenance.parent_count.at[provenance_target].set(
+        guard_id=plan.provenance.guard_id.at[provenance_target].set(-1, mode="drop"),
+        parent_count=plan.provenance.parent_count.at[provenance_target].set(
             0, mode="drop"
         ),
-        output_row_id=program.provenance.output_row_id.at[provenance_target].set(
+        output_row_id=plan.provenance.output_row_id.at[provenance_target].set(
             jnp.where(write, destination, -1), mode="drop"
         ),
-        inherited_decision_id=program.provenance.inherited_decision_id.at[
+        inherited_decision_id=plan.provenance.inherited_decision_id.at[
             provenance_target
         ].set(-1, mode="drop"),
-        evidence_id=program.provenance.evidence_id.at[provenance_target].set(
+        evidence_id=plan.provenance.evidence_id.at[provenance_target].set(
             -1, mode="drop"
         ),
-        boundary=program.provenance.boundary.at[provenance_target].set(
+        boundary=plan.provenance.boundary.at[provenance_target].set(
             jnp.where(write, request.target_boundary, -1), mode="drop"
         ),
-        parent_ids=program.provenance.parent_ids.at[provenance_target].set(
+        parent_ids=plan.provenance.parent_ids.at[provenance_target].set(
             -1, mode="drop"
         ),
     )
@@ -175,7 +175,7 @@ def append_rule_outputs(
         -1,
     )
     return (
-        program.replace(output_contributions=table, provenance=provenance),
+        plan.replace(output_contributions=table, provenance=provenance),
         output_row_ids,
         output_provenance_ids,
         within_capacity,

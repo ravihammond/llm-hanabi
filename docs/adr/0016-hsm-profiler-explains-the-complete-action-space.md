@@ -56,10 +56,10 @@ established remains uncoloured and receives no invented classification.
 
 The profiler's one exact calculation aggregates classifications for the
 complete action space while also projecting the policy-selected compact
-outcome. It compiles complete action-program capacity but uses a
+outcome. It compiles complete action-plan capacity but uses a
 diagnosis-free result path: no `HSM Diagnosis`, correlated physical world, or
 full-diagnostic payload is materialized. Ordinary training retains its
-selected-action program and output. Profiler-only telemetry carries the legal
+selected-action plan and output. Profiler-only telemetry carries the legal
 action set, aggregate all-action classifications, applicable rule checks,
 public game state, aggregate card notes, bounded work counters, and the
 optional bounded search-choice ledger.

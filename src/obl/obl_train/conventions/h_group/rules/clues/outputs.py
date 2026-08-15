@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE, MAX_TRANSITIONS
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import OutputKind, OutputSubjectKind
 from ..meaning import (
     EvidenceFlag,
@@ -129,7 +129,7 @@ def _prepare_card_note_coordinates(
 
 
 def _append_clue_output_rows(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
@@ -142,7 +142,7 @@ def _append_clue_output_rows(
     physical_focus_identity_masks: jnp.ndarray,
     finesse_valid: jnp.ndarray,
     guarded_two_save_valid: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Derive and append direct, guarded, evidence, and Card Note outputs."""
 
     (
@@ -386,8 +386,8 @@ def _append_clue_output_rows(
         )
     )
     subject_id = jnp.concatenate((target[:action_subject_size], card_note_cards))
-    program, output_ids, provenance_ids, outputs_fit = append_rule_outputs(
-        program,
+    plan, output_ids, provenance_ids, outputs_fit = append_rule_outputs(
+        plan,
         request=request,
         acting_player=clue.giver,
         outer_observer=request.perspective_player,
@@ -404,8 +404,8 @@ def _append_clue_output_rows(
         subject_kind=subject_kind,
         subject_id=subject_id,
     )
-    program, focused_fit = _append_focused_interpretations(
-        program,
+    plan, focused_fit = _append_focused_interpretations(
+        plan,
         request=request,
         clue=clue,
         source_by_transition=source_by_transition,
@@ -416,11 +416,11 @@ def _append_clue_output_rows(
         output_row_ids=output_ids,
         output_provenance_ids=provenance_ids,
     )
-    return program, outputs_fit & focused_fit
+    return plan, outputs_fit & focused_fit
 
 
 def _append_focused_interpretations(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
@@ -440,8 +440,8 @@ def _append_focused_interpretations(
     focused_output = output_row_ids
     focused_provenance = output_provenance_ids
     count = jnp.sum(focused_valid, dtype=jnp.int32)
-    start = program.focused_interpretations.count.astype(jnp.int32)
-    capacity = program.focused_interpretations.valid.size
+    start = plan.focused_interpretations.count.astype(jnp.int32)
+    capacity = plan.focused_interpretations.valid.size
     within_capacity = start + count <= capacity
     packed = jnp.nonzero(focused_valid, size=valid.size, fill_value=0)[0]
     axis = jnp.arange(valid.size, dtype=jnp.int32)
@@ -452,39 +452,39 @@ def _append_focused_interpretations(
     historical_source = (request.target_boundary < request.evidence_boundary) & (
         source_id >= 0
     )
-    table = program.focused_interpretations.replace(
+    table = plan.focused_interpretations.replace(
         count=jnp.where(within_capacity, start + count, start),
-        valid=program.focused_interpretations.valid.at[target].set(write, mode="drop"),
-        source_id=program.focused_interpretations.source_id.at[target].set(
+        valid=plan.focused_interpretations.valid.at[target].set(write, mode="drop"),
+        source_id=plan.focused_interpretations.source_id.at[target].set(
             jnp.where(write & historical_source, source_id, -1), mode="drop"
         ),
-        action_id=program.focused_interpretations.action_id.at[target].set(
+        action_id=plan.focused_interpretations.action_id.at[target].set(
             jnp.where(write, focused_target[packed], -1), mode="drop"
         ),
-        focus_card_id=program.focused_interpretations.focus_card_id.at[target].set(
+        focus_card_id=plan.focused_interpretations.focus_card_id.at[target].set(
             jnp.where(write, clue.focus_card_id, -1), mode="drop"
         ),
-        meaning_decision_id=program.focused_interpretations.meaning_decision_id.at[
+        meaning_decision_id=plan.focused_interpretations.meaning_decision_id.at[
             target
         ].set(-1, mode="drop"),
-        guard_id=program.focused_interpretations.guard_id.at[target].set(
+        guard_id=plan.focused_interpretations.guard_id.at[target].set(
             -1, mode="drop"
         ),
-        provenance_id=program.focused_interpretations.provenance_id.at[target].set(
+        provenance_id=plan.focused_interpretations.provenance_id.at[target].set(
             jnp.where(write, focused_provenance[packed], -1), mode="drop"
         ),
-        output_start=program.focused_interpretations.output_start.at[target].set(
+        output_start=plan.focused_interpretations.output_start.at[target].set(
             jnp.where(write, focused_output[packed], -1), mode="drop"
         ),
-        meaning=program.focused_interpretations.meaning.at[target].set(
+        meaning=plan.focused_interpretations.meaning.at[target].set(
             jnp.where(write, focused_meaning[packed], 0).astype(jnp.uint8), mode="drop"
         ),
     )
-    return program.replace(focused_interpretations=table), within_capacity
+    return plan.replace(focused_interpretations=table), within_capacity
 
 
 def append_direct_clue_outputs(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
@@ -497,11 +497,11 @@ def append_direct_clue_outputs(
     physical_focus_identity_masks: jnp.ndarray,
     finesse_valid: jnp.ndarray,
     guarded_two_save_valid: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Append direct clue outputs, provenance, and focused relationships."""
 
     return _append_clue_output_rows(
-        program,
+        plan,
         request=request,
         clue=clue,
         source_by_transition=source_by_transition,

@@ -14,7 +14,7 @@ from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .vocabulary import NUM_CLASSIFIERS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
@@ -28,7 +28,8 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .results import FrameSolution, _SelectedInterpretationAggregate
+from .fold import FeasibleWorldFold
+from .matching import FrameSolution
 
 
 @struct.dataclass
@@ -210,7 +211,7 @@ class SelectedCompletedStateIndex:
     state_valid: jnp.ndarray
     state_hash: jnp.ndarray
     state_decision_domains: jnp.ndarray
-    contribution: "_SelectedInterpretationAggregate"
+    contribution: FeasibleWorldFold
     route_valid: jnp.ndarray
     route_state_id: jnp.ndarray
     route_decision_domains: jnp.ndarray
@@ -223,21 +224,21 @@ class SelectedCompletedStateIndex:
 
 
 def empty_knowledge_query_cache(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     capacity: int,
 ) -> KnowledgeQueryCache:
     """Allocate an optional performance cache; zero disables caching.
 
     Args:
-        program: Program whose Decision capacity determines exact-key shape.
+        plan: Plan whose Decision capacity determines exact-key shape.
         capacity: Maximum number of cached answers.
 
     Returns:
         An empty fixed-capacity Knowledge Query cache.
     """
 
-    decision_capacity = program.decisions.domain_mask.shape[0]
+    decision_capacity = plan.decisions.domain_mask.shape[0]
     return KnowledgeQueryCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         key_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
@@ -252,21 +253,21 @@ def empty_knowledge_query_cache(
 
 
 def empty_knowledge_frame_cache(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     capacity: int,
 ) -> KnowledgeFrameCache:
     """Allocate request-local fixed storage for complete frame answers.
 
     Args:
-        program: Program whose fixed axes determine cache row shapes.
+        plan: Plan whose fixed axes determine cache row shapes.
         capacity: Maximum complete answers retained for this request.
 
     Returns:
         Empty fixed-shape Knowledge Frame storage.
     """
 
-    decision_capacity = program.decisions.domain_mask.shape[0]
+    decision_capacity = plan.decisions.domain_mask.shape[0]
     return KnowledgeFrameCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         frame_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
@@ -451,21 +452,21 @@ def knowledge_frame_cache_store(
 
 
 def empty_cardinality_cache(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     capacity: int,
 ) -> CardinalityCache:
     """Allocate request-local fixed storage for cardinality fixed points.
 
     Args:
-        program: Program whose fixed axes determine cache row shapes.
+        plan: Plan whose fixed axes determine cache row shapes.
         capacity: Maximum fixed-point answers retained for this request.
 
     Returns:
         Empty fixed-shape cardinality storage.
     """
 
-    decision_capacity = program.decisions.domain_mask.shape[0]
+    decision_capacity = plan.decisions.domain_mask.shape[0]
     return CardinalityCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         cardinality_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
@@ -581,14 +582,14 @@ def cardinality_cache_store(
 
 
 def empty_knowledge_work_cache(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     capacity: int,
 ) -> KnowledgeWorkCache:
     """Allocate all bounded knowledge reuse storage for one exact request.
 
     Args:
-        program: Program whose fixed axes determine cache row shapes.
+        plan: Plan whose fixed axes determine cache row shapes.
         capacity: Maximum rows in each performance-only store.
 
     Returns:
@@ -597,9 +598,9 @@ def empty_knowledge_work_cache(
 
     zero = jnp.asarray(0, dtype=jnp.int32)
     return KnowledgeWorkCache(
-        frames=empty_knowledge_frame_cache(program, capacity=capacity),
-        cardinalities=empty_cardinality_cache(program, capacity=capacity),
-        queries=empty_knowledge_query_cache(program, capacity=capacity),
+        frames=empty_knowledge_frame_cache(plan, capacity=capacity),
+        cardinalities=empty_cardinality_cache(plan, capacity=capacity),
+        queries=empty_knowledge_query_cache(plan, capacity=capacity),
         frame_solve_requests=zero,
         frame_cache_hits=zero,
         frame_cache_misses=zero,
@@ -620,8 +621,8 @@ def empty_knowledge_work_cache(
     )
 
 
-def _empty_selected_completed_state_index(
-    program: GuardedTemporalConstraintProgram,
+def empty_completed_state_index(
+    plan: ActionLocalPlan,
     *,
     capacity: int,
     output_capacity: int,
@@ -633,7 +634,7 @@ def _empty_selected_completed_state_index(
     incoming-route rows. Zero disables reuse without changing exact execution.
 
     Args:
-        program: Program whose Decision capacity determines exact-key shape.
+        plan: Plan whose Decision capacity determines exact-key shape.
         capacity: Maximum rows in each fixed-shape index pool.
         output_capacity: Catalogue-only explanatory rows retained per state.
             Ordinary selected-action solving supplies zero.
@@ -643,14 +644,14 @@ def _empty_selected_completed_state_index(
         An empty collision-safe selected-action index.
     """
 
-    decision_capacity = program.decisions.domain_mask.shape[0]
+    decision_capacity = plan.decisions.domain_mask.shape[0]
     return SelectedCompletedStateIndex(
         state_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         state_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
         state_decision_domains=jnp.zeros(
             (capacity, decision_capacity), dtype=jnp.uint32
         ),
-        contribution=_SelectedInterpretationAggregate(
+        contribution=FeasibleWorldFold(
             count=jnp.zeros((capacity,), dtype=jnp.int32),
             rule_follow=jnp.zeros((capacity, NUM_CLASSIFIERS), dtype=jnp.bool_),
             rule_violation=jnp.zeros((capacity, NUM_CLASSIFIERS), dtype=jnp.bool_),
@@ -684,7 +685,7 @@ def _empty_selected_completed_state_index(
         cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
         cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
         knowledge_work=empty_knowledge_work_cache(
-            program,
+            plan,
             capacity=knowledge_cache_capacity,
         ),
     )
@@ -717,7 +718,7 @@ def query_cache_lookup(
 
     if cache.valid.shape[0] == 0:
         return jnp.asarray(False), jnp.asarray(False)
-    key_hash = _knowledge_key_hash(
+    key_hash = knowledge_key_hash(
         kind,
         frame_id,
         card_id,
@@ -769,7 +770,7 @@ def query_cache_store(
 
     if cache.valid.shape[0] == 0:
         return cache
-    key_hash = _knowledge_key_hash(
+    key_hash = knowledge_key_hash(
         kind,
         frame_id,
         card_id,
@@ -799,7 +800,7 @@ def query_cache_store(
     return lax.cond(has_free, store, lambda value: value, cache)
 
 
-def _knowledge_key_hash(*values: jnp.ndarray) -> jnp.ndarray:
+def knowledge_key_hash(*values: jnp.ndarray) -> jnp.ndarray:
     """Return a cheap non-authoritative shortlist hash for packed key fields."""
 
     result = jnp.asarray(0x811C9DC5, dtype=jnp.uint32)

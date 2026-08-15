@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
@@ -23,7 +24,19 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .results import FrameSolution
+
+@struct.dataclass
+class FrameSolution:
+    """Exact feasible identity edges for one physical Knowledge Frame."""
+
+    satisfiable: jnp.ndarray
+    card_valid: jnp.ndarray
+    identity_domains: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_reused_results: jnp.ndarray
+    supported_edges: jnp.ndarray
+    avoided_duplicate_work: jnp.ndarray
 
 
 def _augment_matching(
@@ -178,7 +191,7 @@ def _complete_copy_assignment(
     return matching, satisfiable, compatible
 
 
-def _has_complete_copy_assignment(
+def has_complete_copy_assignment(
     identity_domains: jnp.ndarray,
     card_valid: jnp.ndarray,
 ) -> jnp.ndarray:

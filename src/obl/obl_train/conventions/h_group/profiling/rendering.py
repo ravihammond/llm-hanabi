@@ -485,13 +485,13 @@ def profile_rate_records(
 ) -> dict[str, dict[str, int | float | None]]:
     """Derive every published HSM performance rate from same-run counters."""
 
-    program = telemetry.program
+    plan = telemetry.plan
     search = telemetry.search
     cache_requests = int(search.completed_state_reuses) + int(search.cache_misses)
     return {
         "pruning": _rate_record(
-            int(program.pruned_decisions),
-            int(program.represented_decisions),
+            int(plan.pruned_decisions),
+            int(plan.represented_decisions),
         ),
         "contradiction": _rate_record(
             int(search.immediately_inconsistent_choices),
@@ -525,7 +525,7 @@ def technical_telemetry_rows(
 ) -> tuple[str, ...]:
     """Translate all same-run work measurements into plain English."""
 
-    program = telemetry.program
+    plan = telemetry.plan
     search = telemetry.search
     overflowed = [
         _PROFILE_COUNTER_LIMIT_LABELS[counter]
@@ -551,14 +551,14 @@ def technical_telemetry_rows(
             "Independent calculations from the observer's viewpoint: "
             f"{int(telemetry.independent_outer_perspective_evaluations)}"
         ),
-        f"Past decision points reconstructed: {int(program.historical_roots)}",
-        f"Current decision points reconstructed: {int(program.current_roots)}",
-        f"Possible rule checks prepared: {int(program.rule_candidates)}",
-        f"Planned play sequences represented: {int(program.connections)}",
-        f"Expected responses represented: {int(program.obligations)}",
-        f"Uncertain choices represented: {int(program.represented_decisions)}",
-        ("Uncertain choices explored: " f"{int(program.relevant_search_decisions)}"),
-        f"Choices proved irrelevant: {int(program.pruned_decisions)}",
+        f"Past decision points reconstructed: {int(plan.historical_roots)}",
+        f"Current decision points reconstructed: {int(plan.current_roots)}",
+        f"Possible rule checks prepared: {int(plan.rule_candidates)}",
+        f"Planned play sequences represented: {int(plan.connections)}",
+        f"Expected responses represented: {int(plan.obligations)}",
+        f"Uncertain choices represented: {int(plan.represented_decisions)}",
+        ("Uncertain choices explored: " f"{int(plan.relevant_search_decisions)}"),
+        f"Choices proved irrelevant: {int(plan.pruned_decisions)}",
         _format_rate("Pruning rate", rates["pruning"]),
         ("Exact solver invocations: " f"{int(search.exact_solver_invocations)}"),
         (
@@ -691,7 +691,7 @@ def format_production_success_report(
             "─────────────────",
             "Games profiled: 1",
             "Action storage: fixed size",
-            "Compiled step programs built: 2",
+            "Compiled action-local plans built: 2",
             f"Game steps run: {config.replay_boundary}",
             f"Replay device dispatches: {replay_device_dispatches}",
             (
@@ -848,7 +848,7 @@ def format_production_failure_report(
             "──────────────────",
             "ONE-RUN EXECUTION",
             "─────────────────",
-            f"Compiled step programs built: {executable_compilations}",
+            f"Compiled action-local plans built: {executable_compilations}",
             f"Game steps run: {step_executions}",
             f"Earlier turns analyzed for conventions: {earlier_hsm_evaluations}",
             (

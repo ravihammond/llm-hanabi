@@ -18,8 +18,8 @@ class RetainedProjection(str, Enum):
     PROFILER = "profiler"
 
 
-class ProgramTable(IntEnum):
-    """Typed Guarded Temporal Constraint Program table ordering."""
+class PlanRelation(IntEnum):
+    """Typed Guarded Temporal Constraint Plan table ordering."""
 
     DECISIONS = 0
     GUARDS = 1
@@ -76,7 +76,7 @@ class StaticHistoryShape:
 
 @dataclass(frozen=True)
 class CompilerShape:
-    """Proof-derived compiler row capacities in :class:`ProgramTable` order.
+    """Proof-derived compiler row capacities in :class:`PlanRelation` order.
 
     Attributes:
         table_rows: Per-table row capacities covering every emission domain.
@@ -105,7 +105,7 @@ class RuntimeShape:
     Attributes:
         topology: Static standard-Hanabi geometry.
         history: Topology-wide Replay Boundary bounds.
-        compiler: Proof-derived Guarded Temporal Constraint Program capacities.
+        compiler: Proof-derived Guarded Temporal Constraint Plan capacities.
         caches: Optional exact-work cache widths.
     """
 
@@ -122,7 +122,7 @@ _TOPOLOGIES = {
     5: (4, 49, 72),
 }
 
-# The offline emission-domain proof uses ProgramTable order. Retained constants
+# The offline emission-domain proof uses PlanRelation order. Retained constants
 # contain no proof prose, byte accounting, or diagnostic payload.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (

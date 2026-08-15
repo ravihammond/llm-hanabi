@@ -1,4 +1,4 @@
-"""Compose behavioral-owner relations consumed by one exact H-Group solve."""
+"""Own the one canonical executable action-local H-Group plan."""
 
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ from .predicate_schema import PhysicalPredicateSetTable, PredicateFormulaTable
 
 
 @struct.dataclass
-class GuardedTemporalConstraintProgram:
-    """Complete typed transient program consumed by the exact solver.
+class ActionLocalPlan:
+    """Complete typed action-local plan consumed by the exact solver.
 
     Attributes:
         decisions: Shared finite-domain decisions.

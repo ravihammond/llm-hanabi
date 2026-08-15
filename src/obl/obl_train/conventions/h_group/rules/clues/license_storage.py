@@ -5,11 +5,11 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 
 
 def append_rule_licenses(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     root_boundary: jnp.ndarray,
     valid: jnp.ndarray,
@@ -20,7 +20,7 @@ def append_rule_licenses(
     physical_card_ids: jnp.ndarray,
     physical_identity_masks: jnp.ndarray,
     physical_predicate_set_ids: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Pack semantic rows without inferring their rule meaning.
 
     Rule owners construct every validity, polarity, classifier, physical-card,
@@ -28,7 +28,7 @@ def append_rule_licenses(
     columns to fixed storage.
     """
 
-    table = program.action_licenses
+    table = plan.action_licenses
     local_count = valid.size
     packed = jnp.nonzero(valid, size=local_count, fill_value=0)[0]
     emitted_count = jnp.sum(valid, dtype=jnp.int32)
@@ -98,4 +98,4 @@ def append_rule_licenses(
             jnp.where(write, kind[packed], jnp.uint8(0)), mode="drop"
         ),
     )
-    return program.replace(action_licenses=licenses), within_capacity
+    return plan.replace(action_licenses=licenses), within_capacity

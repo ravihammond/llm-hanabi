@@ -49,7 +49,7 @@ def compile_action_relationships(
     Args:
         boundary: Prepared current actor boundary.
         request: Authority legality and action coordinate.
-        connections: Relationship-owned exact-program Play Connections.
+        connections: Relationship-owned exact-plan Play Connections.
         obligations: Relationship-owned Prompt/Finesse obligations.
 
     Returns:

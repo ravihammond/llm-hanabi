@@ -12,7 +12,7 @@ from .profile_result import (
     HSMSemanticCoordinateKind,
     HSMUnsatisfiableCore,
 )
-from .semantic import HSMResult
+from .profile_semantic import ProfileSemanticResult
 from ..replay.projection import HSMEvaluationRequest
 
 
@@ -38,7 +38,7 @@ def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:
 
 
 def _unsatisfiable_core(
-    result: HSMResult,
+    result: ProfileSemanticResult,
     request: HSMEvaluationRequest,
     category: jnp.ndarray,
 ) -> HSMUnsatisfiableCore:
@@ -89,7 +89,7 @@ def _unsatisfiable_core(
 
 
 def profiled_catalogue_status(
-    result: HSMResult,
+    result: ProfileSemanticResult,
     request: HSMEvaluationRequest,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
     """Return exact logical completion status without revalidating trusted output.

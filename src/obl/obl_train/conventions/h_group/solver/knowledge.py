@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .vocabulary import KnowledgeQueryKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -26,7 +26,7 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
 
 from .cache import (
     KnowledgeWorkCache,
-    _knowledge_key_hash,
+    knowledge_key_hash,
     cardinality_cache_lookup,
     cardinality_cache_store,
     empty_knowledge_work_cache,
@@ -36,16 +36,16 @@ from .cache import (
     query_cache_store,
 )
 from .cardinality import propagate_cardinalities
-from .matching import _has_complete_copy_assignment, enforce_copy_feasibility
-from .predicates import _guard_is_true, _source_is_active
-from .relations import prepare_knowledge_frame_domains
-from .results import FrameSolution
+from .matching import has_complete_copy_assignment, enforce_copy_feasibility
+from .predicates import guard_is_true, source_is_active
+from .propagation import prepare_knowledge_frame_domains
+from .matching import FrameSolution
 from .state import SolverState, initialize_solver_state, narrow_decision
 from .work import saturating_add_count
 
 
 def solve_knowledge_frame(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState | None = None,
     *,
@@ -56,7 +56,7 @@ def solve_knowledge_frame(
     """Solve exact Physical Card Identity feasibility for one frame.
 
     Args:
-        program: Compiled Guarded Temporal Constraint Program.
+        plan: Compiled Guarded Temporal Constraint Plan.
         frame_id: Knowledge Frame row to solve.
         state: Optional already-narrowed Solver State.
         assumed_card_id: Optional Stable Card constrained by a subsolve.
@@ -69,7 +69,7 @@ def solve_knowledge_frame(
     """
 
     if state is None:
-        state = initialize_solver_state(program)
+        state = initialize_solver_state(plan)
     if assumed_card_id is None:
         assumed_card_id = jnp.asarray(-1, dtype=jnp.int32)
     if assumed_identity_mask is None:
@@ -77,7 +77,7 @@ def solve_knowledge_frame(
     if assumed_identity_domains is None:
         assumed_identity_domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
     domains, card_valid, nonempty = prepare_knowledge_frame_domains(
-        program,
+        plan,
         frame_id,
         state,
         assumed_card_id,
@@ -85,7 +85,7 @@ def solve_knowledge_frame(
         assumed_identity_domains,
     )
     domains, cardinalities_consistent, _ = propagate_cardinalities(
-        program, frame_id, domains, state
+        plan, frame_id, domains, state
     )
     solution = enforce_copy_feasibility(domains, card_valid)
     return solution.replace(
@@ -98,8 +98,8 @@ def solve_knowledge_frame(
     )
 
 
-def _solve_knowledge_frame_cached(
-    program: GuardedTemporalConstraintProgram,
+def solve_knowledge_frame_cached(
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     work: KnowledgeWorkCache,
@@ -123,7 +123,7 @@ def _solve_knowledge_frame_cached(
         if assumed_identity_domains is None
         else assumed_identity_domains
     )
-    frame_hash = _knowledge_key_hash(
+    frame_hash = knowledge_key_hash(
         frame_id,
         state.decision_domains,
         state.consistent,
@@ -184,14 +184,14 @@ def _solve_knowledge_frame_cached(
         """
 
         input_domains, card_valid, nonempty = prepare_knowledge_frame_domains(
-            program,
+            plan,
             frame_id,
             state,
             assumed_card_id,
             assumed_identity_mask,
             assumed_identity_domains,
         )
-        cardinality_hash = _knowledge_key_hash(
+        cardinality_hash = knowledge_key_hash(
             frame_id,
             state.decision_domains,
             input_domains,
@@ -213,7 +213,7 @@ def _solve_knowledge_frame_cached(
             """Compute and cache the cardinality fixed point on a cache miss."""
 
             domains, consistent, passes = propagate_cardinalities(
-                program,
+                plan,
                 frame_id,
                 input_domains,
                 state,
@@ -304,14 +304,14 @@ def _solve_knowledge_frame_cached(
     return lax.cond(hit, lambda current: (cached, current), compute, work)
 
 
-def _solve_knowledge_queries_cached(
-    program: GuardedTemporalConstraintProgram,
+def solve_knowledge_queries_cached(
+    plan: ActionLocalPlan,
     state: SolverState,
     work: KnowledgeWorkCache,
 ) -> tuple[SolverState, KnowledgeWorkCache]:
     """Resolve dependency-ordered queries with exact request-local reuse."""
 
-    queries = program.knowledge_queries
+    queries = plan.knowledge_queries
 
     def solve_query(index, current):
         """Resolve one dependency-ordered knowledge query into its Decision."""
@@ -319,11 +319,11 @@ def _solve_knowledge_queries_cached(
         current_state, current_work = current
         active = (
             queries.valid[index]
-            & _guard_is_true(
-                program, current_state.decision_domains, queries.guard_id[index]
+            & guard_is_true(
+                plan, current_state.decision_domains, queries.guard_id[index]
             )
-            & _source_is_active(
-                program,
+            & source_is_active(
+                plan,
                 current_state,
                 queries.source_id[index],
                 queries.frame_id[index],
@@ -367,8 +367,8 @@ def _solve_knowledge_queries_cached(
                     All card domains retain the solver's fixed Stable-Card axis.
                 """
 
-                subsolve, work_value = _solve_knowledge_frame_cached(
-                    program,
+                subsolve, work_value = solve_knowledge_frame_cached(
+                    plan,
                     queries.frame_id[index],
                     value_state,
                     work_value,
@@ -376,8 +376,8 @@ def _solve_knowledge_queries_cached(
                     assumed_identity_mask=assumption,
                 )
                 # Marginals alone are insufficient for exact epistemic answers.
-                satisfiable = subsolve.satisfiable & _has_feasible_frame_candidate(
-                    program,
+                satisfiable = subsolve.satisfiable & has_feasible_frame_candidate(
+                    plan,
                     queries.frame_id[index],
                     value_state,
                     subsolve,
@@ -420,7 +420,7 @@ def _solve_knowledge_queries_cached(
             return (
                 narrow_decision(
                     value_state,
-                    program,
+                    plan,
                     queries.result_decision_id[index],
                     answer_domain,
                 ),
@@ -436,29 +436,29 @@ def _solve_knowledge_queries_cached(
 
 
 def solve_knowledge_queries(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     state: SolverState,
 ) -> SolverState:
     """Resolve dependency-ordered POSSIBLE and KNOWN rows by exact subsolves.
 
     Args:
-        program: Compiled program with dependency-ordered exact query rows.
+        plan: Compiled plan with dependency-ordered exact query rows.
         state: Complete Decision context for the owning Knowledge Frames.
 
     Returns:
         State narrowed by every active exact query answer.
     """
 
-    solved, _ = _solve_knowledge_queries_cached(
-        program,
+    solved, _ = solve_knowledge_queries_cached(
+        plan,
         state,
-        empty_knowledge_work_cache(program, capacity=0),
+        empty_knowledge_work_cache(plan, capacity=0),
     )
     return solved
 
 
-def _has_feasible_frame_candidate(
-    program: GuardedTemporalConstraintProgram,
+def has_feasible_frame_candidate(
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     solution: FrameSolution,
@@ -568,7 +568,7 @@ def _has_feasible_frame_candidate(
                 )
                 propagated_domains, cardinalities_consistent, _ = (
                     propagate_cardinalities(
-                        program,
+                        plan,
                         frame_id,
                         propagation_domains,
                         state,
@@ -585,7 +585,7 @@ def _has_feasible_frame_candidate(
                 child_satisfiable = (
                     cardinalities_consistent
                     & nonempty
-                    & _has_complete_copy_assignment(
+                    & has_complete_copy_assignment(
                         child_domains,
                         solution.card_valid,
                     )

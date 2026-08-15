@@ -4,30 +4,30 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 
 def derived_knowledge_query_decisions(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
 ) -> jnp.ndarray:
     """Return result Decisions solved exactly rather than searched as choices."""
 
-    queries = program.knowledge_queries
+    queries = plan.knowledge_queries
     result_id = queries.result_decision_id
     safe_result = jnp.maximum(result_id, 0)
     return (
-        jnp.zeros_like(program.decisions.valid)
+        jnp.zeros_like(plan.decisions.valid)
         .at[safe_result]
         .max(queries.valid & (result_id >= 0), mode="drop")
     )
 
 
 def canonical_decision_keys(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Build the PRD's deterministic semantic tie-break fields."""
 
-    capacity = program.decisions.valid.shape[0]
+    capacity = plan.decisions.valid.shape[0]
     sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     event = jnp.full((capacity,), sentinel, dtype=jnp.int32)
     rule = jnp.full((capacity,), sentinel, dtype=jnp.int32)
@@ -40,8 +40,8 @@ def canonical_decision_keys(
         contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
         return current.at[safe_ids].min(contributions, mode="drop")
 
-    sources = program.sources
-    safe_decision_sources = jnp.maximum(program.decisions.source_id, 0)
+    sources = plan.sources
+    safe_decision_sources = jnp.maximum(plan.decisions.source_id, 0)
     direct_source_events = sources.source_transition_index[
         safe_decision_sources
     ].astype(jnp.int32)
@@ -49,11 +49,11 @@ def canonical_decision_keys(
         event,
         jnp.arange(capacity, dtype=jnp.int32),
         direct_source_events,
-        program.decisions.valid
-        & (program.decisions.source_id >= 0)
+        plan.decisions.valid
+        & (plan.decisions.source_id >= 0)
         & sources.valid[safe_decision_sources],
     )
-    guards = program.guards
+    guards = plan.guards
     safe_guard_sources = jnp.maximum(guards.source_id, 0)
     event = scatter_min(
         event,
@@ -62,7 +62,7 @@ def canonical_decision_keys(
         guards.valid & (guards.source_id >= 0) & sources.valid[safe_guard_sources],
     )
 
-    licenses = program.action_licenses
+    licenses = plan.action_licenses
     rule = scatter_min(
         rule,
         licenses.decision_id,
@@ -87,15 +87,15 @@ def canonical_decision_keys(
             table.valid,
         )
 
-    focused = program.focused_interpretations
+    focused = plan.focused_interpretations
     card = include_card(focused, "meaning_decision_id", focused.focus_card_id)
-    connections = program.play_connections
+    connections = plan.play_connections
     card = include_card(connections, "identity_decision_id", connections.focus_card_id)
     card = include_card(connections, "progress_decision_id", connections.focus_card_id)
-    prerequisites = program.play_prerequisites
+    prerequisites = plan.play_prerequisites
     card = include_card(prerequisites, "identity_decision_id", prerequisites.card_id)
     card = include_card(prerequisites, "witness_decision_id", prerequisites.card_id)
-    witnesses = program.witnesses
+    witnesses = plan.witnesses
     card = include_card(witnesses, "owner_decision_id", witnesses.card_id)
     card = include_card(witnesses, "identity_decision_id", witnesses.card_id)
 
@@ -117,7 +117,7 @@ def canonical_decision_keys(
     guard_card = include_guard_card(guard_card, connections, connections.focus_card_id)
     guard_card = include_guard_card(guard_card, prerequisites, prerequisites.card_id)
     guard_card = include_guard_card(guard_card, witnesses, witnesses.card_id)
-    restrictions = program.identity_restrictions
+    restrictions = plan.identity_restrictions
     guard_card = include_guard_card(guard_card, restrictions, restrictions.card_id)
     card = scatter_min(card, guards.decision_id, guard_card, guards.valid)
 
@@ -125,6 +125,6 @@ def canonical_decision_keys(
         event,
         rule,
         card,
-        program.decisions.kind.astype(jnp.int32),
+        plan.decisions.kind.astype(jnp.int32),
         jnp.arange(capacity, dtype=jnp.int32),
     )

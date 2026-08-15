@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from obl.obl_train.conventions.h_group.solver.capacities import (
-    ProgramTable,
+    PlanRelation,
     RetainedProjection,
     retained_runtime_shape,
 )
@@ -68,7 +68,7 @@ def test_offline_proof_covers_each_retained_projection_family(
         selected=projection is RetainedProjection.SELECTED,
     )
 
-    assert len(proven) == len(ProgramTable)
+    assert len(proven) == len(PlanRelation)
     assert all(
         runtime_rows >= proven_rows
         for runtime_rows, proven_rows in zip(
@@ -102,10 +102,10 @@ def test_mistaken_action_fixed_point_is_bounded_for_each_topology(
     assert proof.fixed_point_pass_bound <= profiler.topology.max_boundaries
     assert proof.dependency_propagation_bound == 6
     assert (
-        selected.compiler.table_rows[ProgramTable.SOURCES]
+        selected.compiler.table_rows[PlanRelation.SOURCES]
         >= proof.retractable_source_bound
     )
     assert (
-        profiler.compiler.table_rows[ProgramTable.SOURCES]
+        profiler.compiler.table_rows[PlanRelation.SOURCES]
         >= proof.retractable_source_bound
     )

@@ -13,13 +13,12 @@ from ..replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..solver.capacities import license_contribution_count
-from ..solver.diagnostics import SolverDiagnostics
-from .semantic import HSMResult
+from .profile_semantic import ProfileSemanticResult, SolverDiagnostics
 
 if TYPE_CHECKING:
     pass
 from ..solver.vocabulary import KnowledgeFrameKind
-from ..solver.results import KnowledgeWorkCounts
+from ..solver.work import KnowledgeWorkCounts
 from ..solver.work import add_knowledge_work_counts, empty_knowledge_work_counts
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -126,11 +125,11 @@ def merge_knowledge_work_diagnostics(
     )
 
 
-def _include_mistaken_action_knowledge_work(
-    result: HSMResult,
+def include_knowledge_work(
+    result: ProfileSemanticResult,
     work: KnowledgeWorkCounts,
-) -> HSMResult:
-    """Add historical-root exact-knowledge work to published diagnostics."""
+) -> ProfileSemanticResult:
+    """Add one exact-knowledge work contribution to profiler diagnostics."""
 
     return result.replace(
         solver_diagnostics=merge_knowledge_work_diagnostics(

@@ -1,6 +1,6 @@
-"""Collect one selected action from the canonical exact traversal.
+"""Solve one canonical action-local plan through the exact traversal.
 
-Selected solving narrows the shared guarded program to one authority-legal
+Selected solving narrows the shared guarded plan to one authority-legal
 action, schedules relevant decision residuals, and folds verified Semantic
 Cells to a Follow/Violation pair. Physical traversal and activation remain in
 their canonical owners; this module retains only selected-width aggregation
@@ -13,135 +13,107 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
-from ..replay.limits import (
-    MAX_ACTIONS,
-)
 from .action_licenses import compact_action_licenses
-from .hierarchy import reduce_hierarchy
-from .vocabulary import NUM_CLASSIFIERS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 from .cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 )
 
-from .activation import interpretation_reducers
 from .cache import (
     KnowledgeWorkCache,
     SelectedCompletedStateIndex,
-    _empty_selected_completed_state_index,
+    empty_completed_state_index,
 )
 from .decisions import (
-    _run_sequential_decision_search,
-    _selected_relevant_decisions,
+    run_decision_search,
+    relevant_decisions_for_action,
 )
 from .decision_order import (
     canonical_decision_keys,
     derived_knowledge_query_decisions,
 )
 from .knowledge import (
-    _solve_knowledge_queries_cached,
+    solve_knowledge_queries_cached,
 )
-from .relations import compile_exact_static_plan
-from .results import (
-    ExactSelectedSolveResult,
-    _ExactSelectedSolveWithOutputs,
-    _SelectedInterpretationAggregate,
+from .fold import (
+    FeasibleWorldFold,
+    empty_feasible_world_fold,
+    fold_semantic_cell,
+    merge_feasible_world_fold,
 )
 from .semantic_cells import (
-    _compile_exact_semantic_program,
-    stream_exact_semantic_cells,
+    compile_semantic_partition,
+    traverse_semantic_cells,
 )
-from .state import SolverState, _restore_solver_state
-from .work import saturating_add_count
+from .state import SolverState, restore_solver_state
+from .work import SchedulerDiagnostics, saturating_add_count
+
+
+@struct.dataclass
+class ExactActionSolve:
+    """Exact classification retained for one selected Canonical Action."""
+
+    satisfiable: jnp.ndarray
+    retained_interpretation_count: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    universal_rule_violation_mask: jnp.ndarray
+    final_follow: jnp.ndarray
+    final_violation: jnp.ndarray
+    universal_final_violation: jnp.ndarray
+    decision_count: jnp.ndarray
+    propagation_count: jnp.ndarray
+    scheduler: SchedulerDiagnostics
+
+
+@struct.dataclass
+class ActionSolveWithOutputs:
+    """One exact action solve plus profiler-only explanatory rows."""
+
+    selected: ExactActionSolve
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
+    supported_output_identity_mask: jnp.ndarray
 
 
 def _compute_selected_leaf_contribution(
     state: SolverState,
-    aggregate: _SelectedInterpretationAggregate,
+    aggregate: FeasibleWorldFold,
     work: KnowledgeWorkCache,
     *,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
-    semantic_program,
+    semantic_partition,
     selected_action_id: jnp.ndarray,
     collect_outputs: bool,
-    static_plan,
-) -> tuple[_SelectedInterpretationAggregate, KnowledgeWorkCache]:
+) -> tuple[FeasibleWorldFold, KnowledgeWorkCache]:
     """Solve one propagated residual into selected-action reducers."""
-    safe_selected_action = jnp.clip(selected_action_id, 0, MAX_ACTIONS - 1)
-
     def retain_verified(
         physical_identity_domains: jnp.ndarray,
-        value: _SelectedInterpretationAggregate,
-    ) -> _SelectedInterpretationAggregate:
+        value: FeasibleWorldFold,
+    ) -> FeasibleWorldFold:
         """Fold one verified cell into the selected-action collector."""
-
-        (
-            catalogue_rule_follow,
-            catalogue_rule_violation,
-            _,
-            retained_output_active,
-            retained_output_identity_mask,
-        ) = interpretation_reducers(
-            program,
+        return fold_semantic_cell(
+            value,
+            plan,
             frame_id,
             state,
             physical_identity_domains,
-            static_plan=static_plan,
-            selected_action_id=selected_action_id,
-        )
-        rule_follow = catalogue_rule_follow[:, safe_selected_action]
-        rule_violation = catalogue_rule_violation[:, safe_selected_action]
-        if collect_outputs:
-            output_active = retained_output_active
-            output_identity_mask = retained_output_identity_mask
-        else:
-            output_active = jnp.zeros((0,), dtype=jnp.bool_)
-            output_identity_mask = jnp.zeros((0,), dtype=jnp.uint32)
-        hierarchy = reduce_hierarchy(rule_follow, rule_violation)
-        first = value.count == 0
-        return value.replace(
-            count=saturating_add_count(value.count, jnp.int32(1)),
-            rule_follow=jnp.where(first, rule_follow, value.rule_follow & rule_follow),
-            rule_violation=value.rule_violation | rule_violation,
-            universal_rule_violation=jnp.where(
-                first,
-                rule_violation,
-                value.universal_rule_violation & rule_violation,
-            ),
-            final_follow=jnp.where(
-                first, hierarchy.follow, value.final_follow & hierarchy.follow
-            ),
-            final_violation=value.final_violation | hierarchy.violation,
-            universal_final_violation=jnp.where(
-                first,
-                hierarchy.violation,
-                value.universal_final_violation & hierarchy.violation,
-            ),
-            output_active=jnp.where(
-                first, output_active, value.output_active & output_active
-            ),
-            output_identity_mask=jnp.where(
-                first,
-                output_identity_mask,
-                value.output_identity_mask | output_identity_mask,
-            ),
-            supported_output_active=jnp.where(
-                first,
-                output_active,
-                value.supported_output_active | output_active,
-            ),
+            selected_action_id,
+            collect_outputs=collect_outputs,
         )
 
-    return stream_exact_semantic_cells(
-        program,
+    return traverse_semantic_cells(
+        plan,
         frame_id,
         state,
-        semantic_program,
+        semantic_partition,
         aggregate,
         work,
         retain_verified,
@@ -150,25 +122,24 @@ def _compute_selected_leaf_contribution(
 
 def _retain_selected_leaf(
     state: SolverState,
-    value: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
+    value: tuple[FeasibleWorldFold, SelectedCompletedStateIndex],
     *,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     selected_relevant: jnp.ndarray,
     knowledge_queries_enabled: bool,
-    empty: _SelectedInterpretationAggregate,
+    empty: FeasibleWorldFold,
     frame_id: jnp.ndarray,
-    semantic_program,
+    semantic_partition,
     selected_action_id: jnp.ndarray,
     collect_outputs: bool,
-    static_plan,
-) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+) -> tuple[FeasibleWorldFold, SelectedCompletedStateIndex]:
     """Reuse or completely solve one selected-action residual."""
     aggregate, index = value
     if knowledge_queries_enabled:
         solved, knowledge_work = lax.cond(
-            program.knowledge_queries.count > 0,
-            lambda current: _solve_knowledge_queries_cached(
-                program, current[0], current[1]
+            plan.knowledge_queries.count > 0,
+            lambda current: solve_knowledge_queries_cached(
+                plan, current[0], current[1]
             ),
             lambda current: current,
             (state, index.knowledge_work),
@@ -177,7 +148,7 @@ def _retain_selected_leaf(
         solved, knowledge_work = (state, index.knowledge_work)
     index = index.replace(knowledge_work=knowledge_work)
     residual_domains = jnp.where(
-        selected_relevant, solved.decision_domains, program.decisions.domain_mask
+        selected_relevant, solved.decision_domains, plan.decisions.domain_mask
     )
     weights = jnp.arange(
         1, residual_domains.shape[0] + 1, dtype=jnp.uint32
@@ -190,13 +161,13 @@ def _retain_selected_leaf(
     )
 
     def compute(
-        current: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
+        current: tuple[FeasibleWorldFold, SelectedCompletedStateIndex],
         *,
         state_hit: jnp.ndarray,
         store_state: jnp.ndarray,
         state_id: jnp.ndarray,
         route_row: jnp.ndarray,
-    ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+    ) -> tuple[FeasibleWorldFold, SelectedCompletedStateIndex]:
         """Solve and optionally cache one previously unseen residual."""
 
         current_aggregate, current_index = current
@@ -204,12 +175,11 @@ def _retain_selected_leaf(
             solved,
             empty,
             current_index.knowledge_work,
-            program=program,
+            plan=plan,
             frame_id=frame_id,
-            semantic_program=semantic_program,
+            semantic_partition=semantic_partition,
             selected_action_id=selected_action_id,
             collect_outputs=collect_outputs,
-            static_plan=static_plan,
         )
         current_index = current_index.replace(
             knowledge_work=knowledge_work,
@@ -245,7 +215,7 @@ def _retain_selected_leaf(
                 store_state, store, lambda stored: stored, current_index
             )
         return (
-            _merge_selected_contribution(current_aggregate, contribution),
+            merge_feasible_world_fold(current_aggregate, contribution),
             current_index,
         )
 
@@ -283,8 +253,8 @@ def _retain_selected_leaf(
     pending_state_id = jnp.where(state_hit, matched_state_id, free_state_id)
 
     def skip_identical(
-        current: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
-    ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+        current: tuple[FeasibleWorldFold, SelectedCompletedStateIndex],
+    ) -> tuple[FeasibleWorldFold, SelectedCompletedStateIndex]:
         """Skip a route already represented by the selected aggregate."""
 
         current_aggregate, current_index = current
@@ -298,14 +268,14 @@ def _retain_selected_leaf(
         )
 
     def replay(
-        current: tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex],
-    ) -> tuple[_SelectedInterpretationAggregate, SelectedCompletedStateIndex]:
+        current: tuple[FeasibleWorldFold, SelectedCompletedStateIndex],
+    ) -> tuple[FeasibleWorldFold, SelectedCompletedStateIndex]:
         """Reuse a cached residual through a distinct guard route."""
 
         current_aggregate, current_index = current
         contribution = _selected_contribution_row(current_index, matched_state_id)
         return (
-            _merge_selected_contribution(current_aggregate, contribution),
+            merge_feasible_world_fold(current_aggregate, contribution),
             current_index.replace(
                 route_valid=current_index.route_valid.at[route_row].set(True),
                 route_state_id=current_index.route_state_id.at[route_row].set(
@@ -342,88 +312,12 @@ def _retain_selected_leaf(
     )
 
 
-def _merge_selected_contribution(
-    aggregate: _SelectedInterpretationAggregate,
-    contribution: _SelectedInterpretationAggregate,
-) -> _SelectedInterpretationAggregate:
-    """Merge one complete residual through selected-action fixed reducers.
-
-    Args:
-        aggregate: Selected-action results accumulated across earlier routes.
-        contribution: Fully solved result for one completed residual.
-
-    Returns:
-        The aggregate after universal and existential reductions.
-    """
-
-    def merge(
-        current: _SelectedInterpretationAggregate,
-    ) -> _SelectedInterpretationAggregate:
-        """Combine one nonempty residual with the selected aggregate."""
-
-        first = current.count == 0
-        return current.replace(
-            count=saturating_add_count(current.count, contribution.count),
-            rule_follow=jnp.where(
-                first,
-                contribution.rule_follow,
-                current.rule_follow & contribution.rule_follow,
-            ),
-            rule_violation=current.rule_violation | contribution.rule_violation,
-            universal_rule_violation=jnp.where(
-                first,
-                contribution.universal_rule_violation,
-                (
-                    current.universal_rule_violation
-                    & contribution.universal_rule_violation
-                ),
-            ),
-            final_follow=jnp.where(
-                first,
-                contribution.final_follow,
-                current.final_follow & contribution.final_follow,
-            ),
-            final_violation=current.final_violation | contribution.final_violation,
-            universal_final_violation=jnp.where(
-                first,
-                contribution.universal_final_violation,
-                (
-                    current.universal_final_violation
-                    & contribution.universal_final_violation
-                ),
-            ),
-            output_active=jnp.where(
-                first,
-                contribution.output_active,
-                current.output_active & contribution.output_active,
-            ),
-            output_identity_mask=jnp.where(
-                first,
-                contribution.output_identity_mask,
-                current.output_identity_mask | contribution.output_identity_mask,
-            ),
-            supported_output_active=jnp.where(
-                first,
-                contribution.supported_output_active,
-                (
-                    current.supported_output_active
-                    | contribution.supported_output_active
-                ),
-            ),
-        )
-
-    return lax.cond(
-        contribution.count > 0,
-        merge,
-        lambda current: current,
-        aggregate,
-    )
 
 
 def _selected_contribution_row(
     index: SelectedCompletedStateIndex,
     row: jnp.ndarray,
-) -> _SelectedInterpretationAggregate:
+) -> FeasibleWorldFold:
     """Return the reduced exact contribution owned by one completed state.
 
     Args:
@@ -440,7 +334,7 @@ def _selected_contribution_row(
 def _store_selected_contribution(
     index: SelectedCompletedStateIndex,
     row: jnp.ndarray,
-    contribution: _SelectedInterpretationAggregate,
+    contribution: FeasibleWorldFold,
 ) -> SelectedCompletedStateIndex:
     """Store one fully computed selected contribution in a fixed state row.
 
@@ -462,8 +356,8 @@ def _store_selected_contribution(
     )
 
 
-def _enumerate_selected_program_with_work(
-    program: GuardedTemporalConstraintProgram,
+def enumerate_action_plan_with_work(
+    plan: ActionLocalPlan,
     *,
     frame_id: jnp.ndarray,
     selected_action_id: jnp.ndarray,
@@ -475,11 +369,11 @@ def _enumerate_selected_program_with_work(
     knowledge_queries_enabled: bool = True,
     collect_outputs: bool = False,
     initial_knowledge_work: KnowledgeWorkCache | None = None,
-) -> tuple[_ExactSelectedSolveWithOutputs, KnowledgeWorkCache]:
+) -> tuple[ActionSolveWithOutputs, KnowledgeWorkCache]:
     """Enumerate a selected-action slice with bounded completed-state reuse.
 
     Args:
-        program: Compiled Guarded Temporal Constraint Program.
+        plan: Compiled Guarded Temporal Constraint Plan.
         frame_id: Knowledge Frame verified by each residual solve.
         selected_action_id: Canonical Action classified by the reducers.
         reverse_values: Whether to reverse finite-domain traversal order.
@@ -489,7 +383,7 @@ def _enumerate_selected_program_with_work(
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
-            of the static program shape.
+            of the static plan shape.
         collect_outputs: Whether to retain catalogue-only explanatory rows.
         initial_knowledge_work: Optional request-shared exact Knowledge Frame
             cache and counters retained from earlier candidate actions.
@@ -498,17 +392,17 @@ def _enumerate_selected_program_with_work(
         The exact fixed-shape selected-action aggregate and updated shared
         exact-knowledge work.
     """
-    selected_relevant = _selected_relevant_decisions(
-        program, selected_action_id, frame_id
+    selected_relevant = relevant_decisions_for_action(
+        plan, selected_action_id, frame_id
     )
     search_mask = (
-        program.decisions.valid
+        plan.decisions.valid
         & (selected_relevant | ~jnp.asarray(enable_relevance_pruning))
-        & ~derived_knowledge_query_decisions(program)
+        & ~derived_knowledge_query_decisions(plan)
     )
-    domain_width = lax.population_count(program.decisions.domain_mask).astype(jnp.int32)
+    domain_width = lax.population_count(plan.decisions.domain_mask).astype(jnp.int32)
     event_key, rule_key, card_key, kind_key, decision_key = canonical_decision_keys(
-        program
+        plan
     )
     sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
 
@@ -531,27 +425,15 @@ def _enumerate_selected_program_with_work(
         )
     )
     search_decision_count = jnp.sum(search_mask, dtype=jnp.int32)
-    root = _restore_solver_state(program, program.decisions.domain_mask)
-    semantic_program = _compile_exact_semantic_program(
-        program, selected_action_id=selected_action_id
+    root = restore_solver_state(plan, plan.decisions.domain_mask)
+    semantic_partition = compile_semantic_partition(
+        plan, selected_action_id=selected_action_id
     )
-    static_plan = compile_exact_static_plan(program) if collect_outputs else None
-    output_capacity = program.output_contributions.valid.size if collect_outputs else 0
-    empty = _SelectedInterpretationAggregate(
-        count=jnp.asarray(0, dtype=jnp.int32),
-        rule_follow=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-        rule_violation=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-        universal_rule_violation=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-        final_follow=jnp.asarray(False),
-        final_violation=jnp.asarray(False),
-        universal_final_violation=jnp.asarray(False),
-        output_active=jnp.zeros((output_capacity,), dtype=jnp.bool_),
-        output_identity_mask=jnp.zeros((output_capacity,), dtype=jnp.uint32),
-        supported_output_active=jnp.zeros((output_capacity,), dtype=jnp.bool_),
-    )
+    output_capacity = plan.output_contributions.valid.size if collect_outputs else 0
+    empty = empty_feasible_world_fold(output_capacity)
 
-    empty_index = _empty_selected_completed_state_index(
-        program,
+    empty_index = empty_completed_state_index(
+        plan,
         capacity=merge_cache_capacity,
         output_capacity=output_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
@@ -559,8 +441,8 @@ def _enumerate_selected_program_with_work(
     if initial_knowledge_work is not None:
         empty_index = empty_index.replace(knowledge_work=initial_knowledge_work)
 
-    (aggregate, completed_index), scheduler = _run_sequential_decision_search(
-        program,
+    (aggregate, completed_index), scheduler = run_decision_search(
+        plan,
         root=root,
         decision_ids=decision_ids,
         search_decision_count=search_decision_count,
@@ -568,15 +450,14 @@ def _enumerate_selected_program_with_work(
         retain_leaf=lambda state, value: _retain_selected_leaf(
             state,
             value,
-            program=program,
+            plan=plan,
             selected_relevant=selected_relevant,
             knowledge_queries_enabled=knowledge_queries_enabled,
             empty=empty,
             frame_id=frame_id,
-            semantic_program=semantic_program,
+            semantic_partition=semantic_partition,
             selected_action_id=selected_action_id,
             collect_outputs=collect_outputs,
-            static_plan=static_plan,
         ),
         reverse_values=reverse_values,
     )
@@ -612,8 +493,8 @@ def _enumerate_selected_program_with_work(
         counter_max,
         aggregate.count * work_per_interpretation,
     )
-    result = _ExactSelectedSolveWithOutputs(
-        selected=ExactSelectedSolveResult(
+    result = ActionSolveWithOutputs(
+        selected=ExactActionSolve(
             satisfiable=aggregate.count > 0,
             retained_interpretation_count=aggregate.count,
             rule_follow_mask=aggregate.rule_follow,
@@ -640,8 +521,8 @@ def _enumerate_selected_program_with_work(
     return (result, completed_index.knowledge_work)
 
 
-def _enumerate_selected_program(
-    program: GuardedTemporalConstraintProgram,
+def enumerate_action_plan(
+    plan: ActionLocalPlan,
     *,
     frame_id: jnp.ndarray,
     selected_action_id: jnp.ndarray,
@@ -651,11 +532,11 @@ def _enumerate_selected_program(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-) -> ExactSelectedSolveResult:
+) -> ExactActionSolve:
     """Return one selected-action result without exposing reuse storage."""
 
-    result, _ = _enumerate_selected_program_with_work(
-        program,
+    result, _ = enumerate_action_plan_with_work(
+        plan,
         frame_id=frame_id,
         selected_action_id=selected_action_id,
         reverse_values=reverse_values,
@@ -678,8 +559,8 @@ def _enumerate_selected_program(
         "knowledge_queries_enabled",
     ),
 )
-def solve_selected_action_plan(
-    program: GuardedTemporalConstraintProgram,
+def solve_action_plan(
+    plan: ActionLocalPlan,
     *,
     frame_id: jnp.ndarray,
     root_boundary: jnp.ndarray,
@@ -693,7 +574,7 @@ def solve_selected_action_plan(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-) -> tuple[ExactSelectedSolveResult, jnp.ndarray]:
+) -> tuple[ExactActionSolve, jnp.ndarray]:
     """Solve one root/action slice of the canonical guarded plan.
 
     Current training and accepted historical actions call this same interface.
@@ -701,7 +582,7 @@ def solve_selected_action_plan(
     non-retracted convention Sources active. Literal Sources are immutable.
 
     Args:
-        program: Canonical guarded plan containing action-local rule rows.
+        plan: Canonical guarded plan containing action-local rule rows.
         frame_id: Observer-relative physical Knowledge Frame for exact solving.
         root_boundary: Exact pre-action Replay Boundary owned by the root.
         selected_action_id: Authority-accepted Canonical Action ID.
@@ -721,20 +602,20 @@ def solve_selected_action_plan(
 
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
-    if not 0 < license_row_capacity <= program.action_licenses.valid.size:
+    if not 0 < license_row_capacity <= plan.action_licenses.valid.size:
         raise ValueError("selected Action License capacity is invalid")
-    if disabled_sources.shape != program.sources.valid.shape:
+    if disabled_sources.shape != plan.sources.valid.shape:
         raise ValueError("disabled Source mask must match the canonical Source axis")
-    source_transition = program.sources.source_transition_index.astype(jnp.int32)
-    source_active = program.sources.literal | (
+    source_transition = plan.sources.source_transition_index.astype(jnp.int32)
+    source_active = plan.sources.literal | (
         (source_transition >= 0)
         & (source_transition < root_boundary)
         & ~disabled_sources
     )
-    program = program.replace(
-        sources=program.sources.replace(valid=program.sources.valid & source_active)
+    plan = plan.replace(
+        sources=plan.sources.replace(valid=plan.sources.valid & source_active)
     )
-    licenses = program.action_licenses
+    licenses = plan.action_licenses
     selected_rows = (
         licenses.valid
         & (licenses.root_boundary == root_boundary)
@@ -755,10 +636,10 @@ def solve_selected_action_plan(
         & predicate_width_fits
         & (compact.count <= compact.valid.size)
     )
-    selected_program = program.replace(action_licenses=compact)
+    selected_plan = plan.replace(action_licenses=compact)
     return (
-        _enumerate_selected_program(
-            selected_program,
+        enumerate_action_plan(
+            selected_plan,
             frame_id=frame_id,
             selected_action_id=selected_action_id,
             reverse_values=reverse_values,

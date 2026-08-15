@@ -21,8 +21,7 @@ from ..history.interpretation import (
 )
 from .profile_status import profiled_catalogue_status
 from .knowledge import (
-    project_compiled_knowledge,
-    project_modeled_self_beliefs,
+    classify_selected_action_plan,
     project_profiled_catalogue_knowledge,
 )
 from .profile_result import (
@@ -55,7 +54,7 @@ PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
 
 
 def _active_source_rows(
-    program: Any,
+    plan: Any,
     row_source_ids: jnp.ndarray,
     disabled_sources: jnp.ndarray,
 ) -> jnp.ndarray:
@@ -65,7 +64,7 @@ def _active_source_rows(
     Source row outside the resolved disabled set.
 
     Args:
-        program: Canonical program containing the Source table.
+        plan: Canonical plan containing the Source table.
         row_source_ids: Source row per projected item; ``-1`` means current.
         disabled_sources: Resolved canonical Source-row mask.
 
@@ -73,7 +72,7 @@ def _active_source_rows(
         Boolean activity with the same leading shape as ``row_source_ids``.
     """
 
-    sources = program.sources
+    sources = plan.sources
     if disabled_sources.shape != sources.valid.shape:
         raise ValueError("disabled Source mask must match the canonical Source axis")
     has_source = row_source_ids >= 0
@@ -144,26 +143,13 @@ def _solve_and_project_selected_action(
     """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        selected_context = project_compiled_knowledge(
+        return classify_selected_action_plan(
             boundary,
             request,
             compilation,
             history,
             selected_action_id,
             runtime_shape,
-        )
-        safe_action = jnp.clip(
-            selected_action_id.astype(jnp.int32),
-            0,
-            selected_context.action_classification.final_follow_mask.size - 1,
-        )
-        return FollowViolation(
-            follows=selected_context.action_classification.final_follow_mask[
-                safe_action
-            ],
-            violates=selected_context.action_classification.final_violation_mask[
-                safe_action
-            ],
         )
 
 
@@ -191,19 +177,14 @@ def _solve_and_project_profiled_catalogue(
     """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result, finalized_history = project_profiled_catalogue_knowledge(
-            boundary,
-            request,
-            compilation,
-            history,
-            runtime_shape,
-        )
-        result, modeled_self_beliefs = project_modeled_self_beliefs(
-            boundary,
-            request,
-            compilation,
-            finalized_history,
-            result,
+        result, finalized_history, modeled_self_beliefs = (
+            project_profiled_catalogue_knowledge(
+                boundary,
+                request,
+                compilation,
+                history,
+                runtime_shape,
+            )
         )
         success_valid, failure = profiled_catalogue_status(
             result,
@@ -257,14 +238,14 @@ def _profile_telemetry_from_result(
     telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
-    program = history.program
+    plan = history.plan
     historical_roots = history.historical_roots.valid
     current_root_count = jnp.asarray(1, dtype=jnp.int32)
     represented_decisions = jnp.sum(
-        program.decisions.valid
+        plan.decisions.valid
         & _active_source_rows(
-            program,
-            program.decisions.source_id,
+            plan,
+            plan.decisions.source_id,
             history.disabled_sources,
         ),
         dtype=jnp.int32,
@@ -274,12 +255,12 @@ def _profile_telemetry_from_result(
         dtype=jnp.int32,
     )
     frame_is_historical_actor = (
-        program.knowledge_frames.valid
+        plan.knowledge_frames.valid
         & (
-            program.knowledge_frames.kind
+            plan.knowledge_frames.kind
             == jnp.asarray(int(KnowledgeFrameKind.CURRENT_ACTOR), dtype=jnp.uint8)
         )
-        & (program.knowledge_frames.boundary < request.target_boundary)
+        & (plan.knowledge_frames.boundary < request.target_boundary)
     )
     diagnostics = result.solver_diagnostics
     search_values = (
@@ -324,27 +305,27 @@ def _profile_telemetry_from_result(
     if include_decisions:
         assert ledger is not None
         decision_capacity = min(
-            program.decisions.valid.shape[0],
+            plan.decisions.valid.shape[0],
             MAX_DECISION_DIAGNOSTIC_ROWS,
         )
         decision_active = _active_source_rows(
-            program,
-            program.decisions.source_id,
+            plan,
+            plan.decisions.source_id,
             history.disabled_sources,
         )
         decision_card, decision_source, decision_root, decision_rule = (
-            profile_decision_coordinates(program)
+            profile_decision_coordinates(plan)
         )
         ledger = ledger.replace(
             valid=ledger.valid.at[:decision_capacity].set(
-                program.decisions.valid[:decision_capacity]
+                plan.decisions.valid[:decision_capacity]
                 & decision_active[:decision_capacity]
             ),
             decision_index=ledger.decision_index.at[:decision_capacity].set(
                 jnp.arange(decision_capacity, dtype=jnp.int16)
             ),
             kind=ledger.kind.at[:decision_capacity].set(
-                program.decisions.kind[:decision_capacity]
+                plan.decisions.kind[:decision_capacity]
             ),
             card_id=ledger.card_id.at[:decision_capacity].set(
                 decision_card[:decision_capacity].astype(jnp.int8)
@@ -360,7 +341,7 @@ def _profile_telemetry_from_result(
             ),
             domain_width=ledger.domain_width.at[:decision_capacity].set(
                 jax.lax.population_count(
-                    program.decisions.domain_mask[:decision_capacity]
+                    plan.decisions.domain_mask[:decision_capacity]
                 ).astype(jnp.uint8)
             ),
             relevant=ledger.relevant.at[:decision_capacity].set(
@@ -383,7 +364,7 @@ def _profile_telemetry_from_result(
             counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
                 diagnostics.per_decision_counter_overflow[:decision_capacity]
             ),
-            truncated=program.decisions.count > MAX_DECISION_DIAGNOSTIC_ROWS,
+            truncated=plan.decisions.count > MAX_DECISION_DIAGNOSTIC_ROWS,
         )
     search = telemetry.search.replace(
         exact_solver_invocations=search_values[
@@ -429,7 +410,7 @@ def _profile_telemetry_from_result(
         cache_fallbacks=search_values[int(HSMProfileCounter.CACHE_FALLBACKS)],
         counter_overflow=counter_overflow,
     )
-    licenses = program.action_licenses
+    licenses = plan.action_licenses
     current_license = (
         licenses.valid
         & (licenses.root_boundary == request.target_boundary)
@@ -473,32 +454,32 @@ def _profile_telemetry_from_result(
             dtype=jnp.int16,
         ),
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
-        program=telemetry.program.replace(
+        plan=telemetry.plan.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=current_root_count,
             rule_candidates=jnp.sum(
-                program.action_licenses.valid
+                plan.action_licenses.valid
                 & _active_source_rows(
-                    program,
-                    program.action_licenses.source_id,
+                    plan,
+                    plan.action_licenses.source_id,
                     history.disabled_sources,
                 ),
                 dtype=jnp.int32,
             ),
             connections=jnp.sum(
-                program.play_connections.valid
+                plan.play_connections.valid
                 & _active_source_rows(
-                    program,
-                    program.play_connections.source_id,
+                    plan,
+                    plan.play_connections.source_id,
                     history.disabled_sources,
                 ),
                 dtype=jnp.int32,
             ),
             obligations=jnp.sum(
-                program.obligations.valid
+                plan.obligations.valid
                 & _active_source_rows(
-                    program,
-                    program.obligations.source_id,
+                    plan,
+                    plan.obligations.source_id,
                     history.disabled_sources,
                 ),
                 dtype=jnp.int32,
