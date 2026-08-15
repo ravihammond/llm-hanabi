@@ -55,8 +55,6 @@ def fold_semantic_cell(
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
     selected_action_id: jnp.ndarray,
-    *,
-    collect_outputs: bool,
 ) -> FeasibleWorldFold:
     """Fold one verified cell through the authoritative activation body."""
 
@@ -76,16 +74,9 @@ def fold_semantic_cell(
     )
     rule_follow = action_rule_follow[:, safe_action]
     rule_violation = action_rule_violation[:, safe_action]
-    output_active = (
-        retained_output_active
-        if collect_outputs
-        else jnp.zeros((0,), dtype=jnp.bool_)
-    )
-    output_identity_mask = (
-        retained_output_identity_mask
-        if collect_outputs
-        else jnp.zeros((0,), dtype=jnp.uint32)
-    )
+    collector_width = current.output_active.size
+    output_active = retained_output_active[:collector_width]
+    output_identity_mask = retained_output_identity_mask[:collector_width]
     hierarchy = reduce_hierarchy(rule_follow, rule_violation)
     first = current.count == 0
     return current.replace(
@@ -169,8 +160,7 @@ def merge_feasible_world_fold(
             supported_output_active=jnp.where(
                 first,
                 contribution.supported_output_active,
-                current.supported_output_active
-                | contribution.supported_output_active,
+                current.supported_output_active | contribution.supported_output_active,
             ),
         )
 

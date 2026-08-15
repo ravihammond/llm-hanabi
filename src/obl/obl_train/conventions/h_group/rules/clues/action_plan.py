@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from jax import lax
 
 from ...replay.limits import MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.plan import ActionLocalPlan
-from ..relationships.schema import RelationshipState, SourceGraphBoundary
+from ..relationships.schema import SourceGraphBoundary
 from .branch import append_clue_branch
 from .context import ActionLocalClueContext, prepare_clue_context
 from .direct_play import direct_play_meaning
@@ -26,38 +25,37 @@ from .save_principle import append_save_principle
 from .tempo import append_tempo
 
 
-def _prepare_root_clue_contexts(
+def _prepare_root_clue_context(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     acting_player: jnp.ndarray,
+    action_id: jnp.ndarray,
     already_gotten_by_card: jnp.ndarray,
     effective_identity_domains: jnp.ndarray,
 ) -> ActionLocalClueContext:
-    """Prepare every authority-legal clue context once for one semantic root."""
+    """Prepare one authority-legal clue context for one semantic root."""
 
     archive = boundary.replay
-    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
-
+    action = action_id.astype(jnp.int32)
+    safe_action = jnp.clip(action, 0, request.legal_action_mask.size - 1)
     clue_start = 2 * archive.hand_size.astype(jnp.int32)
     clue_valid = (
-        request.legal_action_mask
-        & (action_axis >= clue_start)
-        & (action_axis < request.noop_action_id)
+        request.legal_action_mask[safe_action]
+        & (action >= clue_start)
+        & (action < request.noop_action_id)
         & ~archive.terminal[request.target_boundary]
     )
-    return jax.vmap(
-        lambda action_id, active: prepare_clue_context(
-            boundary,
-            target_boundary=request.target_boundary,
-            noop_action_id=request.noop_action_id,
-            source_boundary=request.target_boundary,
-            action_id=action_id,
-            giver=acting_player,
-            active=active,
-            already_gotten_by_card=already_gotten_by_card,
-            effective_identity_domains=effective_identity_domains,
-        )
-    )(action_axis, clue_valid)
+    return prepare_clue_context(
+        boundary,
+        target_boundary=request.target_boundary,
+        noop_action_id=request.noop_action_id,
+        source_boundary=request.target_boundary,
+        action_id=action,
+        giver=acting_player,
+        active=clue_valid,
+        already_gotten_by_card=already_gotten_by_card,
+        effective_identity_domains=effective_identity_domains,
+    )
 
 
 def _append_action_local_clue(
@@ -262,55 +260,23 @@ def compile_clue_action_plan(
     already_gotten_by_card: jnp.ndarray,
     effective_identity_domains: jnp.ndarray,
     source_by_transition: jnp.ndarray,
-    *,
-    retained_action_id: jnp.ndarray | None = None,
+    action_id: jnp.ndarray,
 ) -> tuple[ActionLocalPlan, jnp.ndarray]:
-    """Interpret current or historical clues and emit their canonical rows."""
+    """Interpret one current or historical action and emit its clue rows."""
 
-    contexts = _prepare_root_clue_contexts(
+    clue = _prepare_root_clue_context(
         boundary,
         request,
         acting_player,
+        action_id,
         already_gotten_by_card,
         effective_identity_domains,
     )
-    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
-    retained = (
-        contexts.valid
-        if retained_action_id is None
-        else contexts.valid & (action_axis == retained_action_id)
+    return _append_action_local_clue(
+        boundary,
+        request,
+        plan,
+        clue,
+        source_boundary,
+        source_by_transition,
     )
-
-    def emit_action(carry, action_id):
-        """Append one valid clue action to the growing canonical Plan."""
-
-        current_plan, all_within_capacity = carry
-
-        def emit_valid(_: None):
-            clue = jax.tree.map(lambda value: value[action_id], contexts)
-            emitted_plan, within_capacity = _append_action_local_clue(
-                boundary,
-                request,
-                current_plan,
-                clue,
-                source_boundary,
-                source_by_transition,
-            )
-            return emitted_plan, all_within_capacity & within_capacity
-
-        return (
-            lax.cond(
-                retained[action_id],
-                emit_valid,
-                lambda _: (current_plan, all_within_capacity),
-                operand=None,
-            ),
-            None,
-        )
-
-    (plan, within_capacity), _ = lax.scan(
-        emit_action,
-        (plan, jnp.asarray(True, dtype=jnp.bool_)),
-        action_axis,
-    )
-    return plan, within_capacity

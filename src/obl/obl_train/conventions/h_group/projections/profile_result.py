@@ -165,6 +165,7 @@ class HSMProfileDecisionLedger:
 
     Attributes:
         valid: Ledger rows corresponding to represented Decisions.
+        action_id: Authority-legal candidate whose exact solve owns the row.
         decision_index: Stable executable-plan Decision row.
         kind: Decision kind describing the choice's semantic role.
         card_id: Related Stable Card ID, or ``-1`` when not card-local.
@@ -182,6 +183,7 @@ class HSMProfileDecisionLedger:
     """
 
     valid: jnp.ndarray
+    action_id: jnp.ndarray
     decision_index: jnp.ndarray
     kind: jnp.ndarray
     card_id: jnp.ndarray
@@ -387,6 +389,7 @@ def empty_hsm_profile_telemetry(
         )
         decisions = HSMProfileDecisionLedger(
             valid=decision_valid,
+            action_id=jnp.full((MAX_DECISION_DIAGNOSTIC_ROWS,), -1, dtype=jnp.int8),
             decision_index=decision_int16,
             kind=jnp.zeros((MAX_DECISION_DIAGNOSTIC_ROWS,), dtype=jnp.uint8),
             card_id=jnp.full(

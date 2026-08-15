@@ -10,9 +10,9 @@ import jaxmarl
 
 from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_game_seed
 
+from ..projections.profiler import evaluate_profiled_catalogue
 from ..projections.profile_result import empty_hsm_profile_telemetry
 from ..replay import CanonicalReplay, HGroupLaneState
-from ..runtime import evaluate_h_group_profiled_catalogue
 from .model import (
     BoundaryInspectionMetrics,
     ProfileConfig,
@@ -218,7 +218,7 @@ def make_boundary_inspection(
             acting_legal,
         )
         perspective = archive.current_player[archive.transition_count].astype(jnp.int8)
-        _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
+        _, success, profile_telemetry = evaluate_profiled_catalogue(
             state.hsm_lane,
             perspective_player=perspective,
             legal_action_mask=fixed_legal,

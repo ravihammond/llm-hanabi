@@ -9,8 +9,10 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.replay import GroundedRepair
-from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.projections.selected import (
+    evaluate_selected_action,
+)
+from obl.obl_train.conventions.h_group.replay import GroundedRepair, HGroupLaneState
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     KnowledgeQuery,
@@ -257,9 +259,10 @@ def test_global_constraint_cases_remove_a_locally_plausible_focus_edge() -> None
         assert supported_identities(case, assignments)[0] != case.cell_domains[0]
 
     cardinality_case = cases["named-set-minimum-and-maximum"]
-    assert enumerate_feasible_assignments(
-        replace(cardinality_case, cardinalities=())
-    ) != cardinality_case.expected_assignments
+    assert (
+        enumerate_feasible_assignments(replace(cardinality_case, cardinalities=()))
+        != cardinality_case.expected_assignments
+    )
 
 
 def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
@@ -275,8 +278,7 @@ def test_unsatisfiable_oracle_case_has_a_selected_action_outcome() -> None:
     assert all(not case.expected_follow for case in unsatisfiable_cases)
     assert all(case.expected_violation for case in unsatisfiable_cases)
     assert any(
-        len(case.physical.cell_domains) > 1
-        and all(case.physical.cell_domains)
+        len(case.physical.cell_domains) > 1 and all(case.physical.cell_domains)
         for case in unsatisfiable_cases
     )
 
@@ -322,8 +324,8 @@ def test_selected_action_training_matches_bounded_physical_oracle(
                 excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
             ),
         )
-    outcome = h_group_runtime.evaluate_h_group_selected_action(
-        h_group_runtime.HGroupLaneState(archive=history.archive),
+    outcome = evaluate_selected_action(
+        HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(9, dtype=jnp.int8),
         num_players=2,
     )
@@ -361,14 +363,8 @@ def test_installed_profiler_beliefs_match_bounded_physical_oracle() -> None:
         12,
         22,
     )
-    standard_copies = tuple(
-        copies
-        for _color in range(5)
-        for copies in (3, 2, 2, 2, 1)
-    )
-    visible_counts = tuple(
-        initial_deal[4:].count(identity) for identity in range(25)
-    )
+    standard_copies = tuple(copies for _color in range(5) for copies in (3, 2, 2, 2, 1))
+    visible_counts = tuple(initial_deal[4:].count(identity) for identity in range(25))
     remaining = tuple(
         copies - visible
         for copies, visible in zip(standard_copies, visible_counts, strict=True)

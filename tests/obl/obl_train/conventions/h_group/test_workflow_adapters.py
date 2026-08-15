@@ -8,7 +8,9 @@ import jaxmarl
 import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
-from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.replay import CanonicalReplay
+
+_REPLAY = CanonicalReplay()
 
 
 @pytest.mark.jax
@@ -18,13 +20,13 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     authority = jaxmarl.make("hanabi", num_agents=2)
     reset_key = keys_from_game_seed_range(31, 1)[0]
     _, authority_state = authority.reset(reset_key)
-    lane = h_group_runtime.initialize_h_group_lane_from_authority(
-        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+    lane = _REPLAY.initialize_from_authority(
+        generation_id=_REPLAY.generation_id(reset_key),
         authority_state=authority_state,
     )
 
     advanced = jax.jit(
-        lambda current: h_group_runtime.advance_h_group_lane(
+        lambda current: _REPLAY.advance(
             current,
             selected_action_id=jnp.asarray(10, dtype=jnp.int8),
         )
@@ -47,8 +49,8 @@ def test_authority_legal_actions_use_canonical_geometry(
     authority = jaxmarl.make("hanabi", num_agents=num_players)
     reset_key = keys_from_game_seed_range(100 + num_players, 1)[0]
     _, authority_state = authority.reset(reset_key)
-    lane = h_group_runtime.initialize_h_group_lane_from_authority(
-        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+    lane = _REPLAY.initialize_from_authority(
+        generation_id=_REPLAY.generation_id(reset_key),
         authority_state=authority_state,
     )
     actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
@@ -61,8 +63,8 @@ def test_authority_legal_actions_use_canonical_geometry(
     )
     authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
 
-    canonical = h_group_runtime.project_h_group_legal_actions(
-        lane,
+    canonical = _REPLAY.project_legal_actions(
+        lane.archive,
         authority_legal,
     )
 
@@ -79,24 +81,24 @@ def test_multiple_authority_lanes_keep_generation_and_chronology_independent() -
     keys = keys_from_game_seed_range(211, 2)
     _, first_state = authority.reset(keys[0])
     _, second_state = authority.reset(keys[1])
-    first = h_group_runtime.initialize_h_group_lane_from_authority(
-        generation_id=h_group_runtime.h_group_generation_id(keys[0]),
+    first = _REPLAY.initialize_from_authority(
+        generation_id=_REPLAY.generation_id(keys[0]),
         authority_state=first_state,
     )
-    second = h_group_runtime.initialize_h_group_lane_from_authority(
-        generation_id=h_group_runtime.h_group_generation_id(keys[1]),
+    second = _REPLAY.initialize_from_authority(
+        generation_id=_REPLAY.generation_id(keys[1]),
         authority_state=second_state,
     )
 
-    first = h_group_runtime.advance_h_group_lane(
+    first = _REPLAY.advance(
         first,
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
     )
-    second = h_group_runtime.advance_h_group_lane(
+    second = _REPLAY.advance(
         second,
         selected_action_id=jnp.asarray(11, dtype=jnp.int8),
     )
-    first = h_group_runtime.advance_h_group_lane(
+    first = _REPLAY.advance(
         first,
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
     )

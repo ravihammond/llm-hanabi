@@ -6,8 +6,8 @@ import pytest
 
 from obl.obl_train.conventions.h_group.solver.capacities import (
     PlanRelation,
-    RetainedProjection,
-    retained_runtime_shape,
+    profiler_runtime_shape,
+    selected_runtime_shape,
 )
 from tests.obl.obl_train.conventions.h_group.capacity_proof_oracle import (
     REVIEWED_EMISSION_SITE_COUNT,
@@ -37,8 +37,8 @@ def test_retained_shapes_cover_maximum_profiler_coordinates(
 ) -> None:
     """Cover each maximum topology coordinate with both retained shapes."""
 
-    selected = retained_runtime_shape(players, RetainedProjection.SELECTED)
-    profiler = retained_runtime_shape(players, RetainedProjection.PROFILER)
+    selected = selected_runtime_shape(players)
+    profiler = profiler_runtime_shape(players)
 
     assert (
         selected.topology.num_players,
@@ -55,21 +55,18 @@ def test_retained_shapes_cover_maximum_profiler_coordinates(
 
 
 @pytest.mark.parametrize("players", range(2, 6))
-@pytest.mark.parametrize("projection", tuple(RetainedProjection))
-def test_offline_proof_covers_each_retained_projection_family(
+def test_selected_and_profiler_compile_the_same_width_one_plan(
     players: int,
-    projection: RetainedProjection,
 ) -> None:
-    """Retained rows exactly match independently proven emission domains."""
+    """Both concrete projections use the independently proven action-local plan."""
 
-    retained = retained_runtime_shape(players, projection)
-    proven = compiler_row_minima(
-        players,
-        selected=projection is RetainedProjection.SELECTED,
-    )
+    selected = selected_runtime_shape(players)
+    profiler = profiler_runtime_shape(players)
+    proven = compiler_row_minima(players, selected=True)
 
     assert len(proven) == len(PlanRelation)
-    assert retained.compiler.table_rows == proven
+    assert selected.compiler.table_rows == proven
+    assert profiler.compiler == selected.compiler
 
 
 def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:
@@ -85,8 +82,8 @@ def test_mistaken_action_fixed_point_is_bounded_for_each_topology(
     """Prove monotone Source growth and termination without layout contracts."""
 
     proof = mistaken_action_fixed_point_bounds(players)
-    selected = retained_runtime_shape(players, RetainedProjection.SELECTED)
-    profiler = retained_runtime_shape(players, RetainedProjection.PROFILER)
+    selected = selected_runtime_shape(players)
+    profiler = profiler_runtime_shape(players)
 
     assert proof.accepted_action_bound == selected.topology.max_transitions
     assert proof.retractable_source_bound <= proof.accepted_action_bound

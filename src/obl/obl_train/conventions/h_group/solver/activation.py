@@ -52,7 +52,7 @@ def _reduce_output_contributions(
     formula_truth: jnp.ndarray,
     predicate_set_truth: jnp.ndarray,
     physical_identity_domains: jnp.ndarray | None,
-    selected_action_id: jnp.ndarray | None,
+    selected_action_id: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Reduce output rows by destination after evaluating their gates.
 
@@ -109,13 +109,12 @@ def _reduce_output_contributions(
         & output_formula_active
         & (~has_connection_package | connection_package_holds[safe_output_connections])
     )
-    if selected_action_id is not None:
-        action_subject = outputs.application_subject_kind == int(
-            OutputSubjectKind.CANONICAL_ACTION
-        )
-        output_contribution_active &= ~action_subject | (
-            outputs.application_subject_id == selected_action_id.astype(jnp.int16)
-        )
+    action_subject = outputs.application_subject_kind == int(
+        OutputSubjectKind.CANONICAL_ACTION
+    )
+    output_contribution_active &= ~action_subject | (
+        outputs.application_subject_id == selected_action_id.astype(jnp.int16)
+    )
     safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
     selected_identity_mask = jnp.where(
         has_connection_package,
@@ -293,7 +292,7 @@ def activate_action_licenses(
     *,
     license_row_active: jnp.ndarray | None = None,
     source_row_active: jnp.ndarray | None = None,
-    selected_action_id: jnp.ndarray | None = None,
+    selected_action_id: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Evaluate one verified interpretation's fixed-shape reducer inputs.
 

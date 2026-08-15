@@ -15,7 +15,7 @@ from obl.obl_train.conventions.h_group.rules.relationships.identity import (
     play_connection_identity,
 )
 from obl.obl_train.conventions.h_group.solver.hierarchy import reduce_hierarchy
-from scripts import generate_h_group_issue_235_architecture_report as architecture
+from scripts import generate_h_group_issue_236_architecture_report as architecture
 from tests.obl.obl_train.conventions.h_group.test_canonical_replay import (
     _boundary_zero_game,
 )

@@ -107,8 +107,10 @@ def profiled_catalogue_status(
         result.card_notes.valid & (result.card_notes.candidate_identity_mask == 0)
     )
     semantic_failure = (
-        result.solver_diagnostics.retained_interpretation_count < 1
-    ) & ~observer_failure
+        (result.solver_diagnostics.retained_interpretation_count < 1)
+        & jnp.any(request.legal_action_mask)
+        & ~observer_failure
+    )
     success = ~observer_failure & ~semantic_failure
     category = jnp.where(
         observer_failure,

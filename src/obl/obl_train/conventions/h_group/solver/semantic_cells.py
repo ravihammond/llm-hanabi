@@ -173,17 +173,17 @@ def _physical_predicate_set_semantic_atoms(
     )
 
 
-def compile_semantic_partition(
+def _compile_semantic_partition(
     plan: ActionLocalPlan,
+    selected_action_id: jnp.ndarray,
+    output_row_requested: jnp.ndarray,
     *,
-    selected_action_id: jnp.ndarray | None = None,
     physical_predicate_set_capacity: int | None = None,
 ) -> SemanticPartition:
     """Pack only physical predicates capable of changing requested semantics."""
 
     outputs = plan.output_contributions
     licenses = plan.action_licenses
-    output_row_requested = outputs.valid
     license_row_requested = licenses.valid
     output_valid = (
         output_row_requested
@@ -199,7 +199,7 @@ def compile_semantic_partition(
         connections.valid.size - 1,
     )
     package_output_valid = (
-        outputs.valid
+        output_row_requested
         & (outputs.connection_id >= 0)
         & (outputs.connection_id < connections.valid.size)
     )
@@ -213,13 +213,8 @@ def compile_semantic_partition(
         & (licenses.physical_card_ids >= 0)
         & (licenses.physical_identity_masks != 0)
     )
-    if selected_action_id is not None:
-        license_valid &= licenses.action_id[:, None] == selected_action_id
-        license_row_requested &= licenses.action_id == selected_action_id
-        # The selected executable has no profiler output surface.
-        output_valid &= False
-        package_output_valid &= False
-        output_row_requested &= False
+    license_valid &= licenses.action_id[:, None] == selected_action_id
+    license_row_requested &= licenses.action_id == selected_action_id
     referenced_connection = (
         jnp.zeros_like(connections.valid)
         .at[safe_output_connections]
@@ -319,6 +314,32 @@ def compile_semantic_partition(
         physical_card_id=jnp.where(prefix_valid, cards[selected], -1),
         identity_mask=jnp.where(prefix_valid, masks[selected], jnp.uint32(0)),
         within_capacity=sets_within_capacity,
+    )
+
+
+def compile_selected_semantic_partition(
+    plan: ActionLocalPlan,
+    selected_action_id: jnp.ndarray,
+) -> SemanticPartition:
+    """Compile physical cells for the width-one selected collector."""
+
+    return _compile_semantic_partition(
+        plan,
+        selected_action_id,
+        jnp.zeros_like(plan.output_contributions.valid),
+    )
+
+
+def compile_profiled_semantic_partition(
+    plan: ActionLocalPlan,
+    selected_action_id: jnp.ndarray,
+) -> SemanticPartition:
+    """Compile physical cells for one profiler candidate's evidence."""
+
+    return _compile_semantic_partition(
+        plan,
+        selected_action_id,
+        plan.output_contributions.valid,
     )
 
 
@@ -433,7 +454,9 @@ def traverse_semantic_cells(
         state,
         work,
     )
-    semantic_axis = jnp.arange(semantic_partition.physical_card_id.size, dtype=jnp.int32)
+    semantic_axis = jnp.arange(
+        semantic_partition.physical_card_id.size, dtype=jnp.int32
+    )
     semantic_row_valid = semantic_axis < semantic_partition.count
     safe_physical_cards = jnp.maximum(semantic_partition.physical_card_id, 0)
     semantic_card = (

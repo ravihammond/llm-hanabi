@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax.numpy as jnp
 from jax import lax
 
 from ..history.fixed_point import resolve_mistaken_actions
+from ..history.interpretation import (
+    ChronologicalKnowledgeCompilation,
+    PreparedHistory,
+    compile_current_action_plan,
+    prepare_current_action,
+)
 from ..replay.limits import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -16,25 +20,19 @@ from ..replay.limits import (
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..rules.clues.licenses import clue_action_license_capacity
-from ..solver.capacities import license_contribution_count
-from .profile_result import ModeledSelfBeliefs
-from .profile_semantic import ProfileSemanticResult, empty_profile_semantic_result
-from .selected import FollowViolation
-
-if TYPE_CHECKING:
-    from ..solver.capacities import RuntimeShape
-    from ..history.interpretation import (
-        ChronologicalKnowledgeCompilation,
-        PreparedHistory,
-    )
-
+from ..solver.capacities import RuntimeShape, license_contribution_count
 from ..solver.knowledge import solve_knowledge_frame
+from ..solver.plan_compilation import knowledge_frame_id
 from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.work import (
     KnowledgeWorkCounts,
     empty_knowledge_work_counts,
 )
+from .profile_projection import project_profiled_action
+from .profile_result import ModeledSelfBeliefs
+from .profile_semantic import ProfileSemanticResult, empty_profile_semantic_result
+from .profiler_declared_notes import project_declared_card_notes
+from .profiler_work import include_knowledge_work
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -44,14 +42,6 @@ _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _FOCUS_IDENTITY_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-from ..solver.plan_compilation import knowledge_frame_id
-from ..solver.solve import solve_action_plan
-from .declared_notes import project_declared_card_notes
-from ..history.interpretation import append_current_action_plans
-from .profile_projection import project_profiled_plan
-from .work import (
-    include_knowledge_work,
-)
 
 
 def project_base_knowledge(
@@ -140,13 +130,12 @@ def project_profiled_catalogue_knowledge(
         history,
         shape,
     )
-    finalized_history = append_current_action_plans(
+    prepared_current = prepare_current_action(
         boundary,
         compilation,
         request,
         history,
         fixed_point.disabled_sources,
-        selected_action_id=None,
     )
     semantic_actor = projection.current_player[request.target_boundary]
     result = project_base_knowledge(
@@ -163,15 +152,48 @@ def project_profiled_catalogue_knowledge(
             )
         )
     )
-    aggregate = project_profiled_plan(
-        finalized_history.plan,
-        boundary,
-        request,
+
+    def project_candidate(
+        action_index: jnp.ndarray,
+        current: ProfileSemanticResult,
+    ) -> ProfileSemanticResult:
+        """Compile, exactly solve, and immediately retain one legal candidate."""
+
+        action_id = action_index.astype(jnp.int8)
+
+        def project(active: ProfileSemanticResult) -> ProfileSemanticResult:
+            candidate = compile_current_action_plan(
+                boundary,
+                compilation,
+                request,
+                prepared_current,
+                action_id,
+            )
+            return project_profiled_action(
+                candidate.plan,
+                boundary,
+                request,
+                active,
+                action_id,
+                shape,
+                disabled_sources=fixed_point.disabled_sources,
+                merge_cache_capacity=shape.caches.merges,
+                knowledge_cache_capacity=shape.caches.knowledge_queries,
+                within_capacity=candidate.within_capacity,
+            )
+
+        return lax.cond(
+            request.legal_action_mask[action_index],
+            project,
+            lambda active: active,
+            current,
+        )
+
+    aggregate = lax.fori_loop(
+        0,
+        request.legal_action_mask.size,
+        project_candidate,
         result,
-        disabled_sources=fixed_point.disabled_sources,
-        merge_cache_capacity=shape.caches.merges,
-        knowledge_cache_capacity=shape.caches.knowledge_queries,
-        within_capacity=finalized_history.within_capacity,
     )
     projected = include_knowledge_work(
         aggregate.replace(mistaken_actions=fixed_point.mistaken_actions),
@@ -181,69 +203,10 @@ def project_profiled_catalogue_knowledge(
         boundary,
         request,
         compilation,
-        finalized_history,
+        prepared_current.history,
     )
     projected = include_knowledge_work(projected, modeled_work)
-    return projected, finalized_history, modeled_self_beliefs
-
-
-def classify_selected_action_plan(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    history: PreparedHistory,
-    selected_action_id: jnp.ndarray,
-    shape: RuntimeShape,
-) -> FollowViolation:
-    """Project one selected action through its sole exact classifier.
-
-    Args:
-        boundary: Prepared replay and actor-relative physical evidence.
-        request: Selected-action evaluation coordinate and legal-action mask.
-        compilation: Chronological knowledge shared by semantic roots.
-        history: Compiled historical and current semantic roots.
-        selected_action_id: Authority-legal Canonical Action ID to solve.
-        shape: Static topology and solver capacities for this executable.
-
-    Returns:
-        Exact result whose selected final rows are hierarchy-resolved.
-    """
-
-    fixed_point, _, _ = resolve_mistaken_actions(request, history, shape)
-    finalized_history = append_current_action_plans(
-        boundary,
-        compilation,
-        request,
-        history,
-        fixed_point.disabled_sources,
-        selected_action_id=selected_action_id,
-    )
-    selected_license_capacity = clue_action_license_capacity(
-        shape.topology.num_players,
-        shape.topology.hand_size,
-    )
-    frame_id = knowledge_frame_id(
-        request.target_boundary,
-        request.perspective_player,
-        boundary.replay.num_players,
-        KnowledgeFrameKind.ONTIC,
-    )
-    exact, _ = solve_action_plan(
-        finalized_history.plan,
-        frame_id=frame_id,
-        root_boundary=request.target_boundary,
-        selected_action_id=selected_action_id,
-        disabled_sources=fixed_point.disabled_sources,
-        license_row_capacity=selected_license_capacity,
-        physical_predicate_width=shape.topology.hand_size,
-        merge_cache_capacity=shape.caches.merges,
-        knowledge_cache_capacity=shape.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
-    )
-    return FollowViolation(
-        follows=exact.final_follow,
-        violates=exact.final_violation,
-    )
+    return projected, prepared_current.history, modeled_self_beliefs
 
 
 def _project_modeled_self_beliefs(

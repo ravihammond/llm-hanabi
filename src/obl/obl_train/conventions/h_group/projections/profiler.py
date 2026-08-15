@@ -1,14 +1,7 @@
-"""Compose the two workflow projections over one prepared exact evaluation.
-
-Selected training and profiler catalogue evaluation share chronology,
-accepted-action interpretation, exact solving, and hierarchy. They diverge only at
-their static collectors and final workflow-owned projections; this owner never
-normalizes or mutates replay state.
-"""
+"""Own the concrete all-legal-action profiler projection."""
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any
 
 import jax
@@ -20,37 +13,23 @@ from ..history.interpretation import (
     interpret_accepted_actions,
 )
 from .profile_status import profiled_catalogue_status
-from .knowledge import (
-    classify_selected_action_plan,
-    project_profiled_catalogue_knowledge,
-)
+from .profiler_knowledge import project_profiled_catalogue_knowledge
 from .profile_result import (
     HSM_PROFILE_COUNTER_COUNT,
     HSMProfileCounter,
     HSMProfiledCatalogueComputation,
     empty_hsm_profile_telemetry,
 )
-from .selected import FollowViolation
+from ..replay import CanonicalReplay, HGroupLaneState
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..solver.capacities import RuntimeShape
-from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
-from ..solver.decisions import profile_decision_coordinates
+from ..solver.capacities import RuntimeShape, profiler_runtime_shape
 from ..history.interpretation import PreparedHistory
 from ..solver.vocabulary import KnowledgeFrameKind
+from ..solver.work import saturating_add_count
 
-
-class HSMNamedRegion(str, Enum):
-    """Compiler-visible semantic regions shared by both execution models."""
-
-    OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
-    CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
-    ACCEPTED_ACTION_INTERPRETATION = "accepted_action_interpretation"
-    EXACT_SOLVING_RESULT_PROJECTION = "exact_solving_result_projection"
-
-
-SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
-PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
+_PROFILE_SCOPE = "profile_catalogue_hsm"
+_REPLAY = CanonicalReplay()
 
 
 def _active_source_rows(
@@ -90,7 +69,7 @@ def _compile_chronological_knowledge(
 ) -> ChronologicalKnowledgeCompilation:
     """Compile trusted chronological knowledge."""
 
-    with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
+    with jax.named_scope("chronological_knowledge_compilation"):
         return compile_chronological_knowledge(
             boundary,
             request,
@@ -110,46 +89,11 @@ def _interpret_accepted_actions(
     historical root. Current action selection occurs after Source resolution.
     """
 
-    with jax.named_scope(HSMNamedRegion.ACCEPTED_ACTION_INTERPRETATION.value):
+    with jax.named_scope("accepted_action_interpretation"):
         return interpret_accepted_actions(
             boundary,
             compilation,
             request,
-        )
-
-
-def _solve_and_project_selected_action(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    history: PreparedHistory,
-    selected_action_id: jnp.ndarray,
-    *,
-    runtime_shape: RuntimeShape,
-) -> FollowViolation:
-    """Solve once and return the minimal selected-action outcome.
-
-    Args:
-        boundary: Once-prepared observer-relative Replay Boundary.
-        request: Selected observer, chronology coordinate, and authority mask.
-        compilation: Historical knowledge shared with profiler candidates.
-        history: Shared compiled semantic roots containing the selected row.
-        selected_action_id: Authority-legal Canonical Action ID to classify.
-        runtime_shape: Static supported-topology capacities for exact solving.
-
-    Returns:
-        Width-one hierarchy-resolved Follow and Violation Booleans. Both cannot
-        be true, and no profiler detail or Physical Truth Overlay is retained.
-    """
-
-    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        return classify_selected_action_plan(
-            boundary,
-            request,
-            compilation,
-            history,
-            selected_action_id,
-            runtime_shape,
         )
 
 
@@ -176,7 +120,7 @@ def _solve_and_project_profiled_catalogue(
         The complete catalogue computation with optional decision detail.
     """
 
-    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
+    with jax.named_scope("exact_solving_result_projection"):
         result, finalized_history, modeled_self_beliefs = (
             project_profiled_catalogue_knowledge(
                 boundary,
@@ -240,18 +184,11 @@ def _profile_telemetry_from_result(
         modeled_self_beliefs = telemetry.modeled_self_beliefs
     plan = history.plan
     historical_roots = history.historical_roots.valid
-    current_root_count = jnp.asarray(1, dtype=jnp.int32)
-    represented_decisions = jnp.sum(
-        plan.decisions.valid
-        & _active_source_rows(
-            plan,
-            plan.decisions.source_id,
-            history.disabled_sources,
-        ),
-        dtype=jnp.int32,
-    )
+    diagnostics = result.solver_diagnostics
+    current_root_count = diagnostics.selected_exact_solver_invocation_count
+    represented_decisions = diagnostics.decision_count
     relevant_decisions = jnp.sum(
-        result.solver_diagnostics.search_decision_mask,
+        result.decision_detail.valid & result.decision_detail.relevant,
         dtype=jnp.int32,
     )
     frame_is_historical_actor = (
@@ -262,7 +199,6 @@ def _profile_telemetry_from_result(
         )
         & (plan.knowledge_frames.boundary < request.target_boundary)
     )
-    diagnostics = result.solver_diagnostics
     search_values = (
         diagnostics.selected_exact_solver_invocation_count.astype(jnp.int32),
         diagnostics.mistaken_action_fixed_point_pass_count.astype(jnp.int32),
@@ -304,67 +240,24 @@ def _profile_telemetry_from_result(
     ledger = telemetry.decisions
     if include_decisions:
         assert ledger is not None
-        decision_capacity = min(
-            plan.decisions.valid.shape[0],
-            MAX_DECISION_DIAGNOSTIC_ROWS,
-        )
-        decision_active = _active_source_rows(
-            plan,
-            plan.decisions.source_id,
-            history.disabled_sources,
-        )
-        decision_card, decision_source, decision_root, decision_rule = (
-            profile_decision_coordinates(plan)
-        )
+        detail = result.decision_detail
         ledger = ledger.replace(
-            valid=ledger.valid.at[:decision_capacity].set(
-                plan.decisions.valid[:decision_capacity]
-                & decision_active[:decision_capacity]
-            ),
-            decision_index=ledger.decision_index.at[:decision_capacity].set(
-                jnp.arange(decision_capacity, dtype=jnp.int16)
-            ),
-            kind=ledger.kind.at[:decision_capacity].set(
-                plan.decisions.kind[:decision_capacity]
-            ),
-            card_id=ledger.card_id.at[:decision_capacity].set(
-                decision_card[:decision_capacity].astype(jnp.int8)
-            ),
-            source_id=ledger.source_id.at[:decision_capacity].set(
-                decision_source[:decision_capacity]
-            ),
-            root_boundary=ledger.root_boundary.at[:decision_capacity].set(
-                decision_root[:decision_capacity]
-            ),
-            rule_id=ledger.rule_id.at[:decision_capacity].set(
-                decision_rule[:decision_capacity]
-            ),
-            domain_width=ledger.domain_width.at[:decision_capacity].set(
-                jax.lax.population_count(
-                    plan.decisions.domain_mask[:decision_capacity]
-                ).astype(jnp.uint8)
-            ),
-            relevant=ledger.relevant.at[:decision_capacity].set(
-                diagnostics.search_decision_mask[:decision_capacity]
-            ),
-            choice_attempts=ledger.choice_attempts.at[:decision_capacity].set(
-                diagnostics.per_decision_choice_attempt_count[:decision_capacity]
-            ),
-            feasible_children=ledger.feasible_children.at[:decision_capacity].set(
-                diagnostics.per_decision_feasible_child_count[:decision_capacity]
-            ),
-            contradictory_children=ledger.contradictory_children.at[
-                :decision_capacity
-            ].set(
-                diagnostics.per_decision_contradictory_child_count[:decision_capacity]
-            ),
-            completed_residuals=ledger.completed_residuals.at[:decision_capacity].set(
-                diagnostics.per_decision_completed_residual_count[:decision_capacity]
-            ),
-            counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
-                diagnostics.per_decision_counter_overflow[:decision_capacity]
-            ),
-            truncated=plan.decisions.count > MAX_DECISION_DIAGNOSTIC_ROWS,
+            valid=detail.valid,
+            action_id=detail.action_id,
+            decision_index=detail.decision_index,
+            kind=detail.kind,
+            card_id=detail.card_id,
+            source_id=detail.source_id,
+            root_boundary=detail.root_boundary,
+            rule_id=detail.rule_id,
+            domain_width=detail.domain_width,
+            relevant=detail.relevant,
+            choice_attempts=detail.choice_attempts,
+            feasible_children=detail.feasible_children,
+            contradictory_children=detail.contradictory_children,
+            completed_residuals=detail.completed_residuals,
+            counter_overflow=detail.counter_overflow,
+            truncated=detail.truncated,
         )
     search = telemetry.search.replace(
         exact_solver_invocations=search_values[
@@ -457,32 +350,41 @@ def _profile_telemetry_from_result(
         plan=telemetry.plan.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=current_root_count,
-            rule_candidates=jnp.sum(
-                plan.action_licenses.valid
-                & _active_source_rows(
-                    plan,
-                    plan.action_licenses.source_id,
-                    history.disabled_sources,
+            rule_candidates=saturating_add_count(
+                jnp.sum(
+                    plan.action_licenses.valid
+                    & _active_source_rows(
+                        plan,
+                        plan.action_licenses.source_id,
+                        history.disabled_sources,
+                    ),
+                    dtype=jnp.int32,
                 ),
-                dtype=jnp.int32,
+                diagnostics.current_rule_candidate_count,
             ),
-            connections=jnp.sum(
-                plan.play_connections.valid
-                & _active_source_rows(
-                    plan,
-                    plan.play_connections.source_id,
-                    history.disabled_sources,
+            connections=saturating_add_count(
+                jnp.sum(
+                    plan.play_connections.valid
+                    & _active_source_rows(
+                        plan,
+                        plan.play_connections.source_id,
+                        history.disabled_sources,
+                    ),
+                    dtype=jnp.int32,
                 ),
-                dtype=jnp.int32,
+                diagnostics.current_connection_count,
             ),
-            obligations=jnp.sum(
-                plan.obligations.valid
-                & _active_source_rows(
-                    plan,
-                    plan.obligations.source_id,
-                    history.disabled_sources,
+            obligations=saturating_add_count(
+                jnp.sum(
+                    plan.obligations.valid
+                    & _active_source_rows(
+                        plan,
+                        plan.obligations.source_id,
+                        history.disabled_sources,
+                    ),
+                    dtype=jnp.int32,
                 ),
-                dtype=jnp.int32,
+                diagnostics.current_obligation_count,
             ),
             represented_decisions=represented_decisions,
             relevant_search_decisions=relevant_decisions,
@@ -504,7 +406,7 @@ def _profile_telemetry_from_result(
     )
 
 
-def evaluate_profiled_catalogue_jax(
+def _evaluate_profiled_catalogue(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
@@ -523,7 +425,7 @@ def evaluate_profiled_catalogue_jax(
         The complete catalogue computation with optional decision detail.
     """
 
-    with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
+    with jax.named_scope(_PROFILE_SCOPE):
         compilation = _compile_chronological_knowledge(
             boundary,
             request,
@@ -545,75 +447,34 @@ def evaluate_profiled_catalogue_jax(
         )
 
 
-def _evaluate_selected_action_computation_jax(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    selected_action_id: jnp.ndarray,
+def evaluate_profiled_catalogue(
+    lane: HGroupLaneState,
     *,
-    runtime_shape: RuntimeShape,
-) -> FollowViolation:
-    """Compose one fixed-capacity selected-action HSM as pure JAX.
+    perspective_player: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    include_decisions: bool,
+    num_players: int,
+) -> tuple[HGroupLaneState, jnp.ndarray, Any]:
+    """Evaluate every authority-legal candidate from one replay boundary."""
 
-    The caller owns the outer ``jax.jit`` boundary. Keeping the four semantic
-    regions in this one function lets training and profiling compile them as
-    part of the surrounding production step while retaining named profiler
-    regions.
-
-    Args:
-        boundary: Once-prepared observer-relative replay input.
-        request: Runtime evaluation coordinate, including Replay Boundary.
-        selected_action_id: Runtime Canonical Action ID to classify.
-        runtime_shape: Private topology-derived selected-action layout.
-
-    Returns:
-        The selected action's hierarchy-resolved Follow and Violation pair.
-
-    """
-
-    with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
-        compilation = _compile_chronological_knowledge(
-            boundary,
-            request,
-            runtime_shape=runtime_shape,
-            knowledge_queries_enabled=False,
-        )
-        history = _interpret_accepted_actions(
-            boundary,
-            compilation,
-            request,
-        )
-        return _solve_and_project_selected_action(
-            boundary,
-            request,
-            compilation,
-            history,
-            selected_action_id,
-            runtime_shape=runtime_shape,
-        )
-
-
-def evaluate_selected_action_jax(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    selected_action_id: jnp.ndarray,
-    *,
-    runtime_shape: RuntimeShape,
-) -> FollowViolation:
-    """Return the width-one selected-action training projection.
-
-    Args:
-        boundary: Once-prepared observer-relative replay input.
-        request: Observer-relative coordinate for the selected action.
-        selected_action_id: Authority-legal Canonical Action ID to classify.
-        runtime_shape: Private topology-derived selected-action layout.
-
-    Returns:
-        The hierarchy-resolved Follow and Violation pair.
-    """
-
-    return _evaluate_selected_action_computation_jax(
-        boundary,
-        request,
-        selected_action_id,
-        runtime_shape=runtime_shape,
+    boundary_index = lane.archive.transition_count.astype(jnp.int16)
+    request = _REPLAY.profile_evaluation_request(
+        lane.archive,
+        boundary=boundary_index,
+        perspective_player=perspective_player,
+        legal_action_mask=legal_action_mask,
     )
+    with jax.named_scope("observer_replay_projection"):
+        prepared_boundary = _REPLAY.prepare(lane.archive, request)
+    computation = _evaluate_profiled_catalogue(
+        prepared_boundary,
+        request,
+        runtime_shape=profiler_runtime_shape(num_players),
+        include_decisions=include_decisions,
+    )
+    telemetry = computation.telemetry.replace(
+        semantic_result_valid=computation.success_valid,
+        failure_category=computation.failure.category,
+        failure_phase=computation.failure.phase,
+    )
+    return lane, computation.success_valid, jax.lax.stop_gradient(telemetry)

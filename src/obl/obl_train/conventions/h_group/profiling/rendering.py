@@ -363,6 +363,7 @@ def _format_decision_ledger(
         rows.extend(
             (
                 f"Search choice {int(ledger.decision_index[row]) + 1}",
+                f"  Candidate action: {int(ledger.action_id[row])}",
                 f"  What it chooses: {kind}",
                 (
                     "  Related card: "

@@ -8,14 +8,9 @@ but do not reproduce the relationship formulas.
 from __future__ import annotations
 
 import jax.numpy as jnp
-import jax
 from flax import struct
 
-from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
-from ...replay.projection import HSMEvaluationRequest
-from ..evidence import ActionClassification
-from ..meaning import Classifier
 from .obligations import current_obligation_candidate_card_ids, effective_gotten
 from .schema import ObligationKind, Obligations, PlayConnections
 
@@ -25,10 +20,10 @@ class ActionRelationshipFacts:
     """Relationship-owned facts for current plays and discards.
 
     Attributes:
-        ready_play: Scalar or ``[MAX_ACTIONS]`` ready-connection mask.
-        prompt_follow: Same-shaped Prompt response mask.
-        finesse_follow: Same-shaped Finesse response mask.
-        effective_gotten_by_slot: ``[..., MAX_HAND_SIZE]`` literal-or-obligated
+        ready_play: Scalar ready-connection flag.
+        prompt_follow: Scalar Prompt response flag.
+        finesse_follow: Scalar Finesse response flag.
+        effective_gotten_by_slot: Fixed-width literal-or-obligated
             gotten state; invalid hand slots are false.
     """
 
@@ -36,56 +31,6 @@ class ActionRelationshipFacts:
     prompt_follow: jnp.ndarray
     finesse_follow: jnp.ndarray
     effective_gotten_by_slot: jnp.ndarray
-
-
-def compile_action_relationships(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    connections: PlayConnections,
-    obligations: Obligations,
-) -> ActionRelationshipFacts:
-    """Compile durable current Prompt/Finesse facts for every action.
-
-    Args:
-        boundary: Prepared current actor boundary.
-        request: Authority legality and action coordinate.
-        connections: Relationship-owned exact-plan Play Connections.
-        obligations: Relationship-owned Prompt/Finesse obligations.
-
-    Returns:
-        Catalogue-width relationship facts. Scalar response fields use shape
-        ``[MAX_ACTIONS]`` and gotten state uses
-        ``[MAX_ACTIONS, MAX_HAND_SIZE]``. Invalid actions are false padding.
-    """
-
-    def compile_action(action_id: jnp.ndarray) -> ActionRelationshipFacts:
-        """Compile one action without exposing relationship internals."""
-
-        action = action_id.astype(jnp.int32)
-        hand_size = boundary.hand_size.astype(jnp.int32)
-        play_slot = action - hand_size
-        is_play = (play_slot >= 0) & (play_slot < hand_size)
-        is_discard = (action >= 0) & (action < hand_size)
-        slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
-        active = (
-            boundary.active
-            & boundary.fixed_evidence_feasible
-            & request.legal_action_mask[
-                jnp.clip(action, 0, request.legal_action_mask.size - 1)
-            ]
-            & (is_play | is_discard)
-            & boundary.cell_valid[slot]
-        )
-        return classify_current_relationships(
-            boundary,
-            connections,
-            obligations,
-            slot=slot,
-            active=active,
-            is_play=is_play,
-        )
-
-    return jax.vmap(compile_action)(jnp.arange(MAX_ACTIONS, dtype=jnp.int8))
 
 
 def _ready_play_slot(
@@ -203,42 +148,4 @@ def classify_current_relationships(
         effective_gotten_by_slot=(
             effective_gotten_by_card[safe_card_ids] & boundary.cell_valid
         ),
-    )
-
-
-def relationship_rule_rows(
-    facts: ActionRelationshipFacts,
-) -> tuple[tuple[Classifier, jnp.ndarray, bool], ...]:
-    """Return relationship-owned final response rows."""
-
-    return (
-        (Classifier.PROMPT_RESPONSE, facts.prompt_follow, False),
-        (Classifier.FINESSE_RESPONSE, facts.finesse_follow, False),
-    )
-
-
-def install_action_relationship_rows(
-    classification: ActionClassification,
-    facts: ActionRelationshipFacts,
-) -> ActionClassification:
-    """Install relationship-owned Prompt/Finesse response rows.
-
-    Args:
-        classification: Existing clue-family classification table.
-        facts: Catalogue-width durable relationship facts.
-
-    Returns:
-        Classification with Prompt and Finesse Follow rows replaced. Neither
-        relationship emits a generic Play/Discard Violation row.
-    """
-
-    follow = classification.rule_follow_mask
-    violation = classification.rule_violation_mask
-    for classifier, values, violations in relationship_rule_rows(facts):
-        row = int(classifier)
-        follow = follow.at[row].set(values)
-        violation = violation.at[row].set(violations)
-    return classification.replace(
-        rule_follow_mask=follow,
-        rule_violation_mask=violation,
     )

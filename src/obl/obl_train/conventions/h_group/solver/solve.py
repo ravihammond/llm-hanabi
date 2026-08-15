@@ -47,7 +47,8 @@ from .fold import (
     merge_feasible_world_fold,
 )
 from .semantic_cells import (
-    compile_semantic_partition,
+    compile_profiled_semantic_partition,
+    compile_selected_semantic_partition,
     traverse_semantic_cells,
 )
 from .state import SolverState, restore_solver_state
@@ -71,17 +72,6 @@ class ExactActionSolve:
     scheduler: SchedulerDiagnostics
 
 
-@struct.dataclass
-class ActionSolveWithOutputs:
-    """One exact action solve plus profiler-only explanatory rows."""
-
-    selected: ExactActionSolve
-    output_active: jnp.ndarray
-    output_identity_mask: jnp.ndarray
-    supported_output_active: jnp.ndarray
-    supported_output_identity_mask: jnp.ndarray
-
-
 def _compute_selected_leaf_contribution(
     state: SolverState,
     aggregate: FeasibleWorldFold,
@@ -91,9 +81,9 @@ def _compute_selected_leaf_contribution(
     frame_id: jnp.ndarray,
     semantic_partition,
     selected_action_id: jnp.ndarray,
-    collect_outputs: bool,
 ) -> tuple[FeasibleWorldFold, KnowledgeWorkCache]:
     """Solve one propagated residual into selected-action reducers."""
+
     def retain_verified(
         physical_identity_domains: jnp.ndarray,
         value: FeasibleWorldFold,
@@ -106,7 +96,6 @@ def _compute_selected_leaf_contribution(
             state,
             physical_identity_domains,
             selected_action_id,
-            collect_outputs=collect_outputs,
         )
 
     return traverse_semantic_cells(
@@ -131,7 +120,6 @@ def _retain_selected_leaf(
     frame_id: jnp.ndarray,
     semantic_partition,
     selected_action_id: jnp.ndarray,
-    collect_outputs: bool,
 ) -> tuple[FeasibleWorldFold, SelectedCompletedStateIndex]:
     """Reuse or completely solve one selected-action residual."""
     aggregate, index = value
@@ -179,7 +167,6 @@ def _retain_selected_leaf(
             frame_id=frame_id,
             semantic_partition=semantic_partition,
             selected_action_id=selected_action_id,
-            collect_outputs=collect_outputs,
         )
         current_index = current_index.replace(
             knowledge_work=knowledge_work,
@@ -312,8 +299,6 @@ def _retain_selected_leaf(
     )
 
 
-
-
 def _selected_contribution_row(
     index: SelectedCompletedStateIndex,
     row: jnp.ndarray,
@@ -356,20 +341,21 @@ def _store_selected_contribution(
     )
 
 
-def enumerate_action_plan_with_work(
+def _enumerate_action_plan_with_work(
     plan: ActionLocalPlan,
     *,
     frame_id: jnp.ndarray,
     selected_action_id: jnp.ndarray,
+    semantic_partition,
+    output_capacity: int,
     reverse_values: bool,
     most_constrained_first: bool,
     enable_relevance_pruning: bool,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-    collect_outputs: bool = False,
     initial_knowledge_work: KnowledgeWorkCache | None = None,
-) -> tuple[ActionSolveWithOutputs, KnowledgeWorkCache]:
+) -> tuple[ExactActionSolve, FeasibleWorldFold, KnowledgeWorkCache]:
     """Enumerate a selected-action slice with bounded completed-state reuse.
 
     Args:
@@ -384,7 +370,6 @@ def enumerate_action_plan_with_work(
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
             of the static plan shape.
-        collect_outputs: Whether to retain catalogue-only explanatory rows.
         initial_knowledge_work: Optional request-shared exact Knowledge Frame
             cache and counters retained from earlier candidate actions.
 
@@ -426,10 +411,6 @@ def enumerate_action_plan_with_work(
     )
     search_decision_count = jnp.sum(search_mask, dtype=jnp.int32)
     root = restore_solver_state(plan, plan.decisions.domain_mask)
-    semantic_partition = compile_semantic_partition(
-        plan, selected_action_id=selected_action_id
-    )
-    output_capacity = plan.output_contributions.valid.size if collect_outputs else 0
     empty = empty_feasible_world_fold(output_capacity)
 
     empty_index = empty_completed_state_index(
@@ -457,7 +438,6 @@ def enumerate_action_plan_with_work(
             frame_id=frame_id,
             semantic_partition=semantic_partition,
             selected_action_id=selected_action_id,
-            collect_outputs=collect_outputs,
         ),
         reverse_values=reverse_values,
     )
@@ -493,32 +473,20 @@ def enumerate_action_plan_with_work(
         counter_max,
         aggregate.count * work_per_interpretation,
     )
-    result = ActionSolveWithOutputs(
-        selected=ExactActionSolve(
-            satisfiable=aggregate.count > 0,
-            retained_interpretation_count=aggregate.count,
-            rule_follow_mask=aggregate.rule_follow,
-            rule_violation_mask=aggregate.rule_violation,
-            universal_rule_violation_mask=aggregate.universal_rule_violation,
-            final_follow=aggregate.final_follow,
-            final_violation=aggregate.final_violation,
-            universal_final_violation=aggregate.universal_final_violation,
-            decision_count=search_decision_count,
-            propagation_count=propagation_count,
-            scheduler=scheduler,
-        ),
-        output_active=aggregate.output_active,
-        output_identity_mask=jnp.where(
-            aggregate.output_active, aggregate.output_identity_mask, jnp.uint32(0)
-        ),
-        supported_output_active=aggregate.supported_output_active,
-        supported_output_identity_mask=jnp.where(
-            aggregate.supported_output_active,
-            aggregate.output_identity_mask,
-            jnp.uint32(0),
-        ),
+    result = ExactActionSolve(
+        satisfiable=aggregate.count > 0,
+        retained_interpretation_count=aggregate.count,
+        rule_follow_mask=aggregate.rule_follow,
+        rule_violation_mask=aggregate.rule_violation,
+        universal_rule_violation_mask=aggregate.universal_rule_violation,
+        final_follow=aggregate.final_follow,
+        final_violation=aggregate.final_violation,
+        universal_final_violation=aggregate.universal_final_violation,
+        decision_count=search_decision_count,
+        propagation_count=propagation_count,
+        scheduler=scheduler,
     )
-    return (result, completed_index.knowledge_work)
+    return result, aggregate, completed_index.knowledge_work
 
 
 def enumerate_action_plan(
@@ -535,10 +503,14 @@ def enumerate_action_plan(
 ) -> ExactActionSolve:
     """Return one selected-action result without exposing reuse storage."""
 
-    result, _ = enumerate_action_plan_with_work(
+    result, _, _ = _enumerate_action_plan_with_work(
         plan,
         frame_id=frame_id,
         selected_action_id=selected_action_id,
+        semantic_partition=compile_selected_semantic_partition(
+            plan, selected_action_id
+        ),
+        output_capacity=0,
         reverse_values=reverse_values,
         most_constrained_first=most_constrained_first,
         enable_relevance_pruning=enable_relevance_pruning,
@@ -546,7 +518,130 @@ def enumerate_action_plan(
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
     )
-    return result.selected
+    return result
+
+
+def _prepare_action_plan(
+    plan: ActionLocalPlan,
+    *,
+    root_boundary: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
+    license_row_capacity: int,
+    physical_predicate_width: int,
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
+    """Activate Sources and compact one action's exact license rows."""
+
+    if not 0 < license_row_capacity <= plan.action_licenses.valid.size:
+        raise ValueError("selected Action License capacity is invalid")
+    if disabled_sources.shape != plan.sources.valid.shape:
+        raise ValueError("disabled Source mask must match the canonical Source axis")
+    source_transition = plan.sources.source_transition_index.astype(jnp.int32)
+    source_active = plan.sources.literal | (
+        (source_transition >= 0)
+        & (source_transition < root_boundary)
+        & ~disabled_sources
+    )
+    plan = plan.replace(
+        sources=plan.sources.replace(valid=plan.sources.valid & source_active)
+    )
+    licenses = plan.action_licenses
+    selected_rows = (
+        licenses.valid
+        & (licenses.root_boundary == root_boundary)
+        & (licenses.action_id == selected_action_id)
+    )
+    raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
+    predicate_width_fits = jnp.all(
+        ~selected_rows | (licenses.physical_predicate_count <= physical_predicate_width)
+    )
+    compact = compact_action_licenses(
+        licenses,
+        selected_rows,
+        capacity=license_row_capacity,
+        physical_predicate_width=physical_predicate_width,
+    )
+    within_capacity = (
+        (raw_count <= license_row_capacity)
+        & predicate_width_fits
+        & (compact.count <= compact.valid.size)
+    )
+    return plan.replace(action_licenses=compact), within_capacity
+
+
+@partial(
+    jax.jit,
+    static_argnames=(
+        "license_row_capacity",
+        "physical_predicate_width",
+        "merge_cache_capacity",
+        "knowledge_cache_capacity",
+    ),
+)
+def solve_profiled_action_plan(
+    plan: ActionLocalPlan,
+    *,
+    frame_id: jnp.ndarray,
+    root_boundary: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
+    license_row_capacity: int,
+    physical_predicate_width: int,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+) -> tuple[
+    ExactActionSolve,
+    jnp.ndarray,
+    jnp.ndarray,
+    jnp.ndarray,
+    jnp.ndarray,
+    KnowledgeWorkCache,
+    jnp.ndarray,
+]:
+    """Solve one profiler candidate while retaining its same-solve evidence."""
+
+    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
+        raise ValueError("performance cache capacities must be non-negative")
+    selected_plan, within_capacity = _prepare_action_plan(
+        plan,
+        root_boundary=root_boundary,
+        selected_action_id=selected_action_id,
+        disabled_sources=disabled_sources,
+        license_row_capacity=license_row_capacity,
+        physical_predicate_width=physical_predicate_width,
+    )
+    exact, aggregate, work = _enumerate_action_plan_with_work(
+        selected_plan,
+        frame_id=frame_id,
+        selected_action_id=selected_action_id,
+        semantic_partition=compile_profiled_semantic_partition(
+            selected_plan, selected_action_id
+        ),
+        output_capacity=selected_plan.output_contributions.valid.size,
+        reverse_values=False,
+        most_constrained_first=True,
+        enable_relevance_pruning=True,
+        merge_cache_capacity=merge_cache_capacity,
+        knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=False,
+    )
+    return (
+        exact,
+        aggregate.output_active,
+        jnp.where(
+            aggregate.output_active,
+            aggregate.output_identity_mask,
+            jnp.uint32(0),
+        ),
+        aggregate.supported_output_active,
+        jnp.where(
+            aggregate.supported_output_active,
+            aggregate.output_identity_mask,
+            jnp.uint32(0),
+        ),
+        work,
+        within_capacity,
+    )
 
 
 @partial(
@@ -602,41 +697,14 @@ def solve_action_plan(
 
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
-    if not 0 < license_row_capacity <= plan.action_licenses.valid.size:
-        raise ValueError("selected Action License capacity is invalid")
-    if disabled_sources.shape != plan.sources.valid.shape:
-        raise ValueError("disabled Source mask must match the canonical Source axis")
-    source_transition = plan.sources.source_transition_index.astype(jnp.int32)
-    source_active = plan.sources.literal | (
-        (source_transition >= 0)
-        & (source_transition < root_boundary)
-        & ~disabled_sources
-    )
-    plan = plan.replace(
-        sources=plan.sources.replace(valid=plan.sources.valid & source_active)
-    )
-    licenses = plan.action_licenses
-    selected_rows = (
-        licenses.valid
-        & (licenses.root_boundary == root_boundary)
-        & (licenses.action_id == selected_action_id)
-    )
-    raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
-    predicate_width_fits = jnp.all(
-        ~selected_rows | (licenses.physical_predicate_count <= physical_predicate_width)
-    )
-    compact = compact_action_licenses(
-        licenses,
-        selected_rows,
-        capacity=license_row_capacity,
+    selected_plan, within_capacity = _prepare_action_plan(
+        plan,
+        root_boundary=root_boundary,
+        selected_action_id=selected_action_id,
+        disabled_sources=disabled_sources,
+        license_row_capacity=license_row_capacity,
         physical_predicate_width=physical_predicate_width,
     )
-    within_capacity = (
-        (raw_count <= license_row_capacity)
-        & predicate_width_fits
-        & (compact.count <= compact.valid.size)
-    )
-    selected_plan = plan.replace(action_licenses=compact)
     return (
         enumerate_action_plan(
             selected_plan,
@@ -651,3 +719,43 @@ def solve_action_plan(
         ),
         within_capacity,
     )
+
+
+@partial(
+    jax.jit,
+    static_argnames=(
+        "license_row_capacity",
+        "physical_predicate_width",
+        "merge_cache_capacity",
+        "knowledge_cache_capacity",
+        "knowledge_queries_enabled",
+    ),
+)
+def classify_action_plan(
+    plan: ActionLocalPlan,
+    *,
+    frame_id: jnp.ndarray,
+    root_boundary: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
+    license_row_capacity: int,
+    physical_predicate_width: int,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return only hierarchy Booleans from one concrete selected solve."""
+
+    exact, _ = solve_action_plan(
+        plan,
+        frame_id=frame_id,
+        root_boundary=root_boundary,
+        selected_action_id=selected_action_id,
+        disabled_sources=disabled_sources,
+        license_row_capacity=license_row_capacity,
+        physical_predicate_width=physical_predicate_width,
+        merge_cache_capacity=merge_cache_capacity,
+        knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=knowledge_queries_enabled,
+    )
+    return exact.final_follow, exact.final_violation

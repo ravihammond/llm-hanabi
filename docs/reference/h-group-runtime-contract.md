@@ -58,11 +58,12 @@ existential reduction and cannot become Follow by vacuous truth.
 
 ## Private capacity and schema proofs
 
-Runtime execution selects one private numeric shape from player count and the
-compile-time projection family. It does not generate, hash, validate, or carry
-a diagnostic capacity artifact. Tests cover every topology and retained
-projection family without freezing private allocator rows or buffer layout as
-a behavioral contract.
+Runtime execution selects one private action-local numeric shape from player
+count. The two concrete projection owners use the same compiler row minima;
+their compile-time collector and output shapes differ. Runtime code does not
+generate, hash, validate, or carry a diagnostic capacity artifact. Tests cover
+every topology and both concrete owners without making private allocator rows
+or buffer layout a behavioral contract.
 The same bounds cover the static default-off MCVP option because it changes
 rule truth, not any emission domain or retained schema axis.
 
@@ -91,21 +92,14 @@ and continuation frames are DFS frames plus two-sided knowledge queries plus
 Play Connections. Exact action-local search uses one fixed-shape sequential DFS
 continuation; zero-capacity caches fall back to exact uncached computation.
 
-Estimated fixed device bytes, retained from the reviewed offline proof evidence,
-are:
-
-| Players | Selected training | Profiler catalogue |
-| ---: | ---: | ---: |
-| 2 | 7,517,929 | 17,555,278 |
-| 3 | 9,661,023 | 22,868,738 |
-| 4 | 10,772,701 | 27,499,594 |
-| 5 | 11,949,263 | 30,693,683 |
-
-Both families retain zero diagnoses, diagnostic guards, consensus rows, and
-diagnostic payload rows. Profiler work counters use saturating `int32` addition
-and explicit overflow flags. Counter saturation and bounded optional search
-choice presentation never gate feasibility, beliefs, explanations, catalogue
-membership, or Follow/Violation classification.
+The former catalogue-wide profiler compiler allocation and its byte estimates
+are obsolete. The profiler now reuses the action-local proof minima for each
+independently solved legal candidate and retains only its bounded
+profiler-owned collector. Both owners retain zero diagnoses, diagnostic guards,
+consensus rows, and diagnostic payload rows. Profiler work counters use
+saturating `int32` addition and explicit overflow flags. Counter saturation and
+bounded optional search-choice presentation never gate feasibility, beliefs,
+explanations, catalogue membership, or Follow/Violation classification.
 
 ## Selected-action training
 

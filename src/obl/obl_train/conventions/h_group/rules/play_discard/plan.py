@@ -11,14 +11,12 @@ from ...solver.action_licenses import append_classification_licenses
 from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind
 from ..clues.availability import direct_qualifying_clue_remains
-from ..evidence import empty_action_classification
 from ..meaning import Classifier, FocusedMeaning
 from ..relationships.responses import (
-    compile_action_relationships,
-    install_action_relationship_rows,
+    classify_current_relationships,
 )
 from ..relationships.schema import RelationshipState
-from .classification import compile_play_discard_classification
+from .classification import classify_play_discard_action
 
 
 def _append_source_save_response_licenses(
@@ -26,7 +24,7 @@ def _append_source_save_response_licenses(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
-    retained_action_id: jnp.ndarray | None,
+    action_id: jnp.ndarray,
 ) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Project canonical historical Save relationships into Play violations."""
 
@@ -46,18 +44,13 @@ def _append_source_save_response_licenses(
         | (interpretations.meaning == int(FocusedMeaning.TWO_SAVE))
         | (interpretations.meaning == int(FocusedMeaning.CRITICAL_SAVE))
     )
-    retained = (
-        jnp.ones_like(interpretations.valid)
-        if retained_action_id is None
-        else play_action == retained_action_id
-    )
     valid = (
         interpretations.valid
         & (interpretations.source_id >= 0)
         & save_meaning
         & (focus_slot < boundary.hand_size)
         & request.legal_action_mask[safe_action]
-        & retained
+        & (play_action == action_id)
     )
     opportunity_capacity = valid.size
     count = jnp.sum(valid, dtype=jnp.int32)
@@ -92,9 +85,7 @@ def _append_source_save_response_licenses(
     licenses = plan.action_licenses.replace(
         count=jnp.where(within_capacity, start + count, start),
         valid=plan.action_licenses.valid.at[target].set(write, mode="drop"),
-        positive=plan.action_licenses.positive.at[target].set(
-            write, mode="drop"
-        ),
+        positive=plan.action_licenses.positive.at[target].set(write, mode="drop"),
         root_boundary=plan.action_licenses.root_boundary.at[target].set(
             jnp.where(write, request.target_boundary, -1).astype(jnp.int16),
             mode="drop",
@@ -106,18 +97,16 @@ def _append_source_save_response_licenses(
             jnp.where(write, int(Classifier.PLAY_RESPONSE), -1).astype(jnp.int8),
             mode="drop",
         ),
-        decision_id=plan.action_licenses.decision_id.at[target].set(
-            -1, mode="drop"
-        ),
+        decision_id=plan.action_licenses.decision_id.at[target].set(-1, mode="drop"),
         guard_id=plan.action_licenses.guard_id.at[target].set(
             jnp.where(write, interpretations.guard_id[packed], -1), mode="drop"
         ),
         source_id=plan.action_licenses.source_id.at[target].set(
             jnp.where(write, interpretations.source_id[packed], -1), mode="drop"
         ),
-        required_source_count=plan.action_licenses.required_source_count.at[
-            target
-        ].set(0, mode="drop"),
+        required_source_count=plan.action_licenses.required_source_count.at[target].set(
+            0, mode="drop"
+        ),
         required_source_ids=plan.action_licenses.required_source_ids.at[target].set(
             -1, mode="drop"
         ),
@@ -197,7 +186,7 @@ def append_play_discard_action_plan(
     candidate_identity_masks: jnp.ndarray,
     early_game: jnp.ndarray,
     *,
-    retained_action_id: jnp.ndarray | None = None,
+    action_id: jnp.ndarray,
 ) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Append one action-local Play/Discard and response plan directly.
 
@@ -213,42 +202,48 @@ def append_play_discard_action_plan(
         source_relationships: Accepted chronological relationship projection.
         candidate_identity_masks: Exact current-actor hand domains.
         early_game: Whether public history remains in Early Game.
-        retained_action_id: Optional width-one action selection.
+        action_id: Width-one Canonical Action ID being compiled.
 
     Returns:
         Updated plan and a scalar capacity proof.
     """
 
-    classification = empty_action_classification(request.action_count)
-    relationships = compile_action_relationships(
+    action = action_id.astype(jnp.int32)
+    hand_size = boundary.hand_size.astype(jnp.int32)
+    play_slot = action - hand_size
+    is_play = (play_slot >= 0) & (play_slot < hand_size)
+    is_discard = (action >= 0) & (action < hand_size)
+    slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
+    safe_action = jnp.clip(action, 0, request.legal_action_mask.size - 1)
+    active = (
+        boundary.active
+        & boundary.fixed_evidence_feasible
+        & request.legal_action_mask[safe_action]
+        & (is_play | is_discard)
+        & boundary.cell_valid[slot]
+    )
+    relationships = classify_current_relationships(
         boundary,
-        request,
         source_relationships.play_connections,
         source_relationships.obligations,
+        slot=slot,
+        active=active,
+        is_play=is_play,
     )
-    classification = install_action_relationship_rows(classification, relationships)
     clue_remains = direct_qualifying_clue_remains(
         boundary,
         request,
         source_relationships.obligations,
     )
-    classification = compile_play_discard_classification(
+    classification = classify_play_discard_action(
         boundary,
         request,
-        classification,
+        action_id,
         relationships,
         candidate_identity_masks,
         clue_remains,
         early_game,
     )
-    if retained_action_id is not None:
-        selected = jnp.arange(MAX_ACTIONS, dtype=jnp.int32) == retained_action_id
-        classification = classification.replace(
-            rule_follow_mask=classification.rule_follow_mask & selected[None, :],
-            rule_violation_mask=(
-                classification.rule_violation_mask & selected[None, :]
-            ),
-        )
     classifier_ids = jnp.asarray(
         (
             int(Classifier.PLAY_RESPONSE),
@@ -262,15 +257,32 @@ def append_play_discard_action_plan(
     licenses, within_capacity = append_classification_licenses(
         plan.action_licenses,
         root_boundary=request.target_boundary,
+        action_id=action_id,
         classifier_ids=classifier_ids,
-        rule_follow=classification.rule_follow_mask[classifier_ids],
-        rule_violation=classification.rule_violation_mask[classifier_ids],
+        rule_follow=jnp.stack(
+            (
+                classification.play_follow,
+                relationships.prompt_follow,
+                relationships.finesse_follow,
+                classification.early_follow,
+                classification.trash_follow,
+            )
+        ),
+        rule_violation=jnp.stack(
+            (
+                classification.play_violation,
+                jnp.asarray(False),
+                jnp.asarray(False),
+                classification.early_violation,
+                classification.trash_violation,
+            )
+        ),
     )
     plan = plan.replace(action_licenses=licenses)
     plan, save_responses_fit = _append_source_save_response_licenses(
         plan,
         boundary,
         request,
-        retained_action_id=retained_action_id,
+        action_id=action_id,
     )
     return plan, within_capacity & save_responses_fit
