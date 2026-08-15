@@ -1,10 +1,12 @@
-"""Resolve configured convention implementations for training workflows."""
+"""Resolve reproduction-only legacy flat convention verifiers.
 
-from dataclasses import dataclass
-from typing import Any, Union
+The public ``get_verifier`` factory returns unit or legacy H-Group-flat
+verifiers and their labels. Canonical HSM configuration is deliberately
+rejected because selected-action training owns that distinct runtime contract.
+"""
 
-from obl.obl_train.conventions.h_group import HGroupRuntime
-from obl.obl_train.conventions.h_group.config import mcvp_enabled_from_config
+from typing import Union
+
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
@@ -19,49 +21,13 @@ from conventions.prompt import PromptConventionVerifier
 from omegaconf import DictConfig
 
 LEGACY_H_GROUP_FLAT = "legacy-h-group-flat"
-CANONICAL_H_GROUP = "h-group"
+_CANONICAL_H_GROUP = "h-group"
 
 _H_GROUP_FIELDS = frozenset(
     {
         "HSM_ENABLE_MCVP",
     }
 )
-_LEGACY_H_GROUP_FIELDS = frozenset(
-    {
-        "CONVENTIONS",
-        "R_MIX",
-        "CONV_PI_INJECTION",
-        "CONV_BELIEF_INJECTION",
-        "CONV_AWARE_OBS",
-        "CONV_AWARE_BELIEF_MODEL",
-        "CONV_WEIGHT",
-        "CONV_ACTION_LOSS_MASKS",
-        "ACTION_LOSS_MASKS",
-        "CONV_ACTION_MASKING_COEF",
-        "CONVENTION_OPPORTUNITY",
-        "CONVENTION_NOT_FOLLOWED",
-        "RESOLVED_CONVENTION_CLASSIFIER",
-    }
-)
-
-
-@dataclass(frozen=True)
-class FlatVerifierRuntime:
-    """Resolved runtime for unit or legacy flat convention verification."""
-
-    verifier: Union[BaseConventionVerifier, UnionConventionVerifier]
-    labels: tuple[str, ...]
-
-
-def h_group_config(config: Any) -> dict[str, Any]:
-    """Project the canonical route and its static MCVP option."""
-
-    if config.get("VERIFIER_TYPE") != CANONICAL_H_GROUP:
-        raise ValueError("canonical HSM projection requires VERIFIER_TYPE h-group")
-    return {
-        "VERIFIER_TYPE": CANONICAL_H_GROUP,
-        "HSM_ENABLE_MCVP": config.get("HSM_ENABLE_MCVP", False),
-    }
 
 
 def _reject_mixed_fields(config, *, forbidden_fields, route: str) -> None:
@@ -87,25 +53,31 @@ def get_verifier(
 ) -> tuple[Union[BaseConventionVerifier, UnionConventionVerifier], list[str]]:
     """Resolve a flat verifier route used by reproduction-only callers.
 
-    Canonical ``h-group`` callers must consume :func:`get_convention_runtime`
-    because the canonical HSM is not a flat verifier and cannot be passed to
-    legacy reward or action-masking interfaces.
+    Canonical ``h-group`` callers use the selected-action training interface
+    directly because the HSM is not a flat verifier and evaluation must not
+    acquire an HSM import through this legacy resolver.
+
+    Args:
+        config: Convention configuration. ``VERIFIER_TYPE`` may select ``unit``
+            or ``legacy-h-group-flat``; each route consumes its configured
+            ``CONVENTIONS`` list, while the legacy route rejects canonical HSM
+            options.
+
+    Returns:
+        A tuple containing the resolved union verifier and its display labels.
+
+    Raises:
+        ValueError: If the route is canonical ``h-group`` or unknown, the
+            legacy route contains a canonical HSM option, or a configured
+            legacy convention is unknown.
+        AssertionError: If ``CONVENTIONS`` is not a nonempty list.
     """
 
-    runtime = get_convention_runtime(config)
-    if isinstance(runtime, HGroupRuntime):
-        raise ValueError(
-            "h-group uses the canonical HSM runtime, not a flat verifier"
-        )
-    return runtime.verifier, list(runtime.labels)
-
-
-def get_convention_runtime(
-    config: Any,
-) -> FlatVerifierRuntime | HGroupRuntime:
-    """Resolve exactly one legacy verifier or canonical HSM runtime."""
-
     verifier_type = config.get("VERIFIER_TYPE", "unit")
+    if verifier_type == _CANONICAL_H_GROUP:
+        raise ValueError(
+            "h-group has no legacy flat verifier; use selected-action training"
+        )
     if verifier_type == "unit":
         conventions = config.get("CONVENTIONS", [])
         assert isinstance(conventions, list), "conventions must be a list"
@@ -116,10 +88,7 @@ def get_convention_runtime(
             verifier = UnitConventionVerifier(convention)
             verifiers.append(verifier)
             convention_strs.append(get_convention_str(verifier_type, convention))
-        return FlatVerifierRuntime(
-            verifier=UnionConventionVerifier(verifiers),
-            labels=tuple(convention_strs),
-        )
+        return UnionConventionVerifier(verifiers), convention_strs
     elif verifier_type == LEGACY_H_GROUP_FLAT:
         _reject_mixed_fields(
             config,
@@ -166,16 +135,6 @@ def get_convention_runtime(
                 convention_strs.append("Prompt")
             else:
                 raise ValueError(f"Invalid convention: {convention}")
-        return FlatVerifierRuntime(
-            verifier=UnionConventionVerifier(verifiers),
-            labels=tuple(convention_strs),
-        )
-    elif verifier_type == CANONICAL_H_GROUP:
-        _reject_mixed_fields(
-            config,
-            forbidden_fields=_LEGACY_H_GROUP_FIELDS,
-            route=CANONICAL_H_GROUP,
-        )
-        return HGroupRuntime(mcvp_enabled=mcvp_enabled_from_config(config))
+        return UnionConventionVerifier(verifiers), convention_strs
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

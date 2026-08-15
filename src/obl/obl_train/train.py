@@ -37,7 +37,7 @@ from constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
 )
-from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
+from conventions.utils import get_verifier
 from obl.obl_train.production_step import (
     ProductionStepControl,
     make_production_step,
@@ -88,8 +88,9 @@ def make_train(config, run_name, wandb_run_name):
     # Create the authority and attach exactly one semantic runtime.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     if h_group_route:
-        convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, HGroupRuntime)
+        from obl.obl_train.conventions.h_group import HGroupRuntime
+
+        convention_runtime = HGroupRuntime.from_config(config)
         num_convs = 1
         verifier = None
         config["CONVENTIONS_STR"] = list(convention_runtime.labels)
