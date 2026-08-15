@@ -44,6 +44,16 @@ class _EmissionTerm:
     child_reference_arity: int = 0
 
 
+@dataclass(frozen=True)
+class MistakenActionFixedPointBounds:
+    """Independent topology bounds for monotone historical trust reduction."""
+
+    accepted_action_bound: int
+    retractable_source_bound: int
+    fixed_point_pass_bound: int
+    dependency_propagation_bound: int
+
+
 def _term(
     site: str,
     table: str,
@@ -344,4 +354,24 @@ def compiler_row_minima(players: int, *, selected: bool) -> tuple[int, ...]:
             max(term.child_reference_arity for term in terms if term.table == table),
         )
         for table in _TABLES
+    )
+
+
+def mistaken_action_fixed_point_bounds(
+    players: int,
+) -> MistakenActionFixedPointBounds:
+    """Prove disabled-Source growth and termination for one topology.
+
+    The bound is deliberately independent of production allocator indices. An
+    accepted transition can emit at most one canonical convention Source row,
+    every changing fixed-point pass disables at least one previously enabled
+    row, and the acyclic graph has six ordered semantic node kinds.
+    """
+
+    transitions = _domain_sizes(players)["transitions"]
+    return MistakenActionFixedPointBounds(
+        accepted_action_bound=transitions,
+        retractable_source_bound=transitions,
+        fixed_point_pass_bound=transitions,
+        dependency_propagation_bound=6,
     )

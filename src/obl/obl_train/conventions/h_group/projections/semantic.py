@@ -7,9 +7,8 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 from flax import struct
 
-from ..history.mistaken import MistakenActions
+from ..history.fixed_point import MistakenActions, empty_mistaken_actions
 from ..replay.limits import (
-    MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_TRANSITIONS,
@@ -20,7 +19,6 @@ from ..rules.evidence import (
     CardNotes,
     empty_action_classification,
 )
-from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.diagnostics import CapacityDiagnostics, SolverDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
@@ -98,16 +96,7 @@ def empty_hsm_result(
             trash_identity_mask=hand_masks,
         ),
         action_classification=empty_action_classification(request.action_count),
-        mistaken_actions=MistakenActions(
-            count=jnp.asarray(0, dtype=jnp.int16),
-            valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-            transition_index=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int16),
-            historical_actor=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8),
-            action_id=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8),
-            rule_violation_mask=jnp.zeros(
-                (MAX_TRANSITIONS, NUM_CLASSIFIERS), dtype=jnp.bool_
-            ),
-        ),
+        mistaken_actions=empty_mistaken_actions(),
         solver_diagnostics=SolverDiagnostics(
             retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32),
             decision_count=jnp.asarray(0, dtype=jnp.int32),

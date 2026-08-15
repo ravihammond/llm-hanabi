@@ -18,15 +18,11 @@ from jax import lax
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..replay.state import ActionKind
-from .chronology import AcceptedActions
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
@@ -48,6 +44,7 @@ from ..solver.knowledge_plan import (
 )
 from ..solver.executable import GuardedTemporalConstraintProgram
 from .source_graph import compile_source_graph, install_clue_sources
+from .source_types import ChronologicalSourceGraph
 from ..rules.play_discard.plan import append_play_discard_action_plan
 from ..solver.state import SolverState
 
@@ -76,21 +73,43 @@ class ChronologicalKnowledgeCompilation:
 
 
 @struct.dataclass
+class HistoricalActionRoots:
+    """Canonical accepted actions evaluated by historical trust reduction.
+
+    Attributes:
+        observer: Observer whose evidence bounds compatible physical worlds.
+        valid: Structurally valid accepted-action roots.
+        pre_action_boundary: Exact Replay Boundary preceding each action.
+        historical_actor: Actor whose convention meaning each root evaluates.
+        action_id: Accepted Canonical Action ID at each root.
+    """
+
+    observer: jnp.ndarray
+    valid: jnp.ndarray
+    pre_action_boundary: jnp.ndarray
+    historical_actor: jnp.ndarray
+    action_id: jnp.ndarray
+
+
+@struct.dataclass
 class PreparedHistory:
     """Accepted action plans and their chronological Source ownership.
 
     Attributes:
         program: Shared guarded exact program.
-        accepted_actions: Chronological Source relation used by the
-            Mistaken Action fixed point.
+        historical_roots: Canonical accepted actions used by the fixed point.
+        source_graph: Immutable chronological Source dependency graph.
         source_by_transition: Canonical Source row for each historical
             transition, or ``-1`` where the transition is not a clue Source.
+        disabled_sources: Completed disabled-Source set, initially empty.
         within_capacity: Whether every clue-owned canonical row fit.
     """
 
     program: GuardedTemporalConstraintProgram
-    accepted_actions: AcceptedActions
+    historical_roots: HistoricalActionRoots
+    source_graph: ChronologicalSourceGraph
     source_by_transition: jnp.ndarray
+    disabled_sources: jnp.ndarray
     within_capacity: jnp.ndarray
 
 
@@ -112,9 +131,7 @@ def _map_valid_prefix(
             lambda values, value: values.at[row].set(value), current, mapped
         )
 
-    return lax.fori_loop(
-        0, jnp.sum(valid, dtype=jnp.int32), store_row, output
-    )
+    return lax.fori_loop(0, jnp.sum(valid, dtype=jnp.int32), store_row, output)
 
 
 def _action_local_boundary(
@@ -125,10 +142,7 @@ def _action_local_boundary(
 
     actors = boundary.actors
     return boundary.replace(
-        active=(
-            actors.valid[root_boundary]
-            & ~boundary.replay.terminal[root_boundary]
-        ),
+        active=(actors.valid[root_boundary] & ~boundary.replay.terminal[root_boundary]),
         actor=actors.actor[root_boundary],
         hand_card_ids=actors.hand_card_ids[root_boundary],
         literal_gotten=actors.literal_gotten[root_boundary],
@@ -279,9 +293,7 @@ def compile_chronological_knowledge(
     # A scalar map is intentional. Batching the branch with ``vmap`` executes
     # copy-feasibility matching for all padded MAX_BOUNDARIES rows, even though
     # only the valid root prefix can contribute semantic history.
-    represented_boundary = jnp.arange(
-        shape.history.target_bound + 1, dtype=jnp.int16
-    )
+    represented_boundary = jnp.arange(shape.history.target_bound + 1, dtype=jnp.int16)
     represented_valid = represented_boundary <= request.target_boundary
     represented_actor = boundary.actors.actor[represented_boundary]
     _, _, actor_candidate_masks = _map_valid_prefix(
@@ -344,7 +356,8 @@ def interpret_accepted_actions(
     source_graph = compile_source_graph(
         boundary,
         request.target_boundary,
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+        jnp.zeros_like(program.sources.valid),
+        source_by_transition,
         transition_capacity=source_transition_count,
     )
 
@@ -377,9 +390,7 @@ def interpret_accepted_actions(
                 root_actor,
                 source_view.target,
                 source_view.chronology.already_gotten_before[root_boundary],
-                source_view.chronology.effective_identity_mask_before[
-                    root_boundary
-                ],
+                source_view.chronology.effective_identity_mask_before[root_boundary],
                 source_by_transition,
                 retained_action_id=accepted_action_id[root_id],
             )
@@ -425,14 +436,16 @@ def interpret_accepted_actions(
     )
     return PreparedHistory(
         program=program,
-        accepted_actions=AcceptedActions(
+        historical_roots=HistoricalActionRoots(
             observer=request.perspective_player,
             valid=accepted_valid,
             pre_action_boundary=accepted_boundary,
             historical_actor=accepted_actor,
             action_id=accepted_action_id,
         ),
+        source_graph=source_graph,
         source_by_transition=source_by_transition,
+        disabled_sources=jnp.zeros_like(program.sources.valid),
         within_capacity=within_capacity,
     )
 
@@ -442,7 +455,7 @@ def append_current_action_plans(
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     history: PreparedHistory,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None,
 ) -> PreparedHistory:
@@ -453,8 +466,8 @@ def append_current_action_plans(
         compilation: Literal chronological knowledge and current hand domains.
         request: Current target boundary, observer, and legal action catalogue.
         history: Accepted action plans and canonical Sources.
-        disabled_source_transitions: ``[MAX_TRANSITIONS]`` Mistaken mask from
-            the historical fixed point.
+        disabled_sources: Completed canonical Source-row set from the fixed
+            point.
         selected_action_id: Optional single action retained by training; the
             profiler passes ``None`` to retain every legal candidate.
 
@@ -464,11 +477,12 @@ def append_current_action_plans(
         their original Source IDs and stable relationship identities.
     """
 
-    transition_capacity = history.accepted_actions.valid.size
+    transition_capacity = history.historical_roots.valid.size
     source_graph = compile_source_graph(
         boundary,
         request.target_boundary,
-        disabled_source_transitions,
+        disabled_sources,
+        history.source_by_transition,
         transition_capacity=transition_capacity,
     )
     current_source_view = source_graph_view(
@@ -512,6 +526,8 @@ def append_current_action_plans(
     )
     return history.replace(
         program=program,
+        source_graph=source_graph,
+        disabled_sources=disabled_sources,
         within_capacity=(
             history.within_capacity
             & current_source_view.relationships.within_capacity

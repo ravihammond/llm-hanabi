@@ -7,7 +7,7 @@ from enum import IntEnum
 import jax.numpy as jnp
 from flax import struct
 
-from ..history.mistaken import MistakenActions
+from ..history.fixed_point import MistakenActions, empty_mistaken_actions
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -25,7 +25,6 @@ from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
 HSM_PROFILE_COUNTER_COUNT = 17
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
-_NULL_ACTION_ID = -1
 
 
 class HSMProfileCounter(IntEnum):
@@ -494,29 +493,7 @@ def empty_hsm_profile_telemetry(
             (NUM_CLASSIFIERS, MAX_ACTIONS),
             dtype=jnp.bool_,
         ),
-        mistaken_actions=MistakenActions(
-            count=jnp.asarray(0, dtype=jnp.int16),
-            valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-            transition_index=jnp.full(
-                (MAX_TRANSITIONS,),
-                -1,
-                dtype=jnp.int16,
-            ),
-            historical_actor=jnp.full(
-                (MAX_TRANSITIONS,),
-                NULL_PLAYER_ID,
-                dtype=jnp.int8,
-            ),
-            action_id=jnp.full(
-                (MAX_TRANSITIONS,),
-                _NULL_ACTION_ID,
-                dtype=jnp.int8,
-            ),
-            rule_violation_mask=jnp.zeros(
-                (MAX_TRANSITIONS, NUM_CLASSIFIERS),
-                dtype=jnp.bool_,
-            ),
-        ),
+        mistaken_actions=empty_mistaken_actions(),
         card_notes=CardNotes(
             valid=hand_valid,
             stable_card_id=hand_ids,

@@ -54,22 +54,14 @@ def _pad_diagnostic_axis(
 def _disable_nonliteral_sources(
     program: GuardedTemporalConstraintProgram,
     request: HSMEvaluationRequest,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
 ) -> GuardedTemporalConstraintProgram:
     """Make retracted convention Sources unavailable at the target root."""
 
     sources = program.sources
-    safe_transition = jnp.clip(
-        sources.source_transition_index.astype(jnp.int32),
-        0,
-        MAX_TRANSITIONS - 1,
-    )
-    disabled = (
-        sources.valid
-        & ~sources.literal
-        & (sources.source_transition_index >= 0)
-        & disabled_source_transitions[safe_transition]
-    )
+    if disabled_sources.shape != sources.valid.shape:
+        raise ValueError("disabled Source mask must match the canonical Source axis")
+    disabled = sources.valid & ~sources.literal & disabled_sources
     return program.replace(
         sources=sources.replace(
             available_from_boundary=jnp.where(
@@ -93,9 +85,7 @@ def _compact_target_action_licenses(
     """Retain only target-root licenses on the selected or catalogue axis."""
 
     licenses = program.action_licenses
-    target_rows = licenses.valid & (
-        licenses.root_boundary == request.target_boundary
-    )
+    target_rows = licenses.valid & (licenses.root_boundary == request.target_boundary)
     if catalogue_actions:
         compact = compact_action_licenses(licenses, target_rows)
         return program.replace(action_licenses=compact), jnp.asarray(True)
@@ -107,10 +97,7 @@ def _compact_target_action_licenses(
     raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
     predicate_width_fits = jnp.all(
         ~selected_rows
-        | (
-            licenses.physical_predicate_count
-            <= selected_physical_predicate_width
-        )
+        | (licenses.physical_predicate_count <= selected_physical_predicate_width)
     )
     compact = compact_action_licenses(
         licenses,
@@ -154,9 +141,7 @@ def _diagnostics_from_scheduler(
         ),
         semantic_cell_attempt_count=scheduler.semantic_cell_attempt_count,
         semantic_cell_verified_count=scheduler.semantic_cell_verified_count,
-        search_decision_mask=_pad_diagnostic_axis(
-            scheduler.search_decision_mask
-        ),
+        search_decision_mask=_pad_diagnostic_axis(scheduler.search_decision_mask),
         per_decision_choice_attempt_count=_pad_diagnostic_axis(
             scheduler.decision_choice_attempt_count
         ),
@@ -186,7 +171,7 @@ def _project_selected_action(
     result: HSMResult,
     selected_action_id: jnp.ndarray,
     *,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
     selected_license_capacity: int,
     selected_physical_predicate_width: int,
     merge_cache_capacity: int,
@@ -208,7 +193,7 @@ def _project_selected_action(
         frame_id=frame_id,
         root_boundary=request.target_boundary,
         selected_action_id=selected_action_id,
-        disabled_source_transitions=disabled_source_transitions,
+        disabled_sources=disabled_sources,
         license_row_capacity=selected_license_capacity,
         physical_predicate_width=selected_physical_predicate_width,
         merge_cache_capacity=merge_cache_capacity,
@@ -217,18 +202,26 @@ def _project_selected_action(
     )
     classification = result.action_classification
     safe_action = jnp.clip(selected_action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    rule_follow = jnp.zeros_like(classification.rule_follow_mask).at[
-        :, safe_action
-    ].set(exact.rule_follow_mask)
-    rule_violation = jnp.zeros_like(classification.rule_violation_mask).at[
-        :, safe_action
-    ].set(exact.rule_violation_mask)
-    final_follow = jnp.zeros_like(classification.final_follow_mask).at[
-        safe_action
-    ].set(exact.final_follow)
-    final_violation = jnp.zeros_like(classification.final_violation_mask).at[
-        safe_action
-    ].set(exact.final_violation)
+    rule_follow = (
+        jnp.zeros_like(classification.rule_follow_mask)
+        .at[:, safe_action]
+        .set(exact.rule_follow_mask)
+    )
+    rule_violation = (
+        jnp.zeros_like(classification.rule_violation_mask)
+        .at[:, safe_action]
+        .set(exact.rule_violation_mask)
+    )
+    final_follow = (
+        jnp.zeros_like(classification.final_follow_mask)
+        .at[safe_action]
+        .set(exact.final_follow)
+    )
+    final_violation = (
+        jnp.zeros_like(classification.final_violation_mask)
+        .at[safe_action]
+        .set(exact.final_violation)
+    )
     classification = classification.replace(
         available=classification.available
         | (request.target_boundary < request.evidence_boundary),
@@ -237,9 +230,7 @@ def _project_selected_action(
         final_follow_mask=final_follow,
         final_violation_mask=final_violation,
         focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
-        semantic_evidence_mask=jnp.zeros_like(
-            classification.semantic_evidence_mask
-        ),
+        semantic_evidence_mask=jnp.zeros_like(classification.semantic_evidence_mask),
     )
     diagnostics = _diagnostics_from_scheduler(
         result,
@@ -251,9 +242,7 @@ def _project_selected_action(
     mistaken = exact.satisfiable & exact.universal_final_violation
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
     mistaken_row = transition_axis == request.target_boundary
-    acting_player = archive.current_player[
-        request.target_boundary.astype(jnp.int32)
-    ]
+    acting_player = archive.current_player[request.target_boundary.astype(jnp.int32)]
     mistaken_actions = result.mistaken_actions.replace(
         count=jnp.where(mistaken, 1, 0).astype(jnp.int16),
         valid=mistaken & mistaken_row,
@@ -377,9 +366,8 @@ def _project_notes_and_action_outputs(
     ).T
     card_by_slot = result.card_notes.stable_card_id
     physical_card = outputs.physical_card_id.astype(jnp.int32)
-    physical_slot_match = (
-        result.card_notes.valid[None, :]
-        & (physical_card[:, None] == card_by_slot[None, :])
+    physical_slot_match = result.card_notes.valid[None, :] & (
+        physical_card[:, None] == card_by_slot[None, :]
     )
     physical_slot = jnp.argmax(physical_slot_match, axis=1).astype(jnp.int32)
     focused_note_field = jnp.asarray((0, 3, 4, 5), dtype=jnp.int32)
@@ -416,6 +404,7 @@ def _project_notes_and_action_outputs(
         finesse_identity_mask=masks[7],
         good_touch_identity_mask=masks[8],
     )
+
     def add_clue_focus(row: jnp.ndarray, focus_slots: jnp.ndarray) -> jnp.ndarray:
         target = outputs.target_index[row].astype(jnp.int32)
         slot = outputs.auxiliary_index[row].astype(jnp.int8)
@@ -527,7 +516,7 @@ def solve_compiled_action_plan(
     request: HSMEvaluationRequest,
     result: HSMResult,
     *,
-    disabled_source_transitions: jnp.ndarray,
+    disabled_sources: jnp.ndarray,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     selected_license_capacity: int | None = None,
@@ -544,7 +533,7 @@ def solve_compiled_action_plan(
         boundary: Prepared observer replay supplying only execution coordinates.
         request: Target, evidence, authority, and legal-action coordinates.
         result: Fixed-shape result template carrying non-program base facts.
-        disabled_source_transitions: Retracted nonliteral Source transitions.
+        disabled_sources: Retracted canonical nonliteral Source rows.
         catalogue_actions: Whether to solve all authority-legal actions.
         selected_action_id: Required Canonical Action for a selected solve.
         selected_license_capacity: Static selected Action License bound.
@@ -562,7 +551,10 @@ def solve_compiled_action_plan(
     if not catalogue_actions:
         if selected_action_id is None:
             raise ValueError("selected aggregation requires one Canonical Action ID")
-        if selected_license_capacity is None or selected_physical_predicate_width is None:
+        if (
+            selected_license_capacity is None
+            or selected_physical_predicate_width is None
+        ):
             raise ValueError("selected aggregation requires static license bounds")
         return _project_selected_action(
             program,
@@ -570,7 +562,7 @@ def solve_compiled_action_plan(
             request,
             result,
             selected_action_id,
-            disabled_source_transitions=disabled_source_transitions,
+            disabled_sources=disabled_sources,
             selected_license_capacity=selected_license_capacity,
             selected_physical_predicate_width=selected_physical_predicate_width,
             merge_cache_capacity=merge_cache_capacity,
@@ -578,9 +570,7 @@ def solve_compiled_action_plan(
             knowledge_queries_enabled=knowledge_queries_enabled,
             within_capacity=within_capacity,
         )
-    program = _disable_nonliteral_sources(
-        program, request, disabled_source_transitions
-    )
+    program = _disable_nonliteral_sources(program, request, disabled_sources)
     program, licenses_fit = _compact_target_action_licenses(
         program,
         request,

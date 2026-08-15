@@ -12,6 +12,7 @@ from obl.obl_train.conventions.h_group.solver.capacities import (
 from tests.obl.obl_train.conventions.h_group.capacity_proof_oracle import (
     REVIEWED_EMISSION_SITE_COUNT,
     compiler_row_minima,
+    mistaken_action_fixed_point_bounds,
 )
 
 _TOPOLOGY_PROOFS = (
@@ -82,3 +83,27 @@ def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:
     """The proof inventory remains complete after manifest deletion."""
 
     assert REVIEWED_EMISSION_SITE_COUNT == 34
+
+
+@pytest.mark.parametrize("players", range(2, 6))
+def test_mistaken_action_fixed_point_is_bounded_for_each_topology(
+    players: int,
+) -> None:
+    """Prove monotone Source growth and termination without layout contracts."""
+
+    proof = mistaken_action_fixed_point_bounds(players)
+    selected = retained_runtime_shape(players, RetainedProjection.SELECTED)
+    profiler = retained_runtime_shape(players, RetainedProjection.PROFILER)
+
+    assert proof.accepted_action_bound == selected.topology.max_transitions
+    assert proof.retractable_source_bound <= proof.accepted_action_bound
+    assert proof.fixed_point_pass_bound <= selected.history.target_bound
+    assert proof.dependency_propagation_bound == 6
+    assert (
+        selected.compiler.table_rows[ProgramTable.SOURCES]
+        >= proof.retractable_source_bound
+    )
+    assert (
+        profiler.compiler.table_rows[ProgramTable.SOURCES]
+        >= proof.retractable_source_bound
+    )

@@ -225,7 +225,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         source_id=_refs(capacity),
         auxiliary_index=_refs(capacity),
         identity_mask=jnp.zeros(capacity, jnp.uint32),
-        source_transition_index=jnp.full((capacity,), -1, dtype=jnp.int16),
         historical_actor=jnp.full((capacity,), -1, dtype=jnp.int8),
         outer_observer=jnp.full((capacity,), -1, dtype=jnp.int8),
         application_rule_id=jnp.full((capacity,), -1, dtype=jnp.int16),
