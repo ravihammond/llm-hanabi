@@ -1,4 +1,4 @@
-"""Replay preset actions and inspect one observer-relative boundary."""
+"""Own authority-checked preset replay and boundary preparation."""
 
 from __future__ import annotations
 
@@ -10,14 +10,16 @@ import jaxmarl
 
 from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_game_seed
 
-from ..projections.profiler import evaluate_profiled_catalogue
-from ..projections.profile_result import empty_hsm_profile_telemetry
 from ..replay import CanonicalReplay, HGroupLaneState
-from .model import (
-    BoundaryInspectionMetrics,
-    ProfileConfig,
-    ReplayMetrics,
-)
+from .configuration import ProfileConfig
+
+
+class ReplayMetrics(NamedTuple):
+    """Raw-authority status for each bounded preset action."""
+
+    step_executed: jnp.ndarray
+    authority_action_legal: jnp.ndarray
+    returned_episode: jnp.ndarray
 
 
 class ProfileStepState(NamedTuple):
@@ -177,85 +179,3 @@ def make_replay_scan(
         return jax.lax.scan(replay_one, state, action_ids)
 
     return replay_scan
-
-
-def make_boundary_inspection(
-    environment: Any,
-    replay: CanonicalReplay,
-    *,
-    num_players: int,
-    include_decisions: bool,
-) -> Callable[[ProfileStepState], tuple[ProfileStepState, BoundaryInspectionMetrics]]:
-    """Build one read-only catalogue inspection over the replay result.
-
-    The returned operation derives the acting player's legal catalogue from the
-    synchronized authority/archive boundary and returns the input state
-    unchanged alongside the sole HSM evaluation result. ``include_decisions``
-    selects whether the compiled result retains the bounded search-choice ledger.
-
-    Args:
-        environment: Raw Hanabi authority supplying the legal-action mask.
-        replay: Canonical archive replay owner.
-        num_players: Static authority topology for profiler compilation.
-        include_decisions: Whether to retain the bounded search-choice ledger.
-
-    Returns:
-        A pure read-only boundary-inspection operation.
-    """
-
-    def evaluate_boundary(
-        state: ProfileStepState,
-    ) -> tuple[ProfileStepState, BoundaryInspectionMetrics]:
-        """Evaluate the legal catalogue without advancing either state owner."""
-
-        archive = state.hsm_lane.archive
-        acting_roster_player, acting_legal = acting_legal_actions(
-            environment,
-            state.authority_state,
-        )
-        fixed_legal = replay.project_legal_actions(
-            archive,
-            acting_legal,
-        )
-        perspective = archive.current_player[archive.transition_count].astype(jnp.int8)
-        _, success, profile_telemetry = evaluate_profiled_catalogue(
-            state.hsm_lane,
-            perspective_player=perspective,
-            legal_action_mask=fixed_legal,
-            include_decisions=include_decisions,
-            num_players=num_players,
-        )
-        return state, BoundaryInspectionMetrics(
-            hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
-            hsm_failure_valid=~success,
-            acting_roster_player=acting_roster_player,
-            hsm_profile_telemetry=profile_telemetry,
-        )
-
-    def reject_boundary(
-        state: ProfileStepState,
-    ) -> tuple[ProfileStepState, BoundaryInspectionMetrics]:
-        """Skip semantics when preset replay did not reach its boundary."""
-
-        return state, BoundaryInspectionMetrics(
-            hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
-            hsm_failure_valid=jnp.asarray(False, dtype=jnp.bool_),
-            acting_roster_player=jnp.asarray(-1, dtype=jnp.int8),
-            hsm_profile_telemetry=empty_hsm_profile_telemetry(
-                include_decisions=include_decisions
-            ),
-        )
-
-    def inspect_boundary(
-        state: ProfileStepState,
-    ) -> tuple[ProfileStepState, BoundaryInspectionMetrics]:
-        """Evaluate only a Replay Boundary accepted by the raw scan."""
-
-        return jax.lax.cond(
-            state.replay_valid,
-            evaluate_boundary,
-            reject_boundary,
-            state,
-        )
-
-    return inspect_boundary

@@ -1,19 +1,12 @@
-"""Render bounded live progress for the installed profiler command."""
+"""Present bounded live progress for the installed profiler command."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import Any, TextIO
 
 from .protocol import ProfileWorkerPhase
-
-if TYPE_CHECKING:
-    pass
-
-_SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
-_OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
-
 
 _PHASE_DISPLAY_NAMES = {
     ProfileWorkerPhase.STARTUP: "Starting the game",
@@ -26,9 +19,11 @@ _PHASE_DISPLAY_NAMES = {
     ProfileWorkerPhase.REPORT_MATERIALIZATION: "Building the explanation",
 }
 
-
-from .supervision_models import HSM_SEARCH_COUNTER_KEYS
-from .supervision_protocol import terminal_mapping
+_HSM_SEARCH_COUNTER_KEYS = (
+    "exact_solver_invocations",
+    "decision_choice_attempts",
+    "semantic_cells_verified",
+)
 
 _LIVE_RUNNING_FRAMES = (": ", "˙˙", " :", "..")
 LIVE_ANIMATION_INTERVAL_SECONDS = 0.16
@@ -42,6 +37,12 @@ _LIVE_PHASE_LABELS = {
     ): label
     for phase, label in _PHASE_DISPLAY_NAMES.items()
 }
+
+
+def phase_display_name(phase: ProfileWorkerPhase) -> str:
+    """Return the reader-facing name for one validated worker phase."""
+
+    return _PHASE_DISPLAY_NAMES[phase]
 
 
 @dataclass
@@ -122,8 +123,11 @@ class LivePipeline:
             else:
                 self._transition(phase.value, elapsed_seconds)
         elif kind == "result":
-            counters = terminal_mapping(message, "hsm_search_counters")
-            if not all(name in counters for name in HSM_SEARCH_COUNTER_KEYS):
+            host_result = message.get("host_result", {})
+            counters = (
+                host_result.get("search", {}) if isinstance(host_result, dict) else {}
+            )
+            if not all(name in counters for name in _HSM_SEARCH_COUNTER_KEYS):
                 return
             task = self._tasks["target_synchronization"]
             task.detail = (
@@ -140,14 +144,15 @@ class LivePipeline:
 
     def complete(
         self,
-        timings: dict[str, float | None],
+        host_result: dict[str, Any],
         elapsed_seconds: float,
-        hsm_search_counters: dict[str, int],
     ) -> None:
         """Settle successful rows with worker-authoritative measurements."""
 
         if not self.enabled:
             return
+        timings = host_result.get("timings", {})
+        hsm_search_counters = host_result.get("search", {})
         self._pause(elapsed_seconds, completed=True)
         for key, task in self._tasks.items():
             if key in timings:
@@ -157,7 +162,7 @@ class LivePipeline:
                     task.detail = None
                 task.visible = True
         synchronized = self._tasks["target_synchronization"]
-        if all(name in hsm_search_counters for name in HSM_SEARCH_COUNTER_KEYS):
+        if all(name in hsm_search_counters for name in _HSM_SEARCH_COUNTER_KEYS):
             synchronized.detail = (
                 "Convention calculations: available; "
                 "complete calculations: "
