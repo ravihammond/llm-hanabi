@@ -5,6 +5,9 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
+from ..replay.limits import MAX_ACTIONS
+from .meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
+
 
 @struct.dataclass
 class CardNotes:
@@ -66,3 +69,27 @@ class ActionClassification:
     focused_meaning_mask: jnp.ndarray
     semantic_evidence_mask: jnp.ndarray
     clue_focus_slot: jnp.ndarray
+
+
+def empty_action_classification(action_count: jnp.ndarray) -> ActionClassification:
+    """Return the padded classification state for one action topology."""
+
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
+    action_bool = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+    return ActionClassification(
+        available=jnp.asarray(False, dtype=jnp.bool_),
+        action_valid=action_axis < action_count,
+        final_follow_mask=action_bool,
+        final_violation_mask=action_bool,
+        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
+        rule_violation_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_
+        ),
+        focused_meaning_mask=jnp.zeros(
+            (MAX_ACTIONS, NUM_FOCUSED_MEANINGS), dtype=jnp.bool_
+        ),
+        semantic_evidence_mask=jnp.zeros(
+            (MAX_ACTIONS, NUM_EVIDENCE_FLAGS), dtype=jnp.bool_
+        ),
+        clue_focus_slot=jnp.full((MAX_ACTIONS,), -1, dtype=jnp.int8),
+    )

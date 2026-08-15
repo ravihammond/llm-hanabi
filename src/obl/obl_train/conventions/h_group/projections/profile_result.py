@@ -20,7 +20,6 @@ from ..replay.limits import (
 )
 from ..rules.evidence import ActionClassification, CardNotes
 from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
-from ..rules.relationships.state import MAX_CONNECTIONS, MAX_OBLIGATIONS
 from ..solver.diagnostics import CapacityDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
@@ -559,11 +558,7 @@ def empty_hsm_profile_telemetry(
             within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),
             transition_count=jnp.asarray(0, dtype=jnp.int16),
             card_count=jnp.asarray(0, dtype=jnp.int8),
-            connection_count=jnp.asarray(0, dtype=jnp.int8),
-            obligation_count=jnp.asarray(0, dtype=jnp.int8),
             transition_capacity=jnp.asarray(MAX_TRANSITIONS, dtype=jnp.int16),
             card_capacity=jnp.asarray(MAX_CARDS, dtype=jnp.int8),
-            connection_capacity=jnp.asarray(MAX_CONNECTIONS, dtype=jnp.int8),
-            obligation_capacity=jnp.asarray(MAX_OBLIGATIONS, dtype=jnp.int8),
         ),
     )

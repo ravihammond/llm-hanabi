@@ -24,6 +24,10 @@ from .semantic import HSMResult, empty_hsm_result
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
+    from .chronological_knowledge import (
+        ChronologicalKnowledgeCompilation,
+        CompiledMultiRootSemantics,
+    )
 
 from ..solver.knowledge import solve_knowledge_frame
 from ..solver.vocabulary import KnowledgeFrameKind
@@ -45,6 +49,7 @@ _MAX_HISTORICAL_FOCUS_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 from ..solver.knowledge_plan import knowledge_frame_id
 from .declared_notes import project_declared_card_notes
+from .chronological_knowledge import finalize_current_semantics
 from .program_result import solve_compiled_action_plan
 from .work import (
     _include_mistaken_action_knowledge_work,
@@ -125,7 +130,7 @@ def _project_compiled_knowledge(
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
-) -> HSMResult:
+) -> tuple[HSMResult, CompiledMultiRootSemantics]:
     """Project compiled knowledge through one statically selected executable.
 
     Args:
@@ -133,6 +138,7 @@ def _project_compiled_knowledge(
         request: Target/evidence coordinate being evaluated.
         compilation: Chronological Knowledge compilation for the request.
         multi_root: Multi-root semantic program and bounded root structures.
+        catalogue_actions: Whether to retain all current legal actions.
         selected_action_id: Optional Canonical Action ID for projection mode.
         merge_cache_capacity: Request-local completed-state rows.
         knowledge_cache_capacity: Request-local exact-knowledge cache rows.
@@ -148,7 +154,8 @@ def _project_compiled_knowledge(
             retained per selected-action license.
 
     Returns:
-        Exact result with authoritative hierarchy-resolved action rows.
+        Exact hierarchy-resolved result and the canonical program finalized
+        from the resolved disabled-Source mask.
     """
 
     projection = boundary.replay
@@ -172,6 +179,14 @@ def _project_compiled_knowledge(
         physical_predicate_width=historical_physical_predicate_width,
         physical_predicate_set_capacity=(historical_physical_predicate_set_capacity),
     )
+    finalized_multi_root = finalize_current_semantics(
+        boundary,
+        compilation,
+        request,
+        multi_root,
+        mistaken_actions.valid,
+        selected_action_id=selected_action_id,
+    )
     semantic_actor = projection.current_player[request.target_boundary]
     result = project_base_knowledge(
         boundary,
@@ -188,7 +203,7 @@ def _project_compiled_knowledge(
         )
     )
     aggregate = solve_compiled_action_plan(
-        multi_root.program,
+        finalized_multi_root.program,
         boundary,
         request,
         result,
@@ -200,13 +215,13 @@ def _project_compiled_knowledge(
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
-        within_capacity=multi_root.within_capacity,
+        within_capacity=finalized_multi_root.within_capacity,
     )
     projected = _include_mistaken_action_knowledge_work(
         aggregate.replace(mistaken_actions=mistaken_actions),
         mistaken_work,
     )
-    return projected
+    return projected, finalized_multi_root
 
 
 def project_compiled_knowledge(
@@ -235,7 +250,7 @@ def project_compiled_knowledge(
         shape.topology.num_players,
         shape.topology.hand_size,
     )
-    result = _project_compiled_knowledge(
+    result, _finalized_multi_root = _project_compiled_knowledge(
         boundary,
         request,
         compilation,
@@ -260,14 +275,26 @@ def project_profiled_catalogue_knowledge(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     shape: RuntimeShape,
-) -> HSMResult:
-    """Project all actions once without retaining correlated worlds."""
+) -> tuple[HSMResult, CompiledMultiRootSemantics]:
+    """Project all actions and return their finalized canonical program.
+
+    Args:
+        boundary: Prepared observer-relative replay and physical evidence.
+        request: Catalogue boundary, observer, and legal action coordinates.
+        compilation: Shared literal chronological knowledge.
+        multi_root: Historical-only semantics used by the Mistaken fixed point.
+        shape: Static topology and solver capacities.
+
+    Returns:
+        Hierarchy-resolved catalogue result and the same canonical program with
+        current rows derived after Source retraction.
+    """
 
     selected_license_capacity = clue_action_license_capacity(
         shape.topology.num_players,
         shape.topology.hand_size,
     )
-    result = _project_compiled_knowledge(
+    result, finalized_multi_root = _project_compiled_knowledge(
         boundary,
         request,
         compilation,
@@ -282,7 +309,7 @@ def project_profiled_catalogue_knowledge(
         mistaken_iteration_bound=shape.history.target_bound,
     )
     assert isinstance(result, HSMResult)
-    return result
+    return result, finalized_multi_root
 
 
 def project_modeled_self_beliefs(

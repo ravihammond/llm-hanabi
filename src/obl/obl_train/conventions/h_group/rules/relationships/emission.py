@@ -1,14 +1,12 @@
-"""Emit clue-owned Play relationships into the canonical executable plan."""
+"""Emit relationship-owned rows atomically into the canonical plan."""
 
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
 
-from ...replay.limits import MAX_HAND_SIZE, MAX_PLAYERS, MAX_TRANSITIONS, NUM_IDENTITIES
-from ...replay.preparation import PreparedReplayBoundary
+from ...replay.limits import MAX_HAND_SIZE, MAX_PLAYERS, MAX_TRANSITIONS
 from ...replay.projection import HSMEvaluationRequest
-from ...replay.state import CardZone
 from ...solver.executable import GuardedTemporalConstraintProgram
 from ...solver.vocabulary import (
     DecisionKind,
@@ -21,13 +19,9 @@ from ..meaning import (
     HSMApplicationMeaning,
     HSMApplicationRule,
 )
-from ..relationships.projection import (
-    CanonicalPlayConnectionProjection,
-    HistoricalSemanticReplay,
-    canonical_play_connection_projection,
-)
-from ..relationships.state import ObligationKind
-from .context import ActionLocalClueContext
+from .schema import CanonicalPlayConnectionProjection
+from .identity import connection_obligation_identity
+from ..clues.context import ActionLocalClueContext
 
 
 def _append_connection_tables(
@@ -37,6 +31,10 @@ def _append_connection_tables(
     within_capacity: jnp.ndarray,
     source_id: jnp.ndarray,
     guard_id: jnp.ndarray,
+    relationship_id: jnp.ndarray,
+    provenance_id: jnp.ndarray,
+    physical_predicate_set_count: jnp.ndarray,
+    physical_predicate_set_ids: jnp.ndarray,
     focus_card_id: jnp.ndarray,
     focus_identity_mask: jnp.ndarray,
     prerequisite_count: jnp.ndarray,
@@ -44,8 +42,19 @@ def _append_connection_tables(
     prerequisite_identity_masks: jnp.ndarray,
     prerequisite_kinds: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append the connection, prerequisite, progress, and decision rows."""
+    """Append one connection package atomically.
 
+    Args:
+        program: Canonical program; ``publish`` and ``within_capacity`` gate it.
+        source_id, guard_id: Historical Source/current Guard; unused is ``-1``.
+        relationship_id, provenance_id: Stable key and parent provenance.
+        physical_predicate_set_count, physical_predicate_set_ids: Count/IDs.
+        focus_card_id, focus_identity_mask: Focus Stable Card/domain.
+        prerequisite_count, prerequisite_card_ids, prerequisite_identity_masks,
+            prerequisite_kinds: Ordered ``MAX_HAND_SIZE`` prerequisite facts.
+    Returns:
+        Updated program and row ID, or ``-1``; every child table commits jointly.
+    """
     connection_start = program.play_connections.count.astype(jnp.int32)
     prerequisite_start = program.play_prerequisites.count.astype(jnp.int32)
     decision_start = program.decisions.count.astype(jnp.int32)
@@ -75,6 +84,9 @@ def _append_connection_tables(
         valid=program.play_connections.valid.at[connection_target].set(
             connection_write, mode="drop"
         ),
+        relationship_id=program.play_connections.relationship_id.at[
+            connection_target
+        ].set(jnp.where(connection_write, relationship_id, -1), mode="drop"),
         source_id=program.play_connections.source_id.at[connection_target].set(
             jnp.where(connection_write, source_id, -1), mode="drop"
         ),
@@ -96,15 +108,28 @@ def _append_connection_tables(
         guard_id=program.play_connections.guard_id.at[connection_target].set(
             jnp.where(connection_write, guard_id, -1), mode="drop"
         ),
+        provenance_id=program.play_connections.provenance_id.at[
+            connection_target
+        ].set(jnp.where(connection_write, provenance_id, -1), mode="drop"),
         physical_predicate_set_count=(
             program.play_connections.physical_predicate_set_count.at[
                 connection_target
-            ].set(0, mode="drop")
+            ].set(
+                jnp.where(connection_write, physical_predicate_set_count, 0),
+                mode="drop",
+            )
         ),
         physical_predicate_set_ids=(
             program.play_connections.physical_predicate_set_ids.at[
                 connection_target
-            ].set(-1, mode="drop")
+            ].set(
+                jnp.where(
+                    connection_write,
+                    physical_predicate_set_ids,
+                    -1,
+                ),
+                mode="drop",
+            )
         ),
         physical_predicate_set_expected=(
             program.play_connections.physical_predicate_set_expected.at[
@@ -133,6 +158,9 @@ def _append_connection_tables(
         valid=program.play_prerequisites.valid.at[prerequisite_target].set(
             prerequisite_write, mode="drop"
         ),
+        relationship_id=program.play_prerequisites.relationship_id.at[
+            prerequisite_target
+        ].set(jnp.where(prerequisite_write, relationship_id, -1), mode="drop"),
         connection_id=program.play_prerequisites.connection_id.at[
             prerequisite_target
         ].set(jnp.where(prerequisite_write, connection_start, -1), mode="drop"),
@@ -236,6 +264,12 @@ def _append_connection_tables(
         valid=program.progress.valid.at[progress_target].set(
             connection_write, mode="drop"
         ),
+        relationship_id=program.progress.relationship_id.at[progress_target].set(
+            jnp.where(connection_write, relationship_id, -1), mode="drop"
+        ),
+        obligation_id=program.progress.obligation_id.at[progress_target].set(
+            -1, mode="drop"
+        ),
         connection_id=program.progress.connection_id.at[progress_target].set(
             jnp.where(connection_write, connection_start, -1), mode="drop"
         ),
@@ -274,6 +308,8 @@ def _append_obligation_tables(
     within_capacity: jnp.ndarray,
     source_id: jnp.ndarray,
     guard_id: jnp.ndarray,
+    relationship_id: jnp.ndarray,
+    obligation_id: jnp.ndarray,
     connection_id: jnp.ndarray,
     owner: jnp.ndarray,
     witness_kind: jnp.ndarray,
@@ -282,9 +318,20 @@ def _append_obligation_tables(
     candidate_identity_mask: jnp.ndarray,
     provenance_start: jnp.ndarray,
     preceding_output_count: jnp.ndarray,
-) -> GuardedTemporalConstraintProgram:
-    """Append an active Prompt/Finesse obligation and its candidate witnesses."""
+) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+    """Append one Prompt/Finesse obligation package atomically.
 
+    Args:
+        program: Canonical program; ``publish`` and ``within_capacity`` gate it.
+        source_id, guard_id: Historical Source/current Guard; unused is ``-1``.
+        relationship_id, obligation_id, connection_id: Stable parent/child IDs.
+        owner, witness_kind: Owning player and Prompt/Finesse kind.
+        candidate_count, candidate_card_ids, candidate_identity_mask: Ordered
+            ``MAX_HAND_SIZE`` candidate facts.
+        provenance_start, preceding_output_count: Reserved output offsets.
+    Returns:
+        Updated program/row ID; every witness, progress, and Decision commits jointly.
+    """
     obligation_start = program.obligations.count.astype(jnp.int32)
     witness_start = program.witnesses.count.astype(jnp.int32)
     decision_start = program.decisions.count.astype(jnp.int32)
@@ -364,6 +411,12 @@ def _append_obligation_tables(
         valid=program.witnesses.valid.at[witness_target].set(
             witness_write, mode="drop"
         ),
+        relationship_id=program.witnesses.relationship_id.at[witness_target].set(
+            jnp.where(witness_write, relationship_id, -1), mode="drop"
+        ),
+        obligation_id=program.witnesses.obligation_id.at[witness_target].set(
+            jnp.where(witness_write, obligation_id, -1), mode="drop"
+        ),
         source_id=program.witnesses.source_id.at[witness_target].set(
             jnp.where(witness_write, source_id, -1), mode="drop"
         ),
@@ -399,6 +452,12 @@ def _append_obligation_tables(
         valid=program.obligations.valid.at[obligation_target].set(
             obligation_write, mode="drop"
         ),
+        obligation_id=program.obligations.obligation_id.at[obligation_target].set(
+            jnp.where(obligation_write, obligation_id, -1), mode="drop"
+        ),
+        relationship_id=program.obligations.relationship_id.at[
+            obligation_target
+        ].set(jnp.where(obligation_write, relationship_id, -1), mode="drop"),
         source_id=program.obligations.source_id.at[obligation_target].set(
             jnp.where(obligation_write, source_id, -1), mode="drop"
         ),
@@ -436,6 +495,12 @@ def _append_obligation_tables(
         valid=program.progress.valid.at[progress_target].set(
             obligation_write, mode="drop"
         ),
+        relationship_id=program.progress.relationship_id.at[progress_target].set(
+            jnp.where(obligation_write, relationship_id, -1), mode="drop"
+        ),
+        obligation_id=program.progress.obligation_id.at[progress_target].set(
+            jnp.where(obligation_write, obligation_id, -1), mode="drop"
+        ),
         connection_id=program.progress.connection_id.at[progress_target].set(
             jnp.where(obligation_write, connection_id, -1), mode="drop"
         ),
@@ -456,11 +521,14 @@ def _append_obligation_tables(
             mode="drop",
         ),
     )
-    return program.replace(
-        decisions=decisions,
-        witnesses=witness_table,
-        obligations=obligation_table,
-        progress=progress,
+    return (
+        program.replace(
+            decisions=decisions,
+            witnesses=witness_table,
+            obligations=obligation_table,
+            progress=progress,
+        ),
+        jnp.where(obligation_write, obligation_start, -1),
     )
 
 
@@ -472,8 +540,10 @@ def _append_relationship_outputs(
     outer_observer: jnp.ndarray,
     source_id: jnp.ndarray,
     guard_id: jnp.ndarray,
+    relationship_id: jnp.ndarray,
+    obligation_id: jnp.ndarray,
     connection_id: jnp.ndarray,
-    result_index: jnp.ndarray,
+    obligation_row: jnp.ndarray,
     publish_connection: jnp.ndarray,
     publish_obligation: jnp.ndarray,
     prerequisite_count: jnp.ndarray,
@@ -486,7 +556,20 @@ def _append_relationship_outputs(
     candidate_identity_mask: jnp.ndarray,
     within_capacity: jnp.ndarray,
 ) -> GuardedTemporalConstraintProgram:
-    """Append direct relationship outputs and their canonical provenance."""
+    """Append relationship outputs and paired provenance atomically.
+
+    Args:
+        program, request: Canonical program and root/observer coordinate.
+        acting_player, outer_observer, source_id, guard_id: Authority/gate IDs.
+        relationship_id, obligation_id, connection_id, obligation_row: Stable IDs.
+        publish_connection, publish_obligation, within_capacity: Atomic gates.
+        prerequisite_count, prerequisite_card_ids, prerequisite_identity_masks:
+            Ordered ``MAX_HAND_SIZE`` prerequisite facts.
+        focus_card_id, focus_identity_mask: Focus Stable Card/domain.
+        candidate_count, candidate_card_ids, candidate_identity_mask: Candidate facts.
+    Returns:
+        Program whose parent/children have paired Output and Provenance rows.
+    """
 
     prerequisite_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
     candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
@@ -537,10 +620,8 @@ def _append_relationship_outputs(
     )
     local_subject_id = jnp.concatenate(
         (
-            jnp.asarray((focus_card_id,), dtype=jnp.int32),
-            prerequisite_card_ids.astype(jnp.int32),
-            jnp.asarray((focus_card_id,), dtype=jnp.int32),
-            candidate_card_ids.astype(jnp.int32),
+            jnp.full((1 + MAX_HAND_SIZE,), relationship_id, dtype=jnp.int32),
+            jnp.full((1 + MAX_HAND_SIZE,), obligation_id, dtype=jnp.int32),
         )
     )
     local_meaning = jnp.concatenate(
@@ -558,6 +639,11 @@ def _append_relationship_outputs(
         )
     ).astype(jnp.int16)
     selected_kind = local_kind[packed]
+    selected_target = jnp.where(
+        selected_kind == int(OutputKind.PLAY_CONNECTION),
+        connection_id,
+        obligation_row,
+    )
     selected_rule = jnp.where(
         selected_kind == int(OutputKind.PLAY_CONNECTION),
         int(HSMApplicationRule.PLAY_CONNECTION),
@@ -581,7 +667,7 @@ def _append_relationship_outputs(
         ),
         target_index=program.output_contributions.target_index.at[
             output_target
-        ].set(jnp.where(write, result_index, -1), mode="drop"),
+        ].set(jnp.where(write, selected_target, -1), mode="drop"),
         identity_decision_id=program.output_contributions.identity_decision_id.at[
             output_target
         ].set(-1, mode="drop"),
@@ -655,9 +741,15 @@ def _append_relationship_outputs(
             program.output_contributions.application_subject_kind.at[
                 output_target
             ].set(
-                jnp.where(write, int(OutputSubjectKind.STABLE_CARD), 0).astype(
-                    jnp.uint8
-                ),
+                jnp.where(
+                    write,
+                    jnp.where(
+                        selected_kind == int(OutputKind.PLAY_CONNECTION),
+                        int(OutputSubjectKind.PLAY_CONNECTION),
+                        int(OutputSubjectKind.CONNECTION_OBLIGATION),
+                    ),
+                    0,
+                ).astype(jnp.uint8),
                 mode="drop",
             )
         ),
@@ -665,7 +757,7 @@ def _append_relationship_outputs(
             program.output_contributions.application_subject_id.at[
                 output_target
             ].set(
-                jnp.where(write, selected_subject_id, -1).astype(jnp.int16),
+                jnp.where(write, selected_subject_id, -1).astype(jnp.int32),
                 mode="drop",
             )
         ),
@@ -675,8 +767,7 @@ def _append_relationship_outputs(
             ].set(
                 jnp.where(
                     write,
-                    request.target_boundary.astype(jnp.int32) * MAX_HAND_SIZE
-                    + result_index,
+                    selected_subject_id,
                     -1,
                 ),
                 mode="drop",
@@ -718,58 +809,6 @@ def _append_relationship_outputs(
     return program.replace(output_contributions=outputs, provenance=provenance)
 
 
-def project_clue_play_connections(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    historical_replay: HistoricalSemanticReplay,
-    clue: ActionLocalClueContext,
-) -> tuple[CanonicalPlayConnectionProjection, jnp.ndarray]:
-    """Project identity-lane connections from one action-local clue context.
-
-    Args:
-        boundary: Prepared observer-relative replay evidence.
-        request: Root Replay Boundary and observer coordinate.
-        historical_replay: Canonical historical relationship projection.
-        clue: One prepared current or accepted historical clue action.
-
-    Returns:
-        Canonical identity-lane connection facts and the blocked-Finesse owner
-        mask used by their physical predicates.
-    """
-
-    archive = boundary.replay
-    target = historical_replay.target
-    owner_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    owner_has_unresolved_finesse = jnp.any(
-        target.obligation_valid[..., None]
-        & (target.obligation_kind[..., None] == int(ObligationKind.FINESSE))
-        & (target.obligation_owner[..., None] == owner_axis),
-        axis=(0, 1),
-    )
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    transition = request.target_boundary.astype(jnp.int32)
-    projection = canonical_play_connection_projection(
-        focus_identity=identity_axis,
-        focus_card_id=jnp.broadcast_to(clue.focus_card_id, identity_axis.shape),
-        giver=clue.giver,
-        recipient=jnp.broadcast_to(clue.recipient, identity_axis.shape),
-        num_players=archive.num_players,
-        fireworks=archive.fireworks[transition],
-        hand_card_ids=archive.hand_card_ids[transition],
-        card_in_hand=archive.card_zone[transition] == int(CardZone.HAND),
-        card_owner=archive.card_owner_seat[transition],
-        card_slot=archive.card_slot[transition],
-        already_gotten_by_card=clue.already_gotten_by_card,
-        prompt_candidate_gotten_by_card=archive.literal_gotten_before[transition],
-        prompt_identity_domains=(
-            boundary.actors.literal_owner_identity_domains[transition]
-        ),
-        finesse_identity_domains=clue.source_identity_domains,
-        blocked_finesse_owner=owner_has_unresolved_finesse,
-    )
-    return projection, owner_has_unresolved_finesse
-
-
 def append_clue_relationship_rows(
     program: GuardedTemporalConstraintProgram,
     *,
@@ -780,9 +819,20 @@ def append_clue_relationship_rows(
     clue: ActionLocalClueContext,
     focused_play: jnp.ndarray,
     connection_projection: CanonicalPlayConnectionProjection,
+    physical_predicate_set_ids: jnp.ndarray,
     source_by_transition: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append one action's canonical connection package from identity facts."""
+    """Append one action's canonical connection package from identity facts.
+
+    Args:
+        program, request: Canonical program and root/action coordinate.
+        acting_player, outer_observer, guard_id: Authority and current Guard IDs.
+        clue, focused_play, connection_projection: Focus and relationship facts.
+        physical_predicate_set_ids: ``[5, MAX_PLAYERS]`` Finesse predicate IDs.
+        source_by_transition: ``[MAX_TRANSITIONS]`` Source map; non-clues ``-1``.
+    Returns:
+        Updated program/all-rows-fit proof with stable IDs and ordered children.
+    """
 
     focus_identity = jnp.argmax(
         (clue.outer_focus_post_clue_identity_domain & clue.identity_bits) != 0
@@ -839,6 +889,10 @@ def append_clue_relationship_rows(
         candidate_axis < candidate_count, facts.candidate_card_ids[0], -1
     ).astype(jnp.int32)
     candidate_identity_mask = prerequisite_identity_masks[0]
+    relationship_id = facts.relationship_id.astype(jnp.int32)
+    obligation_id = connection_obligation_identity(
+        relationship_id, jnp.asarray(0, dtype=jnp.int32)
+    )
     connection_start = program.play_connections.count.astype(jnp.int32)
     prerequisite_start = program.play_prerequisites.count.astype(jnp.int32)
     obligation_start = program.obligations.count.astype(jnp.int32)
@@ -847,6 +901,23 @@ def append_clue_relationship_rows(
     decision_start = program.decisions.count.astype(jnp.int32)
     output_start = program.output_contributions.count.astype(jnp.int32)
     provenance_start = program.provenance.count.astype(jnp.int32)
+    lane_axis = jnp.arange(5, dtype=jnp.int32)
+    lane_identity = jnp.where(
+        clue.clue_is_color,
+        clue.clue_value.astype(jnp.int32) * 5 + lane_axis,
+        lane_axis * 5 + clue.clue_value.astype(jnp.int32),
+    )
+    focus_lane = jnp.argmax(lane_identity == focus_identity).astype(jnp.int32)
+    owner_index = jnp.clip(owner, 0, MAX_PLAYERS - 1)
+    relationship_predicate_set_id = physical_predicate_set_ids[
+        focus_lane, owner_index
+    ]
+    has_relationship_predicate = finesse & (relationship_predicate_set_id >= 0)
+    relationship_predicate_set_ids = (
+        jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int32)
+        .at[0]
+        .set(jnp.where(has_relationship_predicate, relationship_predicate_set_id, -1))
+    )
     relationship_output_count = (
         publish_connection.astype(jnp.int32) * (1 + prerequisite_count)
         + publish_obligation.astype(jnp.int32) * (1 + candidate_count)
@@ -875,6 +946,10 @@ def append_clue_relationship_rows(
         within_capacity=within_capacity,
         source_id=source_id,
         guard_id=guard_id,
+        relationship_id=relationship_id,
+        provenance_id=provenance_start,
+        physical_predicate_set_count=has_relationship_predicate.astype(jnp.int32),
+        physical_predicate_set_ids=relationship_predicate_set_ids,
         focus_card_id=clue.focus_card_id,
         focus_identity_mask=focus_identity_mask,
         prerequisite_count=prerequisite_count,
@@ -882,12 +957,14 @@ def append_clue_relationship_rows(
         prerequisite_identity_masks=prerequisite_identity_masks,
         prerequisite_kinds=prerequisite_kinds,
     )
-    program = _append_obligation_tables(
+    program, obligation_row = _append_obligation_tables(
         program,
         publish=publish_obligation,
         within_capacity=within_capacity,
         source_id=source_id,
         guard_id=guard_id,
+        relationship_id=relationship_id,
+        obligation_id=obligation_id,
         connection_id=connection_id,
         owner=owner,
         witness_kind=witness_kind,
@@ -897,7 +974,6 @@ def append_clue_relationship_rows(
         provenance_start=provenance_start,
         preceding_output_count=1 + prerequisite_count,
     )
-    result_index = connection_start
     program = _append_relationship_outputs(
         program,
         request=request,
@@ -905,8 +981,10 @@ def append_clue_relationship_rows(
         outer_observer=outer_observer,
         source_id=source_id,
         guard_id=guard_id,
+        relationship_id=relationship_id,
+        obligation_id=obligation_id,
         connection_id=connection_id,
-        result_index=result_index,
+        obligation_row=obligation_row,
         publish_connection=publish_connection,
         publish_obligation=publish_obligation,
         prerequisite_count=prerequisite_count,

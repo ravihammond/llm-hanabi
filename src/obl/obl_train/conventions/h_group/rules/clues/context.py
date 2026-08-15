@@ -10,7 +10,6 @@ from ...replay.limits import MAX_CARDS, MAX_HAND_SIZE, MAX_PLAYERS, NUM_IDENTITI
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import ObserverReplayProjection
 from ...replay.state import ActionKind, CardZone
-from ..relationships.projection import apply_effective_identity_restrictions
 from .focused_saves import (
     clue_identity_mask,
     focused_save_meanings,
@@ -19,6 +18,19 @@ from .focused_saves import (
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
+
+
+def _apply_effective_identity_restrictions(
+    effective_identity_domains: jnp.ndarray,
+    observer_identity_domains: jnp.ndarray,
+) -> jnp.ndarray:
+    """Intersect relationship restrictions with observer-legal domains."""
+
+    return jnp.where(
+        effective_identity_domains != 0,
+        effective_identity_domains & observer_identity_domains,
+        observer_identity_domains,
+    )
 
 
 @struct.dataclass
@@ -252,11 +264,11 @@ def prepare_clue_context(
     safe_hand_card_ids = jnp.clip(hand_card_ids, 0, MAX_CARDS - 1)
     actor_identity_domains = boundary.actors.identity_domains[source_boundary]
     outer_identity_domains = boundary.actors.outer_identity_domains[source_boundary]
-    source_identity_domains = apply_effective_identity_restrictions(
+    source_identity_domains = _apply_effective_identity_restrictions(
         effective_identity_domains,
         actor_identity_domains,
     )
-    narrowed_outer_identity_domains = apply_effective_identity_restrictions(
+    narrowed_outer_identity_domains = _apply_effective_identity_restrictions(
         effective_identity_domains,
         outer_identity_domains,
     )

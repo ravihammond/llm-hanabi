@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 from flax import struct
-from jax import jit
 
 from ..replay.limits import (
     MAX_CARDS,
@@ -104,95 +103,6 @@ def _grounded_domains(
     return archive.card_identity_mask[card_ids]
 
 
-@jit
-def apply_evidence_grounding(
-    archive: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    result: Any,
-) -> Any:
-    """Narrow latent semantic identities without changing historical knowledge.
-
-    Candidate Identity Masks and Trash notes describe what the historical
-    observer could know and therefore remain frozen at the target boundary.
-    Possibility-bearing semantic fields instead describe surviving latent
-    explanations, so Grounded Repairs admitted by the evidence boundary narrow
-    them consistently across notes, connections, and obligations.
-    """
-
-    card_domains = _grounded_domains(
-        archive,
-        request.evidence_boundary,
-        jnp.arange(MAX_CARDS, dtype=jnp.int8),
-    )
-    note_cards = jnp.clip(result.card_notes.stable_card_id, 0, MAX_CARDS - 1)
-    note_domains = card_domains[note_cards]
-    note_domains = jnp.where(result.card_notes.valid, note_domains, jnp.uint32(0))
-    notes = result.card_notes.replace(
-        play_identity_mask=result.card_notes.play_identity_mask & note_domains,
-        ready_play_identity_mask=(
-            result.card_notes.ready_play_identity_mask & note_domains
-        ),
-        waiting_play_identity_mask=(
-            result.card_notes.waiting_play_identity_mask & note_domains
-        ),
-        five_save_identity_mask=(
-            result.card_notes.five_save_identity_mask & note_domains
-        ),
-        two_save_identity_mask=result.card_notes.two_save_identity_mask & note_domains,
-        critical_save_identity_mask=(
-            result.card_notes.critical_save_identity_mask & note_domains
-        ),
-        prompt_identity_mask=result.card_notes.prompt_identity_mask & note_domains,
-        finesse_identity_mask=result.card_notes.finesse_identity_mask & note_domains,
-        good_touch_identity_mask=(
-            result.card_notes.good_touch_identity_mask & note_domains
-        ),
-    )
-
-    focus_cards = jnp.clip(result.play_connections.focus_card_id, 0, MAX_CARDS - 1)
-    focus_domains = card_domains[focus_cards]
-    prerequisite_cards = jnp.clip(
-        result.play_connections.prerequisite_card_ids, 0, MAX_CARDS - 1
-    )
-    prerequisite_domains = card_domains[prerequisite_cards]
-    connections = result.play_connections.replace(
-        focus_identity_mask=(
-            result.play_connections.focus_identity_mask & focus_domains
-        ),
-        prerequisite_identity_masks=(
-            result.play_connections.prerequisite_identity_masks & prerequisite_domains
-        ),
-    )
-
-    obligation_focus_cards = jnp.clip(
-        result.obligations.focus_card_id, 0, MAX_CARDS - 1
-    )
-    obligation_focus_domains = card_domains[obligation_focus_cards]
-    candidate_cards = jnp.clip(result.obligations.candidate_card_ids, 0, MAX_CARDS - 1)
-    candidate_domains = card_domains[candidate_cards]
-    candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
-    current_candidate = (
-        candidate_axis[None, :] == result.obligations.current_candidate_index[:, None]
-    )
-    grounded_candidate_masks = jnp.where(
-        current_candidate,
-        result.obligations.candidate_identity_masks & candidate_domains,
-        result.obligations.candidate_identity_masks,
-    )
-    obligations = result.obligations.replace(
-        focus_identity_mask=(
-            result.obligations.focus_identity_mask & obligation_focus_domains
-        ),
-        # Earlier Prompt/Finesse candidates retain the invisible clue they
-        # received from this source. Only the still-live candidate is a
-        # physical activation predicate for the surviving obligation.
-        candidate_identity_masks=grounded_candidate_masks,
-    )
-    return result.replace(
-        card_notes=notes,
-        play_connections=connections,
-        obligations=obligations,
-    )
 
 
 def _compile_knowledge_frames(

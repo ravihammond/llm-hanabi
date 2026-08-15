@@ -18,13 +18,9 @@ from .source_schema import (
     SourceTable,
 )
 from .output_schema import OutputContributionTable
-from .relationship_schema import (
-    FocusedInterpretationTable,
-    ObligationTable,
-    PlayConnectionTable,
-    PlayPrerequisiteTable,
-    ProgressTable,
-    WitnessTable,
+from ..rules.clues.schema import FocusedInterpretationTable
+from ..rules.relationships.schema import (
+    empty_relationship_tables,
 )
 from .decision_schema import (
     DecisionTable,
@@ -135,73 +131,14 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         output_start=_refs(capacity),
         meaning=jnp.zeros(capacity, jnp.uint8),
     )
-    capacity = capacities[ProgramTable.PLAY_CONNECTIONS]
-    connections = PlayConnectionTable(
-        **_base(capacity),
-        source_id=_refs(capacity),
-        focus_card_id=_refs(capacity),
-        identity_decision_id=_refs(capacity),
-        prerequisite_start=_refs(capacity),
-        prerequisite_count=jnp.zeros(capacity, jnp.int32),
-        progress_decision_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        physical_predicate_set_count=jnp.zeros(capacity, jnp.int32),
-        physical_predicate_set_ids=_refs(capacity, MAX_HAND_SIZE),
-        physical_predicate_set_expected=jnp.ones(
-            (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
-        ),
-        formula_id=_refs(capacity),
-        formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
-        focus_identity_mask=jnp.zeros(capacity, jnp.uint32),
-    )
-    capacity = capacities[ProgramTable.PLAY_PREREQUISITES]
-    prerequisites = PlayPrerequisiteTable(
-        **_base(capacity),
-        connection_id=_refs(capacity),
-        order=_refs(capacity),
-        card_id=_refs(capacity),
-        identity_decision_id=_refs(capacity),
-        witness_decision_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        source_id=_refs(capacity),
-        kind=jnp.zeros(capacity, jnp.uint8),
-        identity_mask=jnp.zeros(capacity, jnp.uint32),
-    )
-    capacity = capacities[ProgramTable.WITNESSES]
-    witnesses = WitnessTable(
-        **_base(capacity),
-        source_id=_refs(capacity),
-        connection_id=_refs(capacity),
-        owner_decision_id=_refs(capacity),
-        card_id=_refs(capacity),
-        identity_decision_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        provenance_id=_refs(capacity),
-        kind=jnp.zeros(capacity, jnp.uint8),
-        identity_mask=jnp.zeros(capacity, jnp.uint32),
-    )
-    capacity = capacities[ProgramTable.OBLIGATIONS]
-    obligations = ObligationTable(
-        **_base(capacity),
-        source_id=_refs(capacity),
-        connection_id=_refs(capacity),
-        owner_decision_id=_refs(capacity),
-        progress_decision_id=_refs(capacity),
-        witness_start=_refs(capacity),
-        witness_count=jnp.zeros(capacity, jnp.int32),
-        guard_id=_refs(capacity),
-        provenance_id=_refs(capacity),
-        kind=jnp.zeros(capacity, jnp.uint8),
-    )
-    capacity = capacities[ProgramTable.PROGRESS]
-    progress = ProgressTable(
-        **_base(capacity),
-        connection_id=_refs(capacity),
-        progress_decision_id=_refs(capacity),
-        satisfied_prefix=jnp.zeros(capacity, jnp.int32),
-        active_witness_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        state=jnp.zeros(capacity, jnp.uint8),
+    connections, prerequisites, witnesses, obligations, progress = (
+        empty_relationship_tables(
+            connection_capacity=capacities[ProgramTable.PLAY_CONNECTIONS],
+            prerequisite_capacity=capacities[ProgramTable.PLAY_PREREQUISITES],
+            witness_capacity=capacities[ProgramTable.WITNESSES],
+            obligation_capacity=capacities[ProgramTable.OBLIGATIONS],
+            progress_capacity=capacities[ProgramTable.PROGRESS],
+        )
     )
     capacity = capacities[ProgramTable.ACTION_LICENSES]
     licenses = ActionLicenseTable(
@@ -294,7 +231,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         application_rule_id=jnp.full((capacity,), -1, dtype=jnp.int16),
         application_meaning_id=jnp.full((capacity,), -1, dtype=jnp.int16),
         application_subject_kind=jnp.zeros((capacity,), dtype=jnp.uint8),
-        application_subject_id=jnp.full((capacity,), -1, dtype=jnp.int16),
+        application_subject_id=jnp.full((capacity,), -1, dtype=jnp.int32),
         application_provenance_id=jnp.full((capacity,), -1, dtype=jnp.int32),
     )
     capacity = capacities[ProgramTable.PHYSICAL_PREDICATE_SETS]

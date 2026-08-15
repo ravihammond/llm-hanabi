@@ -1,4 +1,4 @@
-"""Current Prompt, Finesse, readiness, and retraction projection.
+"""Classify current Prompt/Finesse responses and Play readiness.
 
 This relationship-owned slice turns established connections and obligations
 into action-local response facts.  Play/Discard rules may consume those facts,
@@ -16,13 +16,21 @@ from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ..evidence import ActionClassification
 from ..meaning import Classifier
-from .connections import current_obligation_candidate_card_ids, effective_gotten
-from .state import ObligationKind, Obligations, PlayConnections
+from .obligations import current_obligation_candidate_card_ids, effective_gotten
+from .schema import ObligationKind, Obligations, PlayConnections
 
 
 @struct.dataclass
 class CurrentRelationshipFacts:
-    """Relationship-owned facts for one possible current play or discard."""
+    """Relationship-owned facts for current plays and discards.
+
+    Attributes:
+        ready_play: Scalar or ``[MAX_ACTIONS]`` ready-connection mask.
+        prompt_follow: Same-shaped Prompt response mask.
+        finesse_follow: Same-shaped Finesse response mask.
+        effective_gotten_by_slot: ``[..., MAX_HAND_SIZE]`` literal-or-obligated
+            gotten state; invalid hand slots are false.
+    """
 
     ready_play: jnp.ndarray
     prompt_follow: jnp.ndarray

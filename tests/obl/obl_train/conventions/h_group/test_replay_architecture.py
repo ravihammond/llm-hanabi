@@ -6,7 +6,12 @@ import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group.replay import CanonicalReplay
-from scripts import generate_h_group_issue_229_architecture_report as architecture
+from obl.obl_train.conventions.h_group.replay.limits import MAX_HAND_SIZE
+from obl.obl_train.conventions.h_group.rules.relationships.identity import (
+    connection_obligation_identity,
+    play_connection_identity,
+)
+from scripts import generate_h_group_issue_232_architecture_report as architecture
 from tests.obl.obl_train.conventions.h_group.test_canonical_replay import (
     _boundary_zero_game,
 )
@@ -17,9 +22,33 @@ def test_generated_architecture_invariants_hold() -> None:
 
     report = architecture.render()
 
-    assert "Before/after ownership and zero-residue inventory" in report
-    assert "module relative-import graph is acyclic" in report
-    assert "cross-owner private-import ban" in report
+    assert "Module responsibility and interface map" in report
+    assert "Zero-residue and deletion inventory" in report
+    assert "Final public exports and no-facade proof" in report
+
+
+def test_relationship_identity_is_stable_from_creation_through_obligation() -> None:
+    """Relationship and child identities depend only on creation coordinates."""
+
+    focus_identities = jnp.asarray((1, 6, 11, 16, 21), dtype=jnp.int32)
+    relationships = play_connection_identity(
+        jnp.asarray(3, dtype=jnp.int16),
+        jnp.asarray(17, dtype=jnp.int8),
+        focus_identities,
+    )
+    replayed = play_connection_identity(
+        jnp.asarray(3, dtype=jnp.int16),
+        jnp.asarray(17, dtype=jnp.int8),
+        focus_identities,
+    )
+    obligations = connection_obligation_identity(
+        relationships,
+        jnp.asarray(2, dtype=jnp.int32),
+    )
+
+    assert jnp.array_equal(relationships, replayed)
+    assert int(jnp.unique(relationships).size) == focus_identities.size
+    assert jnp.array_equal(obligations // MAX_HAND_SIZE, relationships)
 
 
 def test_selected_and_profile_requests_prepare_identical_candidate_evidence() -> None:

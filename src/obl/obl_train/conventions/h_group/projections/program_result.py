@@ -15,14 +15,12 @@ from jax import lax
 
 from ..replay.limits import (
     MAX_ACTIONS,
-    MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_TRANSITIONS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.meaning import NUM_FOCUSED_MEANINGS
-from ..rules.relationships.state import MAX_CONNECTIONS, MAX_OBLIGATIONS
 from ..solver.action_licenses import compact_action_licenses
 from ..solver.cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
@@ -464,339 +462,6 @@ def _project_notes_and_action_outputs(
     return notes, classification
 
 
-def _canonical_connection_output_ids(
-    program: GuardedTemporalConstraintProgram,
-) -> jnp.ndarray:
-    """Resolve output rows to their canonical Play Connection relation IDs."""
-
-    outputs = program.output_contributions
-    capacity = program.play_connections.valid.size
-    explicit = outputs.connection_id.astype(jnp.int32)
-    target = outputs.target_index.astype(jnp.int32)
-    return jnp.where(
-        (explicit >= 0) & (explicit < capacity),
-        explicit,
-        jnp.where((target >= 0) & (target < capacity), target, -1),
-    )
-
-
-def _first_relation_output_values(
-    active: jnp.ndarray,
-    relation_ids: jnp.ndarray,
-    outputs: Any,
-    *,
-    selected_kind: OutputKind,
-    relation_capacity: int,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Select deterministic transition and provenance metadata per relation."""
-    initial = (
-        jnp.full((relation_capacity,), -1, dtype=jnp.int16),
-        jnp.full((relation_capacity,), -1, dtype=jnp.int32),
-    )
-
-    def add_row(
-        row: jnp.ndarray,
-        values: tuple[jnp.ndarray, jnp.ndarray],
-    ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        transitions, provenance = values
-        relation = relation_ids[row].astype(jnp.int32)
-        valid = (
-            active[row]
-            & (outputs.kind[row] == int(selected_kind))
-            & (relation >= 0)
-            & (relation < relation_capacity)
-        )
-        safe_relation = jnp.clip(relation, 0, relation_capacity - 1)
-        first = valid & (transitions[safe_relation] < 0)
-        transitions = transitions.at[safe_relation].set(
-            jnp.where(
-                first,
-                outputs.source_transition_index[row],
-                transitions[safe_relation],
-            )
-        )
-        provenance = provenance.at[safe_relation].set(
-            jnp.where(
-                first,
-                outputs.application_provenance_id[row],
-                provenance[safe_relation],
-            )
-        )
-        return transitions, provenance
-
-    return lax.fori_loop(0, active.size, add_row, initial)
-
-
-def _source_metadata(
-    program: GuardedTemporalConstraintProgram,
-    source_ids: jnp.ndarray,
-    fallback_transition: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Resolve relationship chronology from its canonical owning Source."""
-
-    sources = program.sources
-    safe_source = jnp.clip(source_ids.astype(jnp.int32), 0, sources.valid.size - 1)
-    has_source = (
-        (source_ids >= 0)
-        & (source_ids < sources.valid.size)
-        & sources.valid[safe_source]
-    )
-    transition = jnp.where(
-        has_source,
-        sources.source_transition_index[safe_source],
-        fallback_transition,
-    ).astype(jnp.int16)
-    available = jnp.where(
-        has_source,
-        sources.available_from_boundary[safe_source],
-        jnp.where(transition >= 0, transition + jnp.int16(1), -1),
-    ).astype(jnp.int16)
-    return transition, available
-
-
-def _project_connections(
-    program: GuardedTemporalConstraintProgram,
-    result: HSMResult,
-    exact: Any,
-) -> tuple[Any, jnp.ndarray]:
-    """Compact supported canonical Play Connection rows into public storage."""
-
-    table = program.play_connections
-    outputs = program.output_contributions
-    active = exact.supported_output_active & outputs.valid
-    relation_ids = _canonical_connection_output_ids(program)
-    masks = _accumulate_output_masks(
-        active,
-        outputs.kind,
-        relation_ids,
-        outputs.auxiliary_index,
-        exact.supported_output_identity_mask,
-        selected_kind=OutputKind.PLAY_CONNECTION,
-        target_count=table.valid.size,
-        auxiliary_count=MAX_HAND_SIZE + 1,
-    )
-    supported = table.valid & (masks[:, 0] != 0)
-    count = jnp.sum(supported, dtype=jnp.int32)
-    packed = jnp.nonzero(supported, size=MAX_CONNECTIONS, fill_value=0)[0]
-    public_axis = jnp.arange(MAX_CONNECTIONS, dtype=jnp.int32)
-    valid = public_axis < count
-    safe_packed = jnp.clip(packed, 0, table.valid.size - 1)
-    prerequisite_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    prerequisite_id = (
-        table.prerequisite_start[safe_packed, None] + prerequisite_axis[None, :]
-    )
-    safe_prerequisite = jnp.clip(
-        prerequisite_id, 0, program.play_prerequisites.valid.size - 1
-    )
-    prerequisite_valid = (
-        valid[:, None]
-        & (prerequisite_axis[None, :] < table.prerequisite_count[safe_packed, None])
-        & (prerequisite_id >= 0)
-        & (prerequisite_id < program.play_prerequisites.valid.size)
-        & program.play_prerequisites.valid[safe_prerequisite]
-        & (
-            program.play_prerequisites.connection_id[safe_prerequisite]
-            == safe_packed[:, None]
-        )
-    )
-    prerequisite_cards = jnp.where(
-        prerequisite_valid,
-        program.play_prerequisites.card_id[safe_prerequisite],
-        -1,
-    )
-    public_prerequisite_cards = jnp.full(
-        (MAX_CONNECTIONS, MAX_CARDS), -1, dtype=jnp.int8
-    ).at[:, :MAX_HAND_SIZE].set(prerequisite_cards.astype(jnp.int8))
-    public_prerequisite_masks = jnp.zeros(
-        (MAX_CONNECTIONS, MAX_CARDS), dtype=jnp.uint32
-    ).at[:, :MAX_HAND_SIZE].set(
-        jnp.where(prerequisite_valid, masks[safe_packed, 1:], jnp.uint32(0))
-    )
-    fallback_transition, provenance = _first_relation_output_values(
-        active,
-        relation_ids,
-        outputs,
-        selected_kind=OutputKind.PLAY_CONNECTION,
-        relation_capacity=table.valid.size,
-    )
-    transition, available = _source_metadata(
-        program, table.source_id[safe_packed], fallback_transition[safe_packed]
-    )
-    connections = result.play_connections.replace(
-        valid=valid,
-        source_transition_index=jnp.where(valid, transition, -1),
-        available_from_boundary=jnp.where(valid, available, -1),
-        provenance_id=jnp.where(valid, provenance[safe_packed], -1).astype(jnp.int16),
-        focus_card_id=jnp.where(valid, table.focus_card_id[safe_packed], -1).astype(
-            jnp.int8
-        ),
-        focus_identity_mask=jnp.where(
-            valid, masks[safe_packed, 0], jnp.uint32(0)
-        ),
-        prerequisite_count=jnp.where(
-            valid, table.prerequisite_count[safe_packed], 0
-        ).astype(jnp.int8),
-        prerequisite_card_ids=public_prerequisite_cards,
-        prerequisite_identity_masks=public_prerequisite_masks,
-    )
-    within_capacity = (count <= MAX_CONNECTIONS) & jnp.all(
-        ~supported | (table.prerequisite_count <= MAX_HAND_SIZE)
-    )
-    return connections, within_capacity
-
-
-def _canonical_obligation_output_ids(
-    program: GuardedTemporalConstraintProgram,
-) -> jnp.ndarray:
-    """Resolve output rows to canonical obligation IDs, including old targets."""
-
-    outputs = program.output_contributions
-    table = program.obligations
-    target = outputs.target_index.astype(jnp.int32)
-    safe_target = jnp.clip(target, 0, table.valid.size - 1)
-    target_matches = (
-        (target >= 0)
-        & (target < table.valid.size)
-        & table.valid[safe_target]
-        & (
-            (outputs.connection_id < 0)
-            | (table.connection_id[safe_target] == outputs.connection_id)
-        )
-    )
-    connection_matches = table.valid[None, :] & (
-        table.connection_id[None, :] == outputs.connection_id[:, None]
-    )
-    fallback_valid = jnp.any(connection_matches, axis=1)
-    fallback = jnp.argmax(connection_matches, axis=1).astype(jnp.int32)
-    return jnp.where(target_matches, target, jnp.where(fallback_valid, fallback, -1))
-
-
-def _project_obligations(
-    program: GuardedTemporalConstraintProgram,
-    result: HSMResult,
-    exact: Any,
-) -> tuple[Any, jnp.ndarray]:
-    """Compact supported canonical obligation and Witness rows for publication."""
-
-    table = program.obligations
-    outputs = program.output_contributions
-    active = exact.supported_output_active & outputs.valid
-    relation_ids = _canonical_obligation_output_ids(program)
-    masks = _accumulate_output_masks(
-        active,
-        outputs.kind,
-        relation_ids,
-        outputs.auxiliary_index,
-        exact.supported_output_identity_mask,
-        selected_kind=OutputKind.OBLIGATION,
-        target_count=table.valid.size,
-        auxiliary_count=MAX_HAND_SIZE + 1,
-    )
-    supported = table.valid & (masks[:, 0] != 0)
-    count = jnp.sum(supported, dtype=jnp.int32)
-    packed = jnp.nonzero(supported, size=MAX_OBLIGATIONS, fill_value=0)[0]
-    public_axis = jnp.arange(MAX_OBLIGATIONS, dtype=jnp.int32)
-    valid = public_axis < count
-    safe_packed = jnp.clip(packed, 0, table.valid.size - 1)
-    connection_id = table.connection_id[safe_packed].astype(jnp.int32)
-    safe_connection = jnp.clip(
-        connection_id, 0, program.play_connections.valid.size - 1
-    )
-    connection_valid = (
-        (connection_id >= 0)
-        & (connection_id < program.play_connections.valid.size)
-        & program.play_connections.valid[safe_connection]
-    )
-    witness_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    witness_id = table.witness_start[safe_packed, None] + witness_axis[None, :]
-    safe_witness = jnp.clip(witness_id, 0, program.witnesses.valid.size - 1)
-    witness_valid = (
-        valid[:, None]
-        & (witness_axis[None, :] < table.witness_count[safe_packed, None])
-        & (witness_id >= 0)
-        & (witness_id < program.witnesses.valid.size)
-        & program.witnesses.valid[safe_witness]
-        & (program.witnesses.connection_id[safe_witness] == connection_id[:, None])
-    )
-    candidate_cards = jnp.where(
-        witness_valid, program.witnesses.card_id[safe_witness], -1
-    ).astype(jnp.int8)
-    candidate_masks = jnp.where(
-        witness_valid, masks[safe_packed, 1:], jnp.uint32(0)
-    )
-    owner_decision = table.owner_decision_id[safe_packed].astype(jnp.int32)
-    safe_owner_decision = jnp.clip(
-        owner_decision, 0, program.decisions.valid.size - 1
-    )
-    owner_valid = (
-        (owner_decision >= 0)
-        & (owner_decision < program.decisions.valid.size)
-        & program.decisions.valid[safe_owner_decision]
-        & (program.decisions.domain_mask[safe_owner_decision] != 0)
-    )
-    owner = jnp.argmax(
-        (
-            program.decisions.domain_mask[safe_owner_decision, None]
-            & jnp.left_shift(
-                jnp.uint32(1), jnp.arange(32, dtype=jnp.uint32)[None, :]
-            )
-        )
-        != 0,
-        axis=1,
-    ).astype(jnp.int8)
-    progress_match = program.progress.valid[None, :] & (
-        program.progress.progress_decision_id[None, :]
-        == table.progress_decision_id[safe_packed, None]
-    )
-    progress_valid = jnp.any(progress_match, axis=1)
-    progress_row = jnp.argmax(progress_match, axis=1).astype(jnp.int32)
-    current_candidate = jnp.where(
-        progress_valid,
-        program.progress.satisfied_prefix[progress_row],
-        -1,
-    ).astype(jnp.int8)
-    fallback_transition, _ = _first_relation_output_values(
-        active,
-        relation_ids,
-        outputs,
-        selected_kind=OutputKind.OBLIGATION,
-        relation_capacity=table.valid.size,
-    )
-    transition, available = _source_metadata(
-        program, table.source_id[safe_packed], fallback_transition[safe_packed]
-    )
-    obligations = result.obligations.replace(
-        valid=valid,
-        source_transition_index=jnp.where(valid, transition, -1),
-        available_from_boundary=jnp.where(valid, available, -1),
-        provenance_id=jnp.where(
-            valid, table.provenance_id[safe_packed], -1
-        ).astype(jnp.int16),
-        kind=jnp.where(valid, table.kind[safe_packed], 0).astype(jnp.uint8),
-        owner_player=jnp.where(valid & owner_valid, owner, -1).astype(jnp.int8),
-        focus_card_id=jnp.where(
-            valid & connection_valid,
-            program.play_connections.focus_card_id[safe_connection],
-            -1,
-        ).astype(jnp.int8),
-        focus_identity_mask=jnp.where(
-            valid, masks[safe_packed, 0], jnp.uint32(0)
-        ),
-        candidate_count=jnp.where(valid, table.witness_count[safe_packed], 0).astype(
-            jnp.int8
-        ),
-        current_candidate_index=jnp.where(valid, current_candidate, -1).astype(
-            jnp.int8
-        ),
-        candidate_card_ids=candidate_cards,
-        candidate_identity_masks=candidate_masks,
-    )
-    within_capacity = (count <= MAX_OBLIGATIONS) & jnp.all(
-        ~supported | (table.witness_count <= MAX_HAND_SIZE)
-    )
-    return obligations, within_capacity
-
-
 def _project_catalogue(
     program: GuardedTemporalConstraintProgram,
     boundary: PreparedReplayBoundary,
@@ -825,8 +490,6 @@ def _project_catalogue(
     notes, classification = _project_notes_and_action_outputs(
         program, request, result, exact
     )
-    connections, connection_capacity = _project_connections(program, result, exact)
-    obligations, obligation_capacity = _project_obligations(program, result, exact)
     diagnostics = _diagnostics_from_scheduler(
         result,
         exact,
@@ -835,21 +498,15 @@ def _project_catalogue(
         selected_invocation_count=exact.action_local_solver_invocation_count,
     )
     output_capacity = program.output_contributions.valid.size
-    relation_capacity = connection_capacity & obligation_capacity
     capacity = result.capacity_diagnostics.replace(
         within_proven_capacity=(
             result.capacity_diagnostics.within_proven_capacity
             & within_capacity
-            & relation_capacity
             & (program.output_contributions.count <= output_capacity)
         ),
-        connection_count=jnp.sum(connections.valid, dtype=jnp.int8),
-        obligation_count=jnp.sum(obligations.valid, dtype=jnp.int8),
     )
     return result.replace(
         card_notes=notes,
-        play_connections=connections,
-        obligations=obligations,
         action_classification=classification,
         solver_diagnostics=diagnostics,
         capacity_diagnostics=capacity,
@@ -890,8 +547,8 @@ def solve_compiled_action_plan(
         within_capacity: Behavioral owners' cumulative structural capacity proof.
 
     Returns:
-        Exact classification, supported semantic rows, relationships, and
-        diagnostics projected into the supplied fixed-shape result template.
+        Exact classification, supported semantic rows, and diagnostics
+        projected into the supplied fixed-shape result template.
     """
 
     program = _disable_nonliteral_sources(

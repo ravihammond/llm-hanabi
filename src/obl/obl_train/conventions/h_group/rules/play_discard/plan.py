@@ -11,13 +11,13 @@ from ...solver.action_licenses import append_classification_licenses
 from ...solver.executable import GuardedTemporalConstraintProgram
 from ...solver.vocabulary import LicenseKind
 from ..clues.availability import direct_qualifying_clue_remains
-from ..evidence import ActionClassification
+from ..evidence import empty_action_classification
 from ..meaning import Classifier, FocusedMeaning
-from ..relationships.current import (
+from ..relationships.responses import (
     compile_current_relationship_catalogue,
     install_current_relationship_rows,
 )
-from ..relationships.projection import HistoricalSemanticReplay
+from ..relationships.schema import HistoricalSemanticReplay
 from .classification import compile_current_play_discard_classification
 
 
@@ -219,20 +219,18 @@ def append_current_play_discard_plan(
         Updated plan and a scalar capacity proof.
     """
 
-    classification: ActionClassification = (
-        historical_replay.result.action_classification
-    )
+    classification = empty_action_classification(request.action_count)
     relationships = compile_current_relationship_catalogue(
         boundary,
         request,
-        historical_replay.result.play_connections,
-        historical_replay.result.obligations,
+        historical_replay.relationships.play_connections,
+        historical_replay.relationships.obligations,
     )
     classification = install_current_relationship_rows(classification, relationships)
     clue_remains = direct_qualifying_clue_remains(
         boundary,
         request,
-        historical_replay.result.obligations,
+        historical_replay.relationships.obligations,
     )
     classification = compile_current_play_discard_classification(
         boundary,
