@@ -1,4 +1,13 @@
-"""Generate the deterministic final architecture record for issue #239."""
+"""Generate the deterministic final architecture record for issue #239.
+
+The generator reads every committed tree from ``HISTORY_BASE`` through the
+current ``HEAD`` and then overlays the current contents of tracked working-tree
+files. It requires a complete Git object database with ``HISTORY_BASE`` as an
+ancestor of ``HEAD``; untracked files are not historical inventory inputs.
+Cached discovery and rendering results are valid only while ``HEAD`` and the
+tracked working tree remain unchanged in the current process. Run without
+Python optimization because architecture gates are enforced with assertions.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +26,6 @@ PACKAGE = Path("src/obl/obl_train/conventions/h_group")
 TEST_PACKAGE = Path("tests/obl/obl_train/conventions/h_group")
 REPORT = ROOT / "docs/reference/h-group-issue-239-final-architecture-record.md"
 HISTORY_BASE = "e0e6613f7f9d752cf97c9e19e586569dd7f1dbba"
-ISSUE_START = "7281f3af34432c06a10687bf721e6f4d64d25902"
 PACKAGE_NAME = "obl.obl_train.conventions.h_group"
 
 EXPLICIT_ADJACENT_PATHS = {
@@ -27,14 +35,24 @@ EXPLICIT_ADJACENT_PATHS = {
     "uv.lock",
     "configs/hanabi_live/docker_willflame_debug.yaml",
     "src/obl/obl_train/conventions/utils.py",
+    "src/obl/obl_train/config/ippo_maxent_hsm_rcpo.yaml",
+    "src/obl/obl_train/constraints/adaptive.py",
     "src/obl/obl_train/eval.py",
     "src/obl/obl_train/eval_folder.py",
+    "src/obl/obl_train/ippo_hdr.py",
     "src/obl/obl_train/pipeline_train.py",
+    "src/obl/obl_train/production_step.py",
     "src/obl/obl_train/proxy_eval/sample_crossplay.py",
     "src/obl/obl_train/train.py",
+    "src/obl/obl_train/utils.py",
+    "src/obl/obl_train/wrappers.py",
     "src/hanabi_live/adapters/__init__.py",
     "src/hanabi_live/adapters/jaxmarl_layout.py",
     "src/hanabi_live/adapters/obl_model.py",
+    "src/hanabi_live/cli.py",
+    "src/hanabi_live/config.py",
+    "src/hanabi_live/control_api.py",
+    "src/hanabi_live/single_game.py",
     "src/hanabi_live/willflame.py",
     "src/willflame_interface/__init__.py",
     "src/willflame_interface/bridge.py",
@@ -42,7 +60,15 @@ EXPLICIT_ADJACENT_PATHS = {
     "src/willflame_interface/eval_driver.py",
     "src/willflame_interface/package.json",
     "src/willflame_interface/server.js",
+    "tests/hanabi_live/test_cli_play.py",
+    "tests/hanabi_live/test_config.py",
+    "tests/hanabi_live/test_control_api.py",
+    "tests/hanabi_live/test_persistent_single_game.py",
+    "tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py",
+    "tests/obl/obl_train/constraints/test_adaptive_training_wiring.py",
     "tests/obl/obl_train/conventions/test_configuration_routes.py",
+    "tests/obl/obl_train/test_eval_folder.py",
+    "tests/obl/obl_train/test_production_step.py",
     "third_party/hanabi-live",
     "third_party/willflame-bot",
 }
@@ -263,6 +289,14 @@ def _surface_rows(path: str, source: str) -> dict[tuple[str, str], int]:
     is_test = path.startswith("tests/")
 
     def walk(body: list[ast.stmt], prefix: str = "", in_class: bool = False) -> None:
+        """Record nested ownership surfaces under their lexical qualifiers.
+
+        Args:
+            body: Statements in the current module, class, or callable body.
+            prefix: Qualified lexical owner accumulated by the traversal.
+            in_class: Whether assignments in ``body`` are schema fields.
+        """
+
         for node in body:
             qualified_prefix = f"{prefix}:" if prefix else ""
             if isinstance(node, ast.ImportFrom):
@@ -330,14 +364,24 @@ def _is_in_scope_path(path: str) -> bool:
 
 @lru_cache(maxsize=1)
 def _history_inventory() -> tuple[Surface, ...]:
-    """Inventory every in-scope ownership surface from #185 through HEAD."""
+    """Inventory every in-scope surface across full history and tracked state.
+
+    The commit walk includes every branch commit reachable between the #185
+    baseline and ``HEAD``, not merely first-parent or issue-boundary snapshots.
+    The final tracked working tree is overlaid so record generation can include
+    the pending record update itself. The cached result assumes repository state
+    does not change again in the current process.
+    """
+
+    _git("merge-base", "--is-ancestor", HISTORY_BASE, "HEAD")
 
     commits = [
         HISTORY_BASE,
         *_git(
             "rev-list",
+            "--topo-order",
             "--reverse",
-            f"{HISTORY_BASE}..{ISSUE_START}",
+            f"{HISTORY_BASE}..HEAD",
         ).splitlines(),
     ]
     blobs: dict[str, str] = {}
@@ -464,6 +508,13 @@ def _cycles(graph: dict[str, set[str]]) -> list[str]:
     cycles: set[tuple[str, ...]] = set()
 
     def visit(node: str, path: list[str]) -> None:
+        """Traverse one import path and record cycles by canonical rotation.
+
+        Args:
+            node: Module currently reached by the depth-first traversal.
+            path: Active ancestry used to distinguish a cycle from a new path.
+        """
+
         if node in path:
             cycle = path[path.index(node) :] + [node]
             core = cycle[:-1]
@@ -486,6 +537,13 @@ def _functions(path: Path, tree: ast.Module) -> list[tuple[str, int]]:
     rows: list[tuple[str, int]] = []
 
     def walk(body: list[ast.stmt], prefix: str = "") -> None:
+        """Collect nested callable spans with stable lexical qualification.
+
+        Args:
+            body: Statements in the current module, class, or callable body.
+            prefix: Qualified lexical owner accumulated by the traversal.
+        """
+
         for node in body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 name = f"{prefix}.{node.name}" if prefix else node.name
@@ -577,20 +635,18 @@ def _former_owner_rows() -> list[tuple[str, str, str]]:
         rows.append((f"file:{path}", "file/evidence owner", disposition))
 
     production_paths = {
-        path
-        for path in scope_paths
-        if path.startswith(PACKAGE.as_posix() + "/") and path.endswith(".py")
+        path for path in scope_paths if path.startswith("src/") and path.endswith(".py")
     }
     packages = {
         parent.as_posix()
         for path in production_paths
         for parent in Path(path).parents
-        if parent.as_posix().startswith(PACKAGE.as_posix())
+        if parent.as_posix().startswith("src/")
     }
     current_production = {
         path
         for path in current_paths
-        if path.startswith(PACKAGE.as_posix() + "/") and path.endswith(".py")
+        if path.startswith("src/") and path.endswith(".py")
     }
     for package in packages:
         if any(path.startswith(package + "/") for path in current_production):
@@ -792,7 +848,22 @@ def _short(commit: str) -> str:
 
 @lru_cache(maxsize=1)
 def render() -> str:
-    """Return the complete final record after enforcing every static gate."""
+    """Render the complete final record after enforcing every static gate.
+
+    Rendering reads the full ``HISTORY_BASE..HEAD`` commit graph and overlays
+    current tracked-file contents. The repository must retain every referenced
+    Git object, ``HEAD`` must descend from ``HISTORY_BASE``, and neither ``HEAD``
+    nor tracked contents may change after this cached function is first called
+    in a process. Python assertions must remain enabled because they implement
+    the architecture-conformance gates.
+
+    Returns:
+        Deterministic Markdown for the repository state captured on first call.
+
+    Raises:
+        subprocess.CalledProcessError: If Git history is unavailable or invalid.
+        AssertionError: If any final architecture gate is unsatisfied.
+    """
 
     graph, sizes = _validate()
     paths = _python_paths(PACKAGE)
@@ -805,7 +876,7 @@ def render() -> str:
     lines = [
         "# H-Group issue #239 final architecture and acceptance record",
         "",
-        "Generated deterministically from the final tree, immutable Git history from #185 through the #239 issue start, and the independent test-only proof surfaces. Parent PRD: #227.",
+        "Generated deterministically from the final tree, complete immutable Git history from #185 through `HEAD`, and the independent test-only proof surfaces. Parent PRD: #227.",
         "",
         "## Final folder tree",
         "",
@@ -918,7 +989,7 @@ def render() -> str:
             "",
             "## Complete zero-residue inventory",
             "",
-            "Each row is one production, test, script, documentation, configuration, metadata, import, dependency, entry point, helper, class, nested callable, schema field, capacity, adapter, or gitlink surface observed from the immutable #185 baseline through issue start, plus the final tree. `canonical` means the exact path/surface remains its sole current owner; `deleted` means it is physically absent.",
+            "Each row is one production, test, script, documentation, configuration, metadata, import, dependency, entry point, helper, class, nested callable, schema field, capacity, adapter, or gitlink surface observed from the immutable #185 baseline through `HEAD`, plus the final tracked working tree. `canonical` means the exact path/surface remains its sole current owner; `deleted` means it is physically absent.",
             "",
             "| Path | Kind | Surface | First | Last | Final disposition |",
             "| --- | --- | --- | --- | --- | --- |",
@@ -949,7 +1020,7 @@ def render() -> str:
             "",
             "| Surface | Location | Boundary |",
             "| --- | --- | --- |",
-            "| Git history | immutable commits from `e0e6613f7f9` through issue start | Historical implementation inventory only; never imported by runtime |",
+            "| Git history | immutable commits from `e0e6613f7f9` through `HEAD` | Historical implementation inventory only; never imported by runtime |",
             "| Reproduction-only verifier | `src/obl/obl_train/conventions/utils.py`, route `legacy-h-group-flat` | Explicit non-canonical reproduction support; no canonical HSM import |",
             "| Physical oracle | `tests/obl/obl_train/conventions/h_group/physical_csp_oracle.py` | Independent test-only brute-force truth; no production fallback |",
             "| Capacity oracle | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | Independent test-only emission proof; no production fallback |",

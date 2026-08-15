@@ -1,6 +1,6 @@
 # H-Group issue #239 final architecture and acceptance record
 
-Generated deterministically from the final tree, immutable Git history from #185 through the #239 issue start, and the independent test-only proof surfaces. Parent PRD: #227.
+Generated deterministically from the final tree, complete immutable Git history from #185 through `HEAD`, and the independent test-only proof surfaces. Parent PRD: #227.
 
 ## Final folder tree
 
@@ -1150,11 +1150,17 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `file:src/hanabi_live/adapters/__init__.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/hanabi_live/adapters/jaxmarl_layout.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/hanabi_live/adapters/obl_model.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/hanabi_live/cli.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/hanabi_live/config.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/hanabi_live/control_api.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/hanabi_live/hsm_capability.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:src/hanabi_live/hsm_diagnostics.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:src/hanabi_live/hsm_inspector.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
+| `file:src/hanabi_live/single_game.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/hanabi_live/willflame.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/hanabi_live/willflame_client.ts` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/config/ippo_maxent_hsm_rcpo.yaml` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/constraints/adaptive.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/conventions/h_group/__init__.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/conventions/h_group/_runtime_shapes.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:src/obl/obl_train/conventions/h_group/_shared_core/__init__.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
@@ -1405,10 +1411,13 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `file:src/obl/obl_train/conventions/utils.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/eval.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/eval_folder.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/ippo_hdr.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/pipeline_train.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/production_step.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/proxy_eval/eval_configs/willflame_l1.yaml` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/proxy_eval/sample_crossplay.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/train.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/utils.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/willflame/README.md` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/willflame/convert.sh` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/willflame/convert_bot_games.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
@@ -1417,15 +1426,22 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `file:src/obl/obl_train/willflame/plot_dataset_stats.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/willflame/validate.sh` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/obl/obl_train/willflame/validate_dataset.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:src/obl/obl_train/wrappers.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/__init__.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/bridge.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/client.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/eval_driver.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/package.json` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:src/willflame_interface/server.js` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/hanabi_live/test_cli_play.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/hanabi_live/test_config.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/hanabi_live/test_control_api.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/hanabi_live/test_hsm_diagnostics.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:tests/hanabi_live/test_hsm_inspector.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
+| `file:tests/hanabi_live/test_persistent_single_game.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/hanabi_live/test_willflame.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/obl/obl_train/conventions/h_group/physical_csp_oracle.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/obl/obl_train/conventions/h_group/replay_fixtures.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
@@ -1466,6 +1482,8 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `file:tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/obl/obl_train/conventions/test_configuration_routes.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/obl/obl_train/test_eval_folder.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `file:tests/obl/obl_train/test_production_step.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:tests/test_h_group_integration_boundaries.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:tests/test_h_group_issue_228_evidence.py` | file/evidence owner | deleted — physically absent with no compatibility owner |
 | `file:tests/test_h_group_issue_239_acceptance.py` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
@@ -1479,6 +1497,12 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `file:third_party/hanabi-live` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:third_party/willflame-bot` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
 | `file:uv.lock` | file/evidence owner | canonical — current cohesive owner or reconciled evidence |
+| `package:src/hanabi_live` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/hanabi_live/adapters` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/obl` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/obl/obl_train` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/obl/obl_train/constraints` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/obl/obl_train/conventions` | package/legacy region | canonical — responsibility-oriented cohesive package |
 | `package:src/obl/obl_train/conventions/h_group` | package/legacy region | canonical — responsibility-oriented cohesive package |
 | `package:src/obl/obl_train/conventions/h_group/_shared_core` | package/legacy region | deleted — transitional package physically absent |
 | `package:src/obl/obl_train/conventions/h_group/history` | package/legacy region | canonical — responsibility-oriented cohesive package |
@@ -1492,12 +1516,15 @@ This is the exact union of every literal H-Group package `__all__` declaration a
 | `package:src/obl/obl_train/conventions/h_group/rules/relationships` | package/legacy region | canonical — responsibility-oriented cohesive package |
 | `package:src/obl/obl_train/conventions/h_group/solver` | package/legacy region | canonical — responsibility-oriented cohesive package |
 | `package:src/obl/obl_train/conventions/h_group/solving` | package/legacy region | deleted — transitional package physically absent |
+| `package:src/obl/obl_train/proxy_eval` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/obl/obl_train/willflame` | package/legacy region | canonical — responsibility-oriented cohesive package |
+| `package:src/willflame_interface` | package/legacy region | canonical — responsibility-oriented cohesive package |
 
 This exact historical-owner union covers every compiler, solver, profiler, supervisor, transitional shared owner, root implementation, legacy region/file/package, evidence owner, declared dependency, and retained real-workflow gitlink. Deleted owners are physically absent; current owners are cohesive production, contract, or evidence owners. No single file, façade, re-export package, shared-core file, or numeric shard recreates a removed combined surface.
 
 ## Complete zero-residue inventory
 
-Each row is one production, test, script, documentation, configuration, metadata, import, dependency, entry point, helper, class, nested callable, schema field, capacity, adapter, or gitlink surface observed from the immutable #185 baseline through issue start, plus the final tree. `canonical` means the exact path/surface remains its sole current owner; `deleted` means it is physically absent.
+Each row is one production, test, script, documentation, configuration, metadata, import, dependency, entry point, helper, class, nested callable, schema field, capacity, adapter, or gitlink surface observed from the immutable #185 baseline through `HEAD`, plus the final tracked working tree. `canonical` means the exact path/surface remains its sole current owner; `deleted` means it is physically absent.
 
 | Path | Kind | Surface | First | Last | Final disposition |
 | --- | --- | --- | --- | --- | --- |
@@ -1546,21 +1573,21 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `docs/reference/h-group-issue-221-matching-gate.md` | documentation | `docs/reference/h-group-issue-221-matching-gate.md` | `921f2ccd1b77` | `issue-239` | canonical — sole current owner |
 | `docs/reference/h-group-issue-222-action-scheduling.md` | documentation | `docs/reference/h-group-issue-222-action-scheduling.md` | `f21a33feb08d` | `issue-239` | canonical — sole current owner |
 | `docs/reference/h-group-issue-226-final-acceptance-audit.md` | documentation | `docs/reference/h-group-issue-226-final-acceptance-audit.md` | `02f1e7721f59` | `issue-239` | canonical — sole current owner |
-| `docs/reference/h-group-issue-228-module-map.md` | documentation | `docs/reference/h-group-issue-228-module-map.md` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-228-physical-line-report.md` | documentation | `docs/reference/h-group-issue-228-physical-line-report.md` | `6afa31240c9e` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-228-replay-preparation-inventory.md` | documentation | `docs/reference/h-group-issue-228-replay-preparation-inventory.md` | `6cea877149d2` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-228-zero-residue.md` | documentation | `docs/reference/h-group-issue-228-zero-residue.md` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-229-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-229-architecture-evidence.md` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-230-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-230-architecture-evidence.md` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-231-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-231-architecture-evidence.md` | `8602458407e4` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-232-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-232-architecture-evidence.md` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-233-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-233-architecture-evidence.md` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-234-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-234-architecture-evidence.md` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-235-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-235-architecture-evidence.md` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-236-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-236-architecture-evidence.md` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
+| `docs/reference/h-group-issue-228-module-map.md` | documentation | `docs/reference/h-group-issue-228-module-map.md` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-228-physical-line-report.md` | documentation | `docs/reference/h-group-issue-228-physical-line-report.md` | `6afa31240c9e` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-228-replay-preparation-inventory.md` | documentation | `docs/reference/h-group-issue-228-replay-preparation-inventory.md` | `6cea877149d2` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-228-zero-residue.md` | documentation | `docs/reference/h-group-issue-228-zero-residue.md` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-229-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-229-architecture-evidence.md` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-230-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-230-architecture-evidence.md` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-231-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-231-architecture-evidence.md` | `8602458407e4` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-232-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-232-architecture-evidence.md` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-233-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-233-architecture-evidence.md` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-234-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-234-architecture-evidence.md` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-235-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-235-architecture-evidence.md` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-236-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-236-architecture-evidence.md` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `docs/reference/h-group-issue-237-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-237-architecture-evidence.md` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
-| `docs/reference/h-group-issue-238-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-238-architecture-evidence.md` | `f193e2d15099` | `7281f3af3443` | deleted — physically absent |
-| `docs/reference/h-group-issue-239-final-architecture-record.md` | documentation | `docs/reference/h-group-issue-239-final-architecture-record.md` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `docs/reference/h-group-issue-238-architecture-evidence.md` | documentation | `docs/reference/h-group-issue-238-architecture-evidence.md` | `f193e2d15099` | `336d13c2975d` | deleted — physically absent |
+| `docs/reference/h-group-issue-239-final-architecture-record.md` | documentation | `docs/reference/h-group-issue-239-final-architecture-record.md` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `docs/reference/h-group-performance-baseline.md` | documentation | `docs/reference/h-group-performance-baseline.md` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `docs/reference/h-group-performance-contract.json` | configuration | `docs/reference/h-group-performance-contract.json` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `docs/reference/h-group-performance-corpus.json` | configuration | `docs/reference/h-group-performance-corpus.json` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
@@ -1603,425 +1630,425 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `pyproject.toml` | entry-point | `hsm-profiler=obl.obl_train.conventions.h_group.profiler.command:main` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `pyproject.toml` | entry-point | `hsm-profiler=obl.obl_train.conventions.h_group.profiling.command:main` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `APPROVED_REPLAY_IMPORTS` | `8e9b1cc28281` | `6e684681f4b4` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `DOMAIN_ORDER` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `NEW_MODULE_SOURCES` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `OUTPUT` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `PACKAGE` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `PACKAGE_IMPORT` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `ROOT` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `DOMAIN_ORDER` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `NEW_MODULE_SOURCES` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `OUTPUT` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `PACKAGE` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `PACKAGE_IMPORT` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `ROOT` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `_CALL_OWNERS` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `_FORBIDDEN_DEFINITIONS` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | capacity/constant | `_FORBIDDEN_MODULES` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_call_count` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_call_count` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_callers` | `5edbb2654e0f` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_changed_paths` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_cycles` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_cycles.visit` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_definition_changed` | `1d0cd4a6e050` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_changed_paths` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_cycles` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_cycles.visit` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_definition_changed` | `1d0cd4a6e050` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_definitions` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_domain` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_duplicate_functions` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_forwarders` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_domain` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_duplicate_functions` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_forwarders` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_forwarding_modules` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_git` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_imports` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_interfaces` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_module` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_git` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_imports` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_interfaces` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_module` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_module_name` | `e068dcdb4d8f` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_owner` | `e068dcdb4d8f` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_relative_target` | `e068dcdb4d8f` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_resolve` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_root_exports` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_summary` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `main` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `__future__:annotations` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `ast` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `collections:defaultdict` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `pathlib:Path` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `subprocess` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_architecture_report.py` | module | `scripts/generate_h_group_issue_228_architecture_report.py` | `e068dcdb4d8f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `OUTPUT` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `PACKAGE` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `REVIEWS` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `REVIEW_BASE` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `ROOT` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | class | `_WithoutImports` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_affected_files` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_boundary_only_consumers` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_callables` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_changed_files` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_git` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_implementation_ast` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `_is_boundary_only_consumer` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_resolve` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_root_exports` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `_summary` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | function | `main` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `__future__:annotations` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `ast` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `collections:defaultdict` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `pathlib:Path` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | import | `subprocess` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_architecture_report.py` | module | `scripts/generate_h_group_issue_228_architecture_report.py` | `e068dcdb4d8f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `OUTPUT` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `PACKAGE` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `REVIEWS` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `REVIEW_BASE` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | capacity/constant | `ROOT` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | class | `_WithoutImports` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_affected_files` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_boundary_only_consumers` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_callables` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_changed_files` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_git` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_implementation_ast` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `_is_boundary_only_consumer` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_line_report.py` | function | `callables` | `47d2e984bb0c` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | function | `main` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | import | `__future__:annotations` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | import | `ast` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | import | `pathlib:Path` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | import | `subprocess` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | method | `_WithoutImports.visit_Import` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | method | `_WithoutImports.visit_ImportFrom` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_line_report.py` | module | `scripts/generate_h_group_issue_228_line_report.py` | `47d2e984bb0c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | function | `main` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | import | `__future__:annotations` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | import | `ast` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | import | `pathlib:Path` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | import | `subprocess` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | method | `_WithoutImports.visit_Import` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | method | `_WithoutImports.visit_ImportFrom` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_line_report.py` | module | `scripts/generate_h_group_issue_228_line_report.py` | `47d2e984bb0c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `BASE` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `DELETED_REGIONS` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `FORBIDDEN_TRANSITIONAL_DIRS` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `OUTPUT` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `PACKAGE` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `ROOT` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `_exports` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `_git` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `FORBIDDEN_TRANSITIONAL_DIRS` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `OUTPUT` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `PACKAGE` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | capacity/constant | `ROOT` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `_exports` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `_git` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `_tree_lines` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `main` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `__future__:annotations` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `ast` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `pathlib:Path` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `subprocess` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_replay_inventory.py` | module | `scripts/generate_h_group_issue_228_replay_inventory.py` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `BASE` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | function | `main` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `__future__:annotations` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `ast` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `pathlib:Path` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | import | `subprocess` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_replay_inventory.py` | module | `scripts/generate_h_group_issue_228_replay_inventory.py` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `BASE` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `CANONICAL_BEHAVIORAL_OWNERS` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `CANONICAL_OWNERS` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `CANONICAL_OWNERS` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `FORBIDDEN_BEHAVIORAL_SURFACES` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `OUTPUT` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `PACKAGE` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `REAL_ADAPTER` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `OUTPUT` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `PACKAGE` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `REAL_ADAPTER` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `REAL_AUTHORITY_ADAPTER` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `REVIEW_BASE` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `ROOT` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `TEST_PACKAGE` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `REVIEW_BASE` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `ROOT` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | capacity/constant | `TEST_PACKAGE` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | class | `SourceItem` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | class | `Surface` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | class | `_WithoutImports` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_assignment_names` | `5edbb2654e0f` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | class | `Surface` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | class | `_WithoutImports` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_assignment_names` | `5edbb2654e0f` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_base_paths` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_base_source` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_blob` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_changed_production_paths` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_commits` | `5edbb2654e0f` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_blob` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_changed_production_paths` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_commits` | `5edbb2654e0f` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_committed_inventory` | `5edbb2654e0f` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_dead_affected_surfaces` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_dead_private_constants` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_dead_affected_surfaces` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_dead_private_constants` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_definition_disposition` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_definitions` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_disposition` | `5edbb2654e0f` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_disposition` | `5edbb2654e0f` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_final_definition_index` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_final_definitions` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_final_definitions` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_final_import_text` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_git` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_historical_inventory` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_implementation_ast` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_git` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_historical_inventory` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_implementation_ast` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_imports` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_is_boundary_only_consumer` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_is_replay_slice_surface` | `1d0cd4a6e050` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_is_boundary_only_consumer` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_is_replay_slice_surface` | `1d0cd4a6e050` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_paths` | `5edbb2654e0f` | `f199357aec6b` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_read_blobs` | `9741d55e07f1` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_referenced_names` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_replay_compatibility_exports` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_referenced_names` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_replay_compatibility_exports` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_semantic_hard_gates` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_snapshot` | `191e06f6d9d8` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_snapshot` | `191e06f6d9d8` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_snapshot_entries` | `9741d55e07f1` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_source` | `5edbb2654e0f` | `f199357aec6b` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_surfaces` | `5edbb2654e0f` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_surfaces` | `5edbb2654e0f` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_surfaces.visit_definitions` | `5edbb2654e0f` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_test_functions` | `fbf5d773ddf2` | `0cafe9789539` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_unqualified` | `191e06f6d9d8` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_unused_imports` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_working_surfaces` | `5edbb2654e0f` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `main` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `__future__:annotations` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `ast` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `dataclasses:dataclass` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_unused_imports` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `_working_surfaces` | `5edbb2654e0f` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | function | `main` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `__future__:annotations` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `ast` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `dataclasses:dataclass` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | import | `io` | `191e06f6d9d8` | `191e06f6d9d8` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `pathlib:Path` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `subprocess` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `pathlib:Path` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | import | `subprocess` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | import | `tarfile` | `191e06f6d9d8` | `191e06f6d9d8` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | method | `_WithoutImports.visit_Import` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | method | `_WithoutImports.visit_ImportFrom` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | module | `scripts/generate_h_group_issue_228_zero_residue.py` | `fbf5d773ddf2` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | method | `_WithoutImports.visit_Import` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | method | `_WithoutImports.visit_ImportFrom` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | module | `scripts/generate_h_group_issue_228_zero_residue.py` | `fbf5d773ddf2` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.first_commit` | `5edbb2654e0f` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.kind` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.last_commit` | `5edbb2654e0f` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.line` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.name` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
 | `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `SourceItem.path` | `fbf5d773ddf2` | `9741d55e07f1` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.existed_at_base` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.first` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.kind` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.last` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.line` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.name` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.path` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `DISPOSITIONS` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `DOCUMENTED_TRANSFORMATIONS` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `EXPECTED_EXPORTS` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_SYMBOLS` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.existed_at_base` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.first` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.kind` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.last` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.line` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.name` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_228_zero_residue.py` | schema-field | `Surface.path` | `8e9b1cc28281` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `DISPOSITIONS` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `DOCUMENTED_TRANSFORMATIONS` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `EXPECTED_EXPORTS` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `FORBIDDEN_SYMBOLS` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `INTERFACES` | `bae9a4e5661e` | `bae9a4e5661e` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `OWNER_DEPENDENCIES` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `PLAY_DISCARD_OWNER` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `PLAY_DISCARD_RULE_TOKENS` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RELATIONSHIP_OWNER_PREFIX` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RELATIONSHIP_RULE_TOKENS` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPO` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPORT` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPORTING_FORBIDDEN_CALL_PREFIXES` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `SOURCE` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `TEST_SOURCE` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `call_identifier` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `call_locations` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `contracted_owner_graph` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `documented_arguments` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `import_graph` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `main` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `module_contract` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `module_name` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `owner_name` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `production_files` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `public_interfaces` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `render` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `shallow_forwarder` | `123e2f714f5e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `topological_order` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `validate` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `__future__:annotations` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `argparse` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `ast` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `collections:defaultdict` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `pathlib:Path` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_229_architecture_report.py` | module | `scripts/generate_h_group_issue_229_architecture_report.py` | `bae9a4e5661e` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `AFFECTED_PRODUCTION` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `ALLOWED_CONTEXT_CALLERS` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `DECOMPOSITION_REVIEWS` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `DEPENDENCY_DIRECTION` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_CLUE_BASENAMES` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_DEPENDENCY_PREFIXES` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_RESIDUE` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `LEDGER_EVIDENCE` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `PUBLIC_CLUE_MODULES` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REMOVED_PATHS` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REPO` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REPORT` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `RESIDUE_INVENTORY` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `SOLE_OWNER_SYMBOLS` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `SOURCE` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `TESTS` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `DefinitionVisitor` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `ImportEdge` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `ResidueInventoryItem` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_annotation_names` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_call_name` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_top_level_functions` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `bitwise_or_leaf_names` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `called_symbols` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `carrier_handoffs` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `clue_call_graph` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `clue_imports` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `defined_symbols` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `deleted_parameters` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `direct_public_symbols` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `directly_owned_symbols` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `duplicate_direct_play_formulas` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `find_cycles` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `find_cycles.visit` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `imported_public_symbols` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `main` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `module_imports` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `module_name` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `ownership_layer` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `reachable_functions` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `relative_source_path` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `render_report` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `resolved_import_edges` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `__future__:annotations` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `argparse` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `ast` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `collections:defaultdict` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `pathlib:Path` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `typing:NamedTuple` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.__init__` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor._visit_function` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_AsyncFunctionDef` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_ClassDef` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_FunctionDef` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | module | `scripts/generate_h_group_issue_230_architecture_report.py` | `b3dbd1498c1a` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.bound_name` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.consumer` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.line` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.target_module` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.target_symbol` | `a532a4631530` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.category` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.disposition` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.forbidden_tokens` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.legacy` | `707ffd3a1106` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `PACKAGE` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `RELATIONSHIPS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `REPORT` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `REQUIRED_MODULES` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `ROOT` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | class | `_function_rows.Visitor` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_cycles` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_cycles.visit` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_dependency_graph` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_folder_tree` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_folder_tree.append` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_function_rows` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_module_name` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_production_files` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_relative` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_render` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_resolve_relative_import` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_root_exports` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_validate` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `main` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `render` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `__future__:annotations` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `ast` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `collections:defaultdict` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `pathlib:Path` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor._record` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | module | `scripts/generate_h_group_issue_232_architecture_report.py` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_232_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `cbeca62d6b22` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `HISTORY` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `PACKAGE` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `REPORT` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `REQUIRED_HISTORY_MODULES` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `ROOT` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | class | `_function_rows.Visitor` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_cycles` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_cycles.visit` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_dependency_graph` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_folder_tree` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_folder_tree.append` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_function_rows` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_module_name` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_production_files` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_relative` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_render` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_resolve_import` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_root_exports` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_validate` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `main` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `render` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `__future__:annotations` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `ast` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `collections:defaultdict` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `pathlib:Path` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor._record` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | module | `scripts/generate_h_group_issue_233_architecture_report.py` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_233_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `334eacf43424` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `HISTORY` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `PACKAGE` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `REPORT` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `ROOT` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | class | `_function_rows.Visitor` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_cycles` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_cycles.visit` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_dependency_graph` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_folder_tree` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_folder_tree.append` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_function_rows` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_module_name` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_production_files` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_relative` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_render` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_resolve_import` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_root_exports` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_validate` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `main` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `render` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `__future__:annotations` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `ast` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `collections:defaultdict` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `pathlib:Path` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor._record` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | module | `scripts/generate_h_group_issue_234_architecture_report.py` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_234_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `d0cb4215675c` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `MAJOR_RESPONSIBILITIES` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `PACKAGE` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `REPORT` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `ROOT` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `_EXTERNAL_SLICE` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_definitions` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_folder_tree` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_folder_tree.append` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_render` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_responsibility` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_root_exports` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_top_level_interfaces` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_validate` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `main` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `render` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `__future__:annotations` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `ast` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `pathlib:Path` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_235_architecture_report.py` | module | `scripts/generate_h_group_issue_235_architecture_report.py` | `594953bd58ac` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `DELETED_PATHS` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `00c9b51d436d` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `00c9b51d436d` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `PACKAGE` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `PATH_FORBIDDEN_TOKENS` | `00c9b51d436d` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `REPORT` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `ROOT` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `ZERO_RESIDUE_ROWS` | `00c9b51d436d` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_definition_source` | `00c9b51d436d` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_definitions` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_direct_call_count` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_folder_tree` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_folder_tree.append` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_interfaces` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_render` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_responsibility` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_root_exports` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_validate` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `main` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `render` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `__future__:annotations` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `ast` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `pathlib:Path` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
-| `scripts/generate_h_group_issue_236_architecture_report.py` | module | `scripts/generate_h_group_issue_236_architecture_report.py` | `3842734c94ed` | `7281f3af3443` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `OWNER_DEPENDENCIES` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `PLAY_DISCARD_OWNER` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `PLAY_DISCARD_RULE_TOKENS` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RELATIONSHIP_OWNER_PREFIX` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RELATIONSHIP_RULE_TOKENS` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPO` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPORT` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `REPORTING_FORBIDDEN_CALL_PREFIXES` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `SOURCE` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | capacity/constant | `TEST_SOURCE` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `call_identifier` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `call_locations` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `contracted_owner_graph` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `documented_arguments` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `import_graph` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `main` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `module_contract` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `module_name` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `owner_name` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `production_files` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `public_interfaces` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `render` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `shallow_forwarder` | `123e2f714f5e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `topological_order` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | function | `validate` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `__future__:annotations` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `argparse` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `ast` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `collections:defaultdict` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | import | `pathlib:Path` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_229_architecture_report.py` | module | `scripts/generate_h_group_issue_229_architecture_report.py` | `bae9a4e5661e` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `AFFECTED_PRODUCTION` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `ALLOWED_CONTEXT_CALLERS` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `DECOMPOSITION_REVIEWS` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `DEPENDENCY_DIRECTION` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_CLUE_BASENAMES` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_DEPENDENCY_PREFIXES` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `FORBIDDEN_RESIDUE` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `LEDGER_EVIDENCE` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `PUBLIC_CLUE_MODULES` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REMOVED_PATHS` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REPO` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `REPORT` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `RESIDUE_INVENTORY` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `SOLE_OWNER_SYMBOLS` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `SOURCE` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | capacity/constant | `TESTS` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `DefinitionVisitor` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `ImportEdge` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | class | `ResidueInventoryItem` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_annotation_names` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_call_name` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `_top_level_functions` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `bitwise_or_leaf_names` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `called_symbols` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `carrier_handoffs` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `clue_call_graph` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `clue_imports` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `defined_symbols` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `deleted_parameters` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `direct_public_symbols` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `directly_owned_symbols` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `duplicate_direct_play_formulas` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `find_cycles` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `find_cycles.visit` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `imported_public_symbols` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `main` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `module_imports` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `module_name` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `ownership_layer` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `reachable_functions` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `relative_source_path` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `render_report` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | function | `resolved_import_edges` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `__future__:annotations` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `argparse` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `ast` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `collections:defaultdict` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `pathlib:Path` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | import | `typing:NamedTuple` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.__init__` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor._visit_function` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_AsyncFunctionDef` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_ClassDef` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | method | `DefinitionVisitor.visit_FunctionDef` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | module | `scripts/generate_h_group_issue_230_architecture_report.py` | `b3dbd1498c1a` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.bound_name` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.consumer` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.line` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.target_module` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ImportEdge.target_symbol` | `a532a4631530` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.category` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.disposition` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.forbidden_tokens` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_230_architecture_report.py` | schema-field | `ResidueInventoryItem.legacy` | `707ffd3a1106` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `PACKAGE` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `RELATIONSHIPS` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `REPORT` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `REQUIRED_MODULES` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | capacity/constant | `ROOT` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | class | `_function_rows.Visitor` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_cycles` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_cycles.visit` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_dependency_graph` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_folder_tree` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_folder_tree.append` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_function_rows` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_module_name` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_production_files` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_relative` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_render` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_resolve_relative_import` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_root_exports` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `_validate` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `main` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | function | `render` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `__future__:annotations` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `ast` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `collections:defaultdict` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | import | `pathlib:Path` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor._record` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | module | `scripts/generate_h_group_issue_232_architecture_report.py` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_232_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `1ec261cb3386` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `cbeca62d6b22` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `HISTORY` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `PACKAGE` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `REPORT` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `REQUIRED_HISTORY_MODULES` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | capacity/constant | `ROOT` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | class | `_function_rows.Visitor` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_cycles` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_cycles.visit` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_dependency_graph` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_folder_tree` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_folder_tree.append` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_function_rows` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_module_name` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_production_files` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_relative` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_render` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_resolve_import` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_root_exports` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `_validate` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `main` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | function | `render` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `__future__:annotations` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `ast` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `collections:defaultdict` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | import | `pathlib:Path` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor._record` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | module | `scripts/generate_h_group_issue_233_architecture_report.py` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_233_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `334eacf43424` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `HISTORY` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `PACKAGE` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `REPORT` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | capacity/constant | `ROOT` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | class | `_function_rows.Visitor` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_cycles` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_cycles.visit` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_dependency_graph` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_folder_tree` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_folder_tree.append` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_function_rows` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_module_name` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_production_files` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_relative` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_render` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_resolve_import` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_root_exports` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `_validate` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `main` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | function | `render` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `__future__:annotations` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `ast` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `collections:defaultdict` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | import | `pathlib:Path` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor.__init__` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor._record` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | method | `_function_rows.Visitor.visit_ClassDef` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | module | `scripts/generate_h_group_issue_234_architecture_report.py` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_234_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `d0cb4215675c` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `MAJOR_RESPONSIBILITIES` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `PACKAGE` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `REPORT` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `ROOT` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | capacity/constant | `_EXTERNAL_SLICE` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_definitions` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_folder_tree` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_folder_tree.append` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_render` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_responsibility` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_root_exports` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_top_level_interfaces` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `_validate` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `main` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | function | `render` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `__future__:annotations` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `ast` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `pathlib:Path` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | module | `scripts/generate_h_group_issue_235_architecture_report.py` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `DELETED_PATHS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `EXPECTED_ROOT_EXPORTS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_BASENAMES` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_PATHS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `FORBIDDEN_TOKENS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `PACKAGE` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `PATH_FORBIDDEN_TOKENS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `REPORT` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `RESPONSIBILITIES` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `ROOT` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `ZERO_RESIDUE_ROWS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_definition_source` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_definitions` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_direct_call_count` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_folder_tree` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_folder_tree.append` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_interfaces` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_render` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_responsibility` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_root_exports` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `_validate` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `main` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | function | `render` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `__future__:annotations` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `ast` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `pathlib:Path` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | module | `scripts/generate_h_group_issue_236_architecture_report.py` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | capacity/constant | `EXPECTED_ENTRY_POINT` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
@@ -2053,7 +2080,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `_top_level_owners` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `_validate` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `main` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_237_architecture_report.py` | function | `render` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_237_architecture_report.py` | function | `render` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `__future__:annotations` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `ast` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `collections:defaultdict` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
@@ -2065,65 +2092,66 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_237_architecture_report.py` | module | `scripts/generate_h_group_issue_237_architecture_report.py` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `CANONICAL_OWNERS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `COHESION_REVIEWS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_DIRECTORIES` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_MODULES` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_SYMBOLS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `HISTORY_BASE` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ISSUE_START` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE_NAME` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `REPORT` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT_EXPORTS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT_FILES` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `TEST_PACKAGE` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | class | `Surface` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_assignment_names` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_current_surfaces` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_cycles` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_cycles.visit` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_dead_surfaces` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_definitions` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_exports` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_folder_tree` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_former_owner_rows` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions.walk` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_git` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_history_inventory` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_imports` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_is_in_scope_path` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_module_name` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_public_exports` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_python_paths` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_relative` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_short` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_unused_imports` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_validate` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `main` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `render` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `__future__:annotations` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `ast` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `collections:defaultdict` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `dataclasses:dataclass` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `functools:lru_cache` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `hashlib` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `importlib.util` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `pathlib:Path` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `subprocess` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `tomllib` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | module | `scripts/generate_h_group_issue_239_architecture_record.py` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.first` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.kind` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.last` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.line` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.name` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.path` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `CANONICAL_OWNERS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `COHESION_REVIEWS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_DIRECTORIES` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_MODULES` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_SYMBOLS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORMER_GIANTS` | `336d13c2975d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `HISTORY_BASE` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ISSUE_START` | `336d13c2975d` | `939ca65c7953` | deleted — physically absent |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE_NAME` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `REPORT` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT_EXPORTS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ROOT_FILES` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `TEST_PACKAGE` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | class | `Surface` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_assignment_names` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_current_surfaces` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_cycles` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_cycles.visit` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_dead_surfaces` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_definitions` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_exports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_folder_tree` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_former_owner_rows` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions.walk` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_git` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_history_inventory` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_imports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_is_in_scope_path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_module_name` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_public_exports` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_python_paths` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_relative` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_short` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_unused_imports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_validate` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `main` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `render` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `__future__:annotations` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `ast` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `collections:defaultdict` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `dataclasses:dataclass` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `functools:lru_cache` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `hashlib` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `importlib.util` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `pathlib:Path` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `subprocess` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `tomllib` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | module | `scripts/generate_h_group_issue_239_architecture_record.py` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.first` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.kind` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.last` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.line` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.name` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.path` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_hanabi_live_hsm_transport_fixture.py` | function | `_response_identity` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `scripts/generate_hanabi_live_hsm_transport_fixture.py` | function | `_snapshot` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `scripts/generate_hanabi_live_hsm_transport_fixture.py` | function | `main` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
@@ -2197,6 +2225,295 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/adapters/obl_model.py` | schema-field | `OblModelPathAdapter.inference` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | schema-field | `OblModelPathAdapter.model_path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | schema-field | `OblModelPathAdapter.start_games` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_ACTIVE_SETUP_REPORTER` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_ACTIVE_SETUP_REPORTER_LOCK` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_DEFAULT_PLAY_CONFIG` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_PLAY_DEFAULT_COMMANDS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_REMOTE_JOIN_TUNNEL_ATTEMPTS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_SETUP_ANIMATION_INTERVAL_SECONDS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_SETUP_RUNNING_FRAMES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | capacity/constant | `_UNIFIED_SEAT_NAMES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | class | `RemoteJoinAccess` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | class | `_SetupReporter` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | class | `_SetupTask` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | class | `_ShutdownTask` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_build_parser` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_build_remote_join_tunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_build_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_build_willflame_runtime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_cleanup_play_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_cleanup_play_session_after_interrupt` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_cleanup_play_session_with_shutdown_reporter` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_control_client_admin_token` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_created_session_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_format_cli_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_format_setup_indicator` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_format_setup_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_has_bot_player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_has_explicit_seed_after_overrides` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_has_remote_human` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_join_link_player_label` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_join_link_rows` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_load_play_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_mark_profile_cleanup_started` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_mint_willflame_specs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_normalize_argv` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_open_local_human_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_parse_player_overrides` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_parse_set_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_player_label` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_player_summary` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_prepare_control_api_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_done` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_join_link_section` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_join_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_key_value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_play_overview` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_remote_next_steps` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_remote_setup_summary` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_section` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_setup_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_shutdown_section` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_print_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_profile_failure_exit_code` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_profile_play_args` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_restore_env_var` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_rewrite_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_build` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_doctor` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_play` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_profile` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_replay_open` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_run_shutdown_task` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_setup_reporter_for_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_setup_tasks_for_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_setup_update` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_shutdown_tasks` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_stack_is_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_remote_human_setup` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_remote_join_access` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_remote_join_tunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_stack_and_create_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_stack_and_create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_stack_and_open_replay` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_stack_create_game_and_maybe_tunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_stack_create_table_and_maybe_tunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_willflame_runtime_for_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_start_willflame_runtime_with_session_cleanup` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_stop_stack_after_setup_failure` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_stop_stack_with_shutdown_reporter` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_style` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_style_cli_accent` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_style_setup_indicator` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_supports_ansi_control` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_supports_color` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_supports_setup_indicator_color` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_unified_play_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_validate_unified_args` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_validated_unified_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_verify_remote_join_access` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_willflame_compose_environment` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_willflame_players` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_willflame_services_detail` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `main` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `resolve_seeded_initial_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `_run_doctor:hanabi_live.doctor:check_hanabi_live_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `_run_doctor:hanabi_live.doctor:run_doctor` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `argparse` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `concurrent.futures:ThreadPoolExecutor` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `contextlib` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `copy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.cloudflare:CloudflareQuickTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.cloudflare:CloudflareTunnelError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:ConfigError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:apply_dot_path_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:attach_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:load_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:parse_override_value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:parse_player_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.config:resolve_play_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:ControlApiError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:CreatedBotJoinSession` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:CreatedPregameTable` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:CreatedSingleGame` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:OpenedReplay` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:ResearchControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:UnifiedProtocolError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.control_api:validate_unified_create_response` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.pregame_table:run_pregame_table_acceptance_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.replay:ReplayOpenError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.replay:load_saved_replay` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.single_game:DEFAULT_BOT_ACTION_DELAY_SECONDS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.single_game:run_persistent_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.stack:DockerComposeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.willflame:DockerComposeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live.willflame:WillflameRuntimeSpec` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `hanabi_live:timing` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `io` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `os` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `resolve_seeded_initial_layout:hanabi_live.adapters.jaxmarl_layout:resolve_seeded_initial_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `secrets` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `signal` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `threading` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `typing:Callable` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `typing:Sequence` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | import | `webbrowser` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `RemoteJoinAccess.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `RemoteJoinAccess.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.__enter__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.__exit__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._animation_loop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._format_task` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._render` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._render_locked` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._start_animation_loop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter._stop_animation_loop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.finish` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | method | `_SetupReporter.update` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | module | `src/hanabi_live/cli.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `RemoteJoinAccess.tunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_SetupTask.detail` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_SetupTask.label` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_SetupTask.status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_SetupTask.task_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_ShutdownTask.action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_ShutdownTask.done_detail` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_ShutdownTask.running_detail` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_ShutdownTask.task` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | schema-field | `_ShutdownTask.warning` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `HUMAN_LOCATIONS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `IDENTITY_DISPLAY_MODES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `MAX_PLAYERS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `MIN_PLAYERS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `PLAYERS_CONFIG_HELP` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `PLAYER_DISPLAY_NAME_KEYS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `PLAYER_KINDS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `PLAYER_TOP_LEVEL_DISPLAY_NAME_KEYS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `PLAY_CONFIG_KEYS` | `04e1618af9cd` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `SUPPORTED_MODES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `WILLFLAME_CONVENTIONS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | capacity/constant | `WILLFLAME_H_GROUP_LEVELS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | class | `ConfigError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_apply_player_overrides` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_attach_generated_display_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_coerce_non_negative_int` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_controller_seat_assignments` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_default_model_display_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_descend_for_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_display_checkpoint_path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_display_convention_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_display_name_candidates` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_display_name_from_checkpoint` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_extract_nested_display_name_settings` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_extract_player_kind` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_generated_display_base` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_load_model_display_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_metadata_display_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_players_config_error` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_reject_unknown_player_settings` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_explicit_display_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_human_player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_identity_display` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_model_player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_player_entry` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_players` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_random_player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_willflame_player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_resolve_willflame_settings` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `_set_override_value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `apply_dot_path_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `attach_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `generate_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `load_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `parse_override_value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `parse_player_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | function | `resolve_play_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `collections.abc:Mapping` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `collections:Counter` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `collections:defaultdict` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `copy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `hanabi_live.hsm_capability:HSM_DEBUG_CAPABILITIES` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/config.py` | import | `hanabi_live.layout:SeededInitialLayout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `hanabi_live.layout:seeded_initial_layout_from_mapping` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `hanabi_live.layout:validate_seeded_initial_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `llm_hanabi.game_seed_contract:MAX_GAME_SEED` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `obl.obl_train.conventions.h_group.config:semantic_profile_from_config` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/config.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `re` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `secrets` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | import | `yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/config.py` | module | `src/hanabi_live/config.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | capacity/constant | `UNIFIED_MANUAL_CAPABILITY` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `ControlApiError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `CreatedBotJoinSession` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `CreatedPregameTable` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `CreatedSingleGame` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `OpenedReplay` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `ResearchControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | class | `UnifiedProtocolError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | function | `validate_unified_create_response` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `urllib.parse:urlparse` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `urllib:error` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | import | `urllib:request` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ControlApiError.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient._post_json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient._request_json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.admin_token` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.create_bot_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.create_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.get_session_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.open_replay` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.publish_hsm_physical_truth` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.publish_hsm_physical_truth_failure` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.publish_hsm_snapshot` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.publish_hsm_snapshot_failure` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.publish_hsm_snapshot_unavailable` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.restart_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.submit_bot_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | method | `ResearchControlClient.update_pregame_table_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | module | `src/hanabi_live/control_api.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedBotJoinSession.game_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedBotJoinSession.join_credential` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedBotJoinSession.our_player_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedBotJoinSession.roster_player_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedBotJoinSession.server_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.current_game_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.join_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.mode` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.ready_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.table_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedPregameTable.uses_public_lobby` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.capabilities` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.game_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.game_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.hsm_archive_generation_id` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.join_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.layout_source` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.mode` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.seat_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.table_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `CreatedSingleGame.unified_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `OpenedReplay.game_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `OpenedReplay.layout_source` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `OpenedReplay.replay_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/control_api.py` | schema-field | `OpenedReplay.seat_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/hsm_capability.py` | capacity/constant | `HSM_DEBUG_CAPABILITIES` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/hanabi_live/hsm_capability.py` | class | `HSMDebugCapability` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/hanabi_live/hsm_capability.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
@@ -2364,6 +2681,81 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/hsm_inspector.py` | schema-field | `HSMSnapshotTransportRequest.identity` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/hanabi_live/hsm_inspector.py` | schema-field | `HSMSnapshotTransportRequest.legal_projection` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/hanabi_live/hsm_inspector.py` | schema-field | `HSMSnapshotTransportRequest.response_identity` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | assignment | `BotFactory` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | capacity/constant | `DEFAULT_BOT_ACTION_DELAY_SECONDS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | class | `BotGameMirror` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_advance_trained_bot_policy_state_for_turn` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_apply_persistent_restart` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_bot_bridge_model_path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_bot_runtime_kind` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_create_hsm_diagnostics` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | function | `_deck_pairs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_end_persistent_attempt_bots` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_hsm_player_names_by_seat` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | function | `_json_array` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_persistent_attempt_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_player_name_for_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_players_by_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_print_replay_written` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_replay_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_run_persistent_attempt` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_start_game_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_start_hsm_attempt` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | function | `_start_persistent_attempt_bots` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `_write_failure_artifact` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `run_persistent_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | function | `run_single_game_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._apply_policy_action:jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._apply_policy_action:numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:contextlib` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:io` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `_json_array:numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `copy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `dataclasses:field` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.bot_protocol:BotFailureError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.bot_protocol:SubprocessBotBridge` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.config:attach_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.control_api:CreatedSingleGame` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.control_api:ResearchControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.hsm_diagnostics:LiveHSMRunDiagnostics` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.hsm_diagnostics:debug_capabilities_from_config` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.hsm_diagnostics:debug_physical_truth_grants_from_config` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.hsm_inspector:service_hsm_physical_truth_requests` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.hsm_inspector:service_hsm_snapshot_requests` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live.layout:jaxmarl_color_from_hanabi_live_suit` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `hanabi_live:timing` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `llm_hanabi.game_seed_contract:GAME_SEED_CONTRACT_VERSION` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `obl.obl_train.conventions.h_group.config:semantic_profile_from_config` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `tempfile` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `src/hanabi_live/single_game.py` | import | `time` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `typing:Callable` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._apply_policy_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._initialize_policy_inputs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._policy_action_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._relative_target_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._slot_for_card_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror._update_hand_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror.apply_public_event` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror.from_start_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | method | `BotGameMirror.policy_action_request_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | module | `src/hanabi_live/single_game.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.current_seat_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.deck_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.events` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.hand_order_by_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.known_roster_player_ids` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.next_draw_order` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.policy_env` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.policy_observation` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.policy_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.rng_counter` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | schema-field | `BotGameMirror.roster_player_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/willflame.py` | assignment | `CommandRunner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/willflame.py` | capacity/constant | `DEFAULT_COMPOSE_WILLFLAME_SERVER_URL` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/willflame.py` | capacity/constant | `WILLFLAME_CONVENTION_TO_NATIVE` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -2428,6 +2820,80 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/willflame.py` | schema-field | `WillflameRuntimeSpec.roster_player_id` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/willflame.py` | schema-field | `WillflameRuntimeSpec.runtime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/willflame_client.ts` | workflow-file | `src/hanabi_live/willflame_client.ts` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/config/ippo_maxent_hsm_rcpo.yaml` | configuration | `src/obl/obl_train/config/ippo_maxent_hsm_rcpo.yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `ADAPTIVE_CONSTRAINT_MODE` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `CONSTRAINT_CONTROLLERS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `CONSTRAINT_CONTROLLER_CODES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `CONSTRAINT_OBJECTIVES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_ALPHA_COND` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_ALPHA_GLOBAL` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_EPS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_INITIAL_LAMBDA` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_MAX_LAMBDA` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_PID_KD` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_PID_KI` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_PID_KP` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `DEFAULT_RCPO_LR` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | capacity/constant | `REWARD_SHAPING_MODES` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | class | `AdaptiveConstraintConfig` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | class | `AdaptiveControllerState` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_all_disabled` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_coerce_reward_mix_triplet` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_constraint_cost` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_constraint_opportunity` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_has_nonzero_r_mix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_is_disabled_reward_mix_entry` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_is_reward_mix_triplet` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_reject_failed_hsm_evaluations` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_reject_failed_hsm_evaluations.abort` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_reject_failed_hsm_evaluations.abort.raise_failure` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_select_objective` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_sum_optional_resolver_diagnostics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `_updated_pid_integral` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `adaptive_constraint_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `build_resolved_classifier_for_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `combine_reward_cost_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `compute_cost_returns_and_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `compute_cost_returns_and_advantages._scan_cost_return` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `compute_decision_constraint_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `compute_training_cost_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `constraint_objective` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `controller_rollout_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `fixed_adaptive_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `init_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `normalize_and_combine_actor_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `normalize_reward_mix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `ppo_lagrangian_advantages_enabled` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `reward_shaping_mode` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `update_adaptive_constraints_from_rollout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `update_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | function | `validate_adaptive_constraint_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `collections.abc:Sequence` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `conventions.resolved:ResolvedConventionClassifier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `flax:struct` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | module | `src/obl/obl_train/constraints/adaptive.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.alpha_cond` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.alpha_global` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.controller` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.eps` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.initial_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.max_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.mode` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.objective` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.pid_kd` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.pid_ki` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.pid_kp` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveConstraintConfig.rcpo_lr` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveControllerState.has_prev_j` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveControllerState.lagrange_multiplier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveControllerState.pid_derivative` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveControllerState.pid_integral` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/constraints/adaptive.py` | schema-field | `AdaptiveControllerState.previous_selected_objective` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/__init__.py` | assignment | `__all__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/__init__.py` | import | `.api:HSMImplementation` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/__init__.py` | import | `.api:HSMProfileImplementation` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
@@ -2645,13 +3111,13 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `_project_current_action_facts` | `65e01967c038` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `_ready_play_slot` | `a8915d5e7fb3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `_resolve_hierarchy` | `5fdbb048a7f7` | `7a64244beccc` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `analyze_action` | `a3fdb85f0135` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `analyze_action` | `a3fdb85f0135` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `analyze_selected_semantics` | `94ef06313521` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `is_early_game` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `is_early_game.classify_prior` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `is_early_game.classify_prior.classify_discard` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_profiler_catalogue` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_selected_action` | `a3fdb85f0135` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_selected_action` | `a3fdb85f0135` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_selected_follow_violation` | `a48def2be562` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..archive:ObserverReplayProjection` | `a3fdb85f0135` | `838b82e85449` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:ActionClassification` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
@@ -2665,9 +3131,9 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:MAX_HAND_SIZE` | `a8915d5e7fb3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:ObligationKind` | `27c869882ef2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..observer_preparation:PreparedReplayBoundary` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay:ActionKind` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay:HSMEvaluationRequest` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..replay:PreparedReplayBoundary` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
@@ -2691,7 +3157,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `.solver:fold_training_worlds` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `__future__:annotations` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `_analyze_profiler_action:..compiler:select_action_semantics` | `94ef06313521` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `analyze_action:..compiler:select_action_semantics` | `94ef06313521` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `analyze_action:..compiler:select_action_semantics` | `94ef06313521` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `flax:struct` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `jax` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `jax.numpy` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
@@ -2913,9 +3379,9 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..contract:NUM_IDENTITIES` | `5fdbb048a7f7` | `d7400ac18cad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..observer_preparation:PreparedReplayBoundary` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.domains:PhysicalDomains` | `420e1cc87484` | `420e1cc87484` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay:ActionKind` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay:HSMEvaluationRequest` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/plan.py` | import | `..replay:PreparedReplayBoundary` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
@@ -3005,7 +3471,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..contract:ActionKind` | `441a70ead1b3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..contract:MAX_HAND_SIZE` | `dc9b71ce01ba` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..contract:NUM_IDENTITIES` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..replay.state:ActionKind` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `..replay:ActionKind` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `.physical:matching_feasible` | `65e01967c038` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | import | `.physical:matching_solution` | `65e01967c038` | `a7e9abc0186a` | deleted — physically absent |
@@ -4669,7 +5135,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.solve:solve_historical_action_plan` | `00c9b51d436d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.vocabulary:LicenseKind` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:KnowledgeWorkCounts` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:add_knowledge_work_counts` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:empty_knowledge_work_counts` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
@@ -5752,9 +6218,9 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.projections.profile_result:MAX_HSM_PROFILE_DECISIONS` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.projections.profile_result:empty_hsm_profile_telemetry` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.projections.selected:FollowViolation` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.preparation:PreparedReplayBoundary` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.preparation:prepare_replay_boundary` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay.projection:ObserverReplayProjection` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay:HSMEvaluationRequest` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.replay:PreparedReplayBoundary` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
@@ -5874,109 +6340,109 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | schema-field | `HSMStageTiming.lowering_seconds` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | schema-field | `HSMStageTiming.stage` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | schema-field | `HSMStageTiming.synchronization_seconds` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_ANSI_RESET` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_CARD_ANNOTATIONS` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_COLOR_NAMES` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_MAJOR_REPORT_SECTIONS` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_PLAYER_NAMES` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_PROFILE_COUNTER_LIMIT_LABELS` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_ANSI_RESET` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_CARD_ANNOTATIONS` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_COLOR_NAMES` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_MAJOR_REPORT_SECTIONS` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_PLAYER_NAMES` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_PROFILE_COUNTER_LIMIT_LABELS` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_REGION_LABELS` | `e0e6613f7f9d` | `bf788815503e` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_REPORT_TIMING_KEYS` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_STRUCTURED_RESULT_SCHEMA_VERSION` | `04e1618af9cd` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_REPORT_TIMING_KEYS` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | capacity/constant | `_STRUCTURED_RESULT_SCHEMA_VERSION` | `04e1618af9cd` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | class | `HSMRegionMeasurement` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `ProfileConfig` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `ProfileRun` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_AuthorityCardSnapshot` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_AuthorityHandSnapshot` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_BoundaryInspectionMetrics` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_IdentityContext` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `ProfileConfig` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `ProfileRun` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_AuthorityCardSnapshot` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_AuthorityHandSnapshot` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_BoundaryInspectionMetrics` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_IdentityContext` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ProfileOperationControl` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ProfileStepMetrics` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ProfileStepState` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ReplayMetrics` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_acting_legal_actions` | `71b6089eaf3b` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_calculation_rows` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_calculation_rows.glyph` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_catalogue_rows` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_description` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_ansi` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_authority_hand_snapshot` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_base_timings` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_canonical_action_ids` | `707fcddf421d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_card_belief_rows` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_compact_authority_game_rows` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_completed_report_width` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_failure_structured_result` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_finish_failure` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_decision_ledger` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_decision_ledger.ordinal_reference` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_production_failure_report` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_production_success_report` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_rate` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_supervision_summary` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_host_snapshot_bytes` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_identity_context` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_identity_possibilities` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_initialize_profile_environment` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ProfileStepState` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | class | `_ReplayMetrics` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_acting_legal_actions` | `71b6089eaf3b` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_calculation_rows` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_calculation_rows.glyph` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_catalogue_rows` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_action_description` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_ansi` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_authority_hand_snapshot` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_base_timings` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_canonical_action_ids` | `707fcddf421d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_card_belief_rows` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_compact_authority_game_rows` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_completed_report_width` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_failure_structured_result` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_finish_failure` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_decision_ledger` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_decision_ledger.ordinal_reference` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_production_failure_report` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_production_success_report` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_rate` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_format_supervision_summary` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_host_snapshot_bytes` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_identity_context` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_identity_possibilities` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_initialize_profile_environment` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_initialize_profile_state` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_json_dataclass_fields` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_json_value` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.evaluate_boundary` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.inspect_boundary` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.reject_boundary` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_json_dataclass_fields` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_json_value` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.evaluate_boundary` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.inspect_boundary` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_boundary_inspection.reject_boundary` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step.profile_step` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step.profile_step.execute` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step.profile_step.inspect_boundary` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step.profile_step.replay_action` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_profile_step.profile_step.skip` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one.advance` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one.skip` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_scan` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one.advance` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_one.skip` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_make_replay_scan.replay_scan` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_non_negative` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_positive_float` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_preset_actions` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_rate_records` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_rate_records` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_step_config` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_structured_result` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_structured_result` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_profile_worker_command` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_rate_record` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report.close_panel` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report.flush_blank_lines` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_replace_report_duration` | `378f46ec1bf9` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_report_timings` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_rate_record` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report.close_panel` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_completed_terminal_report.flush_blank_lines` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_render_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_replace_report_duration` | `378f46ec1bf9` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_report_timings` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_sample_policy_proposal` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `_step_control` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_style_card_shorthand` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_style_completed_content` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_technical_telemetry_rows` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_terminal_presentation_enabled` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_with_supervision_observations` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_wrapped_report_lines` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_style_card_shorthand` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_style_completed_content` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_technical_telemetry_rows` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_terminal_presentation_enabled` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_with_supervision_observations` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `_wrapped_report_lines` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `main` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `parse_profile_args` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | function | `run_profile` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | function | `run_profile` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | function | `unavailable_region_measurements` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.:api` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `._runtime_shapes:standard_topology_shape` | `3c857a027e6d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `._runtime_shapes:standard_topology_shape` | `3c857a027e6d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.archive:ArchiveReplay` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.archive:ArchiveReplaySpine` | `e0e6613f7f9d` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.archive:generation_id_from_game_seed_key` | `d29dce8062ef` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.config:semantic_profile_from_config` | `e0e6613f7f9d` | `542b96416ad6` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:Classifier` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:EvidenceFlag` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:FocusedMeaning` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMEvaluationFailureCategory` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMEvaluationPhase` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMProfileCounter` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMProfileTelemetry` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:empty_hsm_profile_telemetry` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:Classifier` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:EvidenceFlag` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:FocusedMeaning` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMEvaluationFailureCategory` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMEvaluationPhase` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMProfileCounter` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:HSMProfileTelemetry` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.contract:empty_hsm_profile_telemetry` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.evaluation:evaluation_generation_id` | `becaa608dc4d` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.manifests:standard_topology_shape` | `e0e6613f7f9d` | `6b27fac97c76` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.pipeline:HSMNamedRegion` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
@@ -5988,110 +6454,110 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:DEFAULT_SAMPLE_INTERVAL_SECONDS` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:DEFAULT_TERMINATION_GRACE_SECONDS` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:DEFAULT_TIMEOUT_SECONDS` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:ProfileWorkerFailureKind` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:ProfileWorkerPhase` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:ProfileWorkerFailureKind` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profile_supervisor:ProfileWorkerPhase` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.run:ProfileConfig` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.terminal:_format_supervision_summary` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.terminal:_render_completed_terminal_report` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.terminal:_replace_report_duration` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.terminal:_terminal_presentation_enabled` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.profiler.terminal:_with_supervision_observations` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.program:DecisionKind` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.program:DecisionKind` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.projections.profile_result:HSMEvaluationFailureCategory` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.projections.profile_result:HSMEvaluationPhase` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.projections.profile_result:HSMProfileCounter` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.projections.profile_result:HSMProfileTelemetry` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.projections.profile_result:empty_hsm_profile_telemetry` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.normalization:JAXMARLHSMAdapter` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.state:generation_id_from_game_seed_key` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.normalization:JAXMARLHSMAdapter` | `0c9c3a9757e4` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.replay.state:generation_id_from_game_seed_key` | `0c9c3a9757e4` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.rules.meaning:Classifier` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.rules.meaning:EvidenceFlag` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.rules.meaning:FocusedMeaning` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:HGroupLaneState` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:evaluate_h_group_profiled_catalogue` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:initialize_h_group_lane` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:HGroupLaneState` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:evaluate_h_group_profiled_catalogue` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `.runtime:initialize_h_group_lane` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.workflow_adapters:JAXMARLHSMAdapter` | `e0e6613f7f9d` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.workflow_adapters:boundary_zero_from_jaxmarl_state` | `becaa608dc4d` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `.wrapper:HGroupWrapper` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `_profile_worker_command:.profile_worker:encode_profile_config` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `argparse` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:field` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:fields` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:field` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `dataclasses:fields` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `distrax` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `flax.traverse_util:unflatten_dict` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jax` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jax.numpy` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jaxmarl` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jax` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jax.numpy` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `jaxmarl` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `json` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:game_seed_from_run_coordinates` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:keys_from_game_seed_range` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed_contract:GAME_SEED_CONTRACT_VERSION` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:game_seed_from_run_coordinates` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:keys_from_game_seed_range` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `llm_hanabi.game_seed_contract:GAME_SEED_CONTRACT_VERSION` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `main:.profile_supervisor:supervise_profile_worker` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `math` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `numpy` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.hanabi_render:format_card_identity` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.hanabi_render:format_profiler_game_state` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `numpy` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.hanabi_render:format_card_identity` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.hanabi_render:format_profiler_game_state` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.networks:ActorCritic` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.rollout:batchify` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `obl.obl_train.wrappers:ConventionRewardLogWrapper` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `os` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `os` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `re` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `re` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `safetensors.flax:load_file` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `sys` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `textwrap` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `textwrap` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | import | `time:monotonic` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `time:perf_counter_ns` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:Any` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:Callable` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:NamedTuple` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `time:perf_counter_ns` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:Any` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:Callable` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | import | `typing:NamedTuple` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | method | `HSMRegionMeasurement.__post_init__` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileConfig.__post_init__` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileConfig.game_seed` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileRun.json_result` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | method | `_IdentityContext.label` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileConfig.__post_init__` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileConfig.game_seed` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | method | `ProfileRun.json_result` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | method | `_IdentityContext.label` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | module | `src/obl/obl_train/conventions/h_group/profile.py` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `HSMRegionMeasurement.elapsed_seconds` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `HSMRegionMeasurement.name` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `HSMRegionMeasurement.parent` | `bf788815503e` | `bf788815503e` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.game_index` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.heartbeat_interval_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.hsm_detail` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.json_output` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.game_index` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.heartbeat_interval_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.hsm_detail` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.json_output` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.memory_limit_bytes` | `e0e6613f7f9d` | `6888aa0b7a4b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.model_seed` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.num_players` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.num_players` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.policy_checkpoint` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.preset_action_ids` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.replay_boundary` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.run_seed` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.sample_interval_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.termination_grace_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.timeout_seconds` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.failure_kind` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.hsm_search_counters` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.report` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.structured_result` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.success` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.timings` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityCardSnapshot.physical_identity` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityCardSnapshot.slot` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.cards` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.player_name` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.seat` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.acting_roster_player` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_evaluated` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_failure_valid` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_profile_telemetry` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.acting_seat` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.names_by_seat` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.observer_seat` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.roster_player_by_seat` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.preset_action_ids` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.replay_boundary` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.run_seed` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.sample_interval_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.termination_grace_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileConfig.timeout_seconds` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.failure_kind` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.hsm_search_counters` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.report` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.structured_result` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.success` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `ProfileRun.timings` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityCardSnapshot.physical_identity` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityCardSnapshot.slot` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.cards` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.player_name` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_AuthorityHandSnapshot.seat` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.acting_roster_player` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_evaluated` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_failure_valid` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_BoundaryInspectionMetrics.hsm_profile_telemetry` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.acting_seat` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.names_by_seat` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.observer_seat` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_IdentityContext.roster_player_by_seat` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileOperationControl.action_id` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileOperationControl.evaluate_catalogue` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepMetrics.acting_roster_player` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
@@ -6101,16 +6567,16 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepMetrics.hsm_profile_telemetry` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepMetrics.returned_episode` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepMetrics.step_executed` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.active` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.authority_state` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.active` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.authority_state` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.environment_state` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.hsm_lane` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.hsm_lane` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.observations` | `e0e6613f7f9d` | `9592bc484fbb` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.replay_valid` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.rng` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.authority_action_legal` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.returned_episode` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.step_executed` | `becaa608dc4d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.replay_valid` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ProfileStepState.rng` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.authority_action_legal` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.returned_episode` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile.py` | schema-field | `_ReplayMetrics.step_executed` | `becaa608dc4d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_instrumentation.py` | capacity/constant | `HSM_PROFILE_REGION_ORDER` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_instrumentation.py` | capacity/constant | `MAX_TRACE_DOCUMENT_BYTES` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_instrumentation.py` | class | `HSMRegionMeasurement` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
@@ -6378,13 +6844,13 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `argparse` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `base64` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `decode_profile_config:.profile:ProfileConfig` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `decode_profile_config:.profile:ProfileConfig` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `decode_profile_config:.profiler.run:ProfileConfig` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `json` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:ProfileRun` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:_failure_structured_result` | `07c7d01726c2` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:_format_production_failure_report` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:run_profile` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:ProfileRun` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:_failure_structured_result` | `07c7d01726c2` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:_format_production_failure_report` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profile:run_profile` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profiler.inspection:run_profile` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profiler.report:_format_production_failure_report` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `main:.profiler.run:ProfileRun` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
@@ -9109,7 +9575,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `..rules.relationships.state:MAX_OBLIGATIONS` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `..solver.diagnostics:CapacityDiagnostics` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `..solver.limits:MAX_DECISION_DIAGNOSTIC_ROWS` | `123e2f714f5e` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `.profile_semantic:CapacityDiagnostics` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `__future__:annotations` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_result.py` | import | `enum:IntEnum` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
@@ -9845,14 +10311,14 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/__init__.py` | schema-field | `StableCardLocation.slot` | `fbf5d773ddf2` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/__init__.py` | schema-field | `StableCardLocation.zone` | `fbf5d773ddf2` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/archive.py` | class | `ArchiveReplay` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_BOUNDARIES` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_PLAYERS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NULL_CARD_ID` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NULL_PLAYER_ID` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:STANDARD_IDENTITY_COPY_COUNTS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_BOUNDARIES` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:MAX_PLAYERS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NULL_CARD_ID` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NULL_PLAYER_ID` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..contract:STANDARD_IDENTITY_COPY_COUNTS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `..focused_clues:select_focus_slot` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `.hand_geometry:select_focus_slot` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/archive.py` | import | `.limits:MAX_BOUNDARIES` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
@@ -9978,23 +10444,23 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | class | `JAXMARLStepNormalization` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | class | `NormalizedHSMHistory` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_canonical_action_id_from_live_action` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_canonical_transition_from_action_id_jax` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_canonical_transition_from_action_id_jax` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_fixed_legal_mask` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_normalize_action_geometry` | `56b12d921733` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_transition` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_transition` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_transition_from_live_action` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `_validate_geometry` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `boundary_zero_from_deck_order` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `canonical_action_count` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | function | `canonical_transition_from_action_id` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_ACTIONS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_PLAYERS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_CARD_ID` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_CLUE_VALUE` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_PLAYER_ID` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_ACTIONS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:MAX_PLAYERS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_CARD_ID` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_CLUE_VALUE` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `..contract:NULL_PLAYER_ID` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `.archive:ArchiveReplay` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `.limits:MAX_ACTIONS` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/normalization.py` | import | `.limits:MAX_CARDS` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
@@ -10049,13 +10515,13 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | class | `PhysicalDomains` | `56b12d921733` | `56b12d921733` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | class | `PreparedActorBoundaries` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | class | `PreparedReplayBoundary` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game.classify_prior` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game.classify_prior.classify_discard` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_known_trash` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game.classify_prior` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_is_early_game.classify_prior.classify_discard` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_known_trash` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_prepare_projected_boundary` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_prepare_projected_boundary.prepare_actor` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_remaining_identity_counts` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `_remaining_identity_counts` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `prepare_observer_boundary` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `prepare_replay_boundary` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | function | `remaining_identity_counts` | `56b12d921733` | `issue-239` | canonical — sole current owner |
@@ -10065,10 +10531,10 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..canonical_semantics:canonical_trash_identity_mask` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..canonical_semantics:known_duplicate_trash_identity_mask` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:MAX_BOUNDARIES` | `4e75e48b392f` | `179d9ae6008a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:STANDARD_IDENTITY_COPY_COUNTS` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:MAX_CARDS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:MAX_HAND_SIZE` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..contract:STANDARD_IDENTITY_COPY_COUNTS` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `..focused_clues:select_chop_slot` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.copy_evidence:known_duplicate_identity_mask` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.copy_evidence:unreachable_identity_mask` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
@@ -10085,7 +10551,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.projection:ObserverReplayProjection` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.projection:build_observer_projection` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.projection:observer_identity_domains` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.state:ActionKind` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.state:ActionKind` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `.state:HSMArchiveState` | `420e1cc87484` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `__future__:annotations` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | import | `flax:struct` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
@@ -10122,12 +10588,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.actors` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.candidate_identity_masks` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.cell_valid` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.early_game` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.early_game` | `0c9c3a9757e4` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.fixed_evidence_feasible` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.hand_card_ids` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.hand_size` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.literal_gotten` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.physical` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.physical` | `0c9c3a9757e4` | `56b12d921733` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.playable_identity_membership` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.remaining_identity_counts` | `4e75e48b392f` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/preparation.py` | schema-field | `PreparedReplayBoundary.replay` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
@@ -10142,7 +10608,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | function | `build_observer_projection.mask_transition_suffix` | `179d9ae6008a` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | function | `observer_identity_domains` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | function | `project_observer_replay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/replay/projection.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/replay/projection.py` | import | `..contract:NUM_IDENTITIES` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | import | `.limits:NUM_IDENTITIES` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | import | `.state:HSMArchiveState` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/replay/projection.py` | import | `__future__:annotations` | `0c9c3a9757e4` | `issue-239` | canonical — sole current owner |
@@ -11410,7 +11876,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | class | `CardNotes` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | function | `empty_action_classification` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `..replay.limits:MAX_ACTIONS` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `..solver.vocabulary:NUM_CLASSIFIERS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `.meaning:NUM_CLASSIFIERS` | `1ec261cb3386` | `7281f3af3443` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `.meaning:NUM_EVIDENCE_FLAGS` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/evidence.py` | import | `.meaning:NUM_FOCUSED_MEANINGS` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
@@ -12774,16 +13240,16 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/state.py` | schema-field | `PlayConnections.valid` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | capacity/constant | `_REPLAY` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | class | `HGroupAdvanceResult` | `4e75e48b392f` | `47d2e984bb0c` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | class | `HGroupLaneState` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | class | `HGroupLaneState` | `e0e6613f7f9d` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | class | `HGroupRuntime` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_capture_selected_action_time` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_evaluation_request` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_evaluation_request` | `e0e6613f7f9d` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_lane_without_failure` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_validate_decision_schema` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `_validate_profile_catalogue_schema` | `e0e6613f7f9d` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `admit_h_group_repair` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `advance_h_group_lane` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | function | `advance_h_group_lane.advance` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | function | `advance_h_group_lane.advance` | `e0e6613f7f9d` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `advance_h_group_lane_with_reset` | `4e75e48b392f` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `advance_h_group_lane_with_reset.initialize_reset_lane` | `6afa31240c9e` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | function | `complete_h_group_step` | `e0e6613f7f9d` | `377d284170f0` | deleted — physically absent |
@@ -12822,7 +13288,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:HSMProfiledCatalogueComputation` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:HSMProfiledSelectedActionComputation` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:HSMSelectedActionProjection` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:MAX_ACTIONS` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:MAX_ACTIONS` | `e0e6613f7f9d` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:NUM_CLASSIFIERS` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:SelectedActionMode` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.contract:empty_hsm_profile_telemetry` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
@@ -12837,16 +13303,16 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.projections.profile_result:HSMProfileTelemetry` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.projections.profile_result:HSMProfiledCatalogueComputation` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.projections.selected:FollowViolation` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.lane:HGroupLaneState` | `e068dcdb4d8f` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.limits:MAX_ACTIONS` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.normalization:canonical_transition_from_action_id` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.normalization:canonical_transition_from_action_id` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.preparation:prepare_observer_boundary` | `420e1cc87484` | `e068dcdb4d8f` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.projection:project_observer_replay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:BoundaryZeroGame` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:GroundedRepair` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:HSMArchiveState` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:BoundaryZeroGame` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:GroundedRepair` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay.state:HSMArchiveState` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay:BoundaryZeroGame` | `8e9b1cc28281` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay:CanonicalReplay` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.replay:GroundedRepair` | `8e9b1cc28281` | `2f83a19235fe` | deleted — physically absent |
@@ -12856,7 +13322,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `.workflow_adapters:canonical_transition_from_action_id` | `e0e6613f7f9d` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `dataclasses:dataclass` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `flax:struct` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | import | `flax:struct` | `e0e6613f7f9d` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `jax` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `jax.numpy` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | import | `typing:Any` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
@@ -12864,7 +13330,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupAdvanceResult.active_lane` | `4e75e48b392f` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupAdvanceResult.completed_lane` | `4e75e48b392f` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupAdvanceResult.generation_was_reset` | `4e75e48b392f` | `47d2e984bb0c` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupLaneState.archive` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupLaneState.archive` | `e0e6613f7f9d` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupLaneState.failure` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupLaneState.failure_valid` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/runtime.py` | schema-field | `HGroupRuntime.implementation` | `e0e6613f7f9d` | `e77405b4300d` | deleted — physically absent |
@@ -14005,7 +14471,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | import | `enum:IntEnum` | `c3679766c02a` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | import | `functools:lru_cache` | `c3679766c02a` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | module | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | `c3679766c02a` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/solver/capacities.py` | schema-field | `CacheShape.knowledge` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/solver/capacities.py` | schema-field | `CacheShape.knowledge` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | schema-field | `CacheShape.knowledge_queries` | `c3679766c02a` | `7281f3af3443` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | schema-field | `CacheShape.merges` | `c3679766c02a` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/capacities.py` | schema-field | `CompilerShape.table_rows` | `c3679766c02a` | `issue-239` | canonical — sole current owner |
@@ -16768,12 +17234,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.evaluation:evaluation_generation_id` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.projections.selected:FollowViolation` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.projections.selected:evaluate_selected_action` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.lane:HGroupLaneState` | `e068dcdb4d8f` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.lane:advance_h_group_lane_with_reset` | `e068dcdb4d8f` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.lane:initialize_h_group_lane` | `e068dcdb4d8f` | `e068dcdb4d8f` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.state:generation_id_from_game_seed_key` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay.state:generation_id_from_game_seed_key` | `0c9c3a9757e4` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay:CanonicalReplay` | `fbf5d773ddf2` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.replay:HGroupLaneState` | `fbf5d773ddf2` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:HGroupLaneState` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
@@ -16785,7 +17251,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:evaluate_h_group_selected_action_with_performance` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:h_group_constraint_info` | `e0e6613f7f9d` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:h_group_generation_id` | `8e9b1cc28281` | `2f83a19235fe` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:initialize_h_group_lane` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:initialize_h_group_lane` | `e0e6613f7f9d` | `47d2e984bb0c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:initialize_h_group_lane_from_authority` | `8e9b1cc28281` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:project_h_group_legal_actions` | `8e9b1cc28281` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | import | `.runtime:skip_h_group_profiled_selected_action` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
@@ -16971,6 +17437,85 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/eval_folder.py` | schema-field | `EvalSummary.xp_score_sems` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/eval_folder.py` | schema-field | `EvalSummary.xp_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/eval_folder.py` | schema-field | `_EvalTheme.codes` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | class | `Transition` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `_get_run_name_and_tags` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `main` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train._get_init_update_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.linear_schedule` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.train` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._compute_targets` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._compute_targets._get_gae` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._env_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._update_epoch` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._update_epoch._update_minbatch` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._update_epoch._update_minbatch._loss_fn` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `parse_args` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `single_run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `argparse` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:build_resolved_classifier_for_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:compute_training_cost_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:controller_rollout_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:init_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:normalize_and_combine_actor_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:normalize_reward_mix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:reward_shaping_mode` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `constraints.adaptive:update_adaptive_constraints_from_rollout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `conventions.base:BaseConventionRewardWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `conventions.utils:get_verifier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `copy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `distrax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `flax.training.train_state:TrainState` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `flax.traverse_util:unflatten_dict` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `functools:partial` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `hydra.core.global_hydra:GlobalHydra` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `hydra:compose` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `hydra:initialize` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `jaxmarl` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `llm_hanabi.game_seed:key_from_game_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `llm_hanabi.game_seed:keys_from_game_seed_range` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed_key` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `networks:ActorCritic` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `omegaconf:DictConfig` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `omegaconf:OmegaConf` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `optax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `os` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `re` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `safetensors.flax:load_file` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `time` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `typing:NamedTuple` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:batchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:generate_action_plots` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:get_cross_play_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:log_convention_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:log_global_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:plot_xp_matrix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:save_model_checkpoint` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `utils:unbatchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `wandb` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `wrappers:ConventionRewardLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | import | `yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | module | `src/obl/obl_train/ippo_hdr.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.avail_actions` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.conv_action_idxs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.done` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.env_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.hand` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.hidden_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.info` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.log_prob` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.obs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.prev_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.reward` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | schema-field | `Transition.value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `_coerce_numerics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `_is_policy_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `bm_save_dir` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -16999,6 +17544,40 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/pipeline_train.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | import | `yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | module | `src/obl/obl_train/pipeline_train.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | class | `ProductionStepControl` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | class | `Transition` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | function | `make_production_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | function | `make_production_step.production_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `.rollout:batchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `.rollout:unbatchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `distrax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `functools:partial` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `typing:Callable` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | import | `typing:NamedTuple` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | module | `src/obl/obl_train/production_step.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `ProductionStepControl.action_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `ProductionStepControl.authority_action_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `ProductionStepControl.evaluate_hsm` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.avail_actions` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.card_knowledge` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.conv_action_idxs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.done` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.encoded_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.env_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.hand` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.hand_plus_deck` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.hidden_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.info` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.log_prob` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.obs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.prev_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.reward` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | schema-field | `Transition.value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/eval_configs/willflame_l1.yaml` | configuration | `src/obl/obl_train/proxy_eval/eval_configs/willflame_l1.yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | class | `ActorLstm` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | class | `ActorLstmPolicyOut` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -17194,6 +17773,121 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/train.py` | import | `wrappers:ConventionRewardLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `yaml` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | module | `src/obl/obl_train/train.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | assignment | `action_encoding` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | capacity/constant | `_RENDER_WIDTH` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | class | `BMEvalTransition` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | class | `_RenderTheme` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_board_snapshot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_color_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_color_symbol` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_console_theme` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_controller_method_name` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_current_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_conv_idx` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_delta` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_joint_policy_batch` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_number` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_signed_number` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_step_result` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_format_turn_header` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_player_index_for_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_render_meta_line` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_render_rule` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_render_theme` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_style_card_text` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_target_player_for_relative_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_to_float` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_to_int` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `_token_bar` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `evaluate_belief_models` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `evaluate_belief_models.evaluate_belief_models_batch` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `evaluate_belief_models.rollout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `evaluate_belief_models.rollout._env_step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `format_render_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `generate_action_plots` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.evaluate_joint_policies_batch` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.evaluate_joint_policy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.body_fn` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.cond_fn` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `log_convention_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `log_convention_metrics._log_convention_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `log_global_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `play_game_render` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `plot_xp_matrix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `render_self_play_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `save_model_checkpoint` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `save_model_checkpoint._do_save` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `save_model_checkpoint.save_params` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `agent:Agent` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `conventions.base:BaseConventionRewardWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `conventions.utils:HGroupRuntime` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
+| `src/obl/obl_train/utils.py` | import | `conventions.utils:get_convention_runtime` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
+| `src/obl/obl_train/utils.py` | import | `conventions.utils:get_verifier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `flax.training.train_state:TrainState` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `flax.traverse_util:flatten_dict` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `flax:struct` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `functools:partial` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `hydra.core.global_hydra:GlobalHydra` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `hydra.core.hydra_config:HydraConfig` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `inspect` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `itertools` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `jaxmarl` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `jaxmarl.wrappers.baselines:LogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `llm_hanabi.game_seed:key_from_game_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `llm_hanabi.game_seed:keys_from_game_seed_range` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed_key` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `matplotlib.colors:LinearSegmentedColormap` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `matplotlib.pyplot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `networks:BeliefModel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `networks:LSTMEncoder` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `networks:sample_hand_from_belief_learned` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `obl.obl_train.conventions:h_group` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
+| `src/obl/obl_train/utils.py` | import | `obl.obl_train.hanabi_render:format_card_identity` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `obl.obl_train.hanabi_render:format_compact_game_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `obl.obl_train.rollout:batchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `obl.obl_train.rollout:unbatchify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `omegaconf:OmegaConf` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `os` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `safetensors.flax:load_file` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `safetensors.flax:save_file` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `shutil` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `time` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `typing:Dict` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `typing:Union` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `wandb` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `wrappers:ConvLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.bad` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.card` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.deck` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.discard` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.good` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.label` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.muted` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.play` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.player` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.rank` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.reward` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.score` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.slot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.style` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | method | `_RenderTheme.value` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | module | `src/obl/obl_train/utils.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.actions` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.bm_hidden_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.encoded_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.env_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.hidden_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `BMEvalTransition.info` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `_RenderTheme.card_codes` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | schema-field | `_RenderTheme.codes` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/README.md` | documentation | `src/obl/obl_train/willflame/README.md` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/convert.sh` | workflow-file | `src/obl/obl_train/willflame/convert.sh` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/convert_bot_games.py` | capacity/constant | `ACTION_COLOUR` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -17270,6 +17964,27 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `time` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | module | `src/obl/obl_train/willflame/validate_dataset.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | class | `ConvLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | class | `ConventionRewardLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `chex` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `flax:struct` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `functools:partial` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jaxmarl.environments.multi_agent_env:MultiAgentEnv` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jaxmarl.environments.multi_agent_env:State` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jaxmarl.wrappers.baselines:JaxMARLWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `jaxmarl.wrappers.baselines:LogEnvState` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `typing:Any` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `typing:Tuple` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | import | `typing:Union` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConvLogWrapper.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConvLogWrapper.reset` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConvLogWrapper.step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConventionRewardLogWrapper.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConventionRewardLogWrapper.reset` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | method | `ConventionRewardLogWrapper.step` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/wrappers.py` | module | `src/obl/obl_train/wrappers.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/willflame_interface/__init__.py` | module | `src/willflame_interface/__init__.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/willflame_interface/bridge.py` | assignment | `BotAction` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/willflame_interface/bridge.py` | assignment | `CardPair` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -17435,6 +18150,620 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/willflame_interface/eval_driver.py` | schema-field | `SeatAggregate.standard_error` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/willflame_interface/package.json` | configuration | `src/willflame_interface/package.json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `src/willflame_interface/server.js` | workflow-file | `src/willflame_interface/server.js` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | capacity/constant | `REPO_ROOT` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `_TtyStringIO` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_local_model_bot_configs_run_through_compose_stack.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_local_model_bot_configs_run_through_compose_stack.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_reports_and_stops_all_owned_services.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_reports_and_stops_all_owned_services.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_reports_and_stops_all_owned_services.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_delegates_existing_stack_replacement_even_with_admin_token.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_delegates_existing_stack_replacement_to_stack_start.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_does_not_start_tunnel_for_bot_only_single_game.UnexpectedTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_mints_willflame_join_sessions_after_game_creation.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_mints_willflame_join_sessions_after_game_creation.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeStack` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.MissingHSMModules` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeStack` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_runs_random_bot_live_slice_and_writes_replay.MissingHSMModules` | `39cccc7ca01a` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_starts_stack_and_creates_single_game.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_play_starts_stack_and_creates_single_game.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_pregame_creation_failure_stops_the_started_stack.FailingClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_pregame_creation_failure_stops_the_started_stack.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_records_session_creation_failure_cleanup_owner.FailingClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_records_session_creation_failure_cleanup_owner.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.ControlApiHandler` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.ControlApiHandler` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_shutdown_reporter_uses_setup_style.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeWillflameRuntime` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_unified_command_fails_closed_before_opening_browser.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_unified_command_fails_closed_before_opening_browser.IncompatibleClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_unified_command_opens_only_the_unified_browser_link.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_unified_command_opens_only_the_unified_browser_link.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_willflame_start_failure_shuts_remote_access_and_owned_stack.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | class | `test_willflame_start_failure_shuts_remote_access_and_owned_stack.FakeTunnel` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `_valid_deck` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_build_command_builds_compose_images.fake_run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_explicit_play_player_flags_work_without_config.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_local_model_bot_configs_run_through_compose_stack.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_local_model_bot_configs_run_through_compose_stack.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_no_config_player_flags_fill_omitted_lower_slots_with_local_humans.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_anonymous_flag_overrides_yaml_identity_setting.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_cleanup_interactive_output_animates_shutdown_rows.release_after_all_started` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_cleanup_interactive_output_animates_shutdown_rows.shutdown_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.shutdown_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_compose_starts_willflame_after_join_sessions_are_minted.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_compose_starts_willflame_after_join_sessions_are_minted.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_creates_pregame_table_and_runs_repeated_slice.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_creates_pregame_table_and_runs_repeated_slice.fake_repeated_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_delegates_existing_stack_replacement_even_with_admin_token.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_delegates_existing_stack_replacement_even_with_admin_token.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_delegates_existing_stack_replacement_to_stack_start.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_delegates_existing_stack_replacement_to_stack_start.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_does_not_report_cli_seed_override_as_generated.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_does_not_start_tunnel_for_bot_only_single_game.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_does_not_start_tunnel_for_bot_only_single_game.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.fail_if_called` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_interrupt_stops_stack_started_by_this_invocation.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_interrupt_stops_stack_started_by_this_invocation.interrupting_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.fake_repeated_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_local_human_only_single_game_opens_two_links_and_waits.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_local_human_only_single_game_opens_two_links_and_waits.interrupt_persistent_runner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_mints_willflame_join_sessions_after_game_creation.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_mints_willflame_join_sessions_after_game_creation.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_player_flags_extend_contiguously_and_reject_gaps.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_overview_before_resolving_seeded_layout.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_overview_before_resolving_seeded_layout.recording_print` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_summary_and_opens_local_human_after_remote_verification.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_summary_and_opens_local_human_after_remote_verification.interrupt_persistent_runner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_summary_and_opens_local_human_after_remote_verification.open_browser` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_prints_summary_and_opens_local_human_after_remote_verification.recording_print` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_resolves_overrides_and_writes_artifact.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.fake_layout` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_runs_random_bot_live_slice_and_writes_replay.fake_layout` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_starts_stack_and_creates_single_game.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_starts_stack_and_creates_single_game.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_uses_configured_seeded_initial_layout_without_recomputing.fail_if_recomputed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_play_write_artifact_preserves_player_name_aliases.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_pregame_lobby_flag_is_not_supported.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started.fail_after_play_cleanup` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure.fail_during_stack_start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.serve_after_compose_up` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.serve_after_compose_up` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.recording_print` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_top_level_player_flags_default_to_single_game_with_generated_seed.fake_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_top_level_player_flags_default_to_single_game_with_generated_seed.fake_live_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | function | `test_willflame_start_failure_shuts_remote_access_and_owned_stack.fail_willflame_start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `builtins` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `hanabi_live.layout:CARD_COUNTS_BY_RANK` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `hanabi_live.layout:NUM_COLORS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `hanabi_live.layout:SeededInitialLayout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `hanabi_live:cli` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `hanabi_live:stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `http.server:BaseHTTPRequestHandler` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `http.server:ThreadingHTTPServer` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `importlib` | `39cccc7ca01a` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `importlib.abc` | `39cccc7ca01a` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `io` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `os` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `socket` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `subprocess` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `sys` | `39cccc7ca01a` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `threading` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | import | `time` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `_TtyStringIO.isatty` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_interrupt_cleanup_shows_parallel_shutdown_progress.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_local_model_bot_configs_run_through_compose_stack.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_interactive_output_animates_shutdown_rows.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_reports_and_stops_all_owned_services.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_reports_and_stops_all_owned_services.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_reports_and_stops_all_owned_services.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_stops_owned_stack_after_normal_completion.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeClient.create_bot_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeWillflameRuntime.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeWillflameRuntime.assert_healthy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeWillflameRuntime.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeClient.create_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeClient.update_pregame_table_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_even_with_admin_token.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_delegates_existing_stack_replacement_to_stack_start.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_does_not_start_tunnel_for_bot_only_single_game.UnexpectedTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeClient.create_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeClient.update_pregame_table_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeClient.create_bot_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeWillflameRuntime.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeWillflameRuntime.assert_healthy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_mints_willflame_join_sessions_after_game_creation.FakeWillflameRuntime.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.__init__` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.create_single_game` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.get_session_status` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.submit_bot_action` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeStack.__init__` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeStack.start` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeStack.stop` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.MissingHSMModules.find_spec` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.__init__` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.create_single_game` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.get_session_status` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.submit_bot_action` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeStack.__init__` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeStack.start` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeStack.stop` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_runs_random_bot_live_slice_and_writes_replay.MissingHSMModules.find_spec` | `39cccc7ca01a` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_starts_stack_and_creates_single_game.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_starts_stack_and_creates_single_game.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_starts_stack_and_creates_single_game.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_starts_stack_and_creates_single_game.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_play_starts_stack_and_creates_single_game.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_pregame_creation_failure_stops_the_started_stack.FailingClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_pregame_creation_failure_stops_the_started_stack.FailingClient.create_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_pregame_creation_failure_stops_the_started_stack.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_pregame_creation_failure_stops_the_started_stack.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_pregame_creation_failure_stops_the_started_stack.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_records_session_creation_failure_cleanup_owner.FailingClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_records_session_creation_failure_cleanup_owner.FailingClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_records_session_creation_failure_cleanup_owner.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_records_session_creation_failure_cleanup_owner.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_records_session_creation_failure_cleanup_owner.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.ControlApiHandler._send_json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.ControlApiHandler.do_GET` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.ControlApiHandler.do_POST` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report.ControlApiHandler.log_message` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.ControlApiHandler._send_json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.ControlApiHandler.do_GET` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.ControlApiHandler.do_POST` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report.ControlApiHandler.log_message` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel.verify` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_shutdown_reporter_uses_setup_style.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeClient.create_bot_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeWillflameRuntime.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeWillflameRuntime.assert_healthy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeWillflameRuntime.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeWillflameRuntime.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_fails_closed_before_opening_browser.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_fails_closed_before_opening_browser.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_fails_closed_before_opening_browser.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_fails_closed_before_opening_browser.IncompatibleClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_fails_closed_before_opening_browser.IncompatibleClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_opens_only_the_unified_browser_link.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_opens_only_the_unified_browser_link.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_opens_only_the_unified_browser_link.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_opens_only_the_unified_browser_link.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_unified_command_opens_only_the_unified_browser_link.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_willflame_start_failure_shuts_remote_access_and_owned_stack.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | method | `test_willflame_start_failure_shuts_remote_access_and_owned_stack.FakeTunnel.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | module | `tests/hanabi_live/test_cli_play.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_local_model_bot_configs_run_through_compose_stack.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_compose_starts_willflame_after_join_sessions_are_minted.FakeComposeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_creates_pregame_table_and_runs_repeated_slice.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_delegates_existing_stack_replacement_even_with_admin_token.ExistingStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_delegates_existing_stack_replacement_to_stack_start.ExistingStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_does_not_start_tunnel_for_bot_only_single_game.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FailingTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_interrupt_stops_stack_started_by_this_invocation.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table.FakeTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_local_human_only_single_game_opens_two_links_and_waits.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_mints_willflame_join_sessions_after_game_creation.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links.FakeTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_prints_summary_and_opens_local_human_after_remote_verification.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeCloudflareTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.status_calls` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeClient.submitted_actions` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules.FakeStack.control_base_url` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.status_calls` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeClient.submitted_actions` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_runs_random_bot_live_slice_and_writes_replay.FakeStack.control_base_url` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_play_starts_stack_and_creates_single_game.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_pregame_creation_failure_stops_the_started_stack.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_profile_records_session_creation_failure_cleanup_owner.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_join_access_retries_unreachable_cloudflare_url.FlakyTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_join_access_shuts_down_on_keyboard_interrupt.InterruptingTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.FailingStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails.LateStartingTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary.FakeTunnel.public_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_top_level_player_flags_default_to_single_game_with_generated_seed.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_unified_command_fails_closed_before_opening_browser.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | schema-field | `test_unified_command_opens_only_the_unified_browser_link.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_build_command_builds_compose_images` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_cli_links_are_clickable_and_colored_in_interactive_terminal` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_explicit_play_player_flags_work_without_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_interrupt_cleanup_shows_parallel_shutdown_progress` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_join_link_section_pluralizes_only_for_multiple_rows` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_local_model_bot_configs_run_through_compose_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_no_config_player_flags_fill_omitted_lower_slots_with_local_humans` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_anonymous_flag_overrides_yaml_identity_setting` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cleanup_interactive_output_animates_shutdown_rows` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cleanup_reports_and_stops_all_owned_services` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cleanup_starts_owned_shutdown_tasks_concurrently` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cleanup_stops_owned_stack_after_normal_completion` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_cli_does_not_expose_runner_selection` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_compose_starts_willflame_after_join_sessions_are_minted` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_creates_pregame_table_and_runs_repeated_slice` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_delegates_existing_stack_replacement_even_with_admin_token` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_delegates_existing_stack_replacement_to_stack_start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_does_not_report_cli_seed_override_as_generated` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_does_not_start_tunnel_for_bot_only_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_fails_before_remote_human_url_when_tunnel_verification_fails` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_help_does_not_expose_build_cache_flags` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_interrupt_stops_stack_started_by_this_invocation` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_keeps_verified_tunnel_alive_for_remote_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_local_human_only_single_game_opens_two_links_and_waits` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_mints_willflame_join_sessions_after_game_creation` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_opens_every_local_human_magic_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_opens_local_human_magic_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_player_flags_extend_contiguously_and_reject_gaps` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_prints_overview_before_resolving_seeded_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_prints_physical_seat_names_and_writes_controller_binding` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_prints_summary_and_opens_local_human_after_remote_verification` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_resolves_overrides_and_writes_artifact` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_rewrites_only_remote_human_links_through_verified_cloudflare` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_runs_random_bot_and_writes_replay_without_hsm_modules` | `f2968b94dd4f` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_runs_random_bot_live_slice_and_writes_replay` | `e0e6613f7f9d` | `39cccc7ca01a` | deleted — physically absent |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_starts_stack_and_creates_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_uses_configured_seeded_initial_layout_without_recomputing` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_play_write_artifact_preserves_player_name_aliases` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_pregame_creation_failure_stops_the_started_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_pregame_lobby_flag_is_not_supported` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_records_session_creation_failure_cleanup_owner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_remote_join_access_retries_unreachable_cloudflare_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_remote_join_access_shuts_down_on_keyboard_interrupt` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_remote_setup_does_not_start_tunnel_when_stack_start_fails` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_setup_indicator_color_ignores_no_color_in_interactive_terminal` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_setup_reporter_animates_running_rows_in_interactive_terminal` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_setup_reporter_noninteractive_output_prints_final_rows_only` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_setup_status_formatter_uses_clockwise_two_character_indicators` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_shutdown_reporter_uses_setup_style` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_shutdown_stack_avoids_services_stopped_by_parallel_tasks` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_top_level_help_discovers_the_unified_command` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_top_level_player_flags_default_to_single_game_with_generated_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_browser_open_helper_never_falls_back_to_player_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_command_fails_closed_before_opening_browser` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_command_marks_the_session_and_includes_felix_for_six_players` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_command_opens_only_the_unified_browser_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_command_rejects_configuration_and_roster_overrides` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_unified_command_synthesizes_a_five_seat_manual_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_cli_play.py` | test | `test_willflame_start_failure_shuts_remote_access_and_owned_stack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | function | `_players` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | function | `_valid_deck` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.config:ConfigError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.config:attach_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.config:load_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.config:parse_player_override` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.config:resolve_play_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.layout:CARD_COUNTS_BY_RANK` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.layout:NUM_COLORS` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `hanabi_live.layout:SeededInitialLayout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | module | `tests/hanabi_live/test_config.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_anonymous_false_derives_trained_bot_display_name_from_checkpoint` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_anonymous_mode_hides_explicit_player_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_attach_layout_binds_controllers_without_changing_the_seeded_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_can_supply_validated_seeded_initial_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_preserves_optional_display_names_for_debug_identity_display` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_conflicting_anonymous_identity_display` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_conflicting_top_level_and_game_anonymous` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_float_seed_and_game_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_game_seed_coordinates_outside_uint32` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_hsm_debug_authority_for_bots_or_unknown_capabilities` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_hsm_debug_for_six_player_live_variants` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_hsm_debug_in_pregame_table_mode` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_incomplete_or_inactive_physical_seat_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_invalid_or_conflicting_player_name_fields` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_invalid_or_unbound_physical_truth_grants` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_invalid_seeded_initial_layout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_legacy_forms_with_yaml_help` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_removed_live_debug_keys` | `04e1618af9cd` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_seeded_initial_layout_for_pregame_table` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_unavailable_hsm_debug` | `39cccc7ca01a` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_unavailable_or_duplicate_required_human_seats` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_unsupported_modes_and_player_shapes` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_rejects_unsupported_player_settings_with_yaml_help` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_resolves_physical_seat_names_and_a_human_required_seat` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_config_resolves_physical_truth_as_an_independent_debug_grant` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_resolves_run_scoped_hsm_debug_capabilities` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_config_resolves_separate_optional_hsm_diagnostic_retention` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_config.py` | test | `test_explicit_model_display_metadata_takes_precedence` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_five_player_live_config_uses_canonical_physical_seat_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_generated_display_names_append_ordinals_only_for_duplicate_bases` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_nested_player_name_aliases_resolve_for_all_player_kinds` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_player_name_alias_resolves_nested_yaml_shape` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_player_overrides_replace_entries_and_extend_contiguously` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_players_forms_resolve_to_runtime_metadata_and_control_player_shape` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_pregame_table_generates_first_seed_and_rejects_game_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_single_game_generates_seed_and_defaults_game_settings` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_single_game_omitted_game_block_generates_seed_and_defaults_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_top_level_anonymous_false_uses_runtime_display_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_top_level_anonymous_true_hides_display_names` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_config.py` | test | `test_willflame_shorthands_and_validation_rules` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | class | `_FakeResponse` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_mints_bot_join_session.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_posts_authorized_single_game_payload.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_posts_single_game_restart.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_publishes_authorized_hsm_snapshot.fake_urlopen` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_publishes_hsm_snapshot_failure.fake_urlopen` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_publishes_hsm_snapshot_unavailable.fake_urlopen` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_publishes_physical_truth_separately.fake_urlopen` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_rejects_malformed_unified_capabilities.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_rejects_non_http_unified_bearer_link.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_rejects_unified_response_with_player_links.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_rejects_unified_response_without_bearer_link.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_rejects_unified_response_without_capability.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_reports_rejected_payload.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | function | `test_research_control_client_returns_the_unified_browser_join_link.fake_urlopen` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `hanabi_live.control_api:ControlApiError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `hanabi_live.control_api:ResearchControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `io:BytesIO` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | import | `urllib:error` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | method | `_FakeResponse.__enter__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | method | `_FakeResponse.__exit__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | method | `_FakeResponse.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | method | `_FakeResponse.read` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | module | `tests/hanabi_live/test_control_api.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_mints_bot_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_posts_authorized_single_game_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_posts_single_game_restart` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_publishes_authorized_hsm_snapshot` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_publishes_hsm_snapshot_failure` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_publishes_hsm_snapshot_unavailable` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_publishes_physical_truth_separately` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_rejects_malformed_unified_capabilities` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_rejects_non_http_unified_bearer_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_rejects_unified_response_with_player_links` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_rejects_unified_response_without_bearer_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_rejects_unified_response_without_capability` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_reports_rejected_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_control_api.py` | test | `test_research_control_client_returns_the_unified_browser_join_link` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_hsm_diagnostics.py` | adapter | `_BlockingSnapshotAdapter` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `tests/hanabi_live/test_hsm_diagnostics.py` | adapter | `_FailingSnapshotAdapter` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `tests/hanabi_live/test_hsm_diagnostics.py` | adapter | `_MismatchedSnapshotAdapter` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
@@ -17529,6 +18858,76 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/hanabi_live/test_hsm_inspector.py` | module | `tests/hanabi_live/test_hsm_inspector.py` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `tests/hanabi_live/test_hsm_inspector.py` | test | `test_python_is_the_source_of_truth_for_the_transport_fixture` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `tests/hanabi_live/test_hsm_inspector.py` | test | `test_transport_fixture_contains_only_privacy_safe_semantic_fields` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeControlClient` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt.FakeControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_missing_initial_hsm_generation_disables_only_diagnostics.FakeDiagnostics` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_partial_repository_bot_startup_shuts_down_bridges_already_started.StartedBridge` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.ReadyBridge` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | class | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.UnusedControlClient` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `_human_payload` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.bot_factory` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.layout_resolver` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.fake_persistent_runner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt.layout_resolver` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_partial_repository_bot_startup_shuts_down_bridges_already_started.bot_factory` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | function | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.bot_factory` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live.bot_protocol:BotFailureError` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live.control_api:CreatedSingleGame` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live.layout:SeededInitialLayout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live.single_game:run_persistent_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live:cli` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live:single_game` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `hanabi_live:timing` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `json` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.end_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.request_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.send_public_event` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeBridge.start_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeControlClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeControlClient.get_session_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeControlClient.restart_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot.FakeControlClient.submit_bot_action` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeClient.create_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack.is_control_api_running` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack.start` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack.stop` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeControlClient.get_session_status` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics.__init__` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics.close` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics.publish_current_legal_actions` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics.start_game` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt.FakeControlClient.__init__` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt.FakeControlClient.get_session_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt.FakeControlClient.restart_single_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_missing_initial_hsm_generation_disables_only_diagnostics.FakeDiagnostics.__init__` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_missing_initial_hsm_generation_disables_only_diagnostics.FakeDiagnostics.close` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_missing_initial_hsm_generation_disables_only_diagnostics.FakeDiagnostics.disable_after_internal_defect` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_partial_repository_bot_startup_shuts_down_bridges_already_started.StartedBridge.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.ReadyBridge.shutdown` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.ReadyBridge.start_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | method | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down.UnusedControlClient.get_session_status` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | module | `tests/hanabi_live/test_persistent_single_game.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | schema-field | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c.FakeStack.control_base_url` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | schema-field | `test_hsm_boundary_legal_projection_waits_until_single_game_starts.FakeDiagnostics.active_generation_id` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_active_next_game_discards_partial_attempt_and_reuses_reset_bot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_cli_human_only_single_game_stays_persistent_until_ctrl_c` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_hsm_boundary_legal_projection_waits_until_single_game_starts` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_missing_initial_hsm_generation_disables_only_diagnostics` | `e0e6613f7f9d` | `01d67952359d` | deleted — physically absent |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_partial_repository_bot_startup_shuts_down_bridges_already_started` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/hanabi_live/test_persistent_single_game.py` | test | `test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_willflame.py` | function | `_as_compose_runner` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_willflame.py` | function | `_as_compose_runner.run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_willflame.py` | function | `_join_session` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -17572,6 +18971,96 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/hanabi_live/test_willflame.py` | test | `test_native_willflame_runtime_is_removed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_willflame.py` | test | `test_willflame_client_uses_research_join_credential_websocket` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/hanabi_live/test_willflame.py` | test | `test_willflame_runtime_reports_compose_started_without_claiming_joined` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | assignment | `train` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | capacity/constant | `TRAIN_SRC` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | class | `_FastHGroup` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `_acting_agent_index` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `_actions_for_acting_agent` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `_build_logged_env` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `_compose_constrained_ippo_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `_compose_tiny_training_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_h_group_belief_training_does_not_schedule_belief_evaluation.reject_belief_evaluation` | `43d347be1bc5` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss.capture_global_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss.spy_actor_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss.spy_actor_advantages.capture_actor_path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss.spy_cost_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | function | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss.spy_cost_advantages.capture_cost_path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:adaptive_constraint_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:build_resolved_classifier_for_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:compute_cost_returns_and_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:compute_decision_constraint_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:controller_rollout_lambda` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:init_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:update_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `constraints.adaptive:validate_adaptive_constraint_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `conventions.base:BaseConventionRewardWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `conventions.resolved:ResolvedConventionClassifier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `conventions.utils:HGroupRuntime` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `conventions.utils:get_verifier` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `hydra.core.global_hydra:GlobalHydra` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `hydra:compose` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `hydra:initialize_config_dir` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `importlib` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `jaxmarl` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `obl.obl_train.conventions.h_group.archive:ArchiveReplaySpine` | `763d3fe30d58` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `obl.obl_train.conventions.h_group.contract:empty_hsm_result` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `obl.obl_train.conventions.h_group.outcomes:selected_action_outcome` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `obl.obl_train.conventions:h_group` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `omegaconf:OmegaConf` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | import | `wrappers:ConventionRewardLogWrapper` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | method | `_FastHGroup.evaluate_hsm` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | method | `_FastHGroup.evaluate_selected` | `a48def2be562` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | module | `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_constrained_config_fixed_lambda_smoke_steps_wrapped_hanabi_env` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_metrics` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_constrained_high_entropy_ippo_config_composes_and_validates` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_constrained_high_entropy_ippo_config_selects_supported_controllers` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_h_group_belief_training_does_not_schedule_belief_evaluation` | `43d347be1bc5` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_h_group_training_runs_only_raw_score_evaluation` | `43d347be1bc5` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_tiny_h_group_training_completes_one_update` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | test | `test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | assignment | `ippo_hdr` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | assignment | `train` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | capacity/constant | `TRAIN_SRC` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | function | `_adaptive_config` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | function | `_advance_ippo_hdr_runner_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | function | `_advance_main_obl_ippo_runner_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | function | `test_shared_cost_advantage_helper_rejects_failed_hsm_evaluations.compute` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `constraints.adaptive:compute_training_cost_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `constraints.adaptive:init_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `constraints.adaptive:normalize_and_combine_actor_advantages` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `constraints.adaptive:update_adaptive_constraints_from_rollout` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `constraints.adaptive:update_controller_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `importlib` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `inspect` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `jax` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `jax.numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | import | `sys` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | module | `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_constraint_boundary_rejects_legacy_opportunity_for_hsm_costs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_ippo_hdr_runner_state_carries_pid_controller_state_without_training` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_ippo_hdr_runner_state_carries_rcpo_controller_state_without_training` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_main_obl_ippo_runner_state_carries_pi_controller_state_without_training` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_main_obl_ippo_runner_state_carries_rcpo_controller_state_without_training` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_rcpo_update_consumes_acting_agent_hsm_violation` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_actor_advantage_helper_normalizes_rewards_and_applies_costs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_cost_advantage_helper_keeps_fixed_lambda_on_wrapper_shaping` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_cost_advantage_helper_rejects_failed_hsm_evaluations` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_cost_advantage_helper_uses_detached_hsm_costs` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_cost_advantage_helper_uses_raw_costs_for_dynamic_controllers` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_shared_rollout_constraint_update_matches_entry_point_contract` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | test | `test_training_entry_points_route_adaptive_wiring_through_shared_helpers` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | capacity/constant | `REVIEWED_EMISSION_SITE_COUNT` | `04e1618af9cd` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | capacity/constant | `_EMISSION_TERMS` | `04e1618af9cd` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | capacity/constant | `_RETAINED_INACTIVE_TABLES` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
@@ -18341,9 +19830,9 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.archive:ArchiveReplaySpine` | `0ccc91fa57e6` | `32bfdef18b90` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.contract:GroundedRepair` | `0ccc91fa57e6` | `9016e20fc5a7` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.projections.selected:evaluate_selected_action` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
-| `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:JAXMARLHSMAdapter` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `47d2e984bb0c` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay:GroundedRepair` | `8e9b1cc28281` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.replay:HGroupLaneState` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_physical_csp_oracle.py` | import | `obl.obl_train.conventions.h_group.workflow_adapters:JAXMARLHSMAdapter` | `0ccc91fa57e6` | `9016e20fc5a7` | deleted — physically absent |
@@ -18566,10 +20055,10 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.pipeline:HSMExecutionStage` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.pipeline:HSMNamedRegion` | `ecd0ad4325fa` | `45b4b63b1819` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.pipeline:PROFILE_CATALOGUE_HSM_SCOPE` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:ProfileConfig` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:ProfileConfig` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:main` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:parse_profile_args` | `e0e6613f7f9d` | `a7e9abc0186a` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:run_profile` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile:run_profile` | `e0e6613f7f9d` | `6e684681f4b4` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile_instrumentation:parse_profile_trace` | `e0e6613f7f9d` | `45b4b63b1819` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile_protocol:FRAME_MAGIC` | `8e91dfa8e4b5` | `a7e9abc0186a` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_profile.py` | import | `obl.obl_train.conventions.h_group.profile_protocol:MAX_DECODED_PAYLOAD_BYTES` | `a74c3f404c70` | `a7e9abc0186a` | deleted — physically absent |
@@ -19287,11 +20776,11 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_symbolic_cells.py` | test | `test_one_predicate_splits_twenty_five_identities_into_two_cells` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | capacity/constant | `_REPLAY` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | class | `test_authority_adapter_preserves_complete_mode_specific_outcomes.OutcomeSpy` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_bomb_deck` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_bomb_deck` | `e0e6613f7f9d` | `0942229c3917` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_explicit_color_translation_deck` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_record_compiled` | `420e1cc87484` | `56b12d921733` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_selected_pair` | `47d2e984bb0c` | `9741d55e07f1` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_standard_deck` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_standard_deck` | `e0e6613f7f9d` | `fcf6f143b0ad` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `_step` | `47d2e984bb0c` | `9741d55e07f1` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | function | `test_willflame_comparison_uses_only_a_synthetic_chronological_contract.synthetic_partner` | `e0e6613f7f9d` | `7b17db7229e5` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
@@ -19302,7 +20791,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.config:semantic_profile_from_config` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.contract:FullDiagnosticMode` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.contract:GroundedRepair` | `e0e6613f7f9d` | `9016e20fc5a7` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.contract:MAX_ACTIONS` | `e0e6613f7f9d` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.contract:MAX_ACTIONS` | `e0e6613f7f9d` | `6afa31240c9e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.contract:SelectedActionMode` | `e0e6613f7f9d` | `7edc86057deb` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.archive:ArchiveReplay` | `420e1cc87484` | `fcf6f143b0ad` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.normalization` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
@@ -19311,7 +20800,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.preparation:prepare_observer_boundary` | `420e1cc87484` | `6afa31240c9e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.projection:HSMEvaluationRequest` | `420e1cc87484` | `6afa31240c9e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.state:CardZone` | `25d9c058d561` | `fcf6f143b0ad` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `fcf6f143b0ad` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay.state:ReplayBoundaryRef` | `25d9c058d561` | `fcf6f143b0ad` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group.replay:CanonicalReplay` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` | import | `obl.obl_train.conventions.h_group:HGroupRuntime` | `47d2e984bb0c` | `9741d55e07f1` | deleted — physically absent |
@@ -19413,14 +20902,14 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.projections.profile_status:profiled_catalogue_status` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.projections.selected:evaluate_selected_action` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.projections.semantic:empty_hsm_result` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.archive:ArchiveReplay` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.limits:MAX_ACTIONS` | `bae9a4e5661e` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.limits:MAX_TRANSITIONS` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:JAXMARLHSMAdapter` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:NormalizedHSMHistory` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:boundary_zero_from_jaxmarl_state` | `0c9c3a9757e4` | `6e684681f4b4` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.normalization:canonical_transition_from_action_id` | `6afa31240c9e` | `179d9ae6008a` | deleted — physically absent |
-| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `efd4b47d5601` | deleted — physically absent |
+| `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay.state:GroundedRepair` | `0c9c3a9757e4` | `179d9ae6008a` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay:BoundaryZeroGame` | `8e9b1cc28281` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay:CanonicalReplay` | `191e06f6d9d8` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | import | `obl.obl_train.conventions.h_group.replay:GroundedRepair` | `8e9b1cc28281` | `issue-239` | canonical — sole current owner |
@@ -19566,6 +21055,115 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/obl/obl_train/conventions/test_configuration_routes.py` | test | `test_repository_h_group_configs_are_unambiguous` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
 | `tests/obl/obl_train/conventions/test_configuration_routes.py` | test | `test_repository_has_no_obsolete_canonical_hsm_contract_surface` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
 | `tests/obl/obl_train/conventions/test_configuration_routes.py` | test | `test_verifier_names_are_matched_exactly` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | capacity/constant | `FIXTURE_CHECKPOINT_DIR` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | capacity/constant | `ROOT` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | class | `_FakeEnv` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | class | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.FakeEnv` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | class | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.StopAfterRolloutSetup` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `_clear_eval_color_env` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `_fake_env` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `_fake_state` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `_remote_checkpoint_fixture` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `_single_call_with` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.stop_before_agent_init` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_main_passes_all_num_games_and_batch_size_to_local_eval.fake_run_folder_eval` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_folder_eval_all_models_runs_sp_and_xp.fake_get_cross_play_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_folder_eval_calls_cross_play_once_for_folder.fake_get_cross_play_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_folder_eval_filters_to_model_seed_for_sp_only.fake_get_cross_play_scores` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_folder_eval_render_uses_single_game_renderer.fake_render_self_play_game` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_remote_folder_eval_all_copies_all_checkpoints.fake_run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_remote_folder_eval_gpu_sets_cuda_visible_devices.fake_run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | function | `test_run_remote_folder_eval_syncs_code_and_copies_selected_checkpoint.fake_run` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `numpy` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `obl.obl_train:eval_folder` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `obl.obl_train:hanabi_render` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `obl.obl_train:utils` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `pytest` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | import | `types:SimpleNamespace` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | method | `_FakeEnv.action_space` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | method | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.FakeEnv.action_space` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | module | `tests/obl/obl_train/test_eval_folder.py` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.agents` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.color_map` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.hand_size` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.max_info_tokens` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.max_life_tokens` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.num_agents` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.num_colors` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `_FakeEnv.num_ranks` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.FakeEnv.agents` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.FakeEnv.hand_size` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | schema-field | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed.FakeEnv.num_agents` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_compact_game_state_renders_complete_authority_snapshot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_discover_checkpoint_paths_returns_sorted_safetensors` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_format_render_action_can_color_code_card_identity` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_format_render_action_describes_color_clue` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_format_render_action_describes_discard_slot_with_card_identity` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_format_render_action_describes_play_slot_with_card_identity` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_format_render_action_describes_rank_clue` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_get_cross_play_scores_uses_num_games_with_explicit_game_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_load_eval_config_uses_folder_config_and_normalizes_masks` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_main_passes_all_num_games_and_batch_size_to_local_eval` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_no_color_overrides_forced_eval_color` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_parse_args_sets_game_seed_defaults` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_parse_args_sets_render_flag` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_print_summary_fallback_score_lists_include_sem` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_print_summary_uses_minimal_color_when_forced` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_remote_eval_command_passes_joint_policy_batch_size` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_remote_eval_command_propagates_forced_color` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_remote_eval_command_sets_persistent_jax_compile_cache` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_render_result_line_uses_compact_post_action_snapshot` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_render_turn_header_omits_acting_player_suffix` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_all_models_runs_sp_and_xp` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_calls_cross_play_once_for_folder` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_filters_to_model_seed_for_sp_only` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_rejects_game_seed_aliases_before_loading_models` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_render_rejects_multiple_selected_checkpoints` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_folder_eval_render_uses_single_game_renderer` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_remote_folder_eval_all_copies_all_checkpoints` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_remote_folder_eval_gpu_sets_cuda_visible_devices` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_run_remote_folder_eval_syncs_code_and_copies_selected_checkpoint` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_select_checkpoint_paths_finds_exact_model_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_select_checkpoint_paths_keeps_all_for_all_selector` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_eval_folder.py` | test | `test_select_checkpoint_paths_rejects_ambiguous_model_seed` | `e0e6613f7f9d` | `issue-239` | canonical — sole current owner |
+| `tests/obl/obl_train/test_production_step.py` | capacity/constant | `TRAIN_SRC` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | class | `_FastSelectedHSM` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | function | `_belief_apply` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | function | `_policy_apply` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | function | `_runner` | `a48def2be562` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | function | `test_production_step_shares_inference_override_and_hsm_control.visit_jaxpr` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `__future__:annotations` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `flax.training.train_state:TrainState` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `inspect` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `jax` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `jax.numpy` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `jaxmarl` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.contract:ActionKind` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.contract:HSMEvaluationRequest` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.contract:HSMSelectedActionOutcome` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.contract:empty_hsm_result` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.outcomes:selected_action_outcome` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions.h_group.pipeline:SELECTED_ACTION_HSM_SCOPE` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.conventions:h_group` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.production_step:ProductionStepControl` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.production_step:make_production_step` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `obl.obl_train.wrappers:ConventionRewardLogWrapper` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `optax` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `pathlib:Path` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `sys` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `test_training_and_profiler_call_the_same_production_step_factory:obl.obl_train.conventions.h_group:profile` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | import | `test_training_and_profiler_call_the_same_production_step_factory:obl.obl_train:train` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | method | `_FastSelectedHSM.__init__` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | method | `_FastSelectedHSM.evaluate_hsm` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | method | `_FastSelectedHSM.evaluate_selected` | `a48def2be562` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | module | `tests/obl/obl_train/test_production_step.py` | `e0e6613f7f9d` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | test | `test_production_step_keeps_contract_valid_lanes_independent` | `a48def2be562` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | test | `test_production_step_keeps_hsm_evaluation_lane_local` | `521d813547e0` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | test | `test_production_step_shares_inference_override_and_hsm_control` | `e0e6613f7f9d` | `3f1f12f549c3` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | test | `test_production_step_specializes_once_for_traced_selected_actions` | `a48def2be562` | `4b3e24b8297e` | deleted — physically absent |
+| `tests/obl/obl_train/test_production_step.py` | test | `test_training_and_profiler_call_the_same_production_step_factory` | `e0e6613f7f9d` | `86923e3f1029` | deleted — physically absent |
 | `tests/test_h_group_integration_boundaries.py` | capacity/constant | `PROXY_EVAL_ROOT` | `714fd5c74dcc` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_integration_boundaries.py` | capacity/constant | `REFERENCE` | `15930c251b8e` | `15930c251b8e` | deleted — physically absent |
 | `tests/test_h_group_integration_boundaries.py` | capacity/constant | `REPO_ROOT` | `15930c251b8e` | `15930c251b8e` | deleted — physically absent |
@@ -19585,46 +21183,46 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/test_h_group_integration_boundaries.py` | test | `test_proxy_evaluation_uses_raw_authority_inside_log_wrapper` | `d29dce8062ef` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_228_evidence.py` | capacity/constant | `_ISSUE_FIXED_POINT` | `f199357aec6b` | `9741d55e07f1` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | function | `_run_twice` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `tests/test_h_group_issue_228_evidence.py` | import | `__future__:annotations` | `f199357aec6b` | `7281f3af3443` | deleted — physically absent |
+| `tests/test_h_group_issue_228_evidence.py` | import | `__future__:annotations` | `f199357aec6b` | `336d13c2975d` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | import | `ast` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | import | `scripts:generate_h_group_issue_228_architecture_report` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | import | `scripts:generate_h_group_issue_228_line_report` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | import | `scripts:generate_h_group_issue_228_replay_inventory` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `tests/test_h_group_issue_228_evidence.py` | import | `scripts:generate_h_group_issue_228_zero_residue` | `f199357aec6b` | `7281f3af3443` | deleted — physically absent |
-| `tests/test_h_group_issue_228_evidence.py` | module | `tests/test_h_group_issue_228_evidence.py` | `f199357aec6b` | `7281f3af3443` | deleted — physically absent |
+| `tests/test_h_group_issue_228_evidence.py` | import | `scripts:generate_h_group_issue_228_zero_residue` | `f199357aec6b` | `336d13c2975d` | deleted — physically absent |
+| `tests/test_h_group_issue_228_evidence.py` | module | `tests/test_h_group_issue_228_evidence.py` | `f199357aec6b` | `336d13c2975d` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_issue_228_evidence_is_deterministic_and_hard_gated` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_physical_limits_are_independently_reconciled` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
-| `tests/test_h_group_issue_228_evidence.py` | test | `test_replay_compatibility_reexports_are_classified_and_rejected` | `f1d388051bc8` | `7281f3af3443` | deleted — physically absent |
+| `tests/test_h_group_issue_228_evidence.py` | test | `test_replay_compatibility_reexports_are_classified_and_rejected` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_zero_residue_inventory_uses_immutable_issue_fixed_point` | `f199357aec6b` | `9741d55e07f1` | deleted — physically absent |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `HISTORY_BASE` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ISSUE_START` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `PACKAGE` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ROOT` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `SLICE_SUBJECTS` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_git` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_historical_dependencies` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_is_in_scope_path` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions.walk` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_scope_paths` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_table_rows` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `__future__:annotations` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `ast` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `hashlib` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `pathlib:Path` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_237_architecture_report` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_239_architecture_record` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `subprocess` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `tomllib` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | module | `tests/test_h_group_issue_239_acceptance.py` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_architecture_record_is_complete_and_current` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_makes_every_required_unqualified_declaration` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_replaces_stale_slice_snapshots_with_exact_integrated_evidence` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_former_owner_inventory_exactly_matches_history_packages_and_dependencies` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_public_export_inventory_exactly_matches_packages_and_entry_points` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_size_report_covers_every_production_file_and_callable_exactly` | `issue-239` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions` | `issue-239` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `939ca65c7953` | `939ca65c7953` | deleted — physically absent |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `HISTORY_BASE` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ISSUE_START` | `939ca65c7953` | `939ca65c7953` | deleted — physically absent |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `PACKAGE` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ROOT` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `SLICE_SUBJECTS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_git` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_historical_dependencies` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_is_in_scope_path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions.walk` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_scope_paths` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_table_rows` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `__future__:annotations` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `ast` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `hashlib` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `pathlib:Path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_237_architecture_report` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_239_architecture_record` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `subprocess` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `tomllib` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | module | `tests/test_h_group_issue_239_acceptance.py` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_architecture_record_is_complete_and_current` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_makes_every_required_unqualified_declaration` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_replaces_stale_slice_snapshots_with_exact_integrated_evidence` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_former_owner_inventory_exactly_matches_history_packages_and_dependencies` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_public_export_inventory_exactly_matches_packages_and_entry_points` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_size_report_covers_every_production_file_and_callable_exactly` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | capacity/constant | `REPO_ROOT` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | function | `_load_reference` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | import | `__future__:annotations` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
@@ -19975,7 +21573,7 @@ The validated folder set contains no `core`, `common`, `helpers`, `utils`, `mode
 
 | Surface | Location | Boundary |
 | --- | --- | --- |
-| Git history | immutable commits from `e0e6613f7f9` through issue start | Historical implementation inventory only; never imported by runtime |
+| Git history | immutable commits from `e0e6613f7f9` through `HEAD` | Historical implementation inventory only; never imported by runtime |
 | Reproduction-only verifier | `src/obl/obl_train/conventions/utils.py`, route `legacy-h-group-flat` | Explicit non-canonical reproduction support; no canonical HSM import |
 | Physical oracle | `tests/obl/obl_train/conventions/h_group/physical_csp_oracle.py` | Independent test-only brute-force truth; no production fallback |
 | Capacity oracle | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | Independent test-only emission proof; no production fallback |

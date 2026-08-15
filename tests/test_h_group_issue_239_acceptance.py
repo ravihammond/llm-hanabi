@@ -1,4 +1,12 @@
-"""Executable final-acceptance evidence for issue #239 and PRD #227."""
+"""Verify executable final-acceptance evidence for issue #239 and PRD #227.
+
+These tests treat every commit from ``HISTORY_BASE`` through ``HEAD`` as an
+immutable audit input and require the complete Git object database locally.
+They also inspect current tracked working-tree contents so the generated record
+can be verified before its commit. The architecture module caches repository
+discovery, so tests must not mutate ``HEAD`` or tracked files after rendering
+begins in the pytest process.
+"""
 
 from __future__ import annotations
 
@@ -14,34 +22,6 @@ from scripts import generate_h_group_issue_237_architecture_report as profiler_e
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/obl/obl_train/conventions/h_group"
 HISTORY_BASE = "e0e6613f7f9d752cf97c9e19e586569dd7f1dbba"
-ISSUE_START = "7281f3af34432c06a10687bf721e6f4d64d25902"
-
-EXPLICIT_ADJACENT_PATHS = {
-    ".gitmodules",
-    "CONTEXT.md",
-    "pyproject.toml",
-    "uv.lock",
-    "configs/hanabi_live/docker_willflame_debug.yaml",
-    "src/obl/obl_train/conventions/utils.py",
-    "src/obl/obl_train/eval.py",
-    "src/obl/obl_train/eval_folder.py",
-    "src/obl/obl_train/pipeline_train.py",
-    "src/obl/obl_train/proxy_eval/sample_crossplay.py",
-    "src/obl/obl_train/train.py",
-    "src/hanabi_live/adapters/__init__.py",
-    "src/hanabi_live/adapters/jaxmarl_layout.py",
-    "src/hanabi_live/adapters/obl_model.py",
-    "src/hanabi_live/willflame.py",
-    "src/willflame_interface/__init__.py",
-    "src/willflame_interface/bridge.py",
-    "src/willflame_interface/client.py",
-    "src/willflame_interface/eval_driver.py",
-    "src/willflame_interface/package.json",
-    "src/willflame_interface/server.js",
-    "tests/obl/obl_train/conventions/test_configuration_routes.py",
-    "third_party/hanabi-live",
-    "third_party/willflame-bot",
-}
 
 SLICE_SUBJECTS = {
     228: "Canonical replay and observer-relative Replay Boundary preparation",
@@ -85,6 +65,13 @@ def _qualified_functions(path: Path) -> set[str]:
     names: set[str] = set()
 
     def walk(body: list[ast.stmt], prefix: str = "") -> None:
+        """Collect nested callable names with stable lexical qualification.
+
+        Args:
+            body: Statements in the current module, class, or callable body.
+            prefix: Qualified lexical owner accumulated by the traversal.
+        """
+
         for node in body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 name = f"{prefix}.{node.name}" if prefix else node.name
@@ -111,12 +98,11 @@ def _git(*args: str) -> str:
 
 
 def _is_in_scope_path(path: str) -> bool:
-    """Classify the PRD-owned code, evidence, workflow, and dependency paths."""
+    """Classify paths inherently owned by H-Group across the audited trees."""
 
     lowered = path.lower()
     return (
-        path in EXPLICIT_ADJACENT_PATHS
-        or path.startswith("src/obl/obl_train/conventions/h_group/")
+        path.startswith("src/obl/obl_train/conventions/h_group/")
         or path.startswith("tests/obl/obl_train/conventions/h_group/")
         or path.startswith("docs/h-group/")
         or (path.startswith("docs/adr/") and ("hsm" in lowered or "h-group" in lowered))
@@ -137,7 +123,7 @@ def _is_in_scope_path(path: str) -> bool:
 
 
 def _scope_paths() -> set[str]:
-    """Return every historical or current path owned by #185/#227 evidence."""
+    """Discover PRD paths independently from complete history and fixed boundaries."""
 
     base = set(_git("ls-tree", "-r", "--name-only", HISTORY_BASE).splitlines())
     changed = set(
@@ -145,11 +131,40 @@ def _scope_paths() -> set[str]:
             "log",
             "--format=",
             "--name-only",
-            f"{HISTORY_BASE}..{ISSUE_START}",
+            "--no-renames",
+            f"{HISTORY_BASE}..HEAD",
         ).splitlines()
     )
+    changed.discard("")
     current = {path for path in _git("ls-files").splitlines() if (ROOT / path).exists()}
-    return {path for path in base | changed | current if _is_in_scope_path(path)}
+    unrelated_history = {
+        ".gitignore",
+        "docs/reference/qbittorrent-proton-macos-binding.md",
+        "package.json",
+        "sandcastle_output.txt",
+    }
+    unrelated_history.update(
+        path for path in changed if path.startswith(".sandcastle/")
+    )
+    retained_boundaries = {
+        ".gitmodules",
+        "CONTEXT.md",
+        "src/hanabi_live/adapters/__init__.py",
+        "src/hanabi_live/adapters/jaxmarl_layout.py",
+        "src/hanabi_live/adapters/obl_model.py",
+        "src/hanabi_live/willflame.py",
+        "src/obl/obl_train/pipeline_train.py",
+        "src/willflame_interface/__init__.py",
+        "src/willflame_interface/bridge.py",
+        "src/willflame_interface/client.py",
+        "src/willflame_interface/eval_driver.py",
+        "src/willflame_interface/package.json",
+        "src/willflame_interface/server.js",
+        "third_party/willflame-bot",
+        "uv.lock",
+    }
+    intrinsic = {path for path in base | changed | current if _is_in_scope_path(path)}
+    return intrinsic | (changed - unrelated_history) | retained_boundaries
 
 
 def _historical_dependencies() -> set[str]:
@@ -157,11 +172,10 @@ def _historical_dependencies() -> set[str]:
 
     commits = {
         HISTORY_BASE,
-        ISSUE_START,
         *_git(
             "log",
             "--format=%H",
-            f"{HISTORY_BASE}..{ISSUE_START}",
+            f"{HISTORY_BASE}..HEAD",
             "--",
             "pyproject.toml",
         ).splitlines(),
@@ -302,10 +316,33 @@ def test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions() 
 
     assert reported_paths == expected_paths
     assert {
+        "src/hanabi_live/cli.py",
+        "src/hanabi_live/config.py",
+        "src/hanabi_live/control_api.py",
+        "src/hanabi_live/single_game.py",
+        "src/obl/obl_train/constraints/adaptive.py",
+        "src/obl/obl_train/production_step.py",
+        "src/obl/obl_train/wrappers.py",
+        "tests/hanabi_live/test_config.py",
+        "tests/hanabi_live/test_persistent_single_game.py",
+        "tests/obl/obl_train/constraints/test_adaptive_training_wiring.py",
+        "tests/obl/obl_train/test_production_step.py",
+    } <= reported_paths
+    assert {
         "tests/test_h_group_issue_228_evidence.py",
         "tests/test_h_group_issue_239_acceptance.py",
         "tests/test_hsm_free_workflows.py",
     } <= reported_paths
+    assert any(
+        row[:3]
+        == [
+            "scripts/generate_h_group_issue_239_architecture_record.py",
+            "capacity/constant",
+            "FORMER_GIANTS",
+        ]
+        and row[-1].startswith("deleted —")
+        for row in rows
+    )
     assert all(row[-1].startswith(("canonical —", "deleted —")) for row in rows)
     assert {
         "adapter",
@@ -345,16 +382,13 @@ def test_former_owner_inventory_exactly_matches_history_packages_and_dependencie
 
     scope_paths = _scope_paths()
     production_paths = {
-        path
-        for path in scope_paths
-        if path.startswith("src/obl/obl_train/conventions/h_group/")
-        and path.endswith(".py")
+        path for path in scope_paths if path.startswith("src/") and path.endswith(".py")
     }
     packages = {
         parent.as_posix()
         for path in production_paths
         for parent in Path(path).parents
-        if parent.as_posix().startswith("src/obl/obl_train/conventions/h_group")
+        if parent.as_posix().startswith("src/")
     }
     expected = {
         *(f"file:{path}" for path in scope_paths),
@@ -365,5 +399,13 @@ def test_former_owner_inventory_exactly_matches_history_packages_and_dependencie
     }
 
     rows = _table_rows(architecture.render(), "## Former giant-owner disposition")
-    assert {row[0] for row in rows} == expected
+    reported = {row[0] for row in rows}
+    assert reported == expected
+    assert {
+        "file:src/hanabi_live/config.py",
+        "file:src/hanabi_live/single_game.py",
+        "file:src/obl/obl_train/production_step.py",
+        "package:src/hanabi_live",
+        "package:src/obl/obl_train",
+    } <= reported
     assert all(row[-1].startswith(("canonical —", "deleted —")) for row in rows)
