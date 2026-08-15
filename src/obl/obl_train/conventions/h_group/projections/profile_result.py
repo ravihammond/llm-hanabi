@@ -20,8 +20,8 @@ from ..replay.limits import (
 )
 from ..rules.evidence import ActionClassification, CardNotes
 from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
-from ..solver.diagnostics import CapacityDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
+from .profile_semantic import CapacityDiagnostics
 
 HSM_PROFILE_COUNTER_COUNT = 17
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
@@ -90,8 +90,8 @@ class ModeledSelfBeliefs:
 
 
 @struct.dataclass
-class HSMProfileProgramStatistics:
-    """Fixed-shape semantic-program counts retained by the profiler.
+class HSMProfilePlanStatistics:
+    """Fixed-shape semantic-plan counts retained by the profiler.
 
     Attributes:
         historical_roots: Valid historical actor roots compiled for the boundary.
@@ -99,7 +99,7 @@ class HSMProfileProgramStatistics:
         rule_candidates: Rule-owned candidate contributions before exact search.
         connections: Compiled Play Connection rows.
         obligations: Compiled response-obligation rows.
-        represented_decisions: Structurally valid Decisions in the full program.
+        represented_decisions: Structurally valid Decisions in the full plan.
         relevant_search_decisions: Decisions retained for requested outputs.
         pruned_decisions: Represented Decisions proven irrelevant to those outputs.
     """
@@ -119,7 +119,7 @@ class HSMProfileSearchStatistics:
     """Structured exact-search, feasibility, and reuse counts.
 
     Attributes:
-        exact_solver_invocations: Complete exact program solves dispatched.
+        exact_solver_invocations: Complete exact plan solves dispatched.
         mistaken_action_fixed_point_passes: Historical trust-reduction passes run.
         historical_roots_evaluated: Valid historical roots evaluated by trust passes.
         decision_choice_attempts: Finite Decision values attempted by exact search.
@@ -165,7 +165,7 @@ class HSMProfileDecisionLedger:
 
     Attributes:
         valid: Ledger rows corresponding to represented Decisions.
-        decision_index: Stable executable-program Decision row.
+        decision_index: Stable executable-plan Decision row.
         kind: Decision kind describing the choice's semantic role.
         card_id: Related Stable Card ID, or ``-1`` when not card-local.
         source_id: Related chronological Source ID, or ``-1``.
@@ -242,7 +242,7 @@ class HSMProfileTelemetry:
         outer_observer_seat: Player whose observer-relative view was evaluated.
         historical_actor_frames: Historical actor knowledge frames evaluated.
         independent_outer_perspective_evaluations: Outer-observer evaluations.
-        program: Bounded program-shape statistics from the same computation.
+        plan: Bounded plan-shape statistics from the same computation.
         search: Bounded aggregate search statistics from the same computation.
         decisions: Optional bounded per-decision work ledger.
         game_state: Public authority state at the inspected Replay Boundary.
@@ -261,7 +261,7 @@ class HSMProfileTelemetry:
     outer_observer_seat: jnp.ndarray
     historical_actor_frames: jnp.ndarray
     independent_outer_perspective_evaluations: jnp.ndarray
-    program: HSMProfileProgramStatistics
+    plan: HSMProfilePlanStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger | None
     game_state: HSMProfileGameState
@@ -340,7 +340,7 @@ class HSMProfiledCatalogueComputation:
         success_valid: Scalar flag that catalogue computation completed.
         failure_valid: Scalar flag selecting the typed failure projection.
         failure: Typed failure evidence or canonical inactive padding.
-        telemetry: Same-run catalogue results, program statistics, and work detail.
+        telemetry: Same-run catalogue results, plan statistics, and work detail.
     """
 
     success_valid: jnp.ndarray
@@ -442,7 +442,7 @@ def empty_hsm_profile_telemetry(
         outer_observer_seat=jnp.asarray(NULL_PLAYER_ID, dtype=jnp.int8),
         historical_actor_frames=jnp.asarray(0, dtype=jnp.int16),
         independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
-        program=HSMProfileProgramStatistics(
+        plan=HSMProfilePlanStatistics(
             historical_roots=scalar,
             current_roots=scalar,
             rule_candidates=scalar,

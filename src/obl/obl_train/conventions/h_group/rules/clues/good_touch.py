@@ -8,7 +8,7 @@ from ...replay.limits import MAX_CARDS, MAX_HAND_SIZE, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...replay.state import CardZone
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind, OutputKind, OutputSubjectKind
 from ..meaning import Classifier, HSMApplicationMeaning, HSMApplicationRule
 from .context import ActionLocalClueContext
@@ -260,7 +260,7 @@ def project_source_good_touch(
 
 
 def append_good_touch(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
@@ -269,7 +269,7 @@ def append_good_touch(
     trash_identity_mask: jnp.ndarray,
     known_trash: jnp.ndarray,
     clue_identity_masks: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Construct and emit every Good Touch license and Card Note directly."""
 
     replay = boundary.replay
@@ -394,8 +394,8 @@ def append_good_touch(
     )
     cards = jnp.concatenate((ordinary_cards, duplicate_cards))
     masks = jnp.concatenate((ordinary_masks, duplicate_masks))
-    program, licenses_fit = append_rule_licenses(
-        program,
+    plan, licenses_fit = append_rule_licenses(
+        plan,
         root_boundary=request.target_boundary,
         valid=valid,
         positive=jnp.ones(valid.shape, dtype=jnp.bool_),
@@ -428,8 +428,8 @@ def append_good_touch(
     note_cards = jnp.concatenate(
         (jnp.reshape(clue.focus_card_id, (1,)), clue.hand_card_ids)
     )
-    program, _, _, outputs_fit = append_rule_outputs(
-        program,
+    plan, _, _, outputs_fit = append_rule_outputs(
+        plan,
         request=request,
         acting_player=clue.giver,
         outer_observer=request.perspective_player,
@@ -454,4 +454,4 @@ def append_good_touch(
         ),
         subject_id=note_cards.astype(jnp.int16),
     )
-    return program, licenses_fit & outputs_fit, useful_domains, bad_domains
+    return plan, licenses_fit & outputs_fit, useful_domains, bad_domains

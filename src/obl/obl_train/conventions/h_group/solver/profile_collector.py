@@ -1,4 +1,4 @@
-"""Expose the exact catalogue-solving entry point for profiler workflows."""
+"""Retain bounded profiler state from independent action-local solves."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
 from ..replay.limits import MAX_ACTIONS
 from .vocabulary import NUM_CLASSIFIERS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 from .cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
@@ -18,13 +19,33 @@ from .cache import (
 )
 
 from .cache import KnowledgeWorkCache, empty_knowledge_work_cache
-from .results import ExactSolveResult
-from .selected import _enumerate_selected_program_with_work
+from .solve import enumerate_action_plan_with_work
 from .work import (
-    _add_scheduler_diagnostics,
-    _empty_scheduler_diagnostics,
+    SchedulerDiagnostics,
+    add_scheduler_diagnostics,
+    empty_scheduler_diagnostics,
     saturating_add_with_overflow,
 )
+
+
+@struct.dataclass
+class ProfileSolve:
+    """Bounded aggregate of independently solved legal action lanes."""
+
+    satisfiable: jnp.ndarray
+    retained_interpretation_count: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    final_follow_mask: jnp.ndarray
+    final_violation_mask: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
+    supported_output_identity_mask: jnp.ndarray
+    action_local_solver_invocation_count: jnp.ndarray
+    decision_count: jnp.ndarray
+    propagation_count: jnp.ndarray
+    scheduler: SchedulerDiagnostics
 
 
 @partial(
@@ -34,8 +55,8 @@ from .work import (
         "knowledge_cache_capacity",
     ),
 )
-def solve_exact_catalogue_program(
-    program: GuardedTemporalConstraintProgram,
+def collect_profiled_actions(
+    plan: ActionLocalPlan,
     *,
     frame_id: jnp.ndarray,
     legal_action_mask: jnp.ndarray | None = None,
@@ -44,11 +65,11 @@ def solve_exact_catalogue_program(
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-) -> ExactSolveResult:
+) -> ProfileSolve:
     """Combine independent action-local exact searches into one catalogue.
 
     Args:
-        program: Valid compiled Guarded Temporal Constraint Program.
+        plan: Valid compiled Guarded Temporal Constraint Plan.
         frame_id: Shared grounded Knowledge Frame for every candidate action.
         legal_action_mask: Authority-legal Canonical Actions to classify. When
             omitted, actions represented by compiler Action Licenses are used.
@@ -70,7 +91,7 @@ def solve_exact_catalogue_program(
             raise ValueError("legal action mask must match the fixed action axis")
         action_valid = legal_action_mask
     else:
-        licenses = program.action_licenses
+        licenses = plan.action_licenses
         safe_actions = jnp.clip(
             licenses.action_id.astype(jnp.int32),
             0,
@@ -81,7 +102,7 @@ def solve_exact_catalogue_program(
             .at[safe_actions]
             .max(licenses.valid & (licenses.action_id >= 0), mode="drop")
         )
-    aggregate = ExactSolveResult(
+    aggregate = ProfileSolve(
         satisfiable=jnp.asarray(True, dtype=jnp.bool_),
         retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32),
         rule_follow_mask=jnp.zeros(
@@ -94,20 +115,20 @@ def solve_exact_catalogue_program(
         ),
         final_follow_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         final_violation_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        output_active=jnp.zeros_like(program.output_contributions.valid),
-        output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
-        supported_output_active=jnp.zeros_like(program.output_contributions.valid),
+        output_active=jnp.zeros_like(plan.output_contributions.valid),
+        output_identity_mask=jnp.zeros_like(plan.output_contributions.identity_mask),
+        supported_output_active=jnp.zeros_like(plan.output_contributions.valid),
         supported_output_identity_mask=jnp.zeros_like(
-            program.output_contributions.identity_mask
+            plan.output_contributions.identity_mask
         ),
         action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
-        decision_count=jnp.sum(program.decisions.valid, dtype=jnp.int32),
+        decision_count=jnp.sum(plan.decisions.valid, dtype=jnp.int32),
         propagation_count=jnp.asarray(0, dtype=jnp.int32),
-        scheduler=_empty_scheduler_diagnostics(program),
+        scheduler=empty_scheduler_diagnostics(plan),
     )
 
     shared_knowledge_work = empty_knowledge_work_cache(
-        program,
+        plan,
         # One correctness-neutral row is enough to retain the shared grounded
         # frame even when optional performance caches are disabled.
         capacity=max(knowledge_cache_capacity, 1),
@@ -115,8 +136,8 @@ def solve_exact_catalogue_program(
 
     def solve_action(
         action_id: jnp.ndarray,
-        current: tuple[ExactSolveResult, KnowledgeWorkCache],
-    ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+        current: tuple[ProfileSolve, KnowledgeWorkCache],
+    ) -> tuple[ProfileSolve, KnowledgeWorkCache]:
         """Solve and retain one authority-legal independent action lane.
 
         Invalid catalogue positions preserve the aggregate. A legal position
@@ -125,16 +146,16 @@ def solve_exact_catalogue_program(
         """
 
         def solve(
-            active_state: tuple[ExactSolveResult, KnowledgeWorkCache],
-        ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+            active_state: tuple[ProfileSolve, KnowledgeWorkCache],
+        ) -> tuple[ProfileSolve, KnowledgeWorkCache]:
             """Fold one exact action result into the catalogue aggregate."""
 
             active, knowledge_work = active_state
             (
                 selected_with_outputs,
                 updated_knowledge_work,
-            ) = _enumerate_selected_program_with_work(
-                program,
+            ) = enumerate_action_plan_with_work(
+                plan,
                 frame_id=frame_id,
                 selected_action_id=action_id.astype(jnp.int8),
                 reverse_values=reverse_values,
@@ -174,7 +195,7 @@ def solve_exact_catalogue_program(
                 semantic_cell_attempt_count=zero,
                 semantic_cell_verified_count=zero,
             )
-            scheduler = _add_scheduler_diagnostics(
+            scheduler = add_scheduler_diagnostics(
                 active.scheduler,
                 action_scheduler,
             )

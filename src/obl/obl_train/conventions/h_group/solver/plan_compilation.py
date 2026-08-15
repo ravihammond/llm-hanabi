@@ -1,4 +1,4 @@
-"""Own bounded compilation records for chronological exact knowledge."""
+"""Compile bounded chronological knowledge into the action-local plan."""
 
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from ..replay.limits import (
     STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.projection import HSMEvaluationRequest, ObserverReplayProjection
-from .capacities import ProgramTable
+from .capacities import PlanRelation
 
 if TYPE_CHECKING:
     from .capacities import RuntimeShape
 
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .knowledge_schema import (
     CardinalityTable,
     KnowledgeFrameTable,
@@ -26,7 +26,7 @@ from .vocabulary import (
     DecisionKind,
     KnowledgeFrameKind,
 )
-from .program_initialization import empty_constraint_program
+from .plan_storage import empty_action_local_plan
 
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
@@ -74,14 +74,14 @@ def _grounded_domains(
 
 
 def _compile_knowledge_frames(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
 ) -> KnowledgeFrameTable:
     """Enumerate every Knowledge Frame through the target boundary."""
 
-    capacity = shape.compiler.table_rows[ProgramTable.KNOWLEDGE_FRAMES]
+    capacity = shape.compiler.table_rows[PlanRelation.KNOWLEDGE_FRAMES]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     count = (
         (request.target_boundary.astype(jnp.int32) + 1)
@@ -92,7 +92,7 @@ def _compile_knowledge_frames(
     kind = axis % _FRAME_KIND_COUNT
     observer = (axis // _FRAME_KIND_COUNT) % archive.num_players
     boundary = axis // (archive.num_players.astype(jnp.int32) * _FRAME_KIND_COUNT)
-    return program.knowledge_frames.replace(
+    return plan.knowledge_frames.replace(
         count=count,
         valid=valid,
         kind=jnp.where(valid, kind, 0).astype(jnp.uint8),
@@ -102,14 +102,14 @@ def _compile_knowledge_frames(
 
 
 def _compile_copy_cardinalities(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
 ) -> CardinalityTable:
     """Emit evidence-bounded standard-deck copy constraints."""
 
-    capacity = shape.compiler.table_rows[ProgramTable.CARDINALITIES]
+    capacity = shape.compiler.table_rows[PlanRelation.CARDINALITIES]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     count = (request.target_boundary.astype(jnp.int32) + 1) * NUM_IDENTITIES
     valid = axis < count
@@ -141,7 +141,7 @@ def _compile_copy_cardinalities(
         projection.num_players,
         KnowledgeFrameKind.ONTIC,
     )
-    return program.cardinalities.replace(
+    return plan.cardinalities.replace(
         count=count,
         valid=valid,
         frame_id=jnp.where(valid, frame_id, -1),
@@ -159,11 +159,11 @@ def _compile_copy_cardinalities(
     )
 
 
-def compile_guarded_program(
+def compile_action_local_plan(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
-) -> GuardedTemporalConstraintProgram:
+) -> ActionLocalPlan:
     """Compile temporal Knowledge Frames and identity constraints.
 
     Args:
@@ -173,12 +173,12 @@ def compile_guarded_program(
         shape: Static capacities and history bounds selected for the request.
 
     Returns:
-        The compiled literal/grounded constraint program.
+        The compiled literal/grounded constraint plan.
     """
-    program = empty_constraint_program(shape)
-    frames = _compile_knowledge_frames(program, archive, request, shape)
+    plan = empty_action_local_plan(shape)
+    frames = _compile_knowledge_frames(plan, archive, request, shape)
     frame_work_count = frames.valid.shape[0]
-    restriction_capacity = shape.compiler.table_rows[ProgramTable.IDENTITY_RESTRICTIONS]
+    restriction_capacity = shape.compiler.table_rows[PlanRelation.IDENTITY_RESTRICTIONS]
     opportunity_count = frame_work_count * MAX_CARDS
     opportunity_axis = jnp.arange(opportunity_count, dtype=jnp.int32)
     opportunity_frame = opportunity_axis // MAX_CARDS
@@ -219,7 +219,7 @@ def compile_guarded_program(
         ontic_domains & observer_domains,
         observer_domains,
     )
-    restrictions = program.identity_restrictions
+    restrictions = plan.identity_restrictions
     restriction_rows = slice(0, restriction_work_capacity)
     restrictions = restrictions.replace(
         count=restriction_count,
@@ -234,7 +234,7 @@ def compile_guarded_program(
             restriction_rows
         ].set(jnp.where(restriction_valid, allowed_domains, jnp.uint32(0))),
     )
-    decision_capacity = shape.compiler.table_rows[ProgramTable.DECISIONS]
+    decision_capacity = shape.compiler.table_rows[PlanRelation.DECISIONS]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
     born_by_evidence = (archive.card_birth_boundary >= 0) & (
         archive.card_birth_boundary <= request.evidence_boundary
@@ -245,7 +245,7 @@ def compile_guarded_program(
     decision_domains = _grounded_domains(
         archive, request.evidence_boundary, decision_cards
     )
-    decisions = program.decisions.replace(
+    decisions = plan.decisions.replace(
         count=identity_decision_count,
         valid=decision_valid,
         kind=jnp.where(decision_valid, int(DecisionKind.IDENTITY), 0).astype(
@@ -258,8 +258,8 @@ def compile_guarded_program(
             jnp.uint32(0),
         ),
     )
-    cardinalities = _compile_copy_cardinalities(program, archive, request, shape)
-    return program.replace(
+    cardinalities = _compile_copy_cardinalities(plan, archive, request, shape)
+    return plan.replace(
         decisions=decisions,
         knowledge_frames=frames,
         identity_restrictions=restrictions,

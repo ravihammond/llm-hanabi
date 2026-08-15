@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind
 from ..meaning import Classifier
 from .context import ActionLocalClueContext
@@ -34,13 +34,13 @@ def clue_action_license_capacity(num_players: int, hand_size: int) -> int:
 
 
 def append_focused_clue_licenses(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
     peer_meaning_by_identity: jnp.ndarray,
     physical_predicate_set_ids: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Construct direct and guarded focused-clue licenses."""
 
     domain = clue.outer_focus_post_clue_identity_domain
@@ -86,7 +86,7 @@ def append_focused_clue_licenses(
         (guarded_valid.size, MAX_HAND_SIZE), dtype=jnp.uint32
     )
     return append_rule_licenses(
-        program,
+        plan,
         root_boundary=request.target_boundary,
         valid=valid,
         positive=jnp.concatenate((jnp.ones((2,), dtype=jnp.bool_), guarded_positive)),

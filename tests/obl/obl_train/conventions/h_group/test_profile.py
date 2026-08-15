@@ -2264,7 +2264,7 @@ def test_real_installed_boundary_zero_profile(
     assert "Status: completed successfully" in completed.stdout
     assert "Played actions: none" in completed.stdout
     assert "Inspected state: boundary 0" in completed.stdout
-    assert "Compiled step programs built: 2" in completed.stdout
+    assert "Compiled action-local plans built: 2" in completed.stdout
     assert "Replay device dispatches: 1" in completed.stdout
     assert "Canonical archive transitions recorded: 0" in completed.stdout
     assert "Game steps run: 0" in completed.stdout

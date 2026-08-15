@@ -6,8 +6,8 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE, MAX_TRANSITIONS, NUM_IDENTITIES
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
-from ...solver.knowledge_plan import knowledge_frame_id
+from ...solver.plan import ActionLocalPlan
+from ...solver.plan_compilation import knowledge_frame_id
 from ...solver.vocabulary import DecisionKind, KnowledgeFrameKind
 from .context import ActionLocalClueContext
 
@@ -15,13 +15,13 @@ _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 
 
 def append_clue_branch(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     num_players: jnp.ndarray,
     clue: ActionLocalClueContext,
     source_by_transition: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray, jnp.ndarray]:
     """Append one clue Guard and its literal post-clue identity restrictions."""
 
     safe_transition = jnp.clip(request.target_boundary, 0, MAX_TRANSITIONS - 1)
@@ -30,53 +30,53 @@ def append_clue_branch(
         source_by_transition[safe_transition],
         -1,
     )
-    decision_id = program.decisions.count.astype(jnp.int32)
-    guard_id = program.guards.count.astype(jnp.int32)
-    restriction_start = program.identity_restrictions.count.astype(jnp.int32)
+    decision_id = plan.decisions.count.astype(jnp.int32)
+    guard_id = plan.guards.count.astype(jnp.int32)
+    restriction_start = plan.identity_restrictions.count.astype(jnp.int32)
     restriction_valid = clue.valid & clue.hand_valid
     restriction_count = jnp.sum(restriction_valid, dtype=jnp.int32)
     within_capacity = (
         clue.valid
-        & (decision_id + 1 <= program.decisions.valid.size)
-        & (guard_id + 1 <= program.guards.valid.size)
+        & (decision_id + 1 <= plan.decisions.valid.size)
+        & (guard_id + 1 <= plan.guards.valid.size)
         & (
             restriction_start + restriction_count
-            <= program.identity_restrictions.valid.size
+            <= plan.identity_restrictions.valid.size
         )
     )
     decision_target = jnp.where(
-        within_capacity, decision_id, program.decisions.valid.size
+        within_capacity, decision_id, plan.decisions.valid.size
     )
-    guard_target = jnp.where(within_capacity, guard_id, program.guards.valid.size)
-    decisions = program.decisions.replace(
+    guard_target = jnp.where(within_capacity, guard_id, plan.guards.valid.size)
+    decisions = plan.decisions.replace(
         count=jnp.where(within_capacity, decision_id + 1, decision_id),
-        valid=program.decisions.valid.at[decision_target].set(
+        valid=plan.decisions.valid.at[decision_target].set(
             within_capacity, mode="drop"
         ),
-        kind=program.decisions.kind.at[decision_target].set(
+        kind=plan.decisions.kind.at[decision_target].set(
             jnp.where(within_capacity, int(DecisionKind.BRANCH), 0).astype(jnp.uint8),
             mode="drop",
         ),
-        domain_size=program.decisions.domain_size.at[decision_target].set(
+        domain_size=plan.decisions.domain_size.at[decision_target].set(
             jnp.where(within_capacity, 2, 0).astype(jnp.uint8), mode="drop"
         ),
-        domain_mask=program.decisions.domain_mask.at[decision_target].set(
+        domain_mask=plan.decisions.domain_mask.at[decision_target].set(
             jnp.where(within_capacity, jnp.uint32(3), jnp.uint32(0)), mode="drop"
         ),
-        source_id=program.decisions.source_id.at[decision_target].set(
+        source_id=plan.decisions.source_id.at[decision_target].set(
             jnp.where(within_capacity, source_id, -1), mode="drop"
         ),
     )
-    guards = program.guards.replace(
+    guards = plan.guards.replace(
         count=jnp.where(within_capacity, guard_id + 1, guard_id),
-        valid=program.guards.valid.at[guard_target].set(within_capacity, mode="drop"),
-        decision_id=program.guards.decision_id.at[guard_target].set(
+        valid=plan.guards.valid.at[guard_target].set(within_capacity, mode="drop"),
+        decision_id=plan.guards.decision_id.at[guard_target].set(
             jnp.where(within_capacity, decision_id, -1), mode="drop"
         ),
-        allowed_value_mask=program.guards.allowed_value_mask.at[guard_target].set(
+        allowed_value_mask=plan.guards.allowed_value_mask.at[guard_target].set(
             jnp.where(within_capacity, jnp.uint32(2), jnp.uint32(0)), mode="drop"
         ),
-        source_id=program.guards.source_id.at[guard_target].set(
+        source_id=plan.guards.source_id.at[guard_target].set(
             jnp.where(within_capacity, source_id, -1), mode="drop"
         ),
     )
@@ -89,7 +89,7 @@ def append_clue_branch(
     )[0]
     write = within_capacity & (slot_axis < restriction_count)
     destination = restriction_start + slot_axis
-    target = jnp.where(write, destination, program.identity_restrictions.valid.size)
+    target = jnp.where(write, destination, plan.identity_restrictions.valid.size)
     selected_touched = clue.touched[packed_slots]
     allowed_identity_mask = jnp.where(
         selected_touched,
@@ -102,36 +102,36 @@ def append_clue_branch(
         num_players,
         KnowledgeFrameKind.COUNTERFACTUAL_POST_CLUE,
     )
-    restrictions = program.identity_restrictions.replace(
+    restrictions = plan.identity_restrictions.replace(
         count=jnp.where(
             within_capacity,
             restriction_start + restriction_count,
             restriction_start,
         ),
-        valid=program.identity_restrictions.valid.at[target].set(write, mode="drop"),
-        frame_id=program.identity_restrictions.frame_id.at[target].set(
+        valid=plan.identity_restrictions.valid.at[target].set(write, mode="drop"),
+        frame_id=plan.identity_restrictions.frame_id.at[target].set(
             jnp.where(write, frame_id, -1), mode="drop"
         ),
-        card_id=program.identity_restrictions.card_id.at[target].set(
+        card_id=plan.identity_restrictions.card_id.at[target].set(
             jnp.where(write, clue.hand_card_ids[packed_slots], -1), mode="drop"
         ),
-        guard_id=program.identity_restrictions.guard_id.at[target].set(
+        guard_id=plan.identity_restrictions.guard_id.at[target].set(
             jnp.where(write, guard_id, -1), mode="drop"
         ),
-        evidence_id=program.identity_restrictions.evidence_id.at[target].set(
+        evidence_id=plan.identity_restrictions.evidence_id.at[target].set(
             -1, mode="drop"
         ),
-        source_id=program.identity_restrictions.source_id.at[target].set(
+        source_id=plan.identity_restrictions.source_id.at[target].set(
             jnp.where(write, source_id, -1), mode="drop"
         ),
         allowed_identity_mask=(
-            program.identity_restrictions.allowed_identity_mask.at[target].set(
+            plan.identity_restrictions.allowed_identity_mask.at[target].set(
                 jnp.where(write, allowed_identity_mask, jnp.uint32(0)), mode="drop"
             )
         ),
     )
     return (
-        program.replace(
+        plan.replace(
             decisions=decisions,
             guards=guards,
             identity_restrictions=restrictions,

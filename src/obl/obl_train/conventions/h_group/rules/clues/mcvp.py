@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind
 from ..meaning import Classifier
 from .context import ActionLocalClueContext
@@ -20,7 +20,7 @@ def mcvp_license_capacity() -> int:
 
 
 def append_mcvp(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
@@ -30,7 +30,7 @@ def append_mcvp(
     selected_peer_meaning: jnp.ndarray,
     selected_connection: jnp.ndarray,
     tempo: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Construct and emit MCVP rows only when its static option is enabled."""
 
     focus_selector = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32) == clue.focus_slot
@@ -46,7 +46,7 @@ def append_mcvp(
     empty_cards = jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int32)
     empty_masks = jnp.zeros((2, MAX_HAND_SIZE), dtype=jnp.uint32)
     return append_rule_licenses(
-        program,
+        plan,
         root_boundary=request.target_boundary,
         valid=valid,
         positive=jnp.ones(valid.shape, dtype=jnp.bool_),

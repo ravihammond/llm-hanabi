@@ -10,10 +10,11 @@ from __future__ import annotations
 from typing import Any, Callable
 
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
 from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .decision_order import canonical_decision_keys
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -26,17 +27,38 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .results import DepthFirstSearchState, SchedulerDiagnostics
-from .state import SolverState, _restore_solver_state, narrow_decision
-from .work import saturating_add_with_overflow
+from .state import SolverState, restore_solver_state, narrow_decision
+from .work import SchedulerDiagnostics, saturating_add_with_overflow
+
+
+@struct.dataclass
+class DepthFirstSearchState:
+    """Fixed-shape continuation state for one sequential exact DFS."""
+
+    active: jnp.ndarray
+    depth: jnp.ndarray
+    decision_domains: jnp.ndarray
+    guard_status: jnp.ndarray
+    consistent: jnp.ndarray
+    cursor: jnp.ndarray
+    trail_domain: jnp.ndarray
+    choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    completed_residual_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    decision_feasible_child_count: jnp.ndarray
+    decision_contradictory_child_count: jnp.ndarray
+    decision_completed_residual_count: jnp.ndarray
+    counter_overflow: jnp.ndarray
+    decision_counter_overflow: jnp.ndarray
 
 
 def _future_relevant_decisions(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
 ) -> jnp.ndarray:
     """Prove syntactic relevance to feasibility, provenance, cost, or output."""
 
-    relevant = jnp.zeros_like(program.decisions.valid)
+    relevant = jnp.zeros_like(plan.decisions.valid)
 
     def include(current, table, field: str):
         """Mark every valid Decision referenced by one executable table field."""
@@ -46,21 +68,21 @@ def _future_relevant_decisions(
         return current.at[safe_ids].max(table.valid & (decision_ids >= 0), mode="drop")
 
     references = (
-        (program.guards, "decision_id"),
-        (program.knowledge_queries, "result_decision_id"),
-        (program.focused_interpretations, "meaning_decision_id"),
-        (program.play_connections, "identity_decision_id"),
-        (program.play_connections, "progress_decision_id"),
-        (program.play_prerequisites, "identity_decision_id"),
-        (program.play_prerequisites, "witness_decision_id"),
-        (program.witnesses, "owner_decision_id"),
-        (program.witnesses, "identity_decision_id"),
-        (program.obligations, "owner_decision_id"),
-        (program.obligations, "progress_decision_id"),
-        (program.progress, "progress_decision_id"),
-        (program.action_licenses, "decision_id"),
-        (program.provenance, "inherited_decision_id"),
-        (program.output_contributions, "identity_decision_id"),
+        (plan.guards, "decision_id"),
+        (plan.knowledge_queries, "result_decision_id"),
+        (plan.focused_interpretations, "meaning_decision_id"),
+        (plan.play_connections, "identity_decision_id"),
+        (plan.play_connections, "progress_decision_id"),
+        (plan.play_prerequisites, "identity_decision_id"),
+        (plan.play_prerequisites, "witness_decision_id"),
+        (plan.witnesses, "owner_decision_id"),
+        (plan.witnesses, "identity_decision_id"),
+        (plan.obligations, "owner_decision_id"),
+        (plan.obligations, "progress_decision_id"),
+        (plan.progress, "progress_decision_id"),
+        (plan.action_licenses, "decision_id"),
+        (plan.provenance, "inherited_decision_id"),
+        (plan.output_contributions, "identity_decision_id"),
     )
     for table, field in references:
         relevant = include(relevant, table, field)
@@ -68,23 +90,23 @@ def _future_relevant_decisions(
 
 
 def _scoped_relevant_decisions(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     active_frames: jnp.ndarray,
     active_licenses: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return dependencies owned by selected frames and Action Licenses."""
 
-    if active_frames.shape != program.knowledge_frames.valid.shape:
-        raise ValueError("active Knowledge Frames must match the program")
-    if active_licenses.shape != program.action_licenses.valid.shape:
-        raise ValueError("active Action Licenses must match the program")
+    if active_frames.shape != plan.knowledge_frames.valid.shape:
+        raise ValueError("active Knowledge Frames must match the plan")
+    if active_licenses.shape != plan.action_licenses.valid.shape:
+        raise ValueError("active Action Licenses must match the plan")
 
-    decisions = jnp.zeros_like(program.decisions.valid)
-    guards = jnp.zeros_like(program.guards.valid)
-    sources = jnp.zeros_like(program.sources.valid)
-    evidence = jnp.zeros_like(program.evidence_availability.valid)
-    provenance = jnp.zeros_like(program.provenance.valid)
+    decisions = jnp.zeros_like(plan.decisions.valid)
+    guards = jnp.zeros_like(plan.guards.valid)
+    sources = jnp.zeros_like(plan.sources.valid)
+    evidence = jnp.zeros_like(plan.evidence_availability.valid)
+    provenance = jnp.zeros_like(plan.provenance.valid)
 
     def include(current, references, active):
         """Scatter active non-sentinel references into a dependency mask."""
@@ -96,21 +118,21 @@ def _scoped_relevant_decisions(
 
     decisions = include(
         decisions,
-        program.action_licenses.decision_id,
+        plan.action_licenses.decision_id,
         active_licenses,
     )
-    guards = include(guards, program.action_licenses.guard_id, active_licenses)
-    sources = include(sources, program.action_licenses.source_id, active_licenses)
+    guards = include(guards, plan.action_licenses.guard_id, active_licenses)
+    sources = include(sources, plan.action_licenses.source_id, active_licenses)
     required_source_slots = (
         jnp.arange(
-            program.action_licenses.required_source_ids.shape[1],
+            plan.action_licenses.required_source_ids.shape[1],
             dtype=jnp.int32,
         )[None, :]
-        < program.action_licenses.required_source_count[:, None]
+        < plan.action_licenses.required_source_count[:, None]
     )
     sources = include(
         sources,
-        program.action_licenses.required_source_ids,
+        plan.action_licenses.required_source_ids,
         active_licenses[:, None] & required_source_slots,
     )
 
@@ -123,8 +145,8 @@ def _scoped_relevant_decisions(
         return table.valid & frame_in_range & active_frames[safe_frame_ids]
 
     frame_tables = (
-        program.identity_restrictions,
-        program.cardinalities,
+        plan.identity_restrictions,
+        plan.cardinalities,
     )
     for table in frame_tables:
         active = rows_in_active_frames(table)
@@ -133,9 +155,9 @@ def _scoped_relevant_decisions(
         if hasattr(table, "source_id"):
             sources = include(sources, table.source_id, active)
     relation_tables = (
-        program.play_connections,
-        program.play_prerequisites,
-        program.witnesses,
+        plan.play_connections,
+        plan.play_prerequisites,
+        plan.witnesses,
     )
     for table in relation_tables:
         if hasattr(table, "guard_id"):
@@ -146,54 +168,54 @@ def _scoped_relevant_decisions(
     # their dependencies global until that transitive relation is frame-tagged.
     guards = include(
         guards,
-        program.knowledge_queries.guard_id,
-        program.knowledge_queries.valid,
+        plan.knowledge_queries.guard_id,
+        plan.knowledge_queries.valid,
     )
     sources = include(
         sources,
-        program.knowledge_queries.source_id,
-        program.knowledge_queries.valid,
+        plan.knowledge_queries.source_id,
+        plan.knowledge_queries.valid,
     )
-    active_restrictions = rows_in_active_frames(program.identity_restrictions)
+    active_restrictions = rows_in_active_frames(plan.identity_restrictions)
     evidence = include(
         evidence,
-        program.identity_restrictions.evidence_id,
+        plan.identity_restrictions.evidence_id,
         active_restrictions,
     )
     provenance = include(
         provenance,
-        program.witnesses.provenance_id,
-        program.witnesses.valid,
+        plan.witnesses.provenance_id,
+        plan.witnesses.valid,
     )
 
     decision_fields = (
         (
-            program.knowledge_queries,
+            plan.knowledge_queries,
             "result_decision_id",
-            program.knowledge_queries.valid,
+            plan.knowledge_queries.valid,
         ),
         (
-            program.play_connections,
+            plan.play_connections,
             "identity_decision_id",
-            program.play_connections.valid,
+            plan.play_connections.valid,
         ),
         (
-            program.play_connections,
+            plan.play_connections,
             "progress_decision_id",
-            program.play_connections.valid,
+            plan.play_connections.valid,
         ),
         (
-            program.play_prerequisites,
+            plan.play_prerequisites,
             "identity_decision_id",
-            program.play_prerequisites.valid,
+            plan.play_prerequisites.valid,
         ),
         (
-            program.play_prerequisites,
+            plan.play_prerequisites,
             "witness_decision_id",
-            program.play_prerequisites.valid,
+            plan.play_prerequisites.valid,
         ),
-        (program.witnesses, "owner_decision_id", program.witnesses.valid),
-        (program.witnesses, "identity_decision_id", program.witnesses.valid),
+        (plan.witnesses, "owner_decision_id", plan.witnesses.valid),
+        (plan.witnesses, "identity_decision_id", plan.witnesses.valid),
     )
     for table, field, active in decision_fields:
         decisions = include(decisions, getattr(table, field), active)
@@ -206,56 +228,56 @@ def _scoped_relevant_decisions(
         )
         current_provenance = include(
             current_provenance,
-            program.sources.provenance_id,
-            current_sources & program.sources.valid,
+            plan.sources.provenance_id,
+            current_sources & plan.sources.valid,
         )
         current_provenance = include(
             current_provenance,
-            program.evidence_availability.provenance_id,
-            current_evidence & program.evidence_availability.valid,
+            plan.evidence_availability.provenance_id,
+            current_evidence & plan.evidence_availability.valid,
         )
         parent_active = (
             current_provenance[:, None]
-            & program.provenance.valid[:, None]
+            & plan.provenance.valid[:, None]
             & (
-                jnp.arange(program.provenance.parent_ids.shape[1])[None, :]
-                < program.provenance.parent_count[:, None]
+                jnp.arange(plan.provenance.parent_ids.shape[1])[None, :]
+                < plan.provenance.parent_count[:, None]
             )
         )
         current_provenance = include(
             current_provenance,
-            program.provenance.parent_ids,
+            plan.provenance.parent_ids,
             parent_active,
         )
         current_evidence = include(
             current_evidence,
-            program.provenance.evidence_id,
-            current_provenance & program.provenance.valid,
+            plan.provenance.evidence_id,
+            current_provenance & plan.provenance.valid,
         )
         current_guards = include(
             current_guards,
-            program.evidence_availability.guard_id,
-            current_evidence & program.evidence_availability.valid,
+            plan.evidence_availability.guard_id,
+            current_evidence & plan.evidence_availability.valid,
         )
         current_guards = include(
             current_guards,
-            program.provenance.guard_id,
-            current_provenance & program.provenance.valid,
+            plan.provenance.guard_id,
+            current_provenance & plan.provenance.valid,
         )
         current_sources = include(
             current_sources,
-            program.guards.source_id,
-            current_guards & program.guards.valid,
+            plan.guards.source_id,
+            current_guards & plan.guards.valid,
         )
         current_sources = include(
             current_sources,
-            program.evidence_availability.source_id,
-            current_evidence & program.evidence_availability.valid,
+            plan.evidence_availability.source_id,
+            current_evidence & plan.evidence_availability.valid,
         )
         current_sources = include(
             current_sources,
-            program.provenance.source_id,
-            current_provenance & program.provenance.valid,
+            plan.provenance.source_id,
+            current_provenance & plan.provenance.valid,
         )
         return (
             current_guards,
@@ -265,10 +287,10 @@ def _scoped_relevant_decisions(
         )
 
     safety_bound = (
-        program.guards.count
-        + program.sources.count
-        + program.evidence_availability.count
-        + program.provenance.count
+        plan.guards.count
+        + plan.sources.count
+        + plan.evidence_availability.count
+        + plan.provenance.count
         + jnp.int32(1)
     )
 
@@ -320,53 +342,53 @@ def _scoped_relevant_decisions(
     )
     decisions = include(
         decisions,
-        program.guards.decision_id,
-        guards & program.guards.valid,
+        plan.guards.decision_id,
+        guards & plan.guards.valid,
     )
     decisions = include(
         decisions,
-        program.provenance.inherited_decision_id,
-        provenance & program.provenance.valid,
+        plan.provenance.inherited_decision_id,
+        provenance & plan.provenance.valid,
     )
-    return decisions & program.decisions.valid
+    return decisions & plan.decisions.valid
 
 
-def _selected_relevant_decisions(
-    program: GuardedTemporalConstraintProgram,
+def relevant_decisions_for_action(
+    plan: ActionLocalPlan,
     selected_action_id: jnp.ndarray,
     frame_id: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return the selected action's dependencies in one exact frame."""
 
-    frame_capacity = program.knowledge_frames.valid.size
+    frame_capacity = plan.knowledge_frames.valid.size
     frame_in_range = (frame_id >= 0) & (frame_id < frame_capacity)
     safe_frame_id = jnp.clip(frame_id, 0, frame_capacity - 1)
     active_frames = (
-        jnp.zeros_like(program.knowledge_frames.valid)
+        jnp.zeros_like(plan.knowledge_frames.valid)
         .at[safe_frame_id]
         .set(frame_in_range)
     )
-    active_licenses = program.action_licenses.valid & (
-        program.action_licenses.action_id == selected_action_id
+    active_licenses = plan.action_licenses.valid & (
+        plan.action_licenses.action_id == selected_action_id
     )
     return _scoped_relevant_decisions(
-        program,
+        plan,
         active_frames=active_frames,
         active_licenses=active_licenses,
     )
 
 
 def profile_decision_coordinates(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Return bounded card, Source, root, and rule coordinates per Decision."""
 
-    capacity = program.decisions.valid.shape[0]
+    capacity = plan.decisions.valid.shape[0]
     sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
-    _, rule, card, _, _ = canonical_decision_keys(program)
+    _, rule, card, _, _ = canonical_decision_keys(plan)
     source = jnp.where(
-        program.decisions.valid & (program.decisions.source_id >= 0),
-        program.decisions.source_id.astype(jnp.int32),
+        plan.decisions.valid & (plan.decisions.source_id >= 0),
+        plan.decisions.source_id.astype(jnp.int32),
         sentinel,
     )
     root = jnp.full((capacity,), sentinel, dtype=jnp.int32)
@@ -378,14 +400,14 @@ def profile_decision_coordinates(
         contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
         return current.at[safe_ids].min(contributions, mode="drop")
 
-    guards = program.guards
+    guards = plan.guards
     source = scatter_min(
         source,
         guards.decision_id,
         guards.source_id.astype(jnp.int32),
         guards.valid & (guards.source_id >= 0),
     )
-    licenses = program.action_licenses
+    licenses = plan.action_licenses
     source = scatter_min(
         source,
         licenses.decision_id,
@@ -460,7 +482,7 @@ def profile_decision_coordinates(
 def _advance_sequential_search(
     carry: tuple[DepthFirstSearchState, Any],
     *,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     decision_ids: jnp.ndarray,
     reverse_values: bool,
     search_decision_count: jnp.ndarray,
@@ -535,7 +557,7 @@ def _advance_sequential_search(
             chosen_search = chosen_search.replace(
                 cursor=next_cursor, trail_domain=next_trail
             )
-            child = narrow_decision(state, program, decision_id, bit)
+            child = narrow_decision(state, plan, decision_id, bit)
             leaf = depth + 1 == search_decision_count
             choice_attempt_count, choice_overflow = saturating_add_with_overflow(
                 chosen_search.choice_attempt_count, jnp.int32(1)
@@ -690,7 +712,7 @@ def _advance_sequential_search(
                 parent_domains = state.decision_domains.at[parent_decision].set(
                     parent_domain
                 )
-                parent = _restore_solver_state(program, parent_domains)
+                parent = restore_solver_state(plan, parent_domains)
                 next_cursor = cursor_by_depth.at[depth].set(0)
                 return restored.replace(
                     depth=parent_depth,
@@ -718,8 +740,8 @@ def _advance_sequential_search(
     )
 
 
-def _run_sequential_decision_search(
-    program: GuardedTemporalConstraintProgram,
+def run_decision_search(
+    plan: ActionLocalPlan,
     *,
     root: SolverState,
     decision_ids: jnp.ndarray,
@@ -736,10 +758,10 @@ def _run_sequential_decision_search(
     order.
 
     Args:
-        program: Compiled constraint program whose decision and guard axes own
+        plan: Compiled constraint plan whose decision and guard axes own
             the fixed continuation shapes.
         root: Propagated solver state used to initialize every active lane.
-        decision_ids: Fixed-width search order over the program decision axis.
+        decision_ids: Fixed-width search order over the plan decision axis.
         search_decision_count: Scalar number of valid entries in
             ``decision_ids``.
         aggregate: Initial PyTree reducer state carried across completed leaves.
@@ -751,7 +773,7 @@ def _run_sequential_decision_search(
     Returns:
         The final reducer state and saturating scheduler diagnostics.
     """
-    decision_capacity = program.decisions.valid.shape[0]
+    decision_capacity = plan.decisions.valid.shape[0]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
     search_decision_mask = (
         jnp.zeros((decision_capacity,), dtype=jnp.bool_)
@@ -793,7 +815,7 @@ def _run_sequential_decision_search(
             search_condition,
             lambda carry: _advance_sequential_search(
                 carry,
-                program=program,
+                plan=plan,
                 decision_ids=decision_ids,
                 reverse_values=reverse_values,
                 search_decision_count=search_decision_count,

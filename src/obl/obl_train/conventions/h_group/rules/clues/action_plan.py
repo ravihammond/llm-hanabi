@@ -9,7 +9,7 @@ from jax import lax
 from ...replay.limits import MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ..relationships.schema import RelationshipState, SourceGraphBoundary
 from .branch import append_clue_branch
 from .context import ActionLocalClueContext, prepare_clue_context
@@ -63,11 +63,11 @@ def _prepare_root_clue_contexts(
 def _append_action_local_clue(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     clue: ActionLocalClueContext,
     source_boundary: SourceGraphBoundary,
     source_by_transition: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Calculate one clue meaning and append every owned canonical relation."""
 
     archive = boundary.replay
@@ -111,7 +111,7 @@ def _append_action_local_clue(
         guarded_two_save_valid,
         physical_within_capacity,
     ) = compile_clue_physical_semantics(
-        table=program.physical_predicate_sets,
+        table=plan.physical_predicate_sets,
         active=clue.valid,
         focus_card_id=clue.focus_card_id,
         focus_identity_domain=clue.outer_focus_post_clue_identity_domain,
@@ -126,7 +126,7 @@ def _append_action_local_clue(
         giver_visible_is_chop=clue.giver_visible_is_chop,
         two_save_structural=clue.identity_two_save_structural,
     )
-    program = program.replace(physical_predicate_sets=physical_predicate_sets)
+    plan = plan.replace(physical_predicate_sets=physical_predicate_sets)
 
     guarded_two_save_mask = jnp.bitwise_or.reduce(
         jnp.where(
@@ -155,16 +155,16 @@ def _append_action_local_clue(
         focus_connection.prompt_connection | focus_connection.finesse_connection
     )
 
-    program, focused_fit = append_focused_clue_licenses(
-        program,
+    plan, focused_fit = append_focused_clue_licenses(
+        plan,
         request=request,
         clue=clue,
         peer_meaning_by_identity=peer_meaning,
         physical_predicate_set_ids=physical_predicate_set_ids,
     )
-    program, good_touch_fit, hand_good_touch_masks, hand_bad_touch_masks = (
+    plan, good_touch_fit, hand_good_touch_masks, hand_bad_touch_masks = (
         append_good_touch(
-            program,
+            plan,
             boundary=boundary,
             request=request,
             clue=clue,
@@ -175,8 +175,8 @@ def _append_action_local_clue(
         )
     )
     safe_focus_slot = jnp.clip(clue.focus_slot, 0, MAX_HAND_SIZE - 1)
-    program, save_fit = append_save_principle(
-        program,
+    plan, save_fit = append_save_principle(
+        plan,
         request=request,
         clue=clue,
         source_by_transition=source_by_transition,
@@ -187,16 +187,16 @@ def _append_action_local_clue(
         physical_focus_identity_masks=clue_identity_lanes,
         focus_identity=focus_identity,
     )
-    program, tempo, tempo_fit = append_tempo(
-        program,
+    plan, tempo, tempo_fit = append_tempo(
+        plan,
         request=request,
         clue=clue,
         source_by_transition=source_by_transition,
         selected_play=selected_play,
         selected_connection=selected_connection,
     )
-    program, mcvp_fit = append_mcvp(
-        program,
+    plan, mcvp_fit = append_mcvp(
+        plan,
         request=request,
         clue=clue,
         known_trash=known_trash,
@@ -206,15 +206,15 @@ def _append_action_local_clue(
         selected_connection=selected_connection,
         tempo=tempo,
     )
-    program, guard_id, branch_fit = append_clue_branch(
-        program,
+    plan, guard_id, branch_fit = append_clue_branch(
+        plan,
         request=request,
         num_players=archive.num_players,
         clue=clue,
         source_by_transition=source_by_transition,
     )
-    program, relationships_fit = append_clue_relationship_rows(
-        program,
+    plan, relationships_fit = append_clue_relationship_rows(
+        plan,
         request=request,
         acting_player=clue.giver,
         outer_observer=archive.perspective_player,
@@ -225,8 +225,8 @@ def _append_action_local_clue(
         physical_predicate_set_ids=physical_predicate_set_ids,
         source_by_transition=source_by_transition,
     )
-    program, outputs_fit = append_direct_clue_outputs(
-        program,
+    plan, outputs_fit = append_direct_clue_outputs(
+        plan,
         request=request,
         clue=clue,
         source_by_transition=source_by_transition,
@@ -240,7 +240,7 @@ def _append_action_local_clue(
         guarded_two_save_valid=guarded_two_save_valid,
     )
     return (
-        program,
+        plan,
         physical_within_capacity
         & focused_fit
         & good_touch_fit
@@ -256,7 +256,7 @@ def _append_action_local_clue(
 def compile_clue_action_plan(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     acting_player: jnp.ndarray,
     source_boundary: SourceGraphBoundary,
     already_gotten_by_card: jnp.ndarray,
@@ -264,7 +264,7 @@ def compile_clue_action_plan(
     source_by_transition: jnp.ndarray,
     *,
     retained_action_id: jnp.ndarray | None = None,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Interpret current or historical clues and emit their canonical rows."""
 
     contexts = _prepare_root_clue_contexts(
@@ -282,35 +282,35 @@ def compile_clue_action_plan(
     )
 
     def emit_action(carry, action_id):
-        """Append one valid clue action to the growing canonical Program."""
+        """Append one valid clue action to the growing canonical Plan."""
 
-        current_program, all_within_capacity = carry
+        current_plan, all_within_capacity = carry
 
         def emit_valid(_: None):
             clue = jax.tree.map(lambda value: value[action_id], contexts)
-            emitted_program, within_capacity = _append_action_local_clue(
+            emitted_plan, within_capacity = _append_action_local_clue(
                 boundary,
                 request,
-                current_program,
+                current_plan,
                 clue,
                 source_boundary,
                 source_by_transition,
             )
-            return emitted_program, all_within_capacity & within_capacity
+            return emitted_plan, all_within_capacity & within_capacity
 
         return (
             lax.cond(
                 retained[action_id],
                 emit_valid,
-                lambda _: (current_program, all_within_capacity),
+                lambda _: (current_plan, all_within_capacity),
                 operand=None,
             ),
             None,
         )
 
-    (program, within_capacity), _ = lax.scan(
+    (plan, within_capacity), _ = lax.scan(
         emit_action,
-        (program, jnp.asarray(True, dtype=jnp.bool_)),
+        (plan, jnp.asarray(True, dtype=jnp.bool_)),
         action_axis,
     )
-    return program, within_capacity
+    return plan, within_capacity

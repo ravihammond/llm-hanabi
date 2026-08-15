@@ -1,9 +1,8 @@
-"""Solve one canonical action plan and project its supported public result.
+"""Project one completed exact catalogue into profiler-owned semantic rows.
 
-Behavioral owners populate the guarded program before this module is called.
-This module only selects the requested action-local rows, invokes an exact
-solver, and reduces solver-supported output and relationship rows into the
-fixed public projection schemas.
+Behavioral owners populate the guarded plan before this module is called.
+This module reduces solver-supported output rows into profiler-owned schemas;
+it does not compile rules, traverse physical worlds, or evaluate truth.
 """
 
 from __future__ import annotations
@@ -16,24 +15,21 @@ from jax import lax
 from ..replay.limits import (
     MAX_ACTIONS,
     MAX_HAND_SIZE,
-    MAX_TRANSITIONS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.meaning import NUM_FOCUSED_MEANINGS
-from ..solver.action_licenses import compact_action_licenses
 from ..solver.cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 )
-from ..solver.catalogue import solve_exact_catalogue_program
-from ..solver.executable import GuardedTemporalConstraintProgram
-from ..solver.knowledge_plan import knowledge_frame_id
+from ..solver.composition import solve_profiled_plan
+from ..solver.plan import ActionLocalPlan
+from ..solver.plan_compilation import knowledge_frame_id
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
-from ..solver.selected import solve_selected_action_plan
 from ..solver.vocabulary import KnowledgeFrameKind, OutputKind
 from ..solver.work import scheduler_knowledge_work_counts
-from .semantic import HSMResult
+from .profile_semantic import ProfileSemanticResult
 from .work import merge_knowledge_work_diagnostics
 
 
@@ -51,70 +47,8 @@ def _pad_diagnostic_axis(
     return padded.at[:retained].set(values[:retained])
 
 
-def _disable_nonliteral_sources(
-    program: GuardedTemporalConstraintProgram,
-    request: HSMEvaluationRequest,
-    disabled_sources: jnp.ndarray,
-) -> GuardedTemporalConstraintProgram:
-    """Make retracted convention Sources unavailable at the target root."""
-
-    sources = program.sources
-    if disabled_sources.shape != sources.valid.shape:
-        raise ValueError("disabled Source mask must match the canonical Source axis")
-    disabled = sources.valid & ~sources.literal & disabled_sources
-    return program.replace(
-        sources=sources.replace(
-            available_from_boundary=jnp.where(
-                disabled,
-                request.target_boundary + jnp.int16(1),
-                sources.available_from_boundary,
-            ).astype(jnp.int16)
-        )
-    )
-
-
-def _compact_target_action_licenses(
-    program: GuardedTemporalConstraintProgram,
-    request: HSMEvaluationRequest,
-    *,
-    catalogue_actions: bool,
-    selected_action_id: jnp.ndarray | None,
-    selected_license_capacity: int | None,
-    selected_physical_predicate_width: int | None,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Retain only target-root licenses on the selected or catalogue axis."""
-
-    licenses = program.action_licenses
-    target_rows = licenses.valid & (licenses.root_boundary == request.target_boundary)
-    if catalogue_actions:
-        compact = compact_action_licenses(licenses, target_rows)
-        return program.replace(action_licenses=compact), jnp.asarray(True)
-    if selected_action_id is None:
-        raise ValueError("selected aggregation requires one Canonical Action ID")
-    if selected_license_capacity is None or selected_physical_predicate_width is None:
-        raise ValueError("selected aggregation requires static license bounds")
-    selected_rows = target_rows & (licenses.action_id == selected_action_id)
-    raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
-    predicate_width_fits = jnp.all(
-        ~selected_rows
-        | (licenses.physical_predicate_count <= selected_physical_predicate_width)
-    )
-    compact = compact_action_licenses(
-        licenses,
-        selected_rows,
-        capacity=selected_license_capacity,
-        physical_predicate_width=selected_physical_predicate_width,
-    )
-    within_capacity = (
-        (raw_count <= selected_license_capacity)
-        & predicate_width_fits
-        & (compact.count <= compact.valid.size)
-    )
-    return program.replace(action_licenses=compact), within_capacity
-
-
 def _diagnostics_from_scheduler(
-    result: HSMResult,
+    result: ProfileSemanticResult,
     exact: Any,
     *,
     represented_decision_count: jnp.ndarray,
@@ -161,118 +95,6 @@ def _diagnostics_from_scheduler(
     )
     return merge_knowledge_work_diagnostics(
         diagnostics, scheduler_knowledge_work_counts(scheduler)
-    )
-
-
-def _project_selected_action(
-    program: GuardedTemporalConstraintProgram,
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    result: HSMResult,
-    selected_action_id: jnp.ndarray,
-    *,
-    disabled_sources: jnp.ndarray,
-    selected_license_capacity: int,
-    selected_physical_predicate_width: int,
-    merge_cache_capacity: int,
-    knowledge_cache_capacity: int,
-    knowledge_queries_enabled: bool,
-    within_capacity: jnp.ndarray,
-) -> HSMResult:
-    """Solve and project the compact selected-action classification."""
-
-    archive = boundary.replay
-    frame_id = knowledge_frame_id(
-        request.target_boundary,
-        request.perspective_player,
-        archive.num_players,
-        KnowledgeFrameKind.ONTIC,
-    )
-    exact, selected_fit = solve_selected_action_plan(
-        program,
-        frame_id=frame_id,
-        root_boundary=request.target_boundary,
-        selected_action_id=selected_action_id,
-        disabled_sources=disabled_sources,
-        license_row_capacity=selected_license_capacity,
-        physical_predicate_width=selected_physical_predicate_width,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        knowledge_queries_enabled=knowledge_queries_enabled,
-    )
-    classification = result.action_classification
-    safe_action = jnp.clip(selected_action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
-    rule_follow = (
-        jnp.zeros_like(classification.rule_follow_mask)
-        .at[:, safe_action]
-        .set(exact.rule_follow_mask)
-    )
-    rule_violation = (
-        jnp.zeros_like(classification.rule_violation_mask)
-        .at[:, safe_action]
-        .set(exact.rule_violation_mask)
-    )
-    final_follow = (
-        jnp.zeros_like(classification.final_follow_mask)
-        .at[safe_action]
-        .set(exact.final_follow)
-    )
-    final_violation = (
-        jnp.zeros_like(classification.final_violation_mask)
-        .at[safe_action]
-        .set(exact.final_violation)
-    )
-    classification = classification.replace(
-        available=classification.available
-        | (request.target_boundary < request.evidence_boundary),
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
-        final_follow_mask=final_follow,
-        final_violation_mask=final_violation,
-        focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
-        semantic_evidence_mask=jnp.zeros_like(classification.semantic_evidence_mask),
-    )
-    diagnostics = _diagnostics_from_scheduler(
-        result,
-        exact,
-        represented_decision_count=exact.decision_count,
-        represented_query_count=program.knowledge_queries.count,
-        selected_invocation_count=jnp.asarray(1, dtype=jnp.int32),
-    )
-    mistaken = exact.satisfiable & exact.universal_final_violation
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    mistaken_row = transition_axis == request.target_boundary
-    acting_player = archive.current_player[request.target_boundary.astype(jnp.int32)]
-    mistaken_actions = result.mistaken_actions.replace(
-        count=jnp.where(mistaken, 1, 0).astype(jnp.int16),
-        valid=mistaken & mistaken_row,
-        transition_index=jnp.where(mistaken & mistaken_row, transition_axis, -1),
-        historical_actor=jnp.where(
-            mistaken & mistaken_row, acting_player, jnp.int8(-1)
-        ),
-        action_id=jnp.where(
-            mistaken & mistaken_row,
-            selected_action_id.astype(jnp.int8),
-            jnp.int8(-1),
-        ),
-        rule_violation_mask=jnp.where(
-            (mistaken & mistaken_row)[:, None],
-            exact.universal_rule_violation_mask[None, :],
-            False,
-        ),
-    )
-    capacity = result.capacity_diagnostics.replace(
-        within_proven_capacity=(
-            result.capacity_diagnostics.within_proven_capacity
-            & within_capacity
-            & selected_fit
-        )
-    )
-    return result.replace(
-        action_classification=classification,
-        mistaken_actions=mistaken_actions,
-        solver_diagnostics=diagnostics,
-        capacity_diagnostics=capacity,
     )
 
 
@@ -345,14 +167,14 @@ def _accumulate_output_flags(
 
 
 def _project_notes_and_action_outputs(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: ProfileSemanticResult,
     exact: Any,
 ) -> tuple[Any, Any]:
     """Project card notes, focused meanings, and semantic evidence."""
 
-    outputs = program.output_contributions
+    outputs = plan.output_contributions
     active = exact.supported_output_active & outputs.valid
     masks = _accumulate_output_masks(
         active,
@@ -460,46 +282,30 @@ def _project_notes_and_action_outputs(
 
 
 def _project_catalogue(
-    program: GuardedTemporalConstraintProgram,
-    boundary: PreparedReplayBoundary,
+    plan: ActionLocalPlan,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: ProfileSemanticResult,
+    exact: Any,
     *,
-    merge_cache_capacity: int,
-    knowledge_cache_capacity: int,
     within_capacity: jnp.ndarray,
-) -> HSMResult:
-    """Solve a catalogue and project only exact-supported canonical outputs."""
-
-    frame_id = knowledge_frame_id(
-        request.target_boundary,
-        request.perspective_player,
-        boundary.replay.num_players,
-        KnowledgeFrameKind.ONTIC,
-    )
-    exact = solve_exact_catalogue_program(
-        program,
-        frame_id=frame_id,
-        legal_action_mask=request.legal_action_mask,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-    )
+) -> ProfileSemanticResult:
+    """Project only exact-supported canonical outputs."""
     notes, classification = _project_notes_and_action_outputs(
-        program, request, result, exact
+        plan, request, result, exact
     )
     diagnostics = _diagnostics_from_scheduler(
         result,
         exact,
-        represented_decision_count=program.decisions.count,
-        represented_query_count=program.knowledge_queries.count,
+        represented_decision_count=plan.decisions.count,
+        represented_query_count=plan.knowledge_queries.count,
         selected_invocation_count=exact.action_local_solver_invocation_count,
     )
-    output_capacity = program.output_contributions.valid.size
+    output_capacity = plan.output_contributions.valid.size
     capacity = result.capacity_diagnostics.replace(
         within_proven_capacity=(
             result.capacity_diagnostics.within_proven_capacity
             & within_capacity
-            & (program.output_contributions.count <= output_capacity)
+            & (plan.output_contributions.count <= output_capacity)
         ),
     )
     return result.replace(
@@ -510,37 +316,27 @@ def _project_catalogue(
     )
 
 
-def solve_compiled_action_plan(
-    program: GuardedTemporalConstraintProgram,
+def project_profiled_plan(
+    plan: ActionLocalPlan,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    result: HSMResult,
+    result: ProfileSemanticResult,
     *,
     disabled_sources: jnp.ndarray,
-    catalogue_actions: bool = False,
-    selected_action_id: jnp.ndarray | None = None,
-    selected_license_capacity: int | None = None,
-    selected_physical_predicate_width: int | None = None,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    knowledge_queries_enabled: bool = True,
     within_capacity: jnp.ndarray,
-) -> HSMResult:
-    """Solve and project an already-emitted canonical action-local plan.
+) -> ProfileSemanticResult:
+    """Compose one exact catalogue solve with its profiler projection.
 
     Args:
-        program: Complete guarded plan emitted by behavioral owners.
+        plan: Complete guarded plan emitted by behavioral owners.
         boundary: Prepared observer replay supplying only execution coordinates.
         request: Target, evidence, authority, and legal-action coordinates.
-        result: Fixed-shape result template carrying non-program base facts.
+        result: Fixed-shape result template carrying non-plan base facts.
         disabled_sources: Retracted canonical nonliteral Source rows.
-        catalogue_actions: Whether to solve all authority-legal actions.
-        selected_action_id: Required Canonical Action for a selected solve.
-        selected_license_capacity: Static selected Action License bound.
-        selected_physical_predicate_width: Static selected predicate width.
         merge_cache_capacity: Correctness-neutral completed-state cache bound.
         knowledge_cache_capacity: Correctness-neutral exact-knowledge cache bound.
-        knowledge_queries_enabled: Whether selected exact Knowledge Queries run.
         within_capacity: Behavioral owners' cumulative structural capacity proof.
 
     Returns:
@@ -548,43 +344,25 @@ def solve_compiled_action_plan(
         projected into the supplied fixed-shape result template.
     """
 
-    if not catalogue_actions:
-        if selected_action_id is None:
-            raise ValueError("selected aggregation requires one Canonical Action ID")
-        if (
-            selected_license_capacity is None
-            or selected_physical_predicate_width is None
-        ):
-            raise ValueError("selected aggregation requires static license bounds")
-        return _project_selected_action(
-            program,
-            boundary,
-            request,
-            result,
-            selected_action_id,
-            disabled_sources=disabled_sources,
-            selected_license_capacity=selected_license_capacity,
-            selected_physical_predicate_width=selected_physical_predicate_width,
-            merge_cache_capacity=merge_cache_capacity,
-            knowledge_cache_capacity=knowledge_cache_capacity,
-            knowledge_queries_enabled=knowledge_queries_enabled,
-            within_capacity=within_capacity,
-        )
-    program = _disable_nonliteral_sources(program, request, disabled_sources)
-    program, licenses_fit = _compact_target_action_licenses(
-        program,
-        request,
-        catalogue_actions=True,
-        selected_action_id=None,
-        selected_license_capacity=None,
-        selected_physical_predicate_width=None,
+    frame_id = knowledge_frame_id(
+        request.target_boundary,
+        request.perspective_player,
+        boundary.replay.num_players,
+        KnowledgeFrameKind.ONTIC,
     )
-    return _project_catalogue(
-        program,
-        boundary,
-        request,
-        result,
+    exact, licenses_fit = solve_profiled_plan(
+        plan,
+        frame_id=frame_id,
+        target_boundary=request.target_boundary,
+        disabled_sources=disabled_sources,
+        legal_action_mask=request.legal_action_mask,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
+    )
+    return _project_catalogue(
+        plan,
+        request,
+        result,
+        exact,
         within_capacity=within_capacity & licenses_fit,
     )

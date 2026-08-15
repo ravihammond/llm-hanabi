@@ -161,7 +161,7 @@ def _combine_physical_semantic_variants(
     two_save_clauses: CanonicalSignedDNF,
     two_save_valid: jnp.ndarray,
 ) -> tuple[CanonicalSignedDNF, jnp.ndarray]:
-    """Interleave owner-Finesse and visible-copy lanes in Program row order."""
+    """Interleave owner-Finesse and visible-copy lanes in Plan row order."""
 
     clause_shape = (
         MAX_HISTORICAL_FOCUS_LANES,

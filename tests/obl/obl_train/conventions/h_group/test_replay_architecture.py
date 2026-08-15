@@ -14,7 +14,8 @@ from obl.obl_train.conventions.h_group.rules.relationships.identity import (
     connection_obligation_identity,
     play_connection_identity,
 )
-from scripts import generate_h_group_issue_234_architecture_report as architecture
+from obl.obl_train.conventions.h_group.solver.hierarchy import reduce_hierarchy
+from scripts import generate_h_group_issue_235_architecture_report as architecture
 from tests.obl.obl_train.conventions.h_group.test_canonical_replay import (
     _boundary_zero_game,
 )
@@ -127,3 +128,34 @@ def test_selected_and_profile_requests_prepare_identical_candidate_evidence() ->
 
     assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, selected, profiled))
     assert int(lane.archive.transition_count) == 0
+
+
+def test_hierarchy_preserves_follow_violation_neither_and_precedence() -> None:
+    """The sole hierarchy owner makes the final outcomes mutually exclusive."""
+
+    hierarchy = reduce_hierarchy(
+        jnp.asarray(
+            (
+                (True, False, False, True),
+                (False, False, False, False),
+            ),
+            dtype=jnp.bool_,
+        ),
+        jnp.asarray(
+            (
+                (False, True, False, True),
+                (False, False, False, False),
+            ),
+            dtype=jnp.bool_,
+        ),
+    )
+
+    assert jnp.array_equal(
+        hierarchy.follow,
+        jnp.asarray((True, False, False, False), dtype=jnp.bool_),
+    )
+    assert jnp.array_equal(
+        hierarchy.violation,
+        jnp.asarray((False, True, False, True), dtype=jnp.bool_),
+    )
+    assert not bool(jnp.any(hierarchy.follow & hierarchy.violation))

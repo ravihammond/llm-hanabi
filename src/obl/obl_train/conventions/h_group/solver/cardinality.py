@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -23,19 +23,19 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .predicates import _guard_is_true, _source_is_active
+from .predicates import guard_is_true, source_is_active
 from .state import SolverState
 
 
 def propagate_cardinalities(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     frame_id: jnp.ndarray,
     identity_domains: jnp.ndarray,
     state: SolverState,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Propagate exact lower and upper bounds to a monotone fixed point."""
 
-    table = program.cardinalities
+    table = plan.cardinalities
     member_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
 
     def pass_once(propagation_state):
@@ -59,8 +59,8 @@ def propagate_cardinalities(
             applies = (
                 table.valid[index]
                 & (table.frame_id[index] == frame_id)
-                & _guard_is_true(program, state.decision_domains, table.guard_id[index])
-                & _source_is_active(program, state, table.source_id[index], frame_id)
+                & guard_is_true(plan, state.decision_domains, table.guard_id[index])
+                & source_is_active(plan, state, table.source_id[index], frame_id)
             )
             row_consistent = (definite_count <= table.maximum_count[index]) & (
                 possible_count >= table.minimum_count[index]

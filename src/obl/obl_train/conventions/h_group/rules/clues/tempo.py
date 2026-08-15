@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import OutputKind, OutputSubjectKind
 from ..meaning import (
     EvidenceFlag,
@@ -17,20 +17,20 @@ from .output_storage import append_rule_outputs
 
 
 def append_tempo(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
     source_by_transition: jnp.ndarray,
     selected_play: jnp.ndarray,
     selected_connection: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray, jnp.ndarray]:
     """Emit Tempo evidence and return its exact action-local truth."""
 
     tempo = selected_play & ~jnp.any(clue.newly_touched) & ~selected_connection
     valid = jnp.reshape(clue.valid & tempo, (1,))
-    program, _, _, within_capacity = append_rule_outputs(
-        program,
+    plan, _, _, within_capacity = append_rule_outputs(
+        plan,
         request=request,
         acting_player=clue.giver,
         outer_observer=request.perspective_player,
@@ -57,4 +57,4 @@ def append_tempo(
         ),
         subject_id=jnp.full(valid.shape, clue.action_id, dtype=jnp.int16),
     )
-    return program, tempo, within_capacity
+    return plan, tempo, within_capacity

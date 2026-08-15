@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from ...replay.limits import MAX_HAND_SIZE
 from ...replay.projection import HSMEvaluationRequest
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind, OutputKind, OutputSubjectKind
 from ..meaning import (
     Classifier,
@@ -55,7 +55,7 @@ def _save_principle_meaning(
 
 
 def append_save_principle(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     *,
     request: HSMEvaluationRequest,
     clue: ActionLocalClueContext,
@@ -66,7 +66,7 @@ def append_save_principle(
     physical_predicate_set_ids: jnp.ndarray,
     physical_focus_identity_masks: jnp.ndarray,
     focus_identity: jnp.ndarray,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Construct and emit ordinary and guarded urgent-protection rows."""
 
     identity_bits = clue.identity_bits
@@ -114,8 +114,8 @@ def append_save_principle(
     empty_guarded_masks = jnp.zeros(
         (guarded_valid.size, MAX_HAND_SIZE), dtype=jnp.uint32
     )
-    program, licenses_fit = append_rule_licenses(
-        program,
+    plan, licenses_fit = append_rule_licenses(
+        plan,
         root_boundary=request.target_boundary,
         valid=valid,
         positive=jnp.ones(valid.shape, dtype=jnp.bool_),
@@ -134,8 +134,8 @@ def append_save_principle(
     ordinary_evidence = jnp.reshape(clue.valid & save_by_identity[focus_identity], (1,))
     evidence_valid = jnp.concatenate((ordinary_evidence, guarded_valid))
     evidence_sets = jnp.concatenate((jnp.full((1,), -1, dtype=jnp.int32), set_ids))
-    program, _, _, outputs_fit = append_rule_outputs(
-        program,
+    plan, _, _, outputs_fit = append_rule_outputs(
+        plan,
         request=request,
         acting_player=clue.giver,
         outer_observer=request.perspective_player,
@@ -170,4 +170,4 @@ def append_save_principle(
         ),
         subject_id=jnp.full(evidence_valid.shape, clue.action_id, dtype=jnp.int16),
     )
-    return program, licenses_fit & outputs_fit
+    return plan, licenses_fit & outputs_fit

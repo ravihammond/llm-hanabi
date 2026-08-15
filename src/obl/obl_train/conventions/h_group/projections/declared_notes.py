@@ -1,4 +1,4 @@
-"""Project chronological Program declarations onto current Card Notes."""
+"""Project chronological Plan declarations onto current Card Notes."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from jax import lax
 from ..replay.limits import MAX_HAND_SIZE
 from ..rules.evidence import CardNotes
 from ..rules.meaning import NUM_FOCUSED_MEANINGS
-from ..solver.executable import GuardedTemporalConstraintProgram
+from ..solver.plan import ActionLocalPlan
 from ..solver.vocabulary import OutputKind
 
 
 def project_declared_card_notes(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     template_notes: CardNotes,
     *,
     target_boundary: jnp.ndarray,
@@ -21,8 +21,8 @@ def project_declared_card_notes(
 ) -> CardNotes:
     """Project prior declared outputs onto candidate-bounded current slots."""
 
-    outputs = program.output_contributions
-    sources = program.sources
+    outputs = plan.output_contributions
+    sources = plan.sources
     if disabled_sources.shape != sources.valid.shape:
         raise ValueError("disabled Source mask must match the canonical Source axis")
     source_id = outputs.source_id.astype(jnp.int32)

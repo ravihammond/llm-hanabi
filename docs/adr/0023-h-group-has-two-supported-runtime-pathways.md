@@ -27,7 +27,7 @@ The canonical H-Group Semantic Model supports exactly two runtime pathways:
 
 Both pathways use one implementation of Canonical Transition normalization,
 HSM Archive State reduction, Observer Replay Projection, observer-relative
-boundary preparation, action-local `SolverPlan` compilation, physical CSP
+boundary preparation, `ActionLocalPlan` compilation, physical CSP
 solving, feasible-world enumeration, H-Group rule evaluation, license
 reduction, and archive reduction. Training and profiling are separate
 compile-time projections over that shared engine, not runtime modes of a

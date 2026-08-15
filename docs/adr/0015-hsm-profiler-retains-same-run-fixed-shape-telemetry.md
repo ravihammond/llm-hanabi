@@ -14,7 +14,7 @@ the same exact evaluation that produces the compact selected-action outcome. It
 must not run a second semantic evaluation, switch to full-diagnostic mode, or
 stream search events through device callbacks.
 
-The sidecar separates program shape, solver invocations, Mistaken Action
+The sidecar separates plan shape, solver invocations, Mistaken Action
 fixed-point work, Decision traversal, physical feasibility, matching, cache
 reuse, and Work Arena scheduling. Counts saturate with overflow flags. Aggregate
 outer-observer `CardNotes` are included by default as exact Candidate Identity

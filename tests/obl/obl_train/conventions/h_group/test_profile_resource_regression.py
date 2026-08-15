@@ -454,7 +454,7 @@ def _assert_complete_bounded_report(
         "\nTECHNICAL APPENDIX\n",
         "\nGames profiled: 1\n",
         "\nAction storage: fixed size\n",
-        "\nCompiled step programs built: 2\n",
+        "\nCompiled action-local plans built: 2\n",
         f"\nGame steps run: {replay_boundary}\n",
         "\nReplay device dispatches: 1\n",
         f"\nCanonical archive transitions recorded: {replay_boundary}\n",
@@ -554,7 +554,7 @@ Play slot 1 (ID 5)
 TECHNICAL APPENDIX
 Games profiled: 1
 Action storage: fixed size
-Compiled step programs built: 2
+Compiled action-local plans built: 2
 Game steps run: 0
 Replay device dispatches: 1
 Canonical archive transitions recorded: 0

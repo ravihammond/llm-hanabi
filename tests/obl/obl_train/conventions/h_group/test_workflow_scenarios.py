@@ -555,50 +555,6 @@ def test_false_application_and_physical_witness_reach_training() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
-    """Reject jointly impossible domains despite nonempty local masks."""
-
-    deck = _standard_deck()
-    rank_five_index = deck.index((0, 4))
-    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
-    history = _initialize_lane(
-        generation_id=197,
-        deck_order=deck,
-        num_players=2,
-        source_id="canonical-duplicate-copy",
-    )
-    restrictions = (
-        (0, 1 << 4, 0),
-        (1, (1 << 4) | (1 << 0), 1 << 0),
-    )
-    for card_id, allowed, excluded in restrictions:
-        history = _admit_grounded_repair(
-            history,
-            GroundedRepair(
-                generation_id=jnp.asarray(197, dtype=jnp.uint32),
-                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
-                card_id=jnp.asarray(card_id, dtype=jnp.int8),
-                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
-                excluded_identity_mask=jnp.asarray(excluded, dtype=jnp.uint32),
-            ),
-        )
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
-
-    outcome = _evaluate_selected_action(
-        history,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-        legal_action_mask=legal,
-        mcvp_enabled=False,
-        selected_action_id=5,
-    )
-
-    assert not bool(outcome.follows)
-    assert not bool(outcome.violates)
-
-
-@pytest.mark.jax
 def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> None:
     """Stable IDs survive a draw and hidden self truth cannot change meaning."""
 

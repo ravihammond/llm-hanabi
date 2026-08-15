@@ -7,12 +7,15 @@ evidence without affecting semantic solver results.
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
+from flax import struct
 from jax import lax
 
 from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -25,8 +28,79 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     dtype=jnp.int8,
 )
 
-from .cache import KnowledgeWorkCache
-from .results import KnowledgeWorkCounts, SchedulerDiagnostics
+@struct.dataclass
+class KnowledgeWorkCounts:
+    """Saturating request-local measurements for exact knowledge work."""
+
+    frame_solve_requests: jnp.ndarray
+    frame_cache_hits: jnp.ndarray
+    frame_cache_misses: jnp.ndarray
+    frame_cache_fallbacks: jnp.ndarray
+    query_cache_hits: jnp.ndarray
+    query_cache_misses: jnp.ndarray
+    query_cache_fallbacks: jnp.ndarray
+    cardinality_passes_avoided: jnp.ndarray
+    cardinality_propagation_passes: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_matching_reused_results: jnp.ndarray
+    supported_identity_edges: jnp.ndarray
+    matching_avoided_duplicate_work: jnp.ndarray
+    semantic_cells_attempted: jnp.ndarray
+    semantic_cells_verified: jnp.ndarray
+    semantic_cell_counter_overflow: jnp.ndarray
+    mistaken_action_fixed_point_passes: jnp.ndarray
+    historical_roots_evaluated: jnp.ndarray
+    decision_choice_attempts: jnp.ndarray
+    immediately_inconsistent_choices: jnp.ndarray
+    completed_residuals: jnp.ndarray
+    retained_interpretations: jnp.ndarray
+    completed_state_reuses: jnp.ndarray
+    cache_misses: jnp.ndarray
+    cache_fallbacks: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    per_decision_choice_attempts: jnp.ndarray
+    per_decision_feasible_children: jnp.ndarray
+    per_decision_contradictory_children: jnp.ndarray
+    per_decision_completed_residuals: jnp.ndarray
+    search_counter_overflow: jnp.ndarray
+    per_decision_counter_overflow: jnp.ndarray
+
+
+@struct.dataclass
+class SchedulerDiagnostics:
+    """Bounded work measurements emitted by one exact traversal."""
+
+    completed_branch_count: jnp.ndarray
+    reused_residual_count: jnp.ndarray
+    distinct_guard_reuse_count: jnp.ndarray
+    cache_miss_count: jnp.ndarray
+    cache_fallback_count: jnp.ndarray
+    knowledge_frame_solve_requests: jnp.ndarray
+    knowledge_frame_cache_hits: jnp.ndarray
+    knowledge_frame_cache_misses: jnp.ndarray
+    knowledge_frame_cache_fallbacks: jnp.ndarray
+    knowledge_query_cache_hits: jnp.ndarray
+    knowledge_query_cache_misses: jnp.ndarray
+    knowledge_query_cache_fallbacks: jnp.ndarray
+    cardinality_passes_avoided: jnp.ndarray
+    cardinality_propagation_passes: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_matching_reused_results: jnp.ndarray
+    supported_identity_edges: jnp.ndarray
+    matching_avoided_duplicate_work: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    semantic_cell_attempt_count: jnp.ndarray
+    semantic_cell_verified_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    decision_feasible_child_count: jnp.ndarray
+    decision_contradictory_child_count: jnp.ndarray
+    decision_completed_residual_count: jnp.ndarray
+    counter_overflow: jnp.ndarray
+    decision_counter_overflow: jnp.ndarray
 
 
 def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
@@ -159,13 +233,13 @@ def saturating_add_with_overflow(
     return jnp.where(overflow, maximum, left + right), overflow
 
 
-def _empty_scheduler_diagnostics(
-    program: GuardedTemporalConstraintProgram,
+def empty_scheduler_diagnostics(
+    plan: ActionLocalPlan,
 ) -> SchedulerDiagnostics:
     """Return zeroed exact-search work for one compiled Decision shape."""
 
     zero = jnp.asarray(0, dtype=jnp.int32)
-    decision_capacity = program.decisions.valid.shape[0]
+    decision_capacity = plan.decisions.valid.shape[0]
     return SchedulerDiagnostics(
         completed_branch_count=zero,
         reused_residual_count=zero,
@@ -215,7 +289,7 @@ def _empty_scheduler_diagnostics(
     )
 
 
-def _add_scheduler_diagnostics(
+def add_scheduler_diagnostics(
     left: SchedulerDiagnostics,
     right: SchedulerDiagnostics,
 ) -> SchedulerDiagnostics:
@@ -321,7 +395,7 @@ def _saturating_sum_counts(values: jnp.ndarray) -> jnp.ndarray:
     )
 
 
-def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
+def knowledge_work_counts(work: Any) -> KnowledgeWorkCounts:
     """Project request-local cache state to compact work measurements."""
 
     return KnowledgeWorkCounts(

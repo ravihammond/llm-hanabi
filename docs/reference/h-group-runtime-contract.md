@@ -20,7 +20,7 @@ the same implementation of:
 
 - Canonical Transition normalization and HSM Archive State reduction;
 - observer-relative replay and boundary preparation;
-- action-local `SolverPlan` compilation;
+- `ActionLocalPlan` compilation;
 - exact physical CSP solving and feasible-world enumeration;
 - Level-1 H-Group rule evaluation and hierarchy-resolved license reduction;
   and
@@ -32,7 +32,7 @@ physical solver, one feasible-world enumerator, one semantic rule
 implementation, one license reducer, and one archive reducer. Neither pathway
 may carry a parallel implementation or rerun semantics to produce detail.
 
-`SolverPlan`, boundary plans, worker messages, internal tensors, collectors,
+`ActionLocalPlan`, boundary preparations, worker messages, internal tensors, collectors,
 rule tables, solver modules, report-model types, and telemetry transport are
 private implementation details. They are not package exports or library
 extension points. The engine has no configurable compiler, solver, rule,
@@ -76,7 +76,7 @@ registry is the physical deck bound; Play Connections and obligations each
 have at most one owner row per Stable Card ID, so each is bounded by 50.
 
 `PreparedReplayBoundary` reuses the archive's fixed five-slot and 25-identity axes.
-Action-local `SolverPlan` retains one query, two complementary Convention
+Each action slice in `ActionLocalPlan` retains one query, two complementary Convention
 Applications, one exact-one Meaning Constraint, and two justification leaves.
 Feasible physical worlds are folded exactly into classification and belief
 support; no feasible-world table or diagnosis table is retained.

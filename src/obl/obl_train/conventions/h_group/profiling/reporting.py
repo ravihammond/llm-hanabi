@@ -288,7 +288,7 @@ def profile_structured_result(
             "violation_count": sum(action["violates"] for action in actions),
         },
         "calculation": {
-            "program": _json_dataclass_fields(telemetry.program),
+            "plan": _json_dataclass_fields(telemetry.plan),
             "search": _json_dataclass_fields(telemetry.search),
             "rates": profile_rate_records(telemetry),
             "capacity": _json_dataclass_fields(telemetry.capacity_diagnostics),

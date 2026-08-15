@@ -1,4 +1,4 @@
-"""Initialize fixed-capacity exact-solver programs for one topology.
+"""Allocate fixed-capacity canonical action-local plans for one topology.
 
 The constructors allocate every solver-owned table with a fixed JAX shape and
 an empty valid prefix. Callers must supply a validated RuntimeShape; no
@@ -10,7 +10,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE
-from .capacities import ProgramTable, RuntimeShape
+from .capacities import PlanRelation, RuntimeShape
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from ..history.source_schema import (
     EvidenceAvailabilityTable,
@@ -26,7 +26,7 @@ from .decision_schema import (
     DecisionTable,
     GuardTable,
 )
-from .executable import GuardedTemporalConstraintProgram
+from .plan import ActionLocalPlan
 from .knowledge_schema import (
     CardinalityTable,
     IdentityRestrictionTable,
@@ -45,7 +45,7 @@ from .vocabulary import (
 
 
 def _base(capacity: int) -> dict[str, jnp.ndarray]:
-    """Return empty count and validity axes for one bounded program table."""
+    """Return empty count and validity axes for one bounded plan table."""
 
     return {
         "count": jnp.asarray(0, dtype=jnp.int32),
@@ -60,10 +60,10 @@ def _refs(capacity: int, amount: int = 1) -> jnp.ndarray:
     return jnp.full(shape, NULL_ROW_ID, dtype=jnp.int32)
 
 
-def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgram:
-    """Allocate owner-local empty program tables for one static topology."""
+def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
+    """Allocate owner-local empty plan tables for one static topology."""
 
-    capacity = capacities[ProgramTable.DECISIONS]
+    capacity = capacities[PlanRelation.DECISIONS]
     decisions = DecisionTable(
         **_base(capacity),
         kind=jnp.zeros(capacity, jnp.uint8),
@@ -71,14 +71,14 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         domain_mask=jnp.zeros(capacity, jnp.uint32),
         source_id=_refs(capacity),
     )
-    capacity = capacities[ProgramTable.GUARDS]
+    capacity = capacities[PlanRelation.GUARDS]
     guards = GuardTable(
         **_base(capacity),
         decision_id=_refs(capacity),
         allowed_value_mask=jnp.zeros(capacity, jnp.uint32),
         source_id=_refs(capacity),
     )
-    capacity = capacities[ProgramTable.KNOWLEDGE_FRAMES]
+    capacity = capacities[PlanRelation.KNOWLEDGE_FRAMES]
     frames = KnowledgeFrameTable(
         **_base(capacity),
         kind=jnp.zeros(capacity, jnp.uint8),
@@ -86,7 +86,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         observer_player=jnp.zeros(capacity, jnp.int8),
         source_id=_refs(capacity),
     )
-    capacity = capacities[ProgramTable.IDENTITY_RESTRICTIONS]
+    capacity = capacities[PlanRelation.IDENTITY_RESTRICTIONS]
     restrictions = IdentityRestrictionTable(
         **_base(capacity),
         frame_id=_refs(capacity),
@@ -96,7 +96,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         source_id=_refs(capacity),
         allowed_identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
-    capacity = capacities[ProgramTable.KNOWLEDGE_QUERIES]
+    capacity = capacities[PlanRelation.KNOWLEDGE_QUERIES]
     queries = KnowledgeQueryTable(
         **_base(capacity),
         kind=jnp.zeros(capacity, jnp.uint8),
@@ -107,7 +107,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         source_id=_refs(capacity),
         identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
-    capacity = capacities[ProgramTable.CARDINALITIES]
+    capacity = capacities[PlanRelation.CARDINALITIES]
     cardinalities = CardinalityTable(
         **_base(capacity),
         frame_id=_refs(capacity),
@@ -119,7 +119,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         maximum_count=jnp.zeros(capacity, jnp.uint8),
         identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
-    capacity = capacities[ProgramTable.FOCUSED_INTERPRETATIONS]
+    capacity = capacities[PlanRelation.FOCUSED_INTERPRETATIONS]
     focused = FocusedInterpretationTable(
         **_base(capacity),
         source_id=_refs(capacity),
@@ -133,14 +133,14 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
     )
     connections, prerequisites, witnesses, obligations, progress = (
         empty_relationship_tables(
-            connection_capacity=capacities[ProgramTable.PLAY_CONNECTIONS],
-            prerequisite_capacity=capacities[ProgramTable.PLAY_PREREQUISITES],
-            witness_capacity=capacities[ProgramTable.WITNESSES],
-            obligation_capacity=capacities[ProgramTable.OBLIGATIONS],
-            progress_capacity=capacities[ProgramTable.PROGRESS],
+            connection_capacity=capacities[PlanRelation.PLAY_CONNECTIONS],
+            prerequisite_capacity=capacities[PlanRelation.PLAY_PREREQUISITES],
+            witness_capacity=capacities[PlanRelation.WITNESSES],
+            obligation_capacity=capacities[PlanRelation.OBLIGATIONS],
+            progress_capacity=capacities[PlanRelation.PROGRESS],
         )
     )
-    capacity = capacities[ProgramTable.ACTION_LICENSES]
+    capacity = capacities[PlanRelation.ACTION_LICENSES]
     licenses = ActionLicenseTable(
         **_base(capacity),
         positive=jnp.zeros(capacity, jnp.bool_),
@@ -175,7 +175,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
         kind=jnp.zeros(capacity, jnp.uint8),
     )
-    capacity = capacities[ProgramTable.SOURCES]
+    capacity = capacities[PlanRelation.SOURCES]
     sources = SourceTable(
         **_base(capacity),
         literal=jnp.zeros(capacity, jnp.bool_),
@@ -183,7 +183,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         available_from_boundary=jnp.zeros(capacity, jnp.int16),
         provenance_id=_refs(capacity),
     )
-    capacity = capacities[ProgramTable.EVIDENCE_AVAILABILITY]
+    capacity = capacities[PlanRelation.EVIDENCE_AVAILABILITY]
     evidence = EvidenceAvailabilityTable(
         **_base(capacity),
         available=jnp.zeros(capacity, jnp.bool_),
@@ -192,7 +192,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         guard_id=_refs(capacity),
         provenance_id=_refs(capacity),
     )
-    capacity = capacities[ProgramTable.PROVENANCE]
+    capacity = capacities[PlanRelation.PROVENANCE]
     provenance = ProvenanceTable(
         **_base(capacity),
         source_id=_refs(capacity),
@@ -204,7 +204,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         boundary=jnp.zeros(capacity, jnp.int16),
         parent_ids=_refs(capacity, 4),
     )
-    capacity = capacities[ProgramTable.OUTPUT_CONTRIBUTIONS]
+    capacity = capacities[PlanRelation.OUTPUT_CONTRIBUTIONS]
     outputs = OutputContributionTable(
         **_base(capacity),
         positive=jnp.zeros(capacity, jnp.bool_),
@@ -233,7 +233,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         application_subject_id=jnp.full((capacity,), -1, dtype=jnp.int32),
         application_provenance_id=jnp.full((capacity,), -1, dtype=jnp.int32),
     )
-    capacity = capacities[ProgramTable.PHYSICAL_PREDICATE_SETS]
+    capacity = capacities[PlanRelation.PHYSICAL_PREDICATE_SETS]
     physical_predicates = PhysicalPredicateSetTable(
         **_base(capacity),
         clause_count=jnp.zeros((capacity,), dtype=jnp.int32),
@@ -268,7 +268,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
             dtype=jnp.uint8,
         ),
     )
-    capacity = capacities[ProgramTable.PREDICATE_FORMULAS]
+    capacity = capacities[PlanRelation.PREDICATE_FORMULAS]
     predicate_formulas = PredicateFormulaTable(
         **_base(capacity),
         kind=jnp.zeros((capacity,), dtype=jnp.uint8),
@@ -277,7 +277,7 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         left_id=_refs(capacity),
         right_id=_refs(capacity),
     )
-    return GuardedTemporalConstraintProgram(
+    return ActionLocalPlan(
         decisions,
         guards,
         frames,
@@ -300,16 +300,16 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
     )
 
 
-def empty_constraint_program(
+def empty_action_local_plan(
     shape: RuntimeShape,
-) -> GuardedTemporalConstraintProgram:
+) -> ActionLocalPlan:
     """Allocate canonical padding for a private compiler shape.
 
     Args:
         shape: Proof-derived compiler capacities for the selected topology.
 
     Returns:
-        An empty numeric program with invalid, canonically padded rows.
+        An empty numeric plan with invalid, canonically padded rows.
     """
 
     return _empty_tables(shape.compiler.table_rows)

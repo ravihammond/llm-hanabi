@@ -8,7 +8,7 @@ from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.action_licenses import append_classification_licenses
-from ...solver.executable import GuardedTemporalConstraintProgram
+from ...solver.plan import ActionLocalPlan
 from ...solver.vocabulary import LicenseKind
 from ..clues.availability import direct_qualifying_clue_remains
 from ..evidence import empty_action_classification
@@ -22,16 +22,16 @@ from .classification import compile_play_discard_classification
 
 
 def _append_source_save_response_licenses(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     *,
     retained_action_id: jnp.ndarray | None,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Project canonical historical Save relationships into Play violations."""
 
-    interpretations = program.focused_interpretations
-    outputs = program.output_contributions
+    interpretations = plan.focused_interpretations
+    outputs = plan.output_contributions
     hand = boundary.hand_card_ids
     hand_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
     focus_matches = hand[:, None] == interpretations.focus_card_id[None, :]
@@ -61,15 +61,15 @@ def _append_source_save_response_licenses(
     )
     opportunity_capacity = valid.size
     count = jnp.sum(valid, dtype=jnp.int32)
-    start = program.action_licenses.count.astype(jnp.int32)
-    within_capacity = start + count <= program.action_licenses.valid.size
+    start = plan.action_licenses.count.astype(jnp.int32)
+    within_capacity = start + count <= plan.action_licenses.valid.size
     packed = jnp.nonzero(valid, size=opportunity_capacity, fill_value=0)[0]
     axis = jnp.arange(opportunity_capacity, dtype=jnp.int32)
     write = within_capacity & (axis < count)
     target = jnp.where(
         write,
         start + axis,
-        program.action_licenses.valid.size,
+        plan.action_licenses.valid.size,
     )
     output_id = interpretations.output_start[packed]
     safe_output = jnp.clip(output_id, 0, outputs.valid.size - 1)
@@ -89,54 +89,54 @@ def _append_source_save_response_licenses(
         .at[:, 0]
         .set(jnp.where(output_exists, outputs.identity_mask[safe_output], 0))
     )
-    licenses = program.action_licenses.replace(
+    licenses = plan.action_licenses.replace(
         count=jnp.where(within_capacity, start + count, start),
-        valid=program.action_licenses.valid.at[target].set(write, mode="drop"),
-        positive=program.action_licenses.positive.at[target].set(
+        valid=plan.action_licenses.valid.at[target].set(write, mode="drop"),
+        positive=plan.action_licenses.positive.at[target].set(
             write, mode="drop"
         ),
-        root_boundary=program.action_licenses.root_boundary.at[target].set(
+        root_boundary=plan.action_licenses.root_boundary.at[target].set(
             jnp.where(write, request.target_boundary, -1).astype(jnp.int16),
             mode="drop",
         ),
-        action_id=program.action_licenses.action_id.at[target].set(
+        action_id=plan.action_licenses.action_id.at[target].set(
             jnp.where(write, play_action[packed], -1).astype(jnp.int8), mode="drop"
         ),
-        classifier_id=program.action_licenses.classifier_id.at[target].set(
+        classifier_id=plan.action_licenses.classifier_id.at[target].set(
             jnp.where(write, int(Classifier.PLAY_RESPONSE), -1).astype(jnp.int8),
             mode="drop",
         ),
-        decision_id=program.action_licenses.decision_id.at[target].set(
+        decision_id=plan.action_licenses.decision_id.at[target].set(
             -1, mode="drop"
         ),
-        guard_id=program.action_licenses.guard_id.at[target].set(
+        guard_id=plan.action_licenses.guard_id.at[target].set(
             jnp.where(write, interpretations.guard_id[packed], -1), mode="drop"
         ),
-        source_id=program.action_licenses.source_id.at[target].set(
+        source_id=plan.action_licenses.source_id.at[target].set(
             jnp.where(write, interpretations.source_id[packed], -1), mode="drop"
         ),
-        required_source_count=program.action_licenses.required_source_count.at[
+        required_source_count=plan.action_licenses.required_source_count.at[
             target
         ].set(0, mode="drop"),
-        required_source_ids=program.action_licenses.required_source_ids.at[target].set(
+        required_source_ids=plan.action_licenses.required_source_ids.at[target].set(
             -1, mode="drop"
         ),
         physical_predicate_count=(
-            program.action_licenses.physical_predicate_count.at[target].set(
+            plan.action_licenses.physical_predicate_count.at[target].set(
                 jnp.where(write, physical_count, 0), mode="drop"
             )
         ),
-        physical_card_ids=program.action_licenses.physical_card_ids.at[target].set(
+        physical_card_ids=plan.action_licenses.physical_card_ids.at[target].set(
             jnp.where(write[:, None], physical_cards, -1), mode="drop"
         ),
         physical_identity_masks=(
-            program.action_licenses.physical_identity_masks.at[target].set(
+            plan.action_licenses.physical_identity_masks.at[target].set(
                 jnp.where(write[:, None], physical_masks, jnp.uint32(0)),
                 mode="drop",
             )
         ),
         physical_predicate_set_count=(
-            program.action_licenses.physical_predicate_set_count.at[target].set(
+            plan.action_licenses.physical_predicate_set_count.at[target].set(
                 jnp.where(
                     write & output_exists,
                     outputs.physical_predicate_set_count[safe_output],
@@ -146,7 +146,7 @@ def _append_source_save_response_licenses(
             )
         ),
         physical_predicate_set_ids=(
-            program.action_licenses.physical_predicate_set_ids.at[target].set(
+            plan.action_licenses.physical_predicate_set_ids.at[target].set(
                 jnp.where(
                     write[:, None] & output_exists[:, None],
                     outputs.physical_predicate_set_ids[safe_output],
@@ -156,7 +156,7 @@ def _append_source_save_response_licenses(
             )
         ),
         physical_predicate_set_expected=(
-            program.action_licenses.physical_predicate_set_expected.at[target].set(
+            plan.action_licenses.physical_predicate_set_expected.at[target].set(
                 jnp.where(
                     write[:, None] & output_exists[:, None],
                     outputs.physical_predicate_set_expected[safe_output],
@@ -165,7 +165,7 @@ def _append_source_save_response_licenses(
                 mode="drop",
             )
         ),
-        formula_id=program.action_licenses.formula_id.at[target].set(
+        formula_id=plan.action_licenses.formula_id.at[target].set(
             jnp.where(
                 write & output_exists,
                 outputs.formula_id[safe_output],
@@ -173,7 +173,7 @@ def _append_source_save_response_licenses(
             ),
             mode="drop",
         ),
-        formula_expected=program.action_licenses.formula_expected.at[target].set(
+        formula_expected=plan.action_licenses.formula_expected.at[target].set(
             jnp.where(
                 write & output_exists,
                 outputs.formula_expected[safe_output],
@@ -181,16 +181,16 @@ def _append_source_save_response_licenses(
             ),
             mode="drop",
         ),
-        kind=program.action_licenses.kind.at[target].set(
+        kind=plan.action_licenses.kind.at[target].set(
             jnp.where(write, int(LicenseKind.VIOLATION), 0).astype(jnp.uint8),
             mode="drop",
         ),
     )
-    return program.replace(action_licenses=licenses), within_capacity
+    return plan.replace(action_licenses=licenses), within_capacity
 
 
 def append_play_discard_action_plan(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     source_relationships: RelationshipState,
@@ -198,7 +198,7 @@ def append_play_discard_action_plan(
     early_game: jnp.ndarray,
     *,
     retained_action_id: jnp.ndarray | None = None,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+) -> tuple[ActionLocalPlan, jnp.ndarray]:
     """Append one action-local Play/Discard and response plan directly.
 
     Historical clue interpretation has already emitted its canonical Sources
@@ -207,7 +207,7 @@ def append_play_discard_action_plan(
     focus, touch geometry, or clue meaning.
 
     Args:
-        program: Canonical executable plan receiving current Action Licenses.
+        plan: Canonical executable plan receiving current Action Licenses.
         boundary: Prepared current replay boundary.
         request: Authority legality and evaluation coordinate.
         source_relationships: Accepted chronological relationship projection.
@@ -260,17 +260,17 @@ def append_play_discard_action_plan(
         dtype=jnp.int32,
     )
     licenses, within_capacity = append_classification_licenses(
-        program.action_licenses,
+        plan.action_licenses,
         root_boundary=request.target_boundary,
         classifier_ids=classifier_ids,
         rule_follow=classification.rule_follow_mask[classifier_ids],
         rule_violation=classification.rule_violation_mask[classifier_ids],
     )
-    program = program.replace(action_licenses=licenses)
-    program, save_responses_fit = _append_source_save_response_licenses(
-        program,
+    plan = plan.replace(action_licenses=licenses)
+    plan, save_responses_fit = _append_source_save_response_licenses(
+        plan,
         boundary,
         request,
         retained_action_id=retained_action_id,
     )
-    return program, within_capacity & save_responses_fit
+    return plan, within_capacity & save_responses_fit

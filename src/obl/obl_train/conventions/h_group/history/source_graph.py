@@ -16,7 +16,7 @@ from ..replay.limits import (
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import ObserverReplayProjection
 from ..replay.state import ActionKind, CardZone
-from ..solver.executable import GuardedTemporalConstraintProgram
+from ..solver.plan import ActionLocalPlan
 from ..rules.clues.context import ActionLocalClueContext, prepare_clue_context
 from ..rules.clues.direct_play import direct_play_meaning
 from ..rules.clues.good_touch import project_source_good_touch
@@ -46,13 +46,13 @@ from .source_advancement import (
 
 
 def install_clue_sources(
-    program: GuardedTemporalConstraintProgram,
+    plan: ActionLocalPlan,
     archive: ObserverReplayProjection,
     target_boundary: jnp.ndarray,
     *,
     transition_capacity: int,
-) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray, jnp.ndarray]:
-    """Install accepted historical clue Sources into the canonical program."""
+) -> tuple[ActionLocalPlan, jnp.ndarray, jnp.ndarray]:
+    """Install accepted historical clue Sources into the canonical plan."""
 
     transition_axis = jnp.arange(transition_capacity, dtype=jnp.int16)
     source_transition_valid = (transition_axis < target_boundary) & (
@@ -65,7 +65,7 @@ def install_clue_sources(
             == int(ActionKind.REVEAL_RANK)
         )
     )
-    source_capacity = program.sources.valid.size
+    source_capacity = plan.sources.valid.size
     source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
     source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
     within_capacity = source_count <= source_capacity
@@ -75,10 +75,10 @@ def install_clue_sources(
         fill_value=0,
     )[0]
     source_valid = within_capacity & (source_axis < source_count)
-    sources = program.sources.replace(
+    sources = plan.sources.replace(
         count=jnp.where(within_capacity, source_count, 0),
         valid=source_valid,
-        literal=jnp.zeros_like(program.sources.literal),
+        literal=jnp.zeros_like(plan.sources.literal),
         source_transition_index=jnp.where(
             source_valid, source_transition_indices, 0
         ).astype(jnp.int16),
@@ -92,7 +92,7 @@ def install_clue_sources(
         .set(source_axis, mode="drop")
     )
     return (
-        program.replace(sources=sources),
+        plan.replace(sources=sources),
         source_by_transition,
         within_capacity,
     )

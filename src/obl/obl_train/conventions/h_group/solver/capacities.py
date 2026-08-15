@@ -18,8 +18,8 @@ class RetainedProjection(str, Enum):
     PROFILER = "profiler"
 
 
-class ProgramTable(IntEnum):
-    """Typed Guarded Temporal Constraint Program table ordering."""
+class PlanRelation(IntEnum):
+    """Typed Guarded Temporal Constraint Plan table ordering."""
 
     DECISIONS = 0
     GUARDS = 1
@@ -76,7 +76,7 @@ class StaticHistoryShape:
 
 @dataclass(frozen=True)
 class CompilerShape:
-    """Proof-derived compiler row capacities in :class:`ProgramTable` order.
+    """Proof-derived compiler row capacities in :class:`PlanRelation` order.
 
     Attributes:
         table_rows: Per-table row capacities covering every emission domain.
@@ -105,7 +105,7 @@ class RuntimeShape:
     Attributes:
         topology: Static standard-Hanabi geometry.
         history: Topology-wide Replay Boundary bounds.
-        compiler: Proof-derived Guarded Temporal Constraint Program capacities.
+        compiler: Proof-derived Guarded Temporal Constraint Plan capacities.
         caches: Optional exact-work cache widths.
     """
 
@@ -122,7 +122,7 @@ _TOPOLOGIES = {
     5: (4, 49, 72),
 }
 
-# The offline emission-domain proof uses ProgramTable order. Retained constants
+# The offline emission-domain proof uses PlanRelation order. Retained constants
 # contain no proof prose, byte accounting, or diagnostic payload.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (
@@ -151,7 +151,7 @@ _COMPILER_ROWS = {
         1780,
         720,
         40995,
-        72000,
+        1,
         2250,
         356,
         445,
@@ -161,7 +161,7 @@ _COMPILER_ROWS = {
         445,
         16335,
         89,
-        64080,
+        1,
         4450,
         3084,
         1485,
@@ -193,7 +193,7 @@ _COMPILER_ROWS = {
         1600,
         972,
         53150,
-        97200,
+        1,
         2025,
         320,
         400,
@@ -203,7 +203,7 @@ _COMPILER_ROWS = {
         400,
         25493,
         80,
-        77760,
+        1,
         4000,
         2979,
         2000,
@@ -235,7 +235,7 @@ _COMPILER_ROWS = {
         1264,
         1280,
         68436,
-        128000,
+        1,
         2000,
         316,
         316,
@@ -245,7 +245,7 @@ _COMPILER_ROWS = {
         316,
         23267,
         79,
-        101120,
+        1,
         3950,
         2819,
         2725,
@@ -277,7 +277,7 @@ _COMPILER_ROWS = {
         1152,
         1460,
         77098,
-        146000,
+        1,
         1825,
         288,
         288,
@@ -287,7 +287,7 @@ _COMPILER_ROWS = {
         288,
         25574,
         72,
-        105120,
+        1,
         3600,
         2785,
         3360,
