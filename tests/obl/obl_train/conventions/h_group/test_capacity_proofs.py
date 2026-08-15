@@ -60,7 +60,7 @@ def test_offline_proof_covers_each_retained_projection_family(
     players: int,
     projection: RetainedProjection,
 ) -> None:
-    """Retained rows cover independently derived compiler emission domains."""
+    """Retained rows exactly match independently proven emission domains."""
 
     retained = retained_runtime_shape(players, projection)
     proven = compiler_row_minima(
@@ -69,14 +69,7 @@ def test_offline_proof_covers_each_retained_projection_family(
     )
 
     assert len(proven) == len(PlanRelation)
-    assert all(
-        runtime_rows >= proven_rows
-        for runtime_rows, proven_rows in zip(
-            retained.compiler.table_rows,
-            proven,
-            strict=True,
-        )
-    )
+    assert retained.compiler.table_rows == proven
 
 
 def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:

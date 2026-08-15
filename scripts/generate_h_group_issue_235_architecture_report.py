@@ -491,13 +491,15 @@ def _render(
             "| --- | --- |",
             "| Partial `SolverPlan` and `_shared_core` compiler/solver | Deleted; one `ActionLocalPlan` remains. |",
             "| `GuardedTemporalConstraintProgram` and translator/remap stage | Deleted; compilers write the executable relations directly. |",
-            "| Physical semantic helper, world-fold helper, and solver tracer | Deleted; matching, Semantic Cell traversal, and fold have one owner each. |",
+            "| Duplicate Action License activation, Semantic Cell traversal, feasible-world fold, hierarchy, physical helper, and solver tracer routes | Deleted; `activation.py`, `semantic_cells.py`, `fold.py`, and `hierarchy.py` are the sole canonical owners. |",
             "| `solver/selected.py` and `solver/catalogue.py` orchestration split | Deleted; `solve.py` owns one action and `profile_collector.py` only folds action lanes. |",
             "| `HSMResult`, generic solver results, and solver presentation diagnostics | Deleted; training returns `FollowViolation`, profiler state is projection-owned. |",
             "| Result-to-plan-to-rehydrated-result round trip | Deleted; profiler composition finalizes beliefs and work once downstream of the solve. |",
             "| Derived static physical-plan arrays and physical predicate remap tables | Deleted; canonical relations are consumed directly. |",
             "| Generic catch-alls, forwarding facades, private reach-through, aliases, and compatibility shims | Statically prohibited by this generator. |",
-            "| Obsolete capacity/cache/test seams | Deleted; only correctness-neutral runtime caches and the independent offline capacity proof remain. |",
+            "| Retained compiler capacities and plan allocation | `solver/capacities.py` owns the exact offline proof minima for every relation in both 2–5-player specializations; `plan_storage.py` allocates only those rows. |",
+            "| Former profiler layouts for inactive `knowledge_queries` and `evidence_availability` relations | Deleted; both retained specializations allocate only one invalid fixed-schema sentinel row for each relation in every topology. |",
+            "| Obsolete caches, diagnostics, validators, layout imports, proof rows, allocators, and private compatibility/layout tests | Deleted; retained caches are correctness-neutral and the independent offline proof rejects both under-allocation and unexplained over-allocation. |",
             "",
             "No fallback, comparison, dormant compatibility path, generic evaluation "
             "mode, duplicate activation pass, duplicate traversal, or generic rich "
