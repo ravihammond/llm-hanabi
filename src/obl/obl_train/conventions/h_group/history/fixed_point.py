@@ -19,12 +19,11 @@ from ..rules.clues.licenses import clue_action_license_capacity
 from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.capacities import RuntimeShape
 from ..solver.work import KnowledgeWorkCounts
-from ..solver.solve import solve_action_plan
+from ..solver.solve import solve_historical_action_plan
 from ..solver.vocabulary import KnowledgeFrameKind, LicenseKind
 from ..solver.work import (
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
-    scheduler_knowledge_work_counts,
 )
 from .source_types import SourceNodeKind
 
@@ -293,7 +292,7 @@ def _evaluate_historical_roots(
             current_satisfiable, current_final, current_rule, current_work, fit = (
                 current
             )
-            exact, root_fit = solve_action_plan(
+            exact, root_fit = solve_historical_action_plan(
                 plan,
                 frame_id=frame_id,
                 root_boundary=boundary,
@@ -301,11 +300,9 @@ def _evaluate_historical_roots(
                 disabled_sources=disabled_sources,
                 license_row_capacity=license_capacity,
                 physical_predicate_width=shape.topology.hand_size,
-                merge_cache_capacity=shape.caches.merges,
                 knowledge_cache_capacity=shape.caches.knowledge_queries,
-                knowledge_queries_enabled=False,
             )
-            root_work = scheduler_knowledge_work_counts(exact.scheduler).replace(
+            root_work = exact.work.replace(
                 historical_roots_evaluated=jnp.asarray(1, dtype=jnp.int32),
                 retained_interpretations=exact.retained_interpretation_count,
             )

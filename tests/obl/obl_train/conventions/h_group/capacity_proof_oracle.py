@@ -241,9 +241,9 @@ _SELECTED_INACTIVE_TABLES = {
     "evidence_availability",
 }
 
-# Both retained runtime compositions compile chronological and exact work with
-# ``knowledge_queries_enabled=False``. These former profiler-only tables own no
-# emission site; one invalid sentinel row remains for fixed-schema indexing.
+# Both retained runtime compositions omit these former profiler-only tables.
+# They own no emission site; one invalid sentinel row remains for fixed-schema
+# indexing inside the exact-engine relation schema.
 _RETAINED_INACTIVE_TABLES = {
     "knowledge_queries",
     "evidence_availability",

@@ -9,15 +9,12 @@ solve used by selected training and profiling.
 
 from __future__ import annotations
 
-import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE, NUM_IDENTITIES
+from ...replay.limits import MAX_HAND_SIZE, NUM_IDENTITIES
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
-from ..evidence import ActionClassification
-from ..meaning import Classifier, EvidenceFlag
 from ..relationships.responses import ActionRelationshipFacts
 
 
@@ -48,7 +45,7 @@ class PlayDiscardFacts:
     chop: jnp.ndarray
 
 
-def _classify_play_discard(
+def classify_play_discard_action(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
@@ -57,7 +54,7 @@ def _classify_play_discard(
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
 ) -> PlayDiscardFacts:
-    """Derive generic current-action facts from canonical exact inputs.
+    """Derive one current-action classification from canonical exact inputs.
 
     Args:
         boundary: Prepared observer boundary. Physical truth is restricted to
@@ -83,13 +80,9 @@ def _classify_play_discard(
     is_play = (play_slot >= 0) & (play_slot < hand_size)
     is_discard = (action >= 0) & (action < hand_size)
     slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
-    action_legal = request.legal_action_mask[
-        jnp.clip(action, 0, request.legal_action_mask.size - 1)
-    ]
     active = (
         boundary.active
         & boundary.fixed_evidence_feasible
-        & action_legal
         & (is_play | is_discard)
         & boundary.cell_valid[slot]
     )
@@ -151,115 +144,3 @@ def _classify_play_discard(
         known_trash=known_trash,
         chop=chop,
     )
-
-
-def _install_rule_rows(
-    classification: ActionClassification,
-    play_discard: PlayDiscardFacts,
-) -> ActionClassification:
-    """Install owner-emitted rows and Play/Discard explanation evidence."""
-
-    rule_follow = classification.rule_follow_mask
-    rule_violation = classification.rule_violation_mask
-    play_discard_rows = (
-        (
-            Classifier.PLAY_RESPONSE,
-            play_discard.play_follow,
-            play_discard.play_violation,
-        ),
-        (
-            Classifier.TRASH_BEFORE_CHOP,
-            play_discard.trash_follow,
-            play_discard.trash_violation,
-        ),
-        (
-            Classifier.EARLY_GAME,
-            play_discard.early_follow,
-            play_discard.early_violation,
-        ),
-    )
-    for classifier, follow, violation in play_discard_rows:
-        row = int(classifier)
-        rule_follow = rule_follow.at[row].set(
-            jnp.where(play_discard.active, follow, rule_follow[row])
-        )
-        rule_violation = rule_violation.at[row].set(
-            jnp.where(play_discard.active, violation, rule_violation[row])
-        )
-    evidence = classification.semantic_evidence_mask
-    evidence = evidence.at[:, int(EvidenceFlag.KNOWN_TRASH_DISCARD)].set(
-        jnp.where(
-            play_discard.active,
-            play_discard.known_trash,
-            evidence[:, int(EvidenceFlag.KNOWN_TRASH_DISCARD)],
-        )
-    )
-    evidence = evidence.at[:, int(EvidenceFlag.CHOP_DISCARD)].set(
-        jnp.where(
-            play_discard.active,
-            play_discard.chop,
-            evidence[:, int(EvidenceFlag.CHOP_DISCARD)],
-        )
-    )
-    return classification.replace(
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
-        semantic_evidence_mask=evidence,
-    )
-
-
-def compile_play_discard_classification(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    classification: ActionClassification,
-    relationships: ActionRelationshipFacts,
-    candidate_identity_masks: jnp.ndarray,
-    qualifying_clue_remains: jnp.ndarray,
-    early_game: jnp.ndarray,
-) -> ActionClassification:
-    """Compile one action-local Play/Discard classification before solving.
-
-    Args:
-        boundary: Prepared observer-relative replay boundary.
-        request: Evaluation coordinate and authority-provided legal actions.
-        classification: Existing clue-family rows and semantic evidence.
-        relationships: Catalogue-width durable readiness, Prompt/Finesse
-            response, and effective-gotten facts produced by the relationship
-            owner.
-        candidate_identity_masks: Exact current-actor Knowledge Frame result
-            with shape ``[MAX_HAND_SIZE]``.
-        qualifying_clue_remains: Scalar clue-owned non-Tempo Play/Save fact used
-            only by Early Game.
-        early_game: Scalar chronological Early Game fact.
-
-    Returns:
-        Classification whose Play/Discard and relationship response
-        rows are ready to become exact Action Licenses, and whose discard
-        evidence is ready to become candidate-filtered exact output rows.
-    """
-
-    def classify_action(
-        action_id: jnp.ndarray,
-        relationship_facts: ActionRelationshipFacts,
-    ) -> PlayDiscardFacts:
-        """Compile owner-local facts for one fixed action coordinate."""
-
-        action = action_id.astype(jnp.int32)
-        hand_size = boundary.hand_size.astype(jnp.int32)
-        play_slot = action - hand_size
-        is_play = (play_slot >= 0) & (play_slot < hand_size)
-        is_discard = (action >= 0) & (action < hand_size)
-        slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
-        return _classify_play_discard(
-            boundary,
-            request,
-            action_id,
-            relationship_facts,
-            candidate_identity_masks,
-            qualifying_clue_remains,
-            early_game,
-        )
-
-    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
-    play_discard = jax.vmap(classify_action)(action_axis, relationships)
-    return _install_rule_rows(classification, play_discard)

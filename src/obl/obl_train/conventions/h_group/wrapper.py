@@ -10,15 +10,10 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .runtime import (
-    HGroupLaneState,
-    advance_h_group_lane,
-    evaluate_h_group_selected_action,
-    h_group_generation_id,
-    h_group_constraint_info,
-    initialize_h_group_lane_from_authority,
-    project_h_group_legal_actions,
-)
+from .projections.selected import FollowViolation, evaluate_selected_action
+from .replay import CanonicalReplay, HGroupLaneState
+
+_REPLAY = CanonicalReplay()
 
 
 @struct.dataclass
@@ -59,8 +54,8 @@ class HGroupWrapper(JaxMARLWrapper):
         """Reset authority and initialize exactly one HSM Archive Generation."""
 
         obs, env_state = self._env.reset(key, **kwargs)
-        lane = initialize_h_group_lane_from_authority(
-            generation_id=h_group_generation_id(key),
+        lane = _REPLAY.initialize_from_authority(
+            generation_id=_REPLAY.generation_id(key),
             authority_state=env_state,
         )
         return obs, HGroupWrapperState(env_state=env_state, hsm_lane=lane)
@@ -95,30 +90,18 @@ class HGroupWrapper(JaxMARLWrapper):
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
-        legal_by_agent = jnp.stack(
-            [
-                self._env.get_legal_moves(state.env_state)[agent_id]
-                for agent_id in self.agents
-            ]
-        )
-        authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
-        canonical_legal = project_h_group_legal_actions(
-            state.hsm_lane,
-            authority_legal,
-        )
-        classification = evaluate_h_group_selected_action(
+        classification = evaluate_selected_action(
             state.hsm_lane,
             selected_action_id=selected_action,
             num_players=self.num_agents,
             mcvp_enabled=self._mcvp_enabled,
-            authority_legal_action_mask=canonical_legal,
         )
 
         step_key, reset_key = jax.random.split(key)
         stepped_obs, stepped_env_state, reward, done, authority_info = (
             self._env.step_env(step_key, state.env_state, action)
         )
-        advanced_lane = advance_h_group_lane(
+        advanced_lane = _REPLAY.advance(
             state.hsm_lane,
             selected_action_id=selected_action,
         )
@@ -128,7 +111,7 @@ class HGroupWrapper(JaxMARLWrapper):
             """Construct replacement authority and archive state after terminal."""
 
             reset_obs, reset_env_state = self._env.reset(reset_key)
-            reset_lane = initialize_h_group_lane_from_authority(
+            reset_lane = _REPLAY.initialize_from_authority(
                 generation_id=next_generation_id,
                 authority_state=reset_env_state,
             )
@@ -144,7 +127,7 @@ class HGroupWrapper(JaxMARLWrapper):
             keep_generation,
             operand=None,
         )
-        constraint_info = h_group_constraint_info(
+        constraint_info = _constraint_info(
             classification,
             num_agents=self.num_agents,
             acting_agent_index=acting_agent,
@@ -170,6 +153,36 @@ def _next_generation_id(generation_id: jnp.ndarray) -> jnp.ndarray:
 
     candidate = generation_id + jnp.asarray(1, dtype=jnp.uint32)
     return jnp.where(candidate == 0, jnp.asarray(1, dtype=jnp.uint32), candidate)
+
+
+def _constraint_info(
+    result: FollowViolation,
+    *,
+    num_agents: int,
+    acting_agent_index: jnp.ndarray,
+) -> dict[str, jnp.ndarray]:
+    """Project the selected result onto its acting-agent rollout fields."""
+
+    if num_agents < 2 or num_agents > 5:
+        raise ValueError("HSM constraint projection requires two to five agents")
+    if acting_agent_index.shape != () or acting_agent_index.dtype != jnp.dtype(
+        jnp.int8
+    ):
+        raise ValueError("acting agent index violates its fixed scalar schema")
+    if not isinstance(acting_agent_index, jax.core.Tracer):
+        agent_index = int(acting_agent_index)
+        if agent_index < 0 or agent_index >= num_agents:
+            raise ValueError("acting agent is outside the environment topology")
+
+    is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent_index
+    acting_mask = is_acting_player.astype(jnp.float32)
+    return jax.lax.stop_gradient(
+        {
+            "is_acting_player": is_acting_player,
+            "hsm_follow": acting_mask * result.follows.astype(jnp.float32),
+            "hsm_violation": acting_mask * result.violates.astype(jnp.float32),
+        }
+    )
 
 
 def _h_group_step_info(

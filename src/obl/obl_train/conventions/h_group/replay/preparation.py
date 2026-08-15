@@ -143,7 +143,7 @@ def prepare_observer_boundary(
 
     Args:
         archive: Authority-neutral physical chronology for one generation.
-        request: Observer, target, evidence, and authority-legality coordinate.
+        request: Observer, target, evidence, and topology coordinate.
 
     Returns:
         Prepared semantic input containing no hidden scalar identity truth.

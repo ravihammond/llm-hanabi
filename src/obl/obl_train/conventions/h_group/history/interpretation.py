@@ -16,38 +16,24 @@ from flax import struct
 from jax import lax
 
 from ..replay.limits import (
-    MAX_ACTIONS,
     MAX_HAND_SIZE,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
+from ..rules.clues.action_plan import compile_clue_action_plan
+from ..rules.play_discard.early_game import is_early_game
+from ..rules.play_discard.plan import append_play_discard_action_plan
+from ..solver.knowledge import solve_knowledge_frame
+from ..solver.plan import ActionLocalPlan
+from ..solver.plan_compilation import compile_action_local_plan, knowledge_frame_id
+from ..solver.state import SolverState, initialize_solver_state
+from ..solver.vocabulary import KnowledgeFrameKind
+from .source_graph import compile_source_graph, install_clue_sources
+from .source_types import ChronologicalSourceGraph, SourceGraphView
+from .source_view import source_graph_view
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
-
-from ..solver.knowledge import solve_knowledge_frame, solve_knowledge_queries
-from ..solver.vocabulary import KnowledgeFrameKind
-from ..solver.state import initialize_solver_state
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-from ..rules.clues.action_plan import compile_clue_action_plan
-from .source_view import source_graph_view
-from ..rules.play_discard.early_game import is_early_game
-from ..solver.plan_compilation import (
-    compile_action_local_plan,
-    knowledge_frame_id,
-)
-from ..solver.plan import ActionLocalPlan
-from .source_graph import compile_source_graph, install_clue_sources
-from .source_types import ChronologicalSourceGraph
-from ..rules.play_discard.plan import append_play_discard_action_plan
-from ..solver.state import SolverState
-
 
 @struct.dataclass
 class ChronologicalKnowledgeCompilation:
@@ -113,6 +99,22 @@ class PreparedHistory:
     within_capacity: jnp.ndarray
 
 
+@struct.dataclass
+class PreparedCurrentAction:
+    """Once-prepared Source state shared by current candidate compilations.
+
+    Attributes:
+        history: Accepted action plan after Mistaken Action resolution.
+        source_view: Resolved chronological Sources and relationships at the
+            inspected Replay Boundary.
+        early_game: Shared chronological Early Game state at that boundary.
+    """
+
+    history: PreparedHistory
+    source_view: SourceGraphView
+    early_game: jnp.ndarray
+
+
 def _map_valid_prefix(
     valid: jnp.ndarray,
     empty_value: Any,
@@ -160,8 +162,6 @@ def compile_chronological_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
-    *,
-    knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
     """Compile chronological knowledge for one observer-relative boundary.
 
@@ -185,13 +185,6 @@ def compile_chronological_knowledge(
         KnowledgeFrameKind.CURRENT_ACTOR,
     )
     solver_state = initialize_solver_state(plan)
-    if knowledge_queries_enabled:
-        solver_state = lax.cond(
-            plan.knowledge_queries.count > 0,
-            lambda state: solve_knowledge_queries(plan, state),
-            lambda state: state,
-            solver_state,
-        )
     solution = solve_knowledge_frame(plan, current_frame_id, solver_state)
     safe_hand_card_ids = jnp.maximum(hand_card_ids, 0)
     candidate_masks = solution.identity_domains[safe_hand_card_ids]
@@ -339,11 +332,6 @@ def interpret_accepted_actions(
     accepted_valid = accepted_boundary < request.target_boundary
     accepted_actor = projection.current_player[accepted_boundary]
     accepted_action_id = projection.transition_action_id[accepted_boundary]
-    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
-    historical_legal = accepted_valid[:, None] & (
-        action_axis[None, :] == accepted_action_id[:, None]
-    )
-    accepted_legal_action_mask = historical_legal
     root_count = accepted_capacity
     source_transition_count = accepted_capacity
 
@@ -370,14 +358,12 @@ def interpret_accepted_actions(
         root_valid = (
             accepted_valid[root_id]
             & (root_actor >= 0)
-            & jnp.any(accepted_legal_action_mask[root_id])
+            & (accepted_action_id[root_id] >= 0)
+            & (accepted_action_id[root_id] < request.noop_action_id)
         )
 
         def emit_valid(_: None):
-            root_request = request.replace(
-                target_boundary=root_boundary,
-                legal_action_mask=accepted_legal_action_mask[root_id],
-            )
+            root_request = request.replace(target_boundary=root_boundary)
             action_boundary = _action_local_boundary(boundary, root_boundary)
             source_view = source_graph_view(
                 source_graph,
@@ -392,7 +378,7 @@ def interpret_accepted_actions(
                 source_view.chronology.already_gotten_before[root_boundary],
                 source_view.chronology.effective_identity_mask_before[root_boundary],
                 source_by_transition,
-                retained_action_id=accepted_action_id[root_id],
+                accepted_action_id[root_id],
             )
             emitted_plan, play_discard_fit = append_play_discard_action_plan(
                 emitted_plan,
@@ -405,7 +391,7 @@ def interpret_accepted_actions(
                     root_boundary,
                     compilation.actor_candidate_identity_masks,
                 ),
-                retained_action_id=accepted_action_id[root_id],
+                action_id=accepted_action_id[root_id],
             )
             return (
                 emitted_plan,
@@ -450,31 +436,25 @@ def interpret_accepted_actions(
     )
 
 
-def append_current_action_plans(
+def prepare_current_action(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     history: PreparedHistory,
     disabled_sources: jnp.ndarray,
-    *,
-    selected_action_id: jnp.ndarray | None,
-) -> PreparedHistory:
-    """Append current semantics from the resolved canonical Source lifecycle.
+) -> PreparedCurrentAction:
+    """Prepare current chronological Source state exactly once per boundary.
 
     Args:
         boundary: Prepared observer-relative replay and physical evidence.
         compilation: Literal chronological knowledge and current hand domains.
-        request: Current target boundary, observer, and legal action catalogue.
+        request: Current target boundary, observer, and topology coordinate.
         history: Accepted action plans and canonical Sources.
         disabled_sources: Completed canonical Source-row set from the fixed
             point.
-        selected_action_id: Optional single action retained by training; the
-            profiler passes ``None`` to retain every legal candidate.
-
     Returns:
-        The same canonical plan with current clue, relationship, and
-        Play/Discard rows appended from a masked graph. Accepted rows retain
-        their original Source IDs and stable relationship identities.
+        Shared resolved Source state from which each action-local candidate is
+        independently compiled.
     """
 
     transition_capacity = history.historical_roots.valid.size
@@ -489,48 +469,64 @@ def append_current_action_plans(
         source_graph,
         request.target_boundary,
     )
+    return PreparedCurrentAction(
+        history=history.replace(
+            source_graph=source_graph,
+            disabled_sources=disabled_sources,
+        ),
+        source_view=current_source_view,
+        early_game=is_early_game(
+            boundary,
+            request.target_boundary,
+            compilation.actor_candidate_identity_masks,
+        ),
+    )
+
+
+def compile_current_action_plan(
+    boundary: PreparedReplayBoundary,
+    compilation: ChronologicalKnowledgeCompilation,
+    request: HSMEvaluationRequest,
+    prepared: PreparedCurrentAction,
+    action_id: jnp.ndarray,
+) -> PreparedHistory:
+    """Compile one current candidate over once-prepared historical state."""
 
     def append_current_clue(plan: ActionLocalPlan):
-        """Append the sole valid current root's legal clue meanings."""
+        """Append the sole current candidate's clue meaning, when applicable."""
 
         emitted, within_capacity = compile_clue_action_plan(
             boundary,
             request,
             plan,
             boundary.actor,
-            current_source_view.target,
-            current_source_view.chronology.already_gotten_before[
+            prepared.source_view.target,
+            prepared.source_view.chronology.already_gotten_before[
                 request.target_boundary
             ],
-            current_source_view.chronology.effective_identity_mask_before[
+            prepared.source_view.chronology.effective_identity_mask_before[
                 request.target_boundary
             ],
-            history.source_by_transition,
-            retained_action_id=selected_action_id,
+            prepared.history.source_by_transition,
+            action_id,
         )
         return emitted, within_capacity
 
-    plan, clue_within_capacity = append_current_clue(history.plan)
+    plan, clue_within_capacity = append_current_clue(prepared.history.plan)
     plan, play_discard_within_capacity = append_play_discard_action_plan(
         plan,
         boundary,
         request,
-        current_source_view.relationships,
+        prepared.source_view.relationships,
         compilation.candidate_identity_masks,
-        is_early_game(
-            boundary,
-            request.target_boundary,
-            compilation.actor_candidate_identity_masks,
-        ),
-        retained_action_id=selected_action_id,
+        prepared.early_game,
+        action_id=action_id,
     )
-    return history.replace(
+    return prepared.history.replace(
         plan=plan,
-        source_graph=source_graph,
-        disabled_sources=disabled_sources,
         within_capacity=(
-            history.within_capacity
-            & current_source_view.relationships.within_capacity
+            prepared.history.within_capacity
+            & prepared.source_view.relationships.within_capacity
             & clue_within_capacity
             & play_discard_within_capacity
         ),

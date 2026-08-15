@@ -15,9 +15,12 @@ import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import FollowViolation, HGroupRuntime
-from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.projections.selected import (
+    evaluate_selected_action,
+)
 from obl.obl_train.conventions.h_group.replay import (
     BoundaryZeroGame,
+    CanonicalReplay,
     GroundedRepair,
     HGroupLaneState,
 )
@@ -32,6 +35,8 @@ from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     KnowledgeQuery,
     supported_identities,
 )
+
+_REPLAY = CanonicalReplay()
 
 _DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
     name="boundary-zero-duplicate-rank-five",
@@ -121,7 +126,7 @@ def _initialize_lane(
     draw_valid = jnp.arange(50, dtype=jnp.int16) < draw_count
     draw_identity = jnp.zeros((50,), dtype=jnp.uint8)
     draw_identity = draw_identity.at[:draw_count].set(identities[dealt:])
-    return h_group_runtime.initialize_h_group_lane(
+    return _REPLAY.initialize(
         generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
         boundary_zero_game=BoundaryZeroGame(
             num_players=jnp.asarray(num_players, dtype=jnp.int8),
@@ -142,7 +147,7 @@ def _record_action(
 ) -> HGroupLaneState:
     """Append one accepted action through the durable runtime seam."""
 
-    return h_group_runtime.advance_h_group_lane(
+    return _REPLAY.advance(
         lane,
         selected_action_id=jnp.asarray(action_id, dtype=jnp.int8),
     )
@@ -154,7 +159,8 @@ def _admit_grounded_repair(
 ) -> HGroupLaneState:
     """Admit one Grounded Repair through the durable runtime seam."""
 
-    return h_group_runtime.admit_h_group_repair(lane, repair)
+    archive = _REPLAY.admit_grounded_repair(lane.archive, repair)
+    return lane.replace(archive=jax.lax.stop_gradient(archive))
 
 
 def _seed_deck(
@@ -166,8 +172,8 @@ def _seed_deck(
     authority = jaxmarl.make("hanabi", num_agents=num_players)
     reset_key = keys_from_game_seed_range(game_seed, 1)[0]
     _, state = authority.reset(reset_key)
-    lane = h_group_runtime.initialize_h_group_lane_from_authority(
-        generation_id=h_group_runtime.h_group_generation_id(reset_key),
+    lane = _REPLAY.initialize_from_authority(
+        generation_id=_REPLAY.generation_id(reset_key),
         authority_state=state,
     )
     archive = lane.archive
@@ -274,12 +280,11 @@ def _evaluate_selected_action(
     assert target_boundary == evidence_boundary == boundary
     assert perspective_player == int(history.archive.current_player[boundary])
     assert bool(legal_action_mask[selected_action_id])
-    return h_group_runtime.evaluate_h_group_selected_action(
-        h_group_runtime.HGroupLaneState(archive=history.archive),
+    return evaluate_selected_action(
+        HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         num_players=int(history.archive.num_players),
         mcvp_enabled=mcvp_enabled,
-        authority_legal_action_mask=legal_action_mask[:49],
     )
 
 
@@ -338,8 +343,8 @@ def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None
         num_players=2,
         source_id="canonical-exact-solver",
     )
-    outcome = h_group_runtime.evaluate_h_group_selected_action(
-        h_group_runtime.HGroupLaneState(archive=history.archive),
+    outcome = evaluate_selected_action(
+        HGroupLaneState(archive=history.archive),
         selected_action_id=jnp.asarray(5, dtype=jnp.int8),
         num_players=2,
     )
@@ -1513,6 +1518,7 @@ def test_historical_two_save_and_current_focus_share_profiler_selected_plan(
         "16",
         "--num-players",
         "2",
+        "--show-search-choices",
     )
     outcome = structured["outcome"]
     historical_focus = next(
@@ -1522,9 +1528,10 @@ def test_historical_two_save_and_current_focus_share_profiler_selected_plan(
     )
     rank_two_mask = sum(1 << identity for identity in range(1, 25, 5))
     assert historical_focus["candidate_identity_mask"] == rank_two_mask
-    assert historical_focus["semantic_evidence"][
-        "Could be saved because it may be a 2"
-    ] == rank_two_mask
+    assert (
+        historical_focus["semantic_evidence"]["Could be saved because it may be a 2"]
+        == rank_two_mask
+    )
 
     current = next(
         action for action in outcome["classifications"] if action["action_id"] == 16
@@ -1567,9 +1574,24 @@ def test_historical_two_save_and_current_focus_share_profiler_selected_plan(
         "follows": bool(training.follows),
         "violates": bool(training.violates),
     } == profiled
-    assert outcome["calculation"]["search"]["exact_solver_invocations"] == outcome[
-        "summary"
-    ]["legal_action_count"]
+    assert (
+        outcome["calculation"]["search"]["exact_solver_invocations"]
+        == outcome["summary"]["legal_action_count"]
+    )
+    assert (
+        outcome["calculation"]["plan"]["current_roots"]
+        == outcome["summary"]["legal_action_count"]
+    )
+    detail = outcome["search_choices"]
+    detailed_action_ids = {
+        action_id
+        for action_id, valid in zip(detail["action_id"], detail["valid"], strict=True)
+        if valid
+    }
+    assert detailed_action_ids
+    assert detailed_action_ids <= {
+        action["action_id"] for action in outcome["classifications"]
+    }
 
 
 @pytest.mark.jax

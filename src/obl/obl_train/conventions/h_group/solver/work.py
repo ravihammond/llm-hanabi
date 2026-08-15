@@ -14,19 +14,7 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .plan import ActionLocalPlan
-from .limits import MAX_DECISION_DIAGNOSTIC_ROWS
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 @struct.dataclass
 class KnowledgeWorkCounts:
@@ -58,13 +46,7 @@ class KnowledgeWorkCounts:
     completed_state_reuses: jnp.ndarray
     cache_misses: jnp.ndarray
     cache_fallbacks: jnp.ndarray
-    search_decision_mask: jnp.ndarray
-    per_decision_choice_attempts: jnp.ndarray
-    per_decision_feasible_children: jnp.ndarray
-    per_decision_contradictory_children: jnp.ndarray
-    per_decision_completed_residuals: jnp.ndarray
     search_counter_overflow: jnp.ndarray
-    per_decision_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -134,31 +116,7 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         completed_state_reuses=zero,
         cache_misses=zero,
         cache_fallbacks=zero,
-        search_decision_mask=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.bool_,
-        ),
-        per_decision_choice_attempts=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_feasible_children=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_contradictory_children=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_completed_residuals=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
         search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-        per_decision_counter_overflow=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
-            dtype=jnp.bool_,
-        ),
     )
 
 
@@ -193,25 +151,7 @@ def scheduler_knowledge_work_counts(
         completed_state_reuses=scheduler.reused_residual_count,
         cache_misses=scheduler.cache_miss_count,
         cache_fallbacks=scheduler.cache_fallback_count,
-        search_decision_mask=pad_profile_decision_axis(
-            scheduler.search_decision_mask
-        ),
-        per_decision_choice_attempts=pad_profile_decision_axis(
-            scheduler.decision_choice_attempt_count
-        ),
-        per_decision_feasible_children=pad_profile_decision_axis(
-            scheduler.decision_feasible_child_count
-        ),
-        per_decision_contradictory_children=pad_profile_decision_axis(
-            scheduler.decision_contradictory_child_count
-        ),
-        per_decision_completed_residuals=pad_profile_decision_axis(
-            scheduler.decision_completed_residual_count
-        ),
         search_counter_overflow=scheduler.counter_overflow,
-        per_decision_counter_overflow=pad_profile_decision_axis(
-            scheduler.decision_counter_overflow
-        ),
     )
 
 
@@ -368,22 +308,6 @@ def add_scheduler_diagnostics(
     )
 
 
-def pad_profile_decision_axis(
-    values: jnp.ndarray,
-    *,
-    fill_value: int | bool = 0,
-) -> jnp.ndarray:
-    """Pad a shape-sized Decision axis to the profiler capacity."""
-
-    retained = min(values.shape[0], MAX_DECISION_DIAGNOSTIC_ROWS)
-    padded = jnp.full(
-        (MAX_DECISION_DIAGNOSTIC_ROWS,) + values.shape[1:],
-        fill_value,
-        dtype=values.dtype,
-    )
-    return padded.at[:retained].set(values[:retained])
-
-
 def _saturating_sum_counts(values: jnp.ndarray) -> jnp.ndarray:
     """Return a saturating sum over one fixed count vector."""
 
@@ -425,31 +349,7 @@ def knowledge_work_counts(work: Any) -> KnowledgeWorkCounts:
         completed_state_reuses=jnp.asarray(0, dtype=jnp.int32),
         cache_misses=jnp.asarray(0, dtype=jnp.int32),
         cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-        search_decision_mask=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.bool_,
-        ),
-        per_decision_choice_attempts=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_feasible_children=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_contradictory_children=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
-        per_decision_completed_residuals=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS,),
-            dtype=jnp.int32,
-        ),
         search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-        per_decision_counter_overflow=jnp.zeros(
-            (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
-            dtype=jnp.bool_,
-        ),
     )
 
 

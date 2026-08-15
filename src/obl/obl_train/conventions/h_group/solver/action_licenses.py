@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ..replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
 from .license_schema import ActionLicenseTable
 from .vocabulary import LicenseKind
 
@@ -13,6 +12,7 @@ def append_classification_licenses(
     licenses: ActionLicenseTable,
     *,
     root_boundary: jnp.ndarray,
+    action_id: jnp.ndarray,
     classifier_ids: jnp.ndarray,
     rule_follow: jnp.ndarray,
     rule_violation: jnp.ndarray,
@@ -22,9 +22,10 @@ def append_classification_licenses(
     Args:
         licenses: Existing fixed-capacity executable Action License table.
         root_boundary: Scalar Replay Boundary owning every appended row.
+        action_id: Scalar Canonical Action ID owning every contribution.
         classifier_ids: Stable classifier IDs with shape ``[rule]``.
-        rule_follow: Follow values with shape ``[rule, MAX_ACTIONS]``.
-        rule_violation: Violation values with the same shape and action order.
+        rule_follow: Follow values with shape ``[rule]``.
+        rule_violation: Violation values with the same shape.
 
     Returns:
         The table with true contributions packed after its valid prefix and a
@@ -32,33 +33,23 @@ def append_classification_licenses(
         padded reference fields retain canonical null values.
 
     Raises:
-        ValueError: If the rule or action axes do not match the contract.
+        ValueError: If the rule axis does not match the contract.
     """
 
     rule_count = classifier_ids.shape[0]
-    if rule_follow.shape != (rule_count, MAX_ACTIONS):
+    if rule_follow.shape != (rule_count,):
         raise ValueError("Follow classification shape does not match rule IDs")
     if rule_violation.shape != rule_follow.shape:
         raise ValueError("Violation classification shape does not match Follow")
-    current_action_count = 2 * MAX_HAND_SIZE
-    current_follow = rule_follow[:, :current_action_count]
-    current_violation = rule_violation[:, :current_action_count]
-    contribution_valid = jnp.concatenate(
-        (current_follow.reshape(-1), current_violation.reshape(-1))
+    contribution_valid = jnp.concatenate((rule_follow, rule_violation))
+    opportunity_action = jnp.full((2 * rule_count,), action_id, dtype=jnp.int32)
+    opportunity_classifier = jnp.concatenate(
+        (classifier_ids.astype(jnp.int32), classifier_ids.astype(jnp.int32))
     )
-    action_ids = jnp.broadcast_to(
-        jnp.arange(current_action_count, dtype=jnp.int32)[None, :],
-        current_follow.shape,
-    ).reshape(-1)
-    classifier_rows = jnp.broadcast_to(
-        classifier_ids.astype(jnp.int32)[:, None], current_follow.shape
-    ).reshape(-1)
-    opportunity_action = jnp.concatenate((action_ids, action_ids))
-    opportunity_classifier = jnp.concatenate((classifier_rows, classifier_rows))
     opportunity_kind = jnp.concatenate(
         (
-            jnp.full(action_ids.shape, int(LicenseKind.FOLLOW), dtype=jnp.uint8),
-            jnp.full(action_ids.shape, int(LicenseKind.VIOLATION), dtype=jnp.uint8),
+            jnp.full((rule_count,), int(LicenseKind.FOLLOW), dtype=jnp.uint8),
+            jnp.full((rule_count,), int(LicenseKind.VIOLATION), dtype=jnp.uint8),
         )
     )
     opportunity_capacity = contribution_valid.size

@@ -12,24 +12,13 @@ import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import (
-    MAX_ACTIONS,
     MAX_CARDS,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from .plan import ActionLocalPlan
 from .vocabulary import LicenseKind, NUM_CLASSIFIERS, OutputSubjectKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
-
 from .predicates import (
     license_required_sources_are_active,
     physical_predicate_conjunction_holds,
@@ -52,7 +41,7 @@ def _reduce_output_contributions(
     formula_truth: jnp.ndarray,
     predicate_set_truth: jnp.ndarray,
     physical_identity_domains: jnp.ndarray | None,
-    selected_action_id: jnp.ndarray | None,
+    selected_action_id: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Reduce output rows by destination after evaluating their gates.
 
@@ -109,13 +98,12 @@ def _reduce_output_contributions(
         & output_formula_active
         & (~has_connection_package | connection_package_holds[safe_output_connections])
     )
-    if selected_action_id is not None:
-        action_subject = outputs.application_subject_kind == int(
-            OutputSubjectKind.CANONICAL_ACTION
-        )
-        output_contribution_active &= ~action_subject | (
-            outputs.application_subject_id == selected_action_id.astype(jnp.int16)
-        )
+    action_subject = outputs.application_subject_kind == int(
+        OutputSubjectKind.CANONICAL_ACTION
+    )
+    output_contribution_active &= ~action_subject | (
+        outputs.application_subject_id == selected_action_id.astype(jnp.int16)
+    )
     safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
     selected_identity_mask = jnp.where(
         has_connection_package,
@@ -293,7 +281,7 @@ def activate_action_licenses(
     *,
     license_row_active: jnp.ndarray | None = None,
     source_row_active: jnp.ndarray | None = None,
-    selected_action_id: jnp.ndarray | None = None,
+    selected_action_id: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Evaluate one verified interpretation's fixed-shape reducer inputs.
 
@@ -386,23 +374,23 @@ def activate_action_licenses(
         & license_predicate_sets_active
         & license_formula_active
     )
-    safe_actions = jnp.maximum(licenses.action_id, 0)
     safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
-    positive = active & licenses.positive
-    negative = active & ~licenses.positive
+    selected_action = licenses.action_id == selected_action_id
+    positive = active & selected_action & licenses.positive
+    negative = active & selected_action & ~licenses.positive
 
     def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
-        """Project active licenses of one kind into classifier-action cells."""
+        """Project active licenses of one kind into width-one classifier cells."""
 
         selected = licenses.kind == int(kind)
         asserted = (
-            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
-            .at[safe_classifiers, safe_actions]
+            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
+            .at[safe_classifiers]
             .max(positive & selected, mode="drop")
         )
         retracted = (
-            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
-            .at[safe_classifiers, safe_actions]
+            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
+            .at[safe_classifiers]
             .max(negative & selected, mode="drop")
         )
         return asserted & ~retracted
@@ -428,3 +416,92 @@ def activate_action_licenses(
         output_active,
         output_identity_mask,
     )
+
+
+def activate_selected_action_licenses(
+    plan: ActionLocalPlan,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    physical_identity_domains: jnp.ndarray,
+    *,
+    selected_action_id: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Reduce only classifier truth for one selected canonical action.
+
+    This compile-time projection deliberately never evaluates or allocates the
+    profiler's output-contribution collector.
+    """
+
+    semantic_domains = physical_identity_domains
+    predicate_set_truth = physical_predicate_set_truth(
+        plan.physical_predicate_sets, semantic_domains
+    )
+    formula_truth = predicate_formula_truth(
+        plan,
+        frame_id,
+        state,
+        semantic_domains,
+        predicate_set_truth=predicate_set_truth,
+    )
+    licenses = plan.action_licenses
+    safe_guards = jnp.maximum(licenses.guard_id, 0)
+    guard_active = (licenses.guard_id < 0) | plan.guards.valid[safe_guards] & (
+        state.guard_status[safe_guards] == int(GuardStatus.TRUE)
+    )
+    source_active = jax.vmap(
+        lambda source_id: source_is_active(plan, state, source_id, frame_id)
+    )(licenses.source_id)
+    required_sources_active = license_required_sources_are_active(
+        plan, state, licenses, frame_id
+    )
+    safe_decisions = jnp.maximum(licenses.decision_id, 0)
+    decision_active = (licenses.decision_id < 0) | (
+        state.decision_domains[safe_decisions] == jnp.uint32(2)
+    )
+    physical_active = physical_predicate_conjunction_holds(
+        licenses.physical_predicate_count,
+        licenses.physical_card_ids,
+        licenses.physical_identity_masks,
+        physical_identity_domains,
+    )
+    predicate_sets_active = physical_predicate_set_conjunction_truth(
+        plan.physical_predicate_sets,
+        licenses.physical_predicate_set_count,
+        licenses.physical_predicate_set_ids,
+        licenses.physical_predicate_set_expected,
+        physical_identity_domains,
+        predicate_set_truth,
+    )[1]
+    formula_active = predicate_formula_gate_holds(
+        formula_truth, licenses.formula_id, licenses.formula_expected
+    )
+    selected = licenses.action_id == selected_action_id
+    active = (
+        licenses.valid
+        & selected
+        & guard_active
+        & source_active
+        & required_sources_active
+        & decision_active
+        & physical_active
+        & predicate_sets_active
+        & formula_active
+    )
+    safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
+
+    def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
+        rows = licenses.kind == int(kind)
+        asserted = (
+            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
+            .at[safe_classifiers]
+            .max(active & rows & licenses.positive, mode="drop")
+        )
+        retracted = (
+            jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_)
+            .at[safe_classifiers]
+            .max(active & rows & ~licenses.positive, mode="drop")
+        )
+        return asserted & ~retracted
+
+    rule_violation = scatter_kind(LicenseKind.VIOLATION)
+    return scatter_kind(LicenseKind.FOLLOW) & ~rule_violation, rule_violation

@@ -2,33 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-import jax.numpy as jnp
-
-from ..replay.limits import (
-    MAX_HAND_SIZE,
-    MAX_PLAYERS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
-from ..solver.capacities import license_contribution_count
 from .profile_semantic import ProfileSemanticResult, SolverDiagnostics
-
-if TYPE_CHECKING:
-    pass
-from ..solver.vocabulary import KnowledgeFrameKind
 from ..solver.work import KnowledgeWorkCounts
 from ..solver.work import add_knowledge_work_counts, empty_knowledge_work_counts
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-_LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
-_MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_FOCUS_IDENTITY_LANES = 5
-_PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
 
 
 def merge_knowledge_work_diagnostics(
@@ -42,9 +18,6 @@ def merge_knowledge_work_diagnostics(
         frame_cache_hits=diagnostics.knowledge_frame_cache_hit_count,
         frame_cache_misses=diagnostics.knowledge_frame_cache_miss_count,
         frame_cache_fallbacks=diagnostics.knowledge_frame_cache_fallback_count,
-        query_cache_hits=diagnostics.knowledge_query_cache_hit_count,
-        query_cache_misses=diagnostics.knowledge_query_cache_miss_count,
-        query_cache_fallbacks=diagnostics.knowledge_query_cache_fallback_count,
         cardinality_passes_avoided=diagnostics.cardinality_pass_avoided_count,
         cardinality_propagation_passes=(diagnostics.cardinality_propagation_pass_count),
         matching_requests=diagnostics.matching_request_count,
@@ -70,17 +43,7 @@ def merge_knowledge_work_diagnostics(
         completed_state_reuses=diagnostics.reused_residual_count,
         cache_misses=diagnostics.cache_miss_count,
         cache_fallbacks=diagnostics.cache_fallback_count,
-        search_decision_mask=diagnostics.search_decision_mask,
-        per_decision_choice_attempts=(diagnostics.per_decision_choice_attempt_count),
-        per_decision_feasible_children=(diagnostics.per_decision_feasible_child_count),
-        per_decision_contradictory_children=(
-            diagnostics.per_decision_contradictory_child_count
-        ),
-        per_decision_completed_residuals=(
-            diagnostics.per_decision_completed_residual_count
-        ),
         search_counter_overflow=diagnostics.search_counter_overflow,
-        per_decision_counter_overflow=(diagnostics.per_decision_counter_overflow),
     )
     totals = add_knowledge_work_counts(current, work)
     return diagnostics.replace(
@@ -88,9 +51,6 @@ def merge_knowledge_work_diagnostics(
         knowledge_frame_cache_hit_count=totals.frame_cache_hits,
         knowledge_frame_cache_miss_count=totals.frame_cache_misses,
         knowledge_frame_cache_fallback_count=totals.frame_cache_fallbacks,
-        knowledge_query_cache_hit_count=totals.query_cache_hits,
-        knowledge_query_cache_miss_count=totals.query_cache_misses,
-        knowledge_query_cache_fallback_count=totals.query_cache_fallbacks,
         cardinality_pass_avoided_count=totals.cardinality_passes_avoided,
         cardinality_propagation_pass_count=(totals.cardinality_propagation_passes),
         matching_request_count=totals.matching_requests,
@@ -114,14 +74,6 @@ def merge_knowledge_work_diagnostics(
         reused_residual_count=totals.completed_state_reuses,
         cache_miss_count=totals.cache_misses,
         cache_fallback_count=totals.cache_fallbacks,
-        search_decision_mask=totals.search_decision_mask,
-        per_decision_choice_attempt_count=(totals.per_decision_choice_attempts),
-        per_decision_feasible_child_count=(totals.per_decision_feasible_children),
-        per_decision_contradictory_child_count=(
-            totals.per_decision_contradictory_children
-        ),
-        per_decision_completed_residual_count=(totals.per_decision_completed_residuals),
-        per_decision_counter_overflow=(totals.per_decision_counter_overflow),
     )
 
 

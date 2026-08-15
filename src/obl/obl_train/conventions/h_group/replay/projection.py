@@ -29,7 +29,6 @@ class HSMEvaluationRequest:
         perspective_player: Player whose Observer Replay Projection is used.
         action_count: Number of Canonical Action IDs in the selected topology.
         noop_action_id: Topology's Canonical NOOP Action ID.
-        legal_action_mask: Sole physical-legality mask over the fixed action axis.
         mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
     """
 
@@ -38,7 +37,6 @@ class HSMEvaluationRequest:
     perspective_player: jnp.ndarray
     action_count: jnp.ndarray
     noop_action_id: jnp.ndarray
-    legal_action_mask: jnp.ndarray
     mcvp_enabled: bool = struct.field(pytree_node=False, default=False)
 
 

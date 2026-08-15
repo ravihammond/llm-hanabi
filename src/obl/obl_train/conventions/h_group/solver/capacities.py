@@ -8,14 +8,8 @@ registries are not part of the executable path.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum, IntEnum
+from enum import IntEnum
 from functools import lru_cache
-
-class RetainedProjection(str, Enum):
-    """The two compile-time-specialized retained result families."""
-
-    SELECTED = "selected"
-    PROFILER = "profiler"
 
 
 class PlanRelation(IntEnum):
@@ -124,8 +118,8 @@ _TOPOLOGIES = {
 
 # The offline emission-domain proof uses PlanRelation order. Retained constants
 # contain no proof prose, byte accounting, or diagnostic payload.
-_COMPILER_ROWS = {
-    (2, RetainedProjection.SELECTED): (
+_ACTION_LOCAL_COMPILER_ROWS = {
+    2: (
         1474,
         99,
         720,
@@ -146,28 +140,7 @@ _COMPILER_ROWS = {
         1485,
         400,
     ),
-    (2, RetainedProjection.PROFILER): (
-        1474,
-        1780,
-        720,
-        40995,
-        1,
-        2250,
-        356,
-        445,
-        1780,
-        890,
-        890,
-        445,
-        16335,
-        89,
-        1,
-        4450,
-        3084,
-        1485,
-        400,
-    ),
-    (3, RetainedProjection.SELECTED): (
+    3: (
         1330,
         100,
         972,
@@ -188,28 +161,7 @@ _COMPILER_ROWS = {
         2000,
         400,
     ),
-    (3, RetainedProjection.PROFILER): (
-        1330,
-        1600,
-        972,
-        53150,
-        1,
-        2025,
-        320,
-        400,
-        1600,
-        800,
-        800,
-        400,
-        25493,
-        80,
-        1,
-        4000,
-        2979,
-        2000,
-        400,
-    ),
-    (4, RetainedProjection.SELECTED): (
+    4: (
         1156,
         109,
         1280,
@@ -230,28 +182,7 @@ _COMPILER_ROWS = {
         2725,
         400,
     ),
-    (4, RetainedProjection.PROFILER): (
-        1156,
-        1264,
-        1280,
-        68436,
-        1,
-        2000,
-        316,
-        316,
-        1264,
-        632,
-        632,
-        316,
-        23267,
-        79,
-        1,
-        3950,
-        2819,
-        2725,
-        400,
-    ),
-    (5, RetainedProjection.SELECTED): (
+    5: (
         1058,
         112,
         1460,
@@ -265,27 +196,6 @@ _COMPILER_ROWS = {
         576,
         288,
         19862,
-        72,
-        1,
-        3600,
-        2785,
-        3360,
-        400,
-    ),
-    (5, RetainedProjection.PROFILER): (
-        1058,
-        1152,
-        1460,
-        77098,
-        1,
-        1825,
-        288,
-        288,
-        1152,
-        576,
-        576,
-        288,
-        25574,
         72,
         1,
         3600,
@@ -335,29 +245,21 @@ def standard_topology_shape(num_players: int) -> TopologyShape:
     )
 
 
-@lru_cache(maxsize=8)
-def retained_runtime_shape(
-    num_players: int,
-    projection: RetainedProjection,
-) -> RuntimeShape:
-    """Return the private proof-derived shape for one retained specialization.
+@lru_cache(maxsize=4)
+def _action_runtime_shape(num_players: int) -> RuntimeShape:
+    """Return the shared proof-derived shape for one action-local compilation.
 
     Args:
         num_players: Supported standard-Hanabi player count from two to five.
-        projection: Compile-time selected-action or profiler projection family.
-
     Returns:
         Compact runtime geometry and proof-derived compiler row capacities.
 
     Raises:
-        ValueError: If the topology or projection family is unsupported.
+        ValueError: If the topology is unsupported.
     """
 
-    if not isinstance(projection, RetainedProjection):
-        raise ValueError("projection must be a retained compile-time family")
     topology = standard_topology_shape(num_players)
-    key = (num_players, projection)
-    compiler = CompilerShape(table_rows=_COMPILER_ROWS[key])
+    compiler = CompilerShape(table_rows=_ACTION_LOCAL_COMPILER_ROWS[num_players])
     history = StaticHistoryShape(
         target_bound=topology.max_transitions,
         evidence_bound=topology.max_transitions,
@@ -368,3 +270,15 @@ def retained_runtime_shape(
         compiler=compiler,
         caches=CacheShape(),
     )
+
+
+def selected_runtime_shape(num_players: int) -> RuntimeShape:
+    """Return the width-one selected-action compiler and solver shape."""
+
+    return _action_runtime_shape(num_players)
+
+
+def profiler_runtime_shape(num_players: int) -> RuntimeShape:
+    """Return the per-candidate profiler compiler and solver shape."""
+
+    return _action_runtime_shape(num_players)

@@ -363,6 +363,7 @@ def _format_decision_ledger(
         rows.extend(
             (
                 f"Search choice {int(ledger.decision_index[row]) + 1}",
+                f"  Candidate action: {int(ledger.action_id[row])}",
                 f"  What it chooses: {kind}",
                 (
                     "  Related card: "
@@ -428,29 +429,29 @@ def card_belief_rows(
     identity_context: IdentityContext,
     authority_hands: tuple[AuthorityHandSnapshot, ...],
 ) -> tuple[str, ...]:
-    """Render exact modeled self-beliefs with active aggregate annotations."""
+    """Render acting-player beliefs retained by the original candidate solves."""
 
     observer_name = identity_context.names_by_seat[identity_context.observer_seat]
     rows: list[str] = [f"Perspective: {observer_name}"]
-    modeled = telemetry.modeled_self_beliefs
-    notes = modeled.card_notes
+    notes = telemetry.card_notes
+    acting_seat = int(telemetry.game_state.current_player)
     for hand in authority_hands:
-        if not bool(modeled.player_valid[hand.seat]):
+        if hand.seat != acting_seat:
             continue
         rows.extend(("", f"Hand: {hand.player_name}", ""))
         physical_by_slot = {card.slot: card.physical_identity for card in hand.cards}
-        for slot, valid in enumerate(notes.valid[hand.seat]):
+        for slot, valid in enumerate(notes.valid):
             if not bool(valid):
                 continue
             rows.append(f"Card {slot} ({physical_by_slot[slot]}):")
             rows.append(
                 "  Belief: "
                 + _identity_possibilities(
-                    int(notes.candidate_identity_mask[hand.seat, slot])
+                    int(notes.candidate_identity_mask[slot])
                 )
             )
             masks = [
-                int(getattr(notes, field)[hand.seat, slot])
+                int(getattr(notes, field)[slot])
                 for _label, field in CARD_ANNOTATIONS
             ]
             specific_play = masks[1] | masks[2]

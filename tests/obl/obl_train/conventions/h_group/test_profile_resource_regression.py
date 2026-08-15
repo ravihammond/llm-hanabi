@@ -446,7 +446,6 @@ def _assert_complete_bounded_report(
         "\nHSM CARD BELIEFS\n",
         "\nPerspective: Alice\n",
         "\nHand: Alice\n",
-        "\nHand: Bob\n",
         "\nCard 0 (",
         "\n  Belief: ",
         "\nACTIONS\n",
@@ -541,11 +540,6 @@ Perspective: Alice
 Hand: Alice
 
 Card 0 (G2):
-  Belief: R1,R2
-
-Hand: Bob
-
-Card 0 (W3):
   Belief: R1,R2
 
 ACTIONS
