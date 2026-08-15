@@ -12,7 +12,6 @@ from ..replay.limits import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
-    MAX_PLAYERS,
     MAX_TRANSITIONS,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
@@ -74,19 +73,6 @@ class HSMSemanticCoordinateKind(IntEnum):
     RULE = 4
     ACTION = 5
     EVIDENCE = 6
-
-
-@struct.dataclass
-class ModeledSelfBeliefs:
-    """Profiler-only modeled self-beliefs for every physical Seat ID.
-
-    Attributes:
-        player_valid: Valid physical Seat IDs in the configured topology.
-        card_notes: Modeled notes indexed by Seat ID and HSM Hand Slot.
-    """
-
-    player_valid: jnp.ndarray
-    card_notes: CardNotes
 
 
 @struct.dataclass
@@ -233,7 +219,7 @@ class HSMProfileTelemetry:
 
     This detail contains the authority's legal actions, aggregate action
     classifications with action-indexed clue focus slots, acting-player card
-    notes, all-player modeled self-beliefs, and bounded search statistics. It
+    notes and bounded search statistics. It
     deliberately contains no selected-action outcome, policy proposal, or
     correlated physical worlds.
 
@@ -253,7 +239,6 @@ class HSMProfileTelemetry:
         rule_candidate_mask: Rules compiled for each candidate action.
         mistaken_actions: Universally proven historical Mistaken Actions.
         card_notes: Observer-relative notes for the acting player's hand.
-        modeled_self_beliefs: Observer-relative modeled beliefs for all players.
         capacity_diagnostics: Fixed-capacity usage and overflow evidence.
     """
 
@@ -272,7 +257,6 @@ class HSMProfileTelemetry:
     rule_candidate_mask: jnp.ndarray
     mistaken_actions: MistakenActions
     card_notes: CardNotes
-    modeled_self_beliefs: ModeledSelfBeliefs
     capacity_diagnostics: CapacityDiagnostics
 
 
@@ -369,12 +353,6 @@ def empty_hsm_profile_telemetry(
     hand_valid = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)
     hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
     hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
-    modeled_player_valid = jnp.zeros((MAX_PLAYERS,), dtype=jnp.bool_)
-    modeled_hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
-    modeled_hand_ids = jnp.full(
-        (MAX_PLAYERS, MAX_HAND_SIZE), NULL_CARD_ID, dtype=jnp.int8
-    )
-    modeled_hand_masks = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32)
     decisions = None
     if include_decisions:
         decision_valid = jnp.zeros((MAX_DECISION_DIAGNOSTIC_ROWS,), dtype=jnp.bool_)
@@ -511,24 +489,6 @@ def empty_hsm_profile_telemetry(
             finesse_identity_mask=hand_masks,
             good_touch_identity_mask=hand_masks,
             trash_identity_mask=hand_masks,
-        ),
-        modeled_self_beliefs=ModeledSelfBeliefs(
-            player_valid=modeled_player_valid,
-            card_notes=CardNotes(
-                valid=modeled_hand_valid,
-                stable_card_id=modeled_hand_ids,
-                candidate_identity_mask=modeled_hand_masks,
-                play_identity_mask=modeled_hand_masks,
-                ready_play_identity_mask=modeled_hand_masks,
-                waiting_play_identity_mask=modeled_hand_masks,
-                five_save_identity_mask=modeled_hand_masks,
-                two_save_identity_mask=modeled_hand_masks,
-                critical_save_identity_mask=modeled_hand_masks,
-                prompt_identity_mask=modeled_hand_masks,
-                finesse_identity_mask=modeled_hand_masks,
-                good_touch_identity_mask=modeled_hand_masks,
-                trash_identity_mask=modeled_hand_masks,
-            ),
         ),
         capacity_diagnostics=CapacityDiagnostics(
             within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),

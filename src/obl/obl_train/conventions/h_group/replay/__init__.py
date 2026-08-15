@@ -27,7 +27,6 @@ from .normalization import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
 )
-from .limits import MAX_ACTIONS
 from .preparation import PreparedReplayBoundary, prepare_observer_boundary
 from .projection import HSMEvaluationRequest, ObserverReplayProjection
 from .state import (
@@ -208,28 +207,15 @@ class CanonicalReplay:
         *,
         boundary: jnp.ndarray,
         perspective_player: jnp.ndarray,
-        selected_action_id: jnp.ndarray,
         mcvp_enabled: bool,
-        authority_legal_action_mask: jnp.ndarray | None = None,
     ) -> HSMEvaluationRequest:
-        """Build selected-training coordinates from replay and authority facts."""
+        """Build selected-training coordinates for one authority-legal action."""
 
-        selected_only = (
-            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-            .at[selected_action_id.astype(jnp.int32)]
-            .set(True)
-        )
-        legal = (
-            selected_only
-            if authority_legal_action_mask is None
-            else authority_legal_action_mask | selected_only
-        )
         return self._evaluation_request(
             archive,
             target_boundary=boundary,
             evidence_boundary=boundary,
             perspective_player=perspective_player,
-            legal_action_mask=legal,
             mcvp_enabled=mcvp_enabled,
         )
 
@@ -239,16 +225,14 @@ class CanonicalReplay:
         *,
         boundary: jnp.ndarray,
         perspective_player: jnp.ndarray,
-        legal_action_mask: jnp.ndarray,
     ) -> HSMEvaluationRequest:
-        """Build profiler catalogue coordinates from replay topology."""
+        """Build observer coordinates shared by profiler candidates."""
 
         return self._evaluation_request(
             archive,
             target_boundary=boundary,
             evidence_boundary=boundary,
             perspective_player=perspective_player,
-            legal_action_mask=legal_action_mask,
             mcvp_enabled=False,
         )
 
@@ -259,7 +243,6 @@ class CanonicalReplay:
         target_boundary: jnp.ndarray,
         evidence_boundary: jnp.ndarray,
         perspective_player: jnp.ndarray,
-        legal_action_mask: jnp.ndarray,
         mcvp_enabled: bool,
     ) -> HSMEvaluationRequest:
         """Derive fixed action geometry from trusted archive topology."""
@@ -273,7 +256,6 @@ class CanonicalReplay:
             perspective_player=perspective_player,
             action_count=action_count.astype(jnp.int8),
             noop_action_id=(action_count - 1).astype(jnp.int8),
-            legal_action_mask=legal_action_mask,
             mcvp_enabled=mcvp_enabled,
         )
 

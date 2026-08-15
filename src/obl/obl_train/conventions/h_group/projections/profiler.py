@@ -65,7 +65,6 @@ def _compile_chronological_knowledge(
     request: HSMEvaluationRequest,
     *,
     runtime_shape: RuntimeShape,
-    knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
     """Compile trusted chronological knowledge."""
 
@@ -74,7 +73,6 @@ def _compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape,
-            knowledge_queries_enabled=knowledge_queries_enabled,
         )
 
 
@@ -105,41 +103,43 @@ def _solve_and_project_profiled_catalogue(
     *,
     runtime_shape: RuntimeShape,
     include_decisions: bool,
+    legal_action_mask: jnp.ndarray,
 ) -> HSMProfiledCatalogueComputation:
     """Solve and retain the complete profiler catalogue without a selection.
 
     Args:
         boundary: Once-prepared observer-relative boundary state.
-        request: Catalogue coordinate and authority-legal action mask.
+        request: Observer and topology catalogue coordinate.
         compilation: Chronological knowledge shared by all candidate actions.
         history: Compiled historical and current action semantics.
         runtime_shape: Static topology-specific capacity contract.
         include_decisions: Whether to retain the bounded search-choice ledger.
+        legal_action_mask: Authority-legal candidates to solve exactly once.
 
     Returns:
         The complete catalogue computation with optional decision detail.
     """
 
     with jax.named_scope("exact_solving_result_projection"):
-        result, finalized_history, modeled_self_beliefs = (
-            project_profiled_catalogue_knowledge(
-                boundary,
-                request,
-                compilation,
-                history,
-                runtime_shape,
-            )
+        result, finalized_history = project_profiled_catalogue_knowledge(
+            boundary,
+            request,
+            compilation,
+            history,
+            runtime_shape,
+            legal_action_mask,
         )
         success_valid, failure = profiled_catalogue_status(
             result,
             request,
+            legal_action_mask,
         )
         telemetry = _profile_telemetry_from_result(
             result,
             request,
             finalized_history,
             boundary.replay,
-            modeled_self_beliefs,
+            legal_action_mask,
             success_valid=success_valid,
             failure=failure,
             include_decisions=include_decisions,
@@ -157,7 +157,7 @@ def _profile_telemetry_from_result(
     request: Any,
     history: Any,
     projection: Any,
-    modeled_self_beliefs: Any | None = None,
+    legal_action_mask: jnp.ndarray,
     *,
     success_valid: jnp.ndarray,
     failure: Any,
@@ -167,10 +167,10 @@ def _profile_telemetry_from_result(
 
     Args:
         result: Same-solve semantic result for the legal catalogue.
-        request: Catalogue coordinate and authority-legal action mask.
+        request: Observer and topology catalogue coordinate.
         history: Compiled historical and current action semantics.
         projection: Observer replay projection used by the solve.
-        modeled_self_beliefs: Optional precomputed multi-hand belief projection.
+        legal_action_mask: Authority-legal candidates represented by the result.
         success_valid: Whether the semantic result completed successfully.
         failure: Failure value paired with the semantic result.
         include_decisions: Whether to retain the bounded search-choice ledger.
@@ -180,12 +180,10 @@ def _profile_telemetry_from_result(
     """
 
     telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
-    if modeled_self_beliefs is None:
-        modeled_self_beliefs = telemetry.modeled_self_beliefs
     plan = history.plan
     historical_roots = history.historical_roots.valid
     diagnostics = result.solver_diagnostics
-    current_root_count = diagnostics.selected_exact_solver_invocation_count
+    current_root_count = diagnostics.exact_solver_invocation_count
     represented_decisions = diagnostics.decision_count
     relevant_decisions = jnp.sum(
         result.decision_detail.valid & result.decision_detail.relevant,
@@ -200,7 +198,7 @@ def _profile_telemetry_from_result(
         & (plan.knowledge_frames.boundary < request.target_boundary)
     )
     search_values = (
-        diagnostics.selected_exact_solver_invocation_count.astype(jnp.int32),
+        diagnostics.exact_solver_invocation_count.astype(jnp.int32),
         diagnostics.mistaken_action_fixed_point_pass_count.astype(jnp.int32),
         diagnostics.historical_root_evaluation_count.astype(jnp.int32),
         diagnostics.decision_choice_attempt_count.astype(jnp.int32),
@@ -396,12 +394,11 @@ def _profile_telemetry_from_result(
         search=search,
         decisions=ledger,
         game_state=game_state,
-        legal_action_mask=request.legal_action_mask,
+        legal_action_mask=legal_action_mask,
         action_classification=result.action_classification,
         rule_candidate_mask=rule_candidate_mask,
         mistaken_actions=result.mistaken_actions,
         card_notes=result.card_notes,
-        modeled_self_beliefs=modeled_self_beliefs,
         capacity_diagnostics=result.capacity_diagnostics,
     )
 
@@ -412,14 +409,16 @@ def _evaluate_profiled_catalogue(
     *,
     runtime_shape: RuntimeShape,
     include_decisions: bool,
+    legal_action_mask: jnp.ndarray,
 ) -> HSMProfiledCatalogueComputation:
     """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
 
     Args:
         boundary: Once-prepared observer-relative replay input.
-        request: Observer-relative catalogue coordinate and legal-action mask.
+        request: Observer-relative catalogue coordinate.
         runtime_shape: Private topology-derived profiler layout.
         include_decisions: Whether to retain the bounded search-choice ledger.
+        legal_action_mask: Authority-legal candidates to evaluate.
 
     Returns:
         The complete catalogue computation with optional decision detail.
@@ -430,7 +429,6 @@ def _evaluate_profiled_catalogue(
             boundary,
             request,
             runtime_shape=runtime_shape,
-            knowledge_queries_enabled=False,
         )
         history = _interpret_accepted_actions(
             boundary,
@@ -444,6 +442,7 @@ def _evaluate_profiled_catalogue(
             history,
             runtime_shape=runtime_shape,
             include_decisions=include_decisions,
+            legal_action_mask=legal_action_mask,
         )
 
 
@@ -462,7 +461,6 @@ def evaluate_profiled_catalogue(
         lane.archive,
         boundary=boundary_index,
         perspective_player=perspective_player,
-        legal_action_mask=legal_action_mask,
     )
     with jax.named_scope("observer_replay_projection"):
         prepared_boundary = _REPLAY.prepare(lane.archive, request)
@@ -471,6 +469,7 @@ def evaluate_profiled_catalogue(
         request,
         runtime_shape=profiler_runtime_shape(num_players),
         include_decisions=include_decisions,
+        legal_action_mask=legal_action_mask,
     )
     telemetry = computation.telemetry.replace(
         semantic_result_valid=computation.success_valid,

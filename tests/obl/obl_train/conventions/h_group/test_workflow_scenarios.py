@@ -285,7 +285,6 @@ def _evaluate_selected_action(
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         num_players=int(history.archive.num_players),
         mcvp_enabled=mcvp_enabled,
-        authority_legal_action_mask=legal_action_mask[:49],
     )
 
 

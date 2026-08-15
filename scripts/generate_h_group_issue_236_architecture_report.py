@@ -24,33 +24,54 @@ except ModuleNotFoundError:  # Direct execution places ``scripts`` on sys.path.
         _relative,
     )
 
+try:
+    from scripts.generate_h_group_issue_235_architecture_report import (
+        FORBIDDEN_BASENAMES as ISSUE_235_FORBIDDEN_BASENAMES,
+        FORBIDDEN_PATHS as ISSUE_235_FORBIDDEN_PATHS,
+        FORBIDDEN_TOKENS as ISSUE_235_FORBIDDEN_TOKENS,
+    )
+except ModuleNotFoundError:
+    from generate_h_group_issue_235_architecture_report import (
+        FORBIDDEN_BASENAMES as ISSUE_235_FORBIDDEN_BASENAMES,
+        FORBIDDEN_PATHS as ISSUE_235_FORBIDDEN_PATHS,
+        FORBIDDEN_TOKENS as ISSUE_235_FORBIDDEN_TOKENS,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/obl/obl_train/conventions/h_group"
 REPORT = ROOT / "docs/reference/h-group-issue-236-architecture-evidence.md"
 
 AFFECTED_CURRENT_PATHS = {
+    "history/fixed_point.py",
     "history/interpretation.py",
     "profiling/rendering.py",
     "profiling/replay_execution.py",
+    "profiling/reporting.py",
     "projections/profile_projection.py",
     "projections/profile_result.py",
     "projections/profile_semantic.py",
     "projections/profile_status.py",
     "projections/profiler.py",
-    "projections/profiler_declared_notes.py",
     "projections/profiler_knowledge.py",
     "projections/profiler_work.py",
     "projections/selected.py",
+    "replay/__init__.py",
+    "replay/preparation.py",
+    "replay/projection.py",
     "rules/clues/action_plan.py",
+    "rules/clues/availability.py",
     "rules/play_discard/classification.py",
     "rules/play_discard/plan.py",
     "rules/relationships/responses.py",
     "solver/action_licenses.py",
     "solver/activation.py",
+    "solver/cache.py",
     "solver/capacities.py",
+    "solver/decisions.py",
     "solver/fold.py",
     "solver/semantic_cells.py",
     "solver/solve.py",
+    "solver/work.py",
     "wrapper.py",
 }
 
@@ -73,7 +94,7 @@ RESPONSIBILITIES = {
     ),
     "projections/profiler_knowledge.py": (
         "Prepare history once and fold independently compiled legal candidates.",
-        ("project_profiled_catalogue_knowledge", "project_modeled_self_beliefs"),
+        ("project_profiled_catalogue_knowledge",),
     ),
     "projections/profile_projection.py": (
         "Project each candidate's same-solve classifications, evidence, and work.",
@@ -81,7 +102,13 @@ RESPONSIBILITIES = {
     ),
     "solver/solve.py": (
         "Own the single exact action traversal with concrete selected and profiled collectors.",
-        ("classify_action_plan", "solve_action_plan", "solve_profiled_action_plan"),
+        (
+            "HistoricalActionSolve",
+            "ProfiledActionSolve",
+            "classify_action_plan",
+            "solve_historical_action_plan",
+            "solve_profiled_action_plan",
+        ),
     ),
     "solver/semantic_cells.py": (
         "Compile concrete selected/profile physical partitions and traverse each exactly once.",
@@ -109,9 +136,11 @@ DELETED_PATHS = {
     "projections/work.py",
     "solver/profile_collector.py",
     "solver/composition.py",
+    "projections/profiler_declared_notes.py",
 }
 
 FORBIDDEN_TOKENS = {
+    **ISSUE_235_FORBIDDEN_TOKENS,
     "RetainedProjection": "generic projection selector",
     "ActionSolveWithOutputs": "generic rich solve result",
     "HSMNamedRegion": "generic cross-projection region selector",
@@ -125,7 +154,104 @@ FORBIDDEN_TOKENS = {
     "evaluate_profiled_catalogue_jax": "generic profiler composition route",
     "selected_action_id is not None": "optional action-selection branch",
     "selected_action_id: jnp.ndarray | None": "optional action-selection interface",
+    "knowledge_queries_enabled": "retained generic knowledge-solve mode",
+    "ModeledSelfBeliefs": "post-candidate modeled-belief carrier",
+    "modeled_self_beliefs": "post-candidate modeled-belief compatibility field",
+    "_project_modeled_self_beliefs": "second profiler-detail solve route",
+    "project_declared_card_notes": "superseded declared-note projection",
+    "pad_profile_decision_axis": "superseded aggregate decision diagnostic allocator",
+    "per_decision_choice_attempts": "superseded aggregate decision diagnostics",
+    "per_decision_feasible_children": "superseded aggregate decision diagnostics",
+    "per_decision_contradictory_children": "superseded aggregate decision diagnostics",
+    "per_decision_completed_residuals": "superseded aggregate decision diagnostics",
+    "per_decision_counter_overflow": "superseded aggregate decision diagnostics",
+    "FeasibleWorldFold": "generic rich physical-world fold",
+    "SelectedCompletedStateIndex": "rich selected completed-state carrier",
+    "empty_completed_state_index": "generic completed-state allocator",
+    "def fold_semantic_cell(": "generic semantic-cell fold",
+    "merge_feasible_world_fold": "generic rich fold merger",
+    "selected: ProfiledActionSolve": "rich selected profiler field",
+    "selected_exact_solver_invocation_count": "profiler counter with selected compatibility spelling",
+    "exact_knowledge_query_count": "inactive projection diagnostic",
+    "knowledge_query_cache_hit_count": "inactive projection diagnostic",
+    "knowledge_query_cache_miss_count": "inactive projection diagnostic",
+    "knowledge_query_cache_fallback_count": "inactive projection diagnostic",
 }
+
+FORBIDDEN_PATHS = DELETED_PATHS | ISSUE_235_FORBIDDEN_PATHS
+FORBIDDEN_BASENAMES = ISSUE_235_FORBIDDEN_BASENAMES
+
+PATH_FORBIDDEN_TOKENS = {
+    "projections/selected.py": (
+        "MAX_ACTIONS",
+        "legal_action_mask",
+        "ProfiledActionSolve",
+        "ProfiledWorldFold",
+        "SchedulerDiagnostics",
+        "FeasibleWorldFold",
+        "run_profiled_decision_search",
+    ),
+    "replay/__init__.py": ("legal_action_mask",),
+    "replay/projection.py": ("legal_action_mask",),
+    "solver/activation.py": ("MAX_ACTIONS",),
+    "solver/fold.py": ("MAX_ACTIONS",),
+    "projections/profiler_knowledge.py": (
+        "solve_knowledge_frame",
+        "_FULL_IDENTITY_MASK",
+        "_RANK_ZERO_IDENTITY_MASK",
+        "_FRAME_KIND_COUNT",
+        "_COPY_COUNTS",
+        "_LICENSE_CONTRIBUTION_COUNT",
+        "_MAX_PLAY_PREREQUISITES",
+        "_FOCUS_IDENTITY_LANES",
+        "_PHYSICAL_SEMANTIC_VARIANT_COUNT",
+    ),
+    "projections/profiler_work.py": (
+        "_FULL_IDENTITY_MASK",
+        "_RANK_ZERO_IDENTITY_MASK",
+        "_FRAME_KIND_COUNT",
+        "_COPY_COUNTS",
+        "_LICENSE_CONTRIBUTION_COUNT",
+        "_MAX_PLAY_PREREQUISITES",
+        "_FOCUS_IDENTITY_LANES",
+        "_PHYSICAL_SEMANTIC_VARIANT_COUNT",
+    ),
+}
+
+ZERO_RESIDUE_ROWS = (
+    (
+        "Generic runtime and projection funnels",
+        "Deleted; each workflow imports its concrete projection owner directly.",
+    ),
+    (
+        "Generic rich action result and solve mode",
+        "Deleted; selected uses `SelectedWorldFold`, historical proof is narrow, and profiler richness is owned by `ProfiledActionSolve`.",
+    ),
+    (
+        "Selected legal-action catalogue and `MAX_ACTIONS` state",
+        "Deleted from replay requests, activation, solving, and folding; the closed-JAXPR test enforces action width one.",
+    ),
+    (
+        "Post-candidate modeled-belief and declared-note route",
+        "Deleted with `profiler_declared_notes.py`; reports consume candidate-owned `card_notes` and cannot solve.",
+    ),
+    (
+        "Duplicate projection capacity constants and imports",
+        "Deleted from profiler knowledge/work ownership and checked by path-specific zero-reference gates.",
+    ),
+    (
+        "Aggregate per-decision diagnostic schema and padding allocator",
+        "Deleted; bounded detail is retained directly from each profiler candidate's scheduler once.",
+    ),
+    (
+        "Inactive query, propagation, and selected-spelling profiler diagnostics",
+        "Deleted; the report carries only work produced and consumed by the retained candidate traversal.",
+    ),
+    (
+        "Compatibility facades, alternate tracers, comparisons, and fallbacks",
+        "Deleted and prohibited by the carried-forward #235 and slice-specific residue gates.",
+    ),
+)
 
 EXPECTED_ROOT_EXPORTS = {"FollowViolation", "HGroupRuntime"}
 COHESION_REVIEWS = {
@@ -136,6 +262,14 @@ COHESION_REVIEWS = {
     "solver/activation.py:_reduce_output_contributions": (
         "One aligned reduction over every output gate and destination for a "
         "single verified semantic cell."
+    ),
+    "solver/decisions.py:_advance_sequential_search": (
+        "One exact DFS transition shared by the two compile-time collectors; "
+        "it retains no projection-specific state."
+    ),
+    "solver/decisions.py:_scoped_relevant_decisions": (
+        "One backward dependency closure over every relation capable of "
+        "affecting the selected action's exact feasibility."
     ),
 }
 
@@ -212,6 +346,22 @@ def _direct_call_count(source: str, symbol: str) -> int:
     )
 
 
+def _definition_source(path: Path, symbol: str) -> str:
+    """Return one top-level definition's complete source text."""
+
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    matches = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == symbol
+    ]
+    if len(matches) != 1:
+        return ""
+    return ast.get_source_segment(source, matches[0]) or ""
+
+
 def _folder_tree() -> list[str]:
     """Render the final affected package tree."""
 
@@ -239,7 +389,7 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
     missing = AFFECTED_CURRENT_PATHS - current
     if missing:
         failures.append("affected modules are absent: " + ", ".join(sorted(missing)))
-    for relative in sorted(DELETED_PATHS):
+    for relative in sorted(FORBIDDEN_PATHS):
         if (PACKAGE / relative).exists():
             failures.append(f"obsolete route remains: {relative}")
 
@@ -248,9 +398,14 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
     for path in files:
         relative = _relative(path)
         source = path.read_text(encoding="utf-8")
+        if path.name in FORBIDDEN_BASENAMES:
+            failures.append(f"generic catch-all remains: {relative}")
         for token, description in FORBIDDEN_TOKENS.items():
             if token in source:
                 failures.append(f"{description} remains in {relative}: {token}")
+        for token in PATH_FORBIDDEN_TOKENS.get(relative, ()):
+            if token in source:
+                failures.append(f"slice-specific residue remains in {relative}: {token}")
         tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
@@ -281,7 +436,11 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
         "evaluate_profiled_catalogue": ["projections/profiler.py"],
         "prepare_current_action": ["history/interpretation.py"],
         "compile_current_action_plan": ["history/interpretation.py"],
-        "solve_action_plan": ["solver/solve.py"],
+        "HistoricalActionSolve": ["solver/solve.py"],
+        "ProfiledActionSolve": ["solver/solve.py"],
+        "ProfiledWorldFold": ["solver/fold.py"],
+        "SelectedWorldFold": ["solver/fold.py"],
+        "solve_historical_action_plan": ["solver/solve.py"],
         "classify_action_plan": ["solver/solve.py"],
         "solve_profiled_action_plan": ["solver/solve.py"],
         "reduce_hierarchy": ["solver/hierarchy.py"],
@@ -291,6 +450,15 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
         owners = _definitions(files, symbol)
         if owners != expected:
             failures.append(f"{symbol} owners are {owners}, expected {expected}")
+
+    for relative, (_, declared_interfaces) in RESPONSIBILITIES.items():
+        actual = set(_interfaces(PACKAGE / relative))
+        missing_interfaces = set(declared_interfaces) - actual
+        if missing_interfaces:
+            failures.append(
+                f"responsibility map names absent interfaces in {relative}: "
+                + ", ".join(sorted(missing_interfaces))
+            )
 
     if _root_exports() != EXPECTED_ROOT_EXPORTS:
         failures.append("root exports differ from the two accepted training names")
@@ -341,11 +509,37 @@ def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, i
         failures.append("profiler must have one exact-solve call site")
     if (
         "lax.fori_loop(" not in profiler_source
-        or "request.legal_action_mask" not in profiler_source
+        or "legal_action_mask[action_index]" not in profiler_source
     ):
         failures.append(
             "profiler does not independently fold authority-legal candidates"
         )
+
+    narrow_source = _definition_source(
+        PACKAGE / "solver/solve.py", "_enumerate_narrow_action"
+    )
+    for token in (
+        "ProfiledActionSolve",
+        "SchedulerDiagnostics",
+        "FeasibleWorldFold",
+        "ProfiledWorldFold",
+        "empty_completed_state_index",
+        "run_profiled_decision_search",
+        "MAX_ACTIONS",
+    ):
+        if token in narrow_source:
+            failures.append(f"selected narrow collector reaches rich state: {token}")
+    selected_classifier = _definition_source(
+        PACKAGE / "solver/solve.py", "classify_action_plan"
+    )
+    if _direct_call_count(selected_classifier, "_enumerate_narrow_action") != 1:
+        failures.append("selected classifier must call the narrow collector exactly once")
+    if any(
+        "solve_knowledge_frame" in path.read_text(encoding="utf-8")
+        for path in files
+        if _relative(path).startswith(("projections/", "profiling/"))
+    ):
+        failures.append("post-candidate projection or presentation solve remains")
 
     if failures:
         raise RuntimeError(
@@ -390,7 +584,7 @@ def _render(
             "",
             "Canonical replay preparation → chronological history and action-local rule "
             "compilation → projection-neutral exact solving and hierarchy → either the "
-            "selected zero-width collector or the profiler evidence collector → its "
+            "selected action-width-one collector or the profiler evidence collector → its "
             "workflow-owned result. The validated graph is acyclic. Neither projection "
             "imports the other, and authoritative engine modules import neither.",
             "",
@@ -442,7 +636,7 @@ def _render(
             "",
             "`projections/selected.py` owns the selected-training executable. It prepares "
             "one observer boundary, compiles one authority-legal scalar action, invokes "
-            "the exact solve once, uses a zero-width explanatory collector, and publishes "
+            "the exact solve once, carries only a width-one hierarchy collector, and publishes "
             "only `FollowViolation`. Follow-only, Violation-only, and neither are valid; "
             "the sole hierarchy reducer makes both impossible.",
             "",
@@ -455,9 +649,9 @@ def _render(
             "solve; presentation performs no semantic or physical solve.",
             "",
             "Both concrete projections call the same chronology, rule compilers, exact "
-            "Decision search, Semantic Cell traversal, physical feasibility, fold, "
-            "Mistaken fixed point, and hierarchy owners. Only their statically selected "
-            "collectors and workflow-owned outputs differ. The profiler's Physical Truth "
+            "Decision-search spine, Semantic Cell traversal, physical feasibility, "
+            "Mistaken fixed point, and hierarchy owner. Their statically selected DFS, "
+            "activation, fold collectors, and workflow outputs differ. The profiler's Physical Truth "
             "Overlay is read from authority state only after semantic synchronization and "
             "cannot influence semantic outputs.",
             "",
@@ -465,16 +659,15 @@ def _render(
             "",
             "| Deleted route or carrier | Final disposition |",
             "| --- | --- |",
-            "| `runtime.py` and `projections/evaluation.py` | Deleted; each workflow imports its concrete projection owner directly. |",
-            "| `solver/profile_collector.py` and `solver/composition.py` | Deleted; the profiler folds scalar candidate compilation and same-solve evidence directly. |",
-            "| Generic `RetainedProjection` and `collect_outputs` selection | Deleted; selected and profiled semantic partitions and collector widths are concrete. |",
-            "| Catalogue-wide clue, play/discard, relationship, and Action License compilation | Deleted; all current candidate compilers accept one scalar Canonical Action ID. |",
-            "| Generic projection `knowledge.py`, `declared_notes.py`, and `work.py` names | Deleted; profiler-owned schemas and helpers are explicitly named and selected imports none. |",
-            "| Compatibility facades, forwarders, fallback comparisons, alternate tracers, and second detail solves | Statically prohibited by this generator and absent from the final tree. |",
+        ]
+    )
+    for route, disposition in ZERO_RESIDUE_ROWS:
+        lines.append(f"| {route} | {disposition} |")
+    lines.extend(
+        [
             "",
-            "No generic runtime mode, generic rich selected result, catalogue-plan carrier, "
-            "root catch-all, subpackage re-export facade, deprecated route, comparison "
-            "path, or unreachable compatibility branch remains.",
+            "No unresolved, unreachable, deprecated, comparison-only, compatibility, "
+            "or fallback entry remains in this slice.",
             "",
             "## Final public exports and no-facade proof",
             "",
@@ -488,8 +681,8 @@ def _render(
             "## Supported validation inventory",
             "",
             "- `test_capacity_proofs.py` proves both concrete owners use the same action-local compiler minima for every 2–5-player topology.",
-            "- `test_workflow_scenarios.py` proves selected width-one behavior, selected/profile parity, one profiler solve per legal action, and candidate-owned decision detail.",
-            "- `test_replay_architecture.py` executes the ownership, deletion, dependency, export, size, and cohesion gates recorded here.",
+            "- `test_profile.py` proves report construction and rendering add no knowledge solve beyond the candidate traversals.",
+            "- `test_replay_architecture.py` checks selected closed-JAXPR width, ownership, deletion, residue, dependency, export, size, and report equality.",
             "- `python -m compileall -q src tests` validates the final Python source and test syntax.",
             "",
         ]

@@ -321,12 +321,55 @@ def compile_selected_semantic_partition(
     plan: ActionLocalPlan,
     selected_action_id: jnp.ndarray,
 ) -> SemanticPartition:
-    """Compile physical cells for the width-one selected collector."""
+    """Compile only classifier-changing cells for the width-one collector."""
 
-    return _compile_semantic_partition(
-        plan,
-        selected_action_id,
-        jnp.zeros_like(plan.output_contributions.valid),
+    licenses = plan.action_licenses
+    selected_rows = licenses.valid & (licenses.action_id == selected_action_id)
+    predicate_axis = jnp.arange(
+        licenses.physical_card_ids.shape[1], dtype=jnp.int32
+    )
+    predicate_valid = (
+        selected_rows[:, None]
+        & (predicate_axis[None, :] < licenses.physical_predicate_count[:, None])
+        & (licenses.physical_card_ids >= 0)
+        & (licenses.physical_identity_masks != 0)
+    )
+    referenced_sets = _referenced_physical_predicate_sets(
+        plan.physical_predicate_sets,
+        (
+            (
+                selected_rows,
+                licenses.physical_predicate_set_count,
+                licenses.physical_predicate_set_ids,
+            ),
+        ),
+    )
+    referenced_sets |= _formula_referenced_physical_predicate_sets(
+        plan.physical_predicate_sets,
+        plan.predicate_formulas,
+        ((selected_rows, licenses.formula_id),),
+    )
+    set_valid, set_cards, set_masks, within_capacity = (
+        _physical_predicate_set_semantic_atoms(
+            plan.physical_predicate_sets,
+            referenced_sets,
+        )
+    )
+    valid = jnp.concatenate((predicate_valid.reshape(-1), set_valid))
+    cards = jnp.concatenate(
+        (licenses.physical_card_ids.reshape(-1), set_cards)
+    ).astype(jnp.int32)
+    masks = jnp.concatenate(
+        (licenses.physical_identity_masks.reshape(-1), set_masks)
+    ).astype(jnp.uint32)
+    count = jnp.sum(valid, dtype=jnp.int32)
+    selected = jnp.nonzero(valid, size=valid.size, fill_value=0)[0]
+    prefix_valid = jnp.arange(valid.size, dtype=jnp.int32) < count
+    return SemanticPartition(
+        count=count,
+        physical_card_id=jnp.where(prefix_valid, cards[selected], -1),
+        identity_mask=jnp.where(prefix_valid, masks[selected], jnp.uint32(0)),
+        within_capacity=within_capacity,
     )
 
 

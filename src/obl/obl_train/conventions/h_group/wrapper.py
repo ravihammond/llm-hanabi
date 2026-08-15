@@ -90,23 +90,11 @@ class HGroupWrapper(JaxMARLWrapper):
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
-        legal_by_agent = jnp.stack(
-            [
-                self._env.get_legal_moves(state.env_state)[agent_id]
-                for agent_id in self.agents
-            ]
-        )
-        authority_legal = legal_by_agent[acting_agent].astype(jnp.bool_)
-        canonical_legal = _REPLAY.project_legal_actions(
-            state.hsm_lane.archive,
-            authority_legal,
-        )
         classification = evaluate_selected_action(
             state.hsm_lane,
             selected_action_id=selected_action,
             num_players=self.num_agents,
             mcvp_enabled=self._mcvp_enabled,
-            authority_legal_action_mask=canonical_legal,
         )
 
         step_key, reset_key = jax.random.split(key)

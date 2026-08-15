@@ -16,17 +16,14 @@ from flax import struct
 from jax import lax
 
 from ..replay.limits import (
-    MAX_ACTIONS,
     MAX_HAND_SIZE,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.clues.action_plan import compile_clue_action_plan
 from ..rules.play_discard.early_game import is_early_game
 from ..rules.play_discard.plan import append_play_discard_action_plan
-from ..solver.knowledge import solve_knowledge_frame, solve_knowledge_queries
+from ..solver.knowledge import solve_knowledge_frame
 from ..solver.plan import ActionLocalPlan
 from ..solver.plan_compilation import compile_action_local_plan, knowledge_frame_id
 from ..solver.state import SolverState, initialize_solver_state
@@ -37,12 +34,6 @@ from .source_view import source_graph_view
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-
 
 @struct.dataclass
 class ChronologicalKnowledgeCompilation:
@@ -171,8 +162,6 @@ def compile_chronological_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
-    *,
-    knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
     """Compile chronological knowledge for one observer-relative boundary.
 
@@ -196,13 +185,6 @@ def compile_chronological_knowledge(
         KnowledgeFrameKind.CURRENT_ACTOR,
     )
     solver_state = initialize_solver_state(plan)
-    if knowledge_queries_enabled:
-        solver_state = lax.cond(
-            plan.knowledge_queries.count > 0,
-            lambda state: solve_knowledge_queries(plan, state),
-            lambda state: state,
-            solver_state,
-        )
     solution = solve_knowledge_frame(plan, current_frame_id, solver_state)
     safe_hand_card_ids = jnp.maximum(hand_card_ids, 0)
     candidate_masks = solution.identity_domains[safe_hand_card_ids]
@@ -350,11 +332,6 @@ def interpret_accepted_actions(
     accepted_valid = accepted_boundary < request.target_boundary
     accepted_actor = projection.current_player[accepted_boundary]
     accepted_action_id = projection.transition_action_id[accepted_boundary]
-    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
-    historical_legal = accepted_valid[:, None] & (
-        action_axis[None, :] == accepted_action_id[:, None]
-    )
-    accepted_legal_action_mask = historical_legal
     root_count = accepted_capacity
     source_transition_count = accepted_capacity
 
@@ -381,14 +358,12 @@ def interpret_accepted_actions(
         root_valid = (
             accepted_valid[root_id]
             & (root_actor >= 0)
-            & jnp.any(accepted_legal_action_mask[root_id])
+            & (accepted_action_id[root_id] >= 0)
+            & (accepted_action_id[root_id] < request.noop_action_id)
         )
 
         def emit_valid(_: None):
-            root_request = request.replace(
-                target_boundary=root_boundary,
-                legal_action_mask=accepted_legal_action_mask[root_id],
-            )
+            root_request = request.replace(target_boundary=root_boundary)
             action_boundary = _action_local_boundary(boundary, root_boundary)
             source_view = source_graph_view(
                 source_graph,
@@ -473,7 +448,7 @@ def prepare_current_action(
     Args:
         boundary: Prepared observer-relative replay and physical evidence.
         compilation: Literal chronological knowledge and current hand domains.
-        request: Current target boundary, observer, and legal action catalogue.
+        request: Current target boundary, observer, and topology coordinate.
         history: Accepted action plans and canonical Sources.
         disabled_sources: Completed canonical Source-row set from the fixed
             point.

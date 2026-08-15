@@ -31,8 +31,6 @@ class SolverDiagnostics:
 
     retained_interpretation_count: jnp.ndarray
     decision_count: jnp.ndarray
-    propagation_count: jnp.ndarray
-    exact_knowledge_query_count: jnp.ndarray
     completed_branch_count: jnp.ndarray
     reused_residual_count: jnp.ndarray
     distinct_guard_reuse_count: jnp.ndarray
@@ -42,9 +40,6 @@ class SolverDiagnostics:
     knowledge_frame_cache_hit_count: jnp.ndarray
     knowledge_frame_cache_miss_count: jnp.ndarray
     knowledge_frame_cache_fallback_count: jnp.ndarray
-    knowledge_query_cache_hit_count: jnp.ndarray
-    knowledge_query_cache_miss_count: jnp.ndarray
-    knowledge_query_cache_fallback_count: jnp.ndarray
     cardinality_pass_avoided_count: jnp.ndarray
     cardinality_propagation_pass_count: jnp.ndarray
     matching_request_count: jnp.ndarray
@@ -52,7 +47,7 @@ class SolverDiagnostics:
     exact_matching_reused_result_count: jnp.ndarray
     supported_identity_edge_count: jnp.ndarray
     matching_avoided_duplicate_work_count: jnp.ndarray
-    selected_exact_solver_invocation_count: jnp.ndarray
+    exact_solver_invocation_count: jnp.ndarray
     mistaken_action_fixed_point_pass_count: jnp.ndarray
     historical_root_evaluation_count: jnp.ndarray
     current_rule_candidate_count: jnp.ndarray
@@ -62,13 +57,7 @@ class SolverDiagnostics:
     immediately_inconsistent_choice_count: jnp.ndarray
     semantic_cell_attempt_count: jnp.ndarray
     semantic_cell_verified_count: jnp.ndarray
-    search_decision_mask: jnp.ndarray
-    per_decision_choice_attempt_count: jnp.ndarray
-    per_decision_feasible_child_count: jnp.ndarray
-    per_decision_contradictory_child_count: jnp.ndarray
-    per_decision_completed_residual_count: jnp.ndarray
     search_counter_overflow: jnp.ndarray
-    per_decision_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -146,7 +135,7 @@ def empty_profile_semantic_result(
 
     Args:
         generation_id: Nonzero Archive Generation ID.
-        request: Evaluation coordinates and legal-action projection.
+        request: Observer and topology evaluation coordinates.
     Returns:
         A complete fixed-shape HSM Result with no semantic rows populated.
     """
@@ -180,8 +169,6 @@ def empty_profile_semantic_result(
         solver_diagnostics=SolverDiagnostics(
             retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32),
             decision_count=jnp.asarray(0, dtype=jnp.int32),
-            propagation_count=jnp.asarray(0, dtype=jnp.int32),
-            exact_knowledge_query_count=jnp.asarray(0, dtype=jnp.int32),
             completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
             reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
             distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
@@ -191,9 +178,6 @@ def empty_profile_semantic_result(
             knowledge_frame_cache_hit_count=jnp.asarray(0, dtype=jnp.int32),
             knowledge_frame_cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
             knowledge_frame_cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-            knowledge_query_cache_hit_count=jnp.asarray(0, dtype=jnp.int32),
-            knowledge_query_cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
-            knowledge_query_cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
             cardinality_pass_avoided_count=jnp.asarray(0, dtype=jnp.int32),
             cardinality_propagation_pass_count=jnp.asarray(0, dtype=jnp.int32),
             matching_request_count=jnp.asarray(0, dtype=jnp.int32),
@@ -201,7 +185,7 @@ def empty_profile_semantic_result(
             exact_matching_reused_result_count=jnp.asarray(0, dtype=jnp.int32),
             supported_identity_edge_count=jnp.asarray(0, dtype=jnp.int32),
             matching_avoided_duplicate_work_count=jnp.asarray(0, dtype=jnp.int32),
-            selected_exact_solver_invocation_count=jnp.asarray(
+            exact_solver_invocation_count=jnp.asarray(
                 0,
                 dtype=jnp.int32,
             ),
@@ -220,31 +204,7 @@ def empty_profile_semantic_result(
             ),
             semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
             semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
-            search_decision_mask=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS,),
-                dtype=jnp.bool_,
-            ),
-            per_decision_choice_attempt_count=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS,),
-                dtype=jnp.int32,
-            ),
-            per_decision_feasible_child_count=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS,),
-                dtype=jnp.int32,
-            ),
-            per_decision_contradictory_child_count=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS,),
-                dtype=jnp.int32,
-            ),
-            per_decision_completed_residual_count=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS,),
-                dtype=jnp.int32,
-            ),
             search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-            per_decision_counter_overflow=jnp.zeros(
-                (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
-                dtype=jnp.bool_,
-            ),
         ),
         decision_detail=ProfileDecisionDetail(
             valid=jnp.zeros((MAX_DECISION_DIAGNOSTIC_ROWS,), dtype=jnp.bool_),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from ...replay.limits import MAX_ACTIONS, MAX_HAND_SIZE
+from ...replay.limits import MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.action_licenses import append_classification_licenses
@@ -38,7 +38,6 @@ def _append_source_save_response_licenses(
         axis=0,
     )
     play_action = boundary.hand_size.astype(jnp.int32) + focus_slot
-    safe_action = jnp.clip(play_action, 0, MAX_ACTIONS - 1)
     save_meaning = (
         (interpretations.meaning == int(FocusedMeaning.FIVE_SAVE))
         | (interpretations.meaning == int(FocusedMeaning.TWO_SAVE))
@@ -49,7 +48,6 @@ def _append_source_save_response_licenses(
         & (interpretations.source_id >= 0)
         & save_meaning
         & (focus_slot < boundary.hand_size)
-        & request.legal_action_mask[safe_action]
         & (play_action == action_id)
     )
     opportunity_capacity = valid.size
@@ -214,11 +212,9 @@ def append_play_discard_action_plan(
     is_play = (play_slot >= 0) & (play_slot < hand_size)
     is_discard = (action >= 0) & (action < hand_size)
     slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
-    safe_action = jnp.clip(action, 0, request.legal_action_mask.size - 1)
     active = (
         boundary.active
         & boundary.fixed_evidence_feasible
-        & request.legal_action_mask[safe_action]
         & (is_play | is_discard)
         & boundary.cell_valid[slot]
     )

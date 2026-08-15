@@ -12,23 +12,14 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import MAX_CARDS
 from .vocabulary import NUM_CLASSIFIERS
 from .plan import ActionLocalPlan
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 DEFAULT_COMPLETED_STATE_CAPACITY = 8
 DEFAULT_KNOWLEDGE_CACHE_CAPACITY = 8
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
-from .fold import FeasibleWorldFold
+from .fold import ProfiledWorldFold
 from .matching import FrameSolution
 
 
@@ -184,11 +175,11 @@ class KnowledgeWorkCache:
 
 
 @struct.dataclass
-class SelectedCompletedStateIndex:
-    """Fixed-shape completed residuals for selected-action exact solving.
+class ProfiledCompletedStateIndex:
+    """Fixed-shape completed residuals for one profiler candidate solve.
 
-    Each state row owns one fully reduced exact contribution because selected
-    solving reduces classifications without retaining per-world payloads.
+    Each state row owns one fully reduced profiler contribution so equal
+    residuals can reuse candidate-owned evidence without a second traversal.
     Route rows remain separate so equal residuals reached under distinct
     Decision-domain conditions still contribute independently.
 
@@ -196,7 +187,7 @@ class SelectedCompletedStateIndex:
         state_valid: Fully solved reusable residual rows.
         state_hash: Non-authoritative residual-key shortlist hashes.
         state_decision_domains: Complete collision-safe residual keys.
-        contribution: Exact selected-action reducer contribution per state.
+        contribution: Exact profiler evidence contribution per state.
         route_valid: Retained complete incoming route rows.
         route_state_id: Completed state reached by each route.
         route_decision_domains: Complete Decision-domain condition per route.
@@ -211,7 +202,7 @@ class SelectedCompletedStateIndex:
     state_valid: jnp.ndarray
     state_hash: jnp.ndarray
     state_decision_domains: jnp.ndarray
-    contribution: FeasibleWorldFold
+    contribution: ProfiledWorldFold
     route_valid: jnp.ndarray
     route_state_id: jnp.ndarray
     route_decision_domains: jnp.ndarray
@@ -621,14 +612,14 @@ def empty_knowledge_work_cache(
     )
 
 
-def empty_completed_state_index(
+def empty_profiled_completed_state_index(
     plan: ActionLocalPlan,
     *,
     capacity: int,
     output_capacity: int,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-) -> SelectedCompletedStateIndex:
-    """Allocate a bounded selected-action completed-state index.
+) -> ProfiledCompletedStateIndex:
+    """Allocate one profiler candidate's bounded completed-state index.
 
     The capacity statically sizes state, reduced-contribution, and complete
     incoming-route rows. Zero disables reuse without changing exact execution.
@@ -636,31 +627,26 @@ def empty_completed_state_index(
     Args:
         plan: Plan whose Decision capacity determines exact-key shape.
         capacity: Maximum rows in each fixed-shape index pool.
-        output_capacity: Catalogue-only explanatory rows retained per state.
-            Ordinary selected-action solving supplies zero.
+        output_capacity: Candidate-owned explanatory rows retained per state.
         knowledge_cache_capacity: Rows in each request-local knowledge store.
 
     Returns:
-        An empty collision-safe selected-action index.
+        An empty collision-safe profiler candidate index.
     """
 
     decision_capacity = plan.decisions.domain_mask.shape[0]
-    return SelectedCompletedStateIndex(
+    return ProfiledCompletedStateIndex(
         state_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         state_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
         state_decision_domains=jnp.zeros(
             (capacity, decision_capacity), dtype=jnp.uint32
         ),
-        contribution=FeasibleWorldFold(
+        contribution=ProfiledWorldFold(
             count=jnp.zeros((capacity,), dtype=jnp.int32),
             rule_follow=jnp.zeros((capacity, NUM_CLASSIFIERS), dtype=jnp.bool_),
             rule_violation=jnp.zeros((capacity, NUM_CLASSIFIERS), dtype=jnp.bool_),
-            universal_rule_violation=jnp.zeros(
-                (capacity, NUM_CLASSIFIERS), dtype=jnp.bool_
-            ),
             final_follow=jnp.zeros((capacity,), dtype=jnp.bool_),
             final_violation=jnp.zeros((capacity,), dtype=jnp.bool_),
-            universal_final_violation=jnp.zeros((capacity,), dtype=jnp.bool_),
             output_active=jnp.zeros(
                 (capacity, output_capacity),
                 dtype=jnp.bool_,

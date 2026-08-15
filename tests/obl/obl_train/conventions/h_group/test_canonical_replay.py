@@ -142,7 +142,6 @@ def _request(
         archive,
         boundary=jnp.asarray(boundary, dtype=jnp.int16),
         perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((_MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
     )
 
 

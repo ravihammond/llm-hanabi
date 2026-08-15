@@ -80,13 +80,9 @@ def classify_play_discard_action(
     is_play = (play_slot >= 0) & (play_slot < hand_size)
     is_discard = (action >= 0) & (action < hand_size)
     slot = jnp.clip(jnp.where(is_play, play_slot, action), 0, MAX_HAND_SIZE - 1)
-    action_legal = request.legal_action_mask[
-        jnp.clip(action, 0, request.legal_action_mask.size - 1)
-    ]
     active = (
         boundary.active
         & boundary.fixed_evidence_feasible
-        & action_legal
         & (is_play | is_discard)
         & boundary.cell_valid[slot]
     )

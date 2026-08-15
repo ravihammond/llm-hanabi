@@ -209,7 +209,8 @@ def profile_structured_result(
         for action_id in canonical_action_ids(config.num_players)
         if bool(telemetry.legal_action_mask[action_id])
     ]
-    modeled = telemetry.modeled_self_beliefs
+    notes = telemetry.card_notes
+    acting_seat = int(telemetry.game_state.current_player)
     physical_by_coordinate = {
         (hand.seat, card.slot): card.physical_identity
         for hand in authority_hands
@@ -219,11 +220,9 @@ def profile_structured_result(
         {
             "seat": seat,
             "hand_slot": slot,
-            "candidate_identity_mask": int(
-                modeled.card_notes.candidate_identity_mask[seat, slot]
-            ),
+            "candidate_identity_mask": int(notes.candidate_identity_mask[slot]),
             "semantic_evidence": {
-                label: int(getattr(modeled.card_notes, field)[seat, slot])
+                label: int(getattr(notes, field)[slot])
                 for label, field in CARD_ANNOTATIONS
             },
             **(
@@ -232,10 +231,9 @@ def profile_structured_result(
                 else {}
             ),
         }
-        for seat in range(config.num_players)
-        if bool(modeled.player_valid[seat])
-        for slot in range(modeled.card_notes.valid.shape[1])
-        if bool(modeled.card_notes.valid[seat, slot])
+        for seat in (acting_seat,)
+        for slot in range(notes.valid.shape[0])
+        if bool(notes.valid[slot])
     ]
     outcome: dict[str, Any] = {
         "kind": "success",

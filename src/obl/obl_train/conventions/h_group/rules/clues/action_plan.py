@@ -37,11 +37,9 @@ def _prepare_root_clue_context(
 
     archive = boundary.replay
     action = action_id.astype(jnp.int32)
-    safe_action = jnp.clip(action, 0, request.legal_action_mask.size - 1)
     clue_start = 2 * archive.hand_size.astype(jnp.int32)
     clue_valid = (
-        request.legal_action_mask[safe_action]
-        & (action >= clue_start)
+        (action >= clue_start)
         & (action < request.noop_action_id)
         & ~archive.terminal[request.target_boundary]
     )

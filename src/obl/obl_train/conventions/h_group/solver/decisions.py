@@ -13,22 +13,15 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .plan import ActionLocalPlan
 from .decision_order import canonical_decision_keys
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
-
 from .state import SolverState, restore_solver_state, narrow_decision
-from .work import SchedulerDiagnostics, saturating_add_with_overflow
+from .work import (
+    SchedulerDiagnostics,
+    empty_scheduler_diagnostics,
+    saturating_add_with_overflow,
+)
 
 
 @struct.dataclass
@@ -42,6 +35,12 @@ class DepthFirstSearchState:
     consistent: jnp.ndarray
     cursor: jnp.ndarray
     trail_domain: jnp.ndarray
+
+
+@struct.dataclass
+class _ProfiledSearchMeasurements:
+    """Profiler-only measurements retained beside the exact DFS state."""
+
     choice_attempt_count: jnp.ndarray
     immediately_inconsistent_choice_count: jnp.ndarray
     completed_residual_count: jnp.ndarray
@@ -486,9 +485,9 @@ def _advance_sequential_search(
     decision_ids: jnp.ndarray,
     reverse_values: bool,
     search_decision_count: jnp.ndarray,
-    search_decision_mask: jnp.ndarray,
     decision_capacity: int,
     retain_leaf,
+    record_choice,
 ) -> tuple[DepthFirstSearchState, Any]:
     """Advance one bounded depth-first Decision search to its next leaf."""
 
@@ -501,9 +500,8 @@ def _advance_sequential_search(
 
         One event either chooses the next eligible value, retains a completed
         leaf, descends to a consistent child, or restores the parent after a
-        domain is exhausted. Saturating work counters are updated atomically
-        with the state transition so profiler telemetry describes this exact
-        search rather than a second traversal.
+        domain is exhausted. The compile-time collector records the event or
+        discards it; selected execution therefore carries no profiler state.
         """
 
         current_search, active_aggregate = value
@@ -542,8 +540,7 @@ def _advance_sequential_search(
             Returns:
                 Search and aggregate after exactly one choice attempt. The
                 operation either retains a consistent leaf, descends one
-                decision depth, or records an inconsistent child; every work
-                counter saturates with its overflow bit in the same update.
+                decision depth, or records an inconsistent child.
 
             Notes:
                 The finite 32-bit value domain and bounded decision depth make
@@ -559,89 +556,11 @@ def _advance_sequential_search(
             )
             child = narrow_decision(state, plan, decision_id, bit)
             leaf = depth + 1 == search_decision_count
-            choice_attempt_count, choice_overflow = saturating_add_with_overflow(
-                chosen_search.choice_attempt_count, jnp.int32(1)
-            )
-            inconsistent_choice_count, inconsistent_overflow = (
-                saturating_add_with_overflow(
-                    chosen_search.immediately_inconsistent_choice_count,
-                    (~child.consistent).astype(jnp.int32),
-                )
-            )
-            completed_residual_count, residual_overflow = saturating_add_with_overflow(
-                chosen_search.completed_residual_count, leaf.astype(jnp.int32)
-            )
-            decision_choice_attempt, decision_choice_overflow = (
-                saturating_add_with_overflow(
-                    chosen_search.decision_choice_attempt_count[decision_id],
-                    jnp.int32(1),
-                )
-            )
-            decision_feasible_child, decision_feasible_overflow = (
-                saturating_add_with_overflow(
-                    chosen_search.decision_feasible_child_count[decision_id],
-                    child.consistent.astype(jnp.int32),
-                )
-            )
-            decision_contradictory_child, decision_contradictory_overflow = (
-                saturating_add_with_overflow(
-                    chosen_search.decision_contradictory_child_count[decision_id],
-                    (~child.consistent).astype(jnp.int32),
-                )
-            )
-            residual_increment = (search_decision_mask & leaf).astype(jnp.int32)
-            decision_completed_residual, decision_residual_overflow = (
-                saturating_add_with_overflow(
-                    chosen_search.decision_completed_residual_count,
-                    residual_increment,
-                )
-            )
-            chosen_search = chosen_search.replace(
-                choice_attempt_count=choice_attempt_count,
-                immediately_inconsistent_choice_count=inconsistent_choice_count,
-                completed_residual_count=completed_residual_count,
-                decision_choice_attempt_count=chosen_search.decision_choice_attempt_count.at[
-                    decision_id
-                ].set(
-                    decision_choice_attempt
-                ),
-                decision_feasible_child_count=chosen_search.decision_feasible_child_count.at[
-                    decision_id
-                ].set(
-                    decision_feasible_child
-                ),
-                decision_contradictory_child_count=chosen_search.decision_contradictory_child_count.at[
-                    decision_id
-                ].set(
-                    decision_contradictory_child
-                ),
-                decision_completed_residual_count=decision_completed_residual,
-                counter_overflow=chosen_search.counter_overflow
-                | choice_overflow
-                | inconsistent_overflow
-                | residual_overflow,
-                decision_counter_overflow=chosen_search.decision_counter_overflow.at[
-                    decision_id, 0
-                ]
-                .set(
-                    chosen_search.decision_counter_overflow[decision_id, 0]
-                    | decision_choice_overflow
-                )
-                .at[decision_id, 1]
-                .set(
-                    chosen_search.decision_counter_overflow[decision_id, 1]
-                    | decision_feasible_overflow
-                )
-                .at[decision_id, 2]
-                .set(
-                    chosen_search.decision_counter_overflow[decision_id, 2]
-                    | decision_contradictory_overflow
-                )
-                .at[:, 3]
-                .set(
-                    chosen_search.decision_counter_overflow[:, 3]
-                    | decision_residual_overflow
-                ),
+            chosen_aggregate = record_choice(
+                chosen_aggregate,
+                decision_id,
+                child.consistent,
+                leaf,
             )
 
             def retain(
@@ -740,7 +659,25 @@ def _advance_sequential_search(
     )
 
 
-def run_decision_search(
+def _initial_search(
+    plan: ActionLocalPlan,
+    root: SolverState,
+) -> DepthFirstSearchState:
+    """Return the diagnostics-free continuation for one exact DFS."""
+
+    decision_capacity = plan.decisions.valid.shape[0]
+    return DepthFirstSearchState(
+        active=jnp.asarray(True, dtype=jnp.bool_),
+        depth=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=root.decision_domains,
+        guard_status=root.guard_status,
+        consistent=root.consistent,
+        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
+        trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32),
+    )
+
+
+def run_selected_decision_search(
     plan: ActionLocalPlan,
     *,
     root: SolverState,
@@ -749,13 +686,11 @@ def run_decision_search(
     aggregate: Any,
     retain_leaf: Callable[[SolverState, Any], Any],
     reverse_values: bool,
-) -> tuple[Any, SchedulerDiagnostics]:
-    """Enumerate one exact decision tree into an arbitrary PyTree reducer.
+) -> Any:
+    """Enumerate one exact tree with the compile-time selected collector.
 
-    This is the shared exact search spine. Callers decide what a
-    completed decision state means by supplying ``retain_leaf``. The retained
-    implementation walks one action-local tree in deterministic depth-first
-    order.
+    Only the solver continuation and caller's semantic reducer are carried.
+    No profiler counters or per-decision arrays exist in this executable.
 
     Args:
         plan: Compiled constraint plan whose decision and guard axes own
@@ -771,47 +706,20 @@ def run_decision_search(
             its highest identity bit to its lowest.
 
     Returns:
-        The final reducer state and saturating scheduler diagnostics.
+        The final selected reducer state.
     """
     decision_capacity = plan.decisions.valid.shape[0]
-    decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
-    search_decision_mask = (
-        jnp.zeros((decision_capacity,), dtype=jnp.bool_)
-        .at[decision_ids]
-        .set(decision_axis < search_decision_count)
-    )
-    initial_search = DepthFirstSearchState(
-        active=jnp.asarray(True, dtype=jnp.bool_),
-        depth=jnp.asarray(0, dtype=jnp.int32),
-        decision_domains=root.decision_domains,
-        guard_status=root.guard_status,
-        consistent=root.consistent,
-        cursor=jnp.zeros((decision_capacity,), dtype=jnp.int8),
-        trail_domain=jnp.zeros((decision_capacity,), dtype=jnp.uint32),
-        choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
-        immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
-        completed_residual_count=jnp.asarray(0, dtype=jnp.int32),
-        decision_choice_attempt_count=jnp.zeros((decision_capacity,), dtype=jnp.int32),
-        decision_feasible_child_count=jnp.zeros((decision_capacity,), dtype=jnp.int32),
-        decision_contradictory_child_count=jnp.zeros(
-            (decision_capacity,), dtype=jnp.int32
-        ),
-        decision_completed_residual_count=jnp.zeros(
-            (decision_capacity,), dtype=jnp.int32
-        ),
-        counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-        decision_counter_overflow=jnp.zeros((decision_capacity, 4), dtype=jnp.bool_),
-    )
+    initial_search = _initial_search(plan, root)
 
     def search_condition(state: tuple[DepthFirstSearchState, Any]) -> jnp.ndarray:
         """Continue the bounded search until the root has been exhausted."""
 
         return state[0].active
 
-    def enumerate_sequential_search(value: Any) -> tuple[Any, SchedulerDiagnostics]:
-        """Enumerate all relevant leaves and project bounded search diagnostics."""
+    def enumerate_sequential_search(value: Any) -> Any:
+        """Enumerate all relevant leaves into the narrow reducer."""
 
-        final_search, result = lax.while_loop(
+        _, result = lax.while_loop(
             search_condition,
             lambda carry: _advance_sequential_search(
                 carry,
@@ -819,95 +727,188 @@ def run_decision_search(
                 decision_ids=decision_ids,
                 reverse_values=reverse_values,
                 search_decision_count=search_decision_count,
-                search_decision_mask=search_decision_mask,
                 decision_capacity=decision_capacity,
                 retain_leaf=retain_leaf,
+                record_choice=lambda current, *_: current,
             ),
             (initial_search, value),
         )
-        return (
-            result,
-            SchedulerDiagnostics(
-                completed_branch_count=final_search.completed_residual_count,
-                reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
-                distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
-                cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
-                cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-                cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
-                cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
-                matching_requests=jnp.asarray(0, dtype=jnp.int32),
-                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
-                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
-                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
-                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
-                search_decision_mask=search_decision_mask,
-                choice_attempt_count=final_search.choice_attempt_count,
-                immediately_inconsistent_choice_count=final_search.immediately_inconsistent_choice_count,
-                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
-                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
-                decision_choice_attempt_count=final_search.decision_choice_attempt_count,
-                decision_feasible_child_count=final_search.decision_feasible_child_count,
-                decision_contradictory_child_count=final_search.decision_contradictory_child_count,
-                decision_completed_residual_count=final_search.decision_completed_residual_count,
-                counter_overflow=final_search.counter_overflow,
-                decision_counter_overflow=final_search.decision_counter_overflow,
-            ),
-        )
+        return result
 
     return lax.cond(
         search_decision_count == 0,
-        lambda value: (
-            retain_leaf(root, value),
-            SchedulerDiagnostics(
-                completed_branch_count=jnp.asarray(1, dtype=jnp.int32),
-                reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
-                distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
-                cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
-                cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_solve_requests=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_hits=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_misses=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_frame_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_hits=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_misses=jnp.asarray(0, dtype=jnp.int32),
-                knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
-                cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
-                cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
-                matching_requests=jnp.asarray(0, dtype=jnp.int32),
-                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
-                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
-                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
-                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
-                search_decision_mask=search_decision_mask,
-                choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
-                immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
-                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
-                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
-                decision_choice_attempt_count=jnp.zeros(
-                    (decision_capacity,), dtype=jnp.int32
-                ),
-                decision_feasible_child_count=jnp.zeros(
-                    (decision_capacity,), dtype=jnp.int32
-                ),
-                decision_contradictory_child_count=jnp.zeros(
-                    (decision_capacity,), dtype=jnp.int32
-                ),
-                decision_completed_residual_count=jnp.zeros(
-                    (decision_capacity,), dtype=jnp.int32
-                ),
-                counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-                decision_counter_overflow=jnp.zeros(
-                    (decision_capacity, 4), dtype=jnp.bool_
-                ),
-            ),
-        ),
+        lambda value: retain_leaf(root, value),
         enumerate_sequential_search,
         aggregate,
     )
+
+
+def run_profiled_decision_search(
+    plan: ActionLocalPlan,
+    *,
+    root: SolverState,
+    decision_ids: jnp.ndarray,
+    search_decision_count: jnp.ndarray,
+    aggregate: Any,
+    retain_leaf: Callable[[SolverState, Any], Any],
+    reverse_values: bool,
+) -> tuple[Any, SchedulerDiagnostics]:
+    """Enumerate one exact tree with same-traversal profiler diagnostics."""
+
+    decision_capacity = plan.decisions.valid.shape[0]
+    decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
+    search_decision_mask = (
+        jnp.zeros((decision_capacity,), dtype=jnp.bool_)
+        .at[decision_ids]
+        .set(decision_axis < search_decision_count)
+    )
+    zero = jnp.asarray(0, dtype=jnp.int32)
+    measurements = _ProfiledSearchMeasurements(
+        choice_attempt_count=zero,
+        immediately_inconsistent_choice_count=zero,
+        completed_residual_count=zero,
+        decision_choice_attempt_count=jnp.zeros((decision_capacity,), jnp.int32),
+        decision_feasible_child_count=jnp.zeros((decision_capacity,), jnp.int32),
+        decision_contradictory_child_count=jnp.zeros(
+            (decision_capacity,), jnp.int32
+        ),
+        decision_completed_residual_count=jnp.zeros(
+            (decision_capacity,), jnp.int32
+        ),
+        counter_overflow=jnp.asarray(False),
+        decision_counter_overflow=jnp.zeros((decision_capacity, 4), jnp.bool_),
+    )
+
+    def record_choice(value, decision_id, child_consistent, leaf):
+        """Record one choice event emitted by the shared traversal spine."""
+
+        result, current = value
+        choice_count, choice_overflow = saturating_add_with_overflow(
+            current.choice_attempt_count, jnp.int32(1)
+        )
+        inconsistent_count, inconsistent_overflow = saturating_add_with_overflow(
+            current.immediately_inconsistent_choice_count,
+            (~child_consistent).astype(jnp.int32),
+        )
+        residual_count, residual_overflow = saturating_add_with_overflow(
+            current.completed_residual_count, leaf.astype(jnp.int32)
+        )
+        choice_by_decision, choice_by_decision_overflow = (
+            saturating_add_with_overflow(
+                current.decision_choice_attempt_count[decision_id], jnp.int32(1)
+            )
+        )
+        feasible_by_decision, feasible_by_decision_overflow = (
+            saturating_add_with_overflow(
+                current.decision_feasible_child_count[decision_id],
+                child_consistent.astype(jnp.int32),
+            )
+        )
+        contradictory_by_decision, contradictory_by_decision_overflow = (
+            saturating_add_with_overflow(
+                current.decision_contradictory_child_count[decision_id],
+                (~child_consistent).astype(jnp.int32),
+            )
+        )
+        completed_by_decision, completed_by_decision_overflow = (
+            saturating_add_with_overflow(
+                current.decision_completed_residual_count,
+                (search_decision_mask & leaf).astype(jnp.int32),
+            )
+        )
+        current = current.replace(
+            choice_attempt_count=choice_count,
+            immediately_inconsistent_choice_count=inconsistent_count,
+            completed_residual_count=residual_count,
+            decision_choice_attempt_count=current.decision_choice_attempt_count.at[
+                decision_id
+            ].set(choice_by_decision),
+            decision_feasible_child_count=current.decision_feasible_child_count.at[
+                decision_id
+            ].set(feasible_by_decision),
+            decision_contradictory_child_count=(
+                current.decision_contradictory_child_count.at[decision_id].set(
+                    contradictory_by_decision
+                )
+            ),
+            decision_completed_residual_count=completed_by_decision,
+            counter_overflow=(
+                current.counter_overflow
+                | choice_overflow
+                | inconsistent_overflow
+                | residual_overflow
+            ),
+            decision_counter_overflow=(
+                current.decision_counter_overflow.at[decision_id, 0]
+                .set(
+                    current.decision_counter_overflow[decision_id, 0]
+                    | choice_by_decision_overflow
+                )
+                .at[decision_id, 1]
+                .set(
+                    current.decision_counter_overflow[decision_id, 1]
+                    | feasible_by_decision_overflow
+                )
+                .at[decision_id, 2]
+                .set(
+                    current.decision_counter_overflow[decision_id, 2]
+                    | contradictory_by_decision_overflow
+                )
+                .at[:, 3]
+                .set(
+                    current.decision_counter_overflow[:, 3]
+                    | completed_by_decision_overflow
+                )
+            ),
+        )
+        return result, current
+
+    def retain_profiled_leaf(state, value):
+        result, current = value
+        return retain_leaf(state, result), current
+
+    def enumerate_search(value):
+        _, result = lax.while_loop(
+            lambda state: state[0].active,
+            lambda carry: _advance_sequential_search(
+                carry,
+                plan=plan,
+                decision_ids=decision_ids,
+                reverse_values=reverse_values,
+                search_decision_count=search_decision_count,
+                decision_capacity=decision_capacity,
+                retain_leaf=retain_profiled_leaf,
+                record_choice=record_choice,
+            ),
+            (_initial_search(plan, root), value),
+        )
+        return result
+
+    result, measurements = lax.cond(
+        search_decision_count == 0,
+        lambda value: (
+            retain_leaf(root, value[0]),
+            value[1].replace(completed_residual_count=jnp.int32(1)),
+        ),
+        enumerate_search,
+        (aggregate, measurements),
+    )
+    scheduler = empty_scheduler_diagnostics(plan).replace(
+        completed_branch_count=measurements.completed_residual_count,
+        search_decision_mask=search_decision_mask,
+        choice_attempt_count=measurements.choice_attempt_count,
+        immediately_inconsistent_choice_count=(
+            measurements.immediately_inconsistent_choice_count
+        ),
+        decision_choice_attempt_count=measurements.decision_choice_attempt_count,
+        decision_feasible_child_count=measurements.decision_feasible_child_count,
+        decision_contradictory_child_count=(
+            measurements.decision_contradictory_child_count
+        ),
+        decision_completed_residual_count=(
+            measurements.decision_completed_residual_count
+        ),
+        counter_overflow=measurements.counter_overflow,
+        decision_counter_overflow=measurements.decision_counter_overflow,
+    )
+    return result, scheduler

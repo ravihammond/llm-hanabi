@@ -88,9 +88,7 @@ def _classify_action_plan(
             shape.topology.hand_size,
         ),
         physical_predicate_width=shape.topology.hand_size,
-        merge_cache_capacity=shape.caches.merges,
         knowledge_cache_capacity=shape.caches.knowledge_queries,
-        knowledge_queries_enabled=False,
     )
     return FollowViolation(
         follows=follows,
@@ -112,7 +110,6 @@ def _evaluate_selected_action(
             boundary,
             request,
             runtime_shape,
-            knowledge_queries_enabled=False,
         )
         history = interpret_accepted_actions(boundary, compilation, request)
         return _classify_action_plan(
@@ -131,7 +128,6 @@ def evaluate_selected_action(
     selected_action_id: jnp.ndarray,
     num_players: int,
     mcvp_enabled: bool = False,
-    authority_legal_action_mask: jnp.ndarray | None = None,
 ) -> FollowViolation:
     """Return Follow and Violation for one authority-legal selected action."""
 
@@ -140,9 +136,7 @@ def evaluate_selected_action(
         lane.archive,
         boundary=boundary_index,
         perspective_player=lane.archive.current_player[boundary_index].astype(jnp.int8),
-        selected_action_id=selected_action_id,
         mcvp_enabled=mcvp_enabled,
-        authority_legal_action_mask=authority_legal_action_mask,
     )
     with jax.named_scope("observer_replay_projection"):
         prepared_boundary = _REPLAY.prepare(lane.archive, request)

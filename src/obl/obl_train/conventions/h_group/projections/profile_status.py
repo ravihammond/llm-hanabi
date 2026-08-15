@@ -91,12 +91,14 @@ def _unsatisfiable_core(
 def profiled_catalogue_status(
     result: ProfileSemanticResult,
     request: HSMEvaluationRequest,
+    legal_action_mask: jnp.ndarray,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
     """Return exact logical completion status without revalidating trusted output.
 
     Args:
         result: Completed profiler-owned semantic result.
-        request: Evaluation coordinates and authority-legal action mask.
+        request: Observer and topology evaluation coordinates.
+        legal_action_mask: Authority-legal candidates represented by the result.
 
     Returns:
         The scalar success flag and a command-owned failure value. The failure
@@ -108,7 +110,7 @@ def profiled_catalogue_status(
     )
     semantic_failure = (
         (result.solver_diagnostics.retained_interpretation_count < 1)
-        & jnp.any(request.legal_action_mask)
+        & jnp.any(legal_action_mask)
         & ~observer_failure
     )
     success = ~observer_failure & ~semantic_failure
@@ -134,7 +136,7 @@ def profiled_catalogue_status(
         evidence_boundary=result.evidence_boundary,
         perspective_player=result.perspective_player,
         topology_id=_topology_id_from_action_count(request.action_count),
-        legal_action_mask=request.legal_action_mask,
+        legal_action_mask=legal_action_mask,
         unsatisfiable_core=_unsatisfiable_core(result, request, category),
     )
     return success, failure

@@ -27,7 +27,7 @@ from ..solver.cache import (
 )
 from ..solver.plan import ActionLocalPlan
 from ..solver.plan_compilation import knowledge_frame_id
-from ..solver.solve import ExactActionSolve, solve_profiled_action_plan
+from ..solver.solve import ProfiledActionSolve, solve_profiled_action_plan
 from ..solver.vocabulary import KnowledgeFrameKind, OutputKind
 from ..solver.work import saturating_add_count, scheduler_knowledge_work_counts
 from ..rules.clues.licenses import clue_action_license_capacity
@@ -42,7 +42,7 @@ from .profiler_work import merge_knowledge_work_diagnostics
 class ProfiledActionResult:
     """Profiler-owned evidence projected from one completed exact solve."""
 
-    selected: ExactActionSolve
+    solve: ProfiledActionSolve
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
     supported_output_active: jnp.ndarray
@@ -56,8 +56,8 @@ def _add_candidate_diagnostics(
 ) -> Any:
     """Add one candidate's same-solve work to profiler diagnostics."""
 
-    selected = exact.selected
-    scheduler = selected.scheduler
+    solve = exact.solve
+    scheduler = solve.scheduler
     diagnostics = merge_knowledge_work_diagnostics(
         result.solver_diagnostics,
         scheduler_knowledge_work_counts(scheduler),
@@ -66,26 +66,18 @@ def _add_candidate_diagnostics(
     return diagnostics.replace(
         retained_interpretation_count=saturating_add_count(
             diagnostics.retained_interpretation_count,
-            selected.retained_interpretation_count,
+            solve.retained_interpretation_count,
         ),
         decision_count=saturating_add_count(
             diagnostics.decision_count,
             plan.decisions.count,
         ),
-        propagation_count=saturating_add_count(
-            diagnostics.propagation_count,
-            selected.propagation_count,
-        ),
-        exact_knowledge_query_count=saturating_add_count(
-            diagnostics.exact_knowledge_query_count,
-            plan.knowledge_queries.count,
-        ),
         distinct_guard_reuse_count=saturating_add_count(
             diagnostics.distinct_guard_reuse_count,
             scheduler.distinct_guard_reuse_count,
         ),
-        selected_exact_solver_invocation_count=saturating_add_count(
-            diagnostics.selected_exact_solver_invocation_count,
+        exact_solver_invocation_count=saturating_add_count(
+            diagnostics.exact_solver_invocation_count,
             one,
         ),
         current_rule_candidate_count=saturating_add_count(
@@ -121,7 +113,7 @@ def _append_candidate_decision_detail(
     """Retain bounded decision coordinates and work from this exact solve."""
 
     detail = result.decision_detail
-    scheduler = exact.selected.scheduler
+    scheduler = exact.solve.scheduler
     capacity = MAX_DECISION_DIAGNOSTIC_ROWS
     candidate_valid = (
         plan.decisions.valid[:capacity] & scheduler.search_decision_mask[:capacity]
@@ -375,16 +367,16 @@ def _project_notes_and_action_outputs(
         | (request.target_boundary < request.evidence_boundary),
         rule_follow_mask=result.action_classification.rule_follow_mask.at[
             :, action
-        ].set(exact.selected.rule_follow_mask),
+        ].set(exact.solve.rule_follow_mask),
         rule_violation_mask=result.action_classification.rule_violation_mask.at[
             :, action
-        ].set(exact.selected.rule_violation_mask),
+        ].set(exact.solve.rule_violation_mask),
         final_follow_mask=result.action_classification.final_follow_mask.at[action].set(
-            exact.selected.final_follow
+            exact.solve.final_follow
         ),
         final_violation_mask=result.action_classification.final_violation_mask.at[
             action
-        ].set(exact.selected.final_violation),
+        ].set(exact.solve.final_violation),
         focused_meaning_mask=(
             result.action_classification.focused_meaning_mask | focused_meanings
         ),
@@ -446,7 +438,7 @@ def project_profiled_action(
     Args:
         plan: Complete guarded plan emitted by behavioral owners.
         boundary: Prepared observer replay supplying only execution coordinates.
-        request: Target, evidence, authority, and legal-action coordinates.
+        request: Target, evidence, observer, and topology coordinates.
         result: Profiler aggregate carrying earlier legal candidates.
         action_id: Authority-legal Canonical Action ID for this candidate.
         runtime_shape: Shared action-local compiler and solver bounds.
@@ -467,7 +459,7 @@ def project_profiled_action(
         KnowledgeFrameKind.ONTIC,
     )
     (
-        selected,
+        solve,
         output_active,
         output_identity_mask,
         supported_output_active,
@@ -489,7 +481,7 @@ def project_profiled_action(
         knowledge_cache_capacity=knowledge_cache_capacity,
     )
     exact = ProfiledActionResult(
-        selected=selected,
+        solve=solve,
         output_active=output_active,
         output_identity_mask=output_identity_mask,
         supported_output_active=supported_output_active,

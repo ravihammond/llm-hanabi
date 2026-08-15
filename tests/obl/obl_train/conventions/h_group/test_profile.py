@@ -1651,14 +1651,34 @@ def test_command_help_explains_options_in_plain_english(capsys) -> None:
 
 @pytest.mark.jax
 def test_same_run_catalogue_retains_focus_for_every_legal_clue() -> None:
-    """The real compiler carries each selected clue focus into its report."""
+    """One candidate solve retains every detail consumed by both reports."""
 
     run = run_profile(
-        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        ProfileConfig(
+            replay_boundary=0,
+            preset_action_ids=(),
+            hsm_detail="decisions",
+        ),
     )
 
     assert run.success, run.report
+    outcome = run.structured_result["outcome"]
+    search = outcome["calculation"]["search"]
+    assert search["exact_solver_invocations"] == outcome["summary"][
+        "legal_action_count"
+    ]
+    assert search["knowledge_frame_solves"] == (
+        search["completed_residuals"]
+        - search["completed_state_reuses"]
+        + search["semantic_cells_attempted"]
+    )
+    assert outcome["beliefs"]
+    assert {belief["seat"] for belief in outcome["beliefs"]} == {
+        outcome["coordinates"]["current_player"]
+    }
+    assert any(outcome["search_choices"]["valid"])
     lines = run.report.splitlines()
+    assert "DETAILED SEARCH CHOICES" in lines
     legal_clue_indices = [
         index for index, line in enumerate(lines) if line.startswith("Clue ")
     ]
