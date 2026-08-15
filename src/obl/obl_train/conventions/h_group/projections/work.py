@@ -19,7 +19,7 @@ from .semantic import HSMResult
 if TYPE_CHECKING:
     pass
 from ..solver.vocabulary import KnowledgeFrameKind
-from ..solver.results import KnowledgeWorkCounts, SchedulerDiagnostics
+from ..solver.results import KnowledgeWorkCounts
 from ..solver.work import add_knowledge_work_counts, empty_knowledge_work_counts
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -28,40 +28,8 @@ _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = license_contribution_count(MAX_HAND_SIZE)
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_MAX_HISTORICAL_FOCUS_LANES = 5
+_FOCUS_IDENTITY_LANES = 5
 _PHYSICAL_SEMANTIC_VARIANT_COUNT = MAX_PLAYERS + 1
-
-
-def scheduler_knowledge_work_counts(
-    scheduler: SchedulerDiagnostics,
-) -> KnowledgeWorkCounts:
-    """Project exact-solver scheduler counters to the shared knowledge shape."""
-
-    return empty_knowledge_work_counts().replace(
-        frame_solve_requests=scheduler.knowledge_frame_solve_requests,
-        frame_cache_hits=scheduler.knowledge_frame_cache_hits,
-        frame_cache_misses=scheduler.knowledge_frame_cache_misses,
-        frame_cache_fallbacks=scheduler.knowledge_frame_cache_fallbacks,
-        query_cache_hits=scheduler.knowledge_query_cache_hits,
-        query_cache_misses=scheduler.knowledge_query_cache_misses,
-        query_cache_fallbacks=scheduler.knowledge_query_cache_fallbacks,
-        cardinality_passes_avoided=scheduler.cardinality_passes_avoided,
-        cardinality_propagation_passes=(scheduler.cardinality_propagation_passes),
-        matching_requests=scheduler.matching_requests,
-        complete_matching_traversals=scheduler.complete_matching_traversals,
-        exact_matching_reused_results=scheduler.exact_matching_reused_results,
-        supported_identity_edges=scheduler.supported_identity_edges,
-        matching_avoided_duplicate_work=(scheduler.matching_avoided_duplicate_work),
-        semantic_cells_attempted=jnp.asarray(0, dtype=jnp.int32),
-        semantic_cells_verified=jnp.asarray(0, dtype=jnp.int32),
-        semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
-        mistaken_action_fixed_point_passes=jnp.asarray(0, dtype=jnp.int32),
-        historical_multi_root_solver_invocations=jnp.asarray(
-            0,
-            dtype=jnp.int32,
-        ),
-        historical_roots_evaluated=jnp.asarray(0, dtype=jnp.int32),
-    )
 
 
 def merge_knowledge_work_diagnostics(
@@ -92,9 +60,6 @@ def merge_knowledge_work_diagnostics(
         semantic_cell_counter_overflow=diagnostics.search_counter_overflow,
         mistaken_action_fixed_point_passes=(
             diagnostics.mistaken_action_fixed_point_pass_count
-        ),
-        historical_multi_root_solver_invocations=(
-            diagnostics.historical_multi_root_solver_invocation_count
         ),
         historical_roots_evaluated=(diagnostics.historical_root_evaluation_count),
         decision_choice_attempts=diagnostics.decision_choice_attempt_count,
@@ -141,9 +106,6 @@ def merge_knowledge_work_diagnostics(
         ),
         mistaken_action_fixed_point_pass_count=(
             totals.mistaken_action_fixed_point_passes
-        ),
-        historical_multi_root_solver_invocation_count=(
-            totals.historical_multi_root_solver_invocations
         ),
         historical_root_evaluation_count=totals.historical_roots_evaluated,
         decision_choice_attempt_count=totals.decision_choice_attempts,

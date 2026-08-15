@@ -1,9 +1,4 @@
-"""Expose the retained exact-solving entry points for H-Group workflows.
-
-Selected-action, profiler-catalogue, and historical multi-root callers share
-the same compiled program and exact kernels. This module bounds only their
-collection and final result projection; it does not define rule semantics.
-"""
+"""Expose the exact catalogue-solving entry point for profiler workflows."""
 
 from __future__ import annotations
 
@@ -13,34 +8,18 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ..replay.limits import (
-    MAX_ACTIONS,
-    MAX_TRANSITIONS,
-    NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
-)
+from ..replay.limits import MAX_ACTIONS
 from .vocabulary import NUM_CLASSIFIERS
 from .executable import GuardedTemporalConstraintProgram
 
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 from .cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 )
 
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
-
 from .cache import KnowledgeWorkCache, empty_knowledge_work_cache
-from .historical import _enumerate_multi_root_program, _program_without_disabled_sources
-from .results import ExactSelectedSolveResult, ExactSolveResult, MultiRootExactSummary
-from .selected import _enumerate_selected_program, _enumerate_selected_program_with_work
+from .results import ExactSolveResult
+from .selected import _enumerate_selected_program_with_work
 from .work import (
     _add_scheduler_diagnostics,
     _empty_scheduler_diagnostics,
@@ -285,180 +264,3 @@ def solve_exact_catalogue_program(
         ),
     )
     return aggregate.replace(scheduler=scheduler)
-
-
-@partial(
-    jax.jit,
-    static_argnames=(
-        "merge_cache_capacity",
-        "knowledge_cache_capacity",
-        "knowledge_queries_enabled",
-    ),
-)
-def solve_exact_selected_program(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    frame_id: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    reverse_values: bool = False,
-    most_constrained_first: bool = True,
-    enable_relevance_pruning: bool = True,
-    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    knowledge_queries_enabled: bool = True,
-) -> ExactSelectedSolveResult:
-    """Solve one selected action with minimal result storage.
-
-    Each completed residual stores one reduced selected-action contribution.
-    Reaching it under a distinct route replays that contribution through the
-    classification reducers; disabled or full storage recomputes exactly.
-
-    Args:
-        program: Valid compiled Guarded Temporal Constraint Program.
-        frame_id: Knowledge Frame whose physical assignments are verified.
-        selected_action_id: Canonical Action classified by this solve.
-        reverse_values: Whether to reverse finite-domain traversal order.
-        most_constrained_first: Whether narrower domains are searched first.
-        enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        merge_cache_capacity: Completed-state, contribution, and route rows.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
-            of the static program shape.
-
-    Returns:
-        The exact fixed-shape selected-action aggregate.
-
-    Raises:
-        ValueError: If a performance capacity is invalid.
-    """
-
-    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
-        raise ValueError("performance cache capacities must be non-negative")
-    return _enumerate_selected_program(
-        program,
-        frame_id=frame_id,
-        selected_action_id=selected_action_id,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        knowledge_queries_enabled=knowledge_queries_enabled,
-    )
-
-
-@partial(
-    jax.jit,
-    static_argnames=(
-        "knowledge_cache_capacity",
-        "knowledge_queries_enabled",
-        "license_row_capacity",
-        "physical_predicate_width",
-        "physical_predicate_set_capacity",
-    ),
-)
-def solve_exact_multi_root(
-    program: GuardedTemporalConstraintProgram,
-    *,
-    outer_observer: jnp.ndarray,
-    root_valid: jnp.ndarray,
-    root_boundary: jnp.ndarray,
-    root_actor: jnp.ndarray,
-    root_legal_action_mask: jnp.ndarray,
-    root_source_transition_mask: jnp.ndarray,
-    disabled_source_transitions: jnp.ndarray,
-    reverse_values: bool = False,
-    most_constrained_first: bool = True,
-    enable_relevance_pruning: bool = True,
-    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
-    knowledge_queries_enabled: bool = True,
-    license_row_capacity: int | None = None,
-    physical_predicate_width: int | None = None,
-    physical_predicate_set_capacity: int | None = None,
-) -> MultiRootExactSummary:
-    """Solve all historical semantic roots in one minimal exact pass.
-
-    The finite Decision tree is traversed once. Every completed shared state is
-    reduced through the immutable outer observer's ONTIC frame at each root,
-    plus that root's chronological Source mask, legal actions, historical
-    semantic actor, and root-tagged Action Licenses. Physical worlds are
-    represented by maximal symbolic cells induced by license predicates;
-    concrete card-identity Cartesian products are never materialized.
-
-    Args:
-        program: One shared chronological guarded program.
-        outer_observer: Immutable observer whose ONTIC physical worlds are
-            evaluated at every semantic root.
-        root_valid: Compiler-owned valid semantic-root rows.
-        root_boundary: Replay Boundary for each root.
-        root_actor: Historical actor owning each root's convention semantics.
-        root_legal_action_mask: Legal Canonical Actions for every root.
-        root_source_transition_mask: Historical Source transitions available at
-            each root before Mistaken Action disabling.
-        disabled_source_transitions: Convention-derived Source transitions
-            disabled by earlier fixed-point passes.
-        reverse_values: Whether finite values are enumerated in reverse.
-        most_constrained_first: Whether narrower domains sort first.
-        enable_relevance_pruning: Whether proven semantic don't-cares collapse.
-        knowledge_cache_capacity: Rows in each request-local exact knowledge
-            store. Zero disables reuse; fullness continues exact recomputation.
-        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
-            of the static program shape.
-        license_row_capacity: Static maximum Action License rows owned by one
-            semantic root. ``None`` retains the generic full table.
-        physical_predicate_width: Static physical predicate slots retained per
-            Action License. ``None`` retains the generic full width.
-        physical_predicate_set_capacity: Static physical-set rows addressable
-            from one root. ``None`` retains the global table capacity.
-
-    Returns:
-        Per-root satisfiability and universal violation facts only.
-
-    Raises:
-        ValueError: If a root or transition axis is inconsistent with the
-            compiled schema.
-    """
-
-    if knowledge_cache_capacity < 0:
-        raise ValueError("knowledge cache capacity must be non-negative")
-    if outer_observer.shape != ():
-        raise ValueError("outer observer must be one scalar")
-    root_count = root_valid.shape[0]
-    if root_boundary.shape != (root_count,):
-        raise ValueError("root boundary shape must match root validity")
-    if root_actor.shape != (root_count,):
-        raise ValueError("root actor shape must match root validity")
-    if root_legal_action_mask.shape != (root_count, MAX_ACTIONS):
-        raise ValueError("root legal-action mask has the wrong shape")
-    if (
-        root_source_transition_mask.ndim != 2
-        or root_source_transition_mask.shape[0] != root_count
-        or root_source_transition_mask.shape[1] <= 0
-        or root_source_transition_mask.shape[1] > MAX_TRANSITIONS
-    ):
-        raise ValueError("root source-transition mask has the wrong shape")
-    if disabled_source_transitions.shape != (MAX_TRANSITIONS,):
-        raise ValueError("disabled source-transition mask has the wrong shape")
-    enabled_program = _program_without_disabled_sources(
-        program,
-        disabled_source_transitions,
-    )
-    return _enumerate_multi_root_program(
-        enabled_program,
-        outer_observer=outer_observer,
-        root_valid=root_valid,
-        root_boundary=root_boundary,
-        root_actor=root_actor,
-        root_legal_action_mask=root_legal_action_mask,
-        root_source_transition_mask=root_source_transition_mask,
-        disabled_source_transitions=disabled_source_transitions,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        knowledge_queries_enabled=knowledge_queries_enabled,
-        license_row_capacity=license_row_capacity,
-        physical_predicate_width=physical_predicate_width,
-        physical_predicate_set_capacity=physical_predicate_set_capacity,
-    )

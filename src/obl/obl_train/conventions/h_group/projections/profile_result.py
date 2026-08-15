@@ -23,7 +23,7 @@ from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEA
 from ..solver.diagnostics import CapacityDiagnostics
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 
-HSM_PROFILE_COUNTER_COUNT = 18
+HSM_PROFILE_COUNTER_COUNT = 17
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
 _NULL_ACTION_ID = -1
 
@@ -33,22 +33,21 @@ class HSMProfileCounter(IntEnum):
 
     EXACT_SOLVER_INVOCATIONS = 0
     MISTAKEN_ACTION_FIXED_POINT_PASSES = 1
-    HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS = 2
-    HISTORICAL_ROOTS_EVALUATED = 3
-    DECISION_CHOICE_ATTEMPTS = 4
-    IMMEDIATELY_INCONSISTENT_CHOICES = 5
-    COMPLETED_RESIDUALS = 6
-    RETAINED_INTERPRETATIONS = 7
-    SEMANTIC_CELLS_ATTEMPTED = 8
-    SEMANTIC_CELLS_VERIFIED = 9
-    KNOWLEDGE_FRAME_SOLVES = 10
-    CARDINALITY_PASSES_EXECUTED = 11
-    CARDINALITY_PASSES_AVOIDED = 12
-    MATCHING_REQUESTS = 13
-    MATCHING_TRAVERSALS = 14
-    COMPLETED_STATE_REUSES = 15
-    CACHE_MISSES = 16
-    CACHE_FALLBACKS = 17
+    HISTORICAL_ROOTS_EVALUATED = 2
+    DECISION_CHOICE_ATTEMPTS = 3
+    IMMEDIATELY_INCONSISTENT_CHOICES = 4
+    COMPLETED_RESIDUALS = 5
+    RETAINED_INTERPRETATIONS = 6
+    SEMANTIC_CELLS_ATTEMPTED = 7
+    SEMANTIC_CELLS_VERIFIED = 8
+    KNOWLEDGE_FRAME_SOLVES = 9
+    CARDINALITY_PASSES_EXECUTED = 10
+    CARDINALITY_PASSES_AVOIDED = 11
+    MATCHING_REQUESTS = 12
+    MATCHING_TRAVERSALS = 13
+    COMPLETED_STATE_REUSES = 14
+    CACHE_MISSES = 15
+    CACHE_FALLBACKS = 16
 
 
 class HSMEvaluationFailureCategory(IntEnum):
@@ -123,8 +122,7 @@ class HSMProfileSearchStatistics:
     Attributes:
         exact_solver_invocations: Complete exact program solves dispatched.
         mistaken_action_fixed_point_passes: Historical trust-reduction passes run.
-        historical_multi_root_solver_invocations: Correlated multi-root solves run.
-        historical_roots_evaluated: Valid historical roots included in those solves.
+        historical_roots_evaluated: Valid historical roots evaluated by trust passes.
         decision_choice_attempts: Finite Decision values attempted by exact search.
         immediately_inconsistent_choices: Choices rejected before deeper search.
         completed_residuals: Fully assigned residual branches evaluated.
@@ -144,7 +142,6 @@ class HSMProfileSearchStatistics:
 
     exact_solver_invocations: jnp.ndarray
     mistaken_action_fixed_point_passes: jnp.ndarray
-    historical_multi_root_solver_invocations: jnp.ndarray
     historical_roots_evaluated: jnp.ndarray
     decision_choice_attempts: jnp.ndarray
     immediately_inconsistent_choices: jnp.ndarray
@@ -419,7 +416,6 @@ def empty_hsm_profile_telemetry(
     search = HSMProfileSearchStatistics(
         exact_solver_invocations=scalar,
         mistaken_action_fixed_point_passes=scalar,
-        historical_multi_root_solver_invocations=scalar,
         historical_roots_evaluated=scalar,
         decision_choice_attempts=scalar,
         immediately_inconsistent_choices=scalar,

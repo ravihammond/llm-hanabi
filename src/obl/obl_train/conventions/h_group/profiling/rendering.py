@@ -37,9 +37,6 @@ _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
         "passes used to recheck proven past mistakes"
     ),
-    HSMProfileCounter.HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS: (
-        "grouped past-turn calculations"
-    ),
     HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED: ("past decision points checked"),
     HSMProfileCounter.DECISION_CHOICE_ATTEMPTS: "possible values tried",
     HSMProfileCounter.IMMEDIATELY_INCONSISTENT_CHOICES: (
@@ -567,10 +564,6 @@ def technical_telemetry_rows(
         (
             "Passes used to recheck proven past mistakes: "
             f"{int(search.mistaken_action_fixed_point_passes)}"
-        ),
-        (
-            "Grouped past-turn calculations: "
-            f"{int(search.historical_multi_root_solver_invocations)}"
         ),
         f"Past decision points checked: {int(search.historical_roots_evaluated)}",
         f"Possible values tried: {int(search.decision_choice_attempts)}",

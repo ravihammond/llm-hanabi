@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flax import struct
 
-from .source_schema import (
+from ..history.source_schema import (
     EvidenceAvailabilityTable,
     ProvenanceTable,
     SourceTable,

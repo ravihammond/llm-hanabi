@@ -11,7 +11,7 @@ from obl.obl_train.conventions.h_group.rules.relationships.identity import (
     connection_obligation_identity,
     play_connection_identity,
 )
-from scripts import generate_h_group_issue_232_architecture_report as architecture
+from scripts import generate_h_group_issue_233_architecture_report as architecture
 from tests.obl.obl_train.conventions.h_group.test_canonical_replay import (
     _boundary_zero_game,
 )

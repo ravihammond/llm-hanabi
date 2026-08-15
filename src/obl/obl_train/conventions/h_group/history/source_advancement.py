@@ -4,26 +4,29 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from ...replay.limits import (
+from ..replay.limits import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
 )
-from ...replay.projection import ObserverReplayProjection
-from ...replay.state import CardZone
-from .identity import connection_obligation_identity
-from .obligations import effective_gotten, unresolved_finesse_owner_mask
-from .schema import (
-    HistoricalBoundaryProjection,
-    HistoricalSemanticTimeline,
-    HistoricalSourceFacts,
-    ObligationKind,
+from ..replay.projection import ObserverReplayProjection
+from ..replay.state import CardZone
+from ..rules.relationships.identity import connection_obligation_identity
+from ..rules.relationships.obligations import (
+    effective_gotten,
+    unresolved_finesse_owner_mask,
 )
+from .source_types import (
+    SourceGraphBoundary,
+    SourceChronology,
+    ConventionSourceNodes,
+)
+from ..rules.relationships.schema import ObligationKind
 
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
-_MAX_HISTORICAL_FOCUS_LANES = 5
+_FOCUS_IDENTITY_LANES = 5
 
 
 def successful_play_identity_outcome(
@@ -51,10 +54,10 @@ def successful_play_identity_outcome(
     return proved_match, proved_nonmatch
 
 
-def empty_historical_source_facts() -> HistoricalSourceFacts:
+def empty_convention_source_nodes() -> ConventionSourceNodes:
     """Return padding for one historical clue source."""
 
-    return HistoricalSourceFacts(
+    return ConventionSourceNodes(
         relationship_id=jnp.asarray(-1, dtype=jnp.int32),
         active=jnp.asarray(False),
         play_established=jnp.asarray(False),
@@ -88,9 +91,9 @@ def empty_historical_source_facts() -> HistoricalSourceFacts:
     )
 
 
-def batch_historical_source_facts(
+def batch_convention_source_nodes(
     source_capacity: int,
-) -> HistoricalSourceFacts:
+) -> ConventionSourceNodes:
     """Return empty guarded lanes for every bounded clue transition."""
 
     return jax.tree.map(
@@ -98,11 +101,11 @@ def batch_historical_source_facts(
             value,
             (
                 source_capacity,
-                _MAX_HISTORICAL_FOCUS_LANES,
+                _FOCUS_IDENTITY_LANES,
             )
             + value.shape,
         ),
-        empty_historical_source_facts(),
+        empty_convention_source_nodes(),
     )
 
 
@@ -125,12 +128,12 @@ def successful_play_by_boundary(
     )
 
 
-def empty_historical_semantic_timeline(
+def empty_source_chronology(
     archive: ObserverReplayProjection,
-) -> HistoricalSemanticTimeline:
+) -> SourceChronology:
     """Return the no-history geometry used by the boundary-zero executable."""
 
-    return HistoricalSemanticTimeline(
+    return SourceChronology(
         focus_card_id=archive.focus_card_id,
         already_gotten_before=jnp.zeros(
             (MAX_BOUNDARIES, MAX_CARDS),
@@ -148,7 +151,7 @@ def empty_historical_semantic_timeline(
 
 
 def _same_connection_semantics(
-    sources: HistoricalSourceFacts,
+    sources: ConventionSourceNodes,
     first_supported_lane: jnp.ndarray,
 ) -> jnp.ndarray:
     """Compare every Source lane with its first surviving relationship lane.
@@ -185,13 +188,13 @@ def _same_connection_semantics(
     )
 
 
-def project_historical_sources_at_boundary(
+def project_source_graph_boundary(
     archive: ObserverReplayProjection,
     boundary: jnp.ndarray,
-    sources: HistoricalSourceFacts,
+    sources: ConventionSourceNodes,
     literal_identity_masks: jnp.ndarray,
     successful_play_before: jnp.ndarray,
-) -> HistoricalBoundaryProjection:
+) -> SourceGraphBoundary:
     """Advance and validate every accepted Source at one Replay Boundary.
 
     Args:
@@ -358,7 +361,7 @@ def project_historical_sources_at_boundary(
     # source candidate is lane-local evidence and admits exactly the meanings
     # that owned that response; this is what disambiguates a fulfilled Finesse
     # without choosing the focus's hidden physical identity.
-    lane_count = _MAX_HISTORICAL_FOCUS_LANES
+    lane_count = _FOCUS_IDENTITY_LANES
     grouped_possible = (
         sources.active & sources.play_established & sources.good_touch_accepted
     )
@@ -459,7 +462,7 @@ def project_historical_sources_at_boundary(
         safe_current_prerequisite[:, :, None],
         axis=2,
     )[:, :, 0]
-    return HistoricalBoundaryProjection(
+    return SourceGraphBoundary(
         relationship_id=sources.relationship_id,
         connection_supported=connection_supported,
         focus_identity_mask=projected_focus_identity_mask,
@@ -484,8 +487,8 @@ def project_historical_sources_at_boundary(
 
 def effective_geometry_from_projection(
     literal_gotten: jnp.ndarray,
-    sources: HistoricalSourceFacts,
-    projection: HistoricalBoundaryProjection,
+    sources: ConventionSourceNodes,
+    projection: SourceGraphBoundary,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Project only lane-independent obligations into hand geometry.
 
@@ -519,7 +522,7 @@ def effective_geometry_from_projection(
         jnp.uint32(1),
         jnp.clip(identity, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
     )
-    lane_count = _MAX_HISTORICAL_FOCUS_LANES
+    lane_count = _FOCUS_IDENTITY_LANES
     source_count = sources.active.shape[0]
     selected = projection.connection_supported
     lane_axis = jnp.arange(lane_count, dtype=jnp.int8)

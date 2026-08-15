@@ -1,4 +1,4 @@
-"""Compile canonical current Play and Discard rows before exact solving.
+"""Compile canonical action-local Play and Discard rows before exact solving.
 
 This module owns the three generic current-action classifiers and their two
 discard explanation flags. Prompt and Finesse lifecycle behavior remains in
@@ -18,11 +18,11 @@ from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ..evidence import ActionClassification
 from ..meaning import Classifier, EvidenceFlag
-from ..relationships.responses import CurrentRelationshipFacts
+from ..relationships.responses import ActionRelationshipFacts
 
 
 @struct.dataclass
-class CurrentPlayDiscardFacts:
+class PlayDiscardFacts:
     """Play/Discard facts emitted for one canonical action.
 
     Attributes:
@@ -52,11 +52,11 @@ def _classify_play_discard(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
-    relationships: CurrentRelationshipFacts,
+    relationships: ActionRelationshipFacts,
     candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
-) -> CurrentPlayDiscardFacts:
+) -> PlayDiscardFacts:
     """Derive generic current-action facts from canonical exact inputs.
 
     Args:
@@ -140,7 +140,7 @@ def _classify_play_discard(
     early_violation = (
         active & is_discard & early_game & chop & qualifying_clue_remains & ~known_trash
     )
-    return CurrentPlayDiscardFacts(
+    return PlayDiscardFacts(
         active=active,
         play_follow=play_follow,
         play_violation=play_violation,
@@ -155,7 +155,7 @@ def _classify_play_discard(
 
 def _install_rule_rows(
     classification: ActionClassification,
-    play_discard: CurrentPlayDiscardFacts,
+    play_discard: PlayDiscardFacts,
 ) -> ActionClassification:
     """Install owner-emitted rows and Play/Discard explanation evidence."""
 
@@ -208,16 +208,16 @@ def _install_rule_rows(
     )
 
 
-def compile_current_play_discard_classification(
+def compile_play_discard_classification(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     classification: ActionClassification,
-    relationships: CurrentRelationshipFacts,
+    relationships: ActionRelationshipFacts,
     candidate_identity_masks: jnp.ndarray,
     qualifying_clue_remains: jnp.ndarray,
     early_game: jnp.ndarray,
 ) -> ActionClassification:
-    """Compile the sole current Play/Discard classification before solving.
+    """Compile one action-local Play/Discard classification before solving.
 
     Args:
         boundary: Prepared observer-relative replay boundary.
@@ -233,15 +233,15 @@ def compile_current_play_discard_classification(
         early_game: Scalar chronological Early Game fact.
 
     Returns:
-        Classification whose current Play/Discard and relationship response
+        Classification whose Play/Discard and relationship response
         rows are ready to become exact Action Licenses, and whose discard
         evidence is ready to become candidate-filtered exact output rows.
     """
 
     def classify_action(
         action_id: jnp.ndarray,
-        relationship_facts: CurrentRelationshipFacts,
-    ) -> CurrentPlayDiscardFacts:
+        relationship_facts: ActionRelationshipFacts,
+    ) -> PlayDiscardFacts:
         """Compile owner-local facts for one fixed action coordinate."""
 
         action = action_id.astype(jnp.int32)

@@ -1,7 +1,7 @@
 """Compile observer-relative chronological knowledge into exact solver input.
 
-This owner binds prepared actor hands, historical Sources, knowledge frames,
-physical predicates, and multi-root semantic programs while preserving Stable
+This owner binds prepared actor hands, chronological Sources, knowledge frames,
+physical predicates, and accepted action-local plans while preserving Stable
 Card IDs and target/evidence Replay Boundary separation.
 """
 
@@ -26,7 +26,7 @@ from ..replay.limits import (
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
 from ..replay.state import ActionKind
-from ..history.chronology import HistoricalSourceDependencies
+from .chronology import AcceptedActions
 
 if TYPE_CHECKING:
     from ..solver.capacities import RuntimeShape
@@ -40,15 +40,15 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 from ..rules.clues.action_plan import compile_clue_action_plan
-from ..rules.relationships.replay import replay_relationships_at_boundary
+from .source_view import source_graph_view
+from ..rules.play_discard.early_game import is_early_game
 from ..solver.knowledge_plan import (
-    CompiledSemanticRootIndex,
     compile_guarded_program,
     knowledge_frame_id,
 )
 from ..solver.executable import GuardedTemporalConstraintProgram
-from ..rules.clues.history import compile_historical_semantic_tape, install_clue_sources
-from ..rules.play_discard.plan import append_current_play_discard_plan
+from .source_graph import compile_source_graph, install_clue_sources
+from ..rules.play_discard.plan import append_play_discard_action_plan
 from ..solver.state import SolverState
 
 
@@ -58,7 +58,8 @@ class ChronologicalKnowledgeCompilation:
 
     Attributes:
         program: Literal chronological constraint program before conventions.
-        roots: Fixed-capacity historical/current semantic-root coordinates.
+        actor_candidate_identity_masks: Exact historical-actor knowledge on
+            the represented pre-action Replay Boundary axis.
         solver_state: Exact knowledge state shared by every semantic root.
         hand_valid: Validity on the current actor's ``MAX_HAND_SIZE`` axis.
         hand_card_ids: Stable Card IDs, with ``-1`` in invalid hand slots.
@@ -67,7 +68,7 @@ class ChronologicalKnowledgeCompilation:
     """
 
     program: GuardedTemporalConstraintProgram
-    roots: CompiledSemanticRootIndex
+    actor_candidate_identity_masks: jnp.ndarray
     solver_state: SolverState
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
@@ -75,25 +76,21 @@ class ChronologicalKnowledgeCompilation:
 
 
 @struct.dataclass
-class CompiledMultiRootSemantics:
-    """One compiler-owned semantic program shared by every replay root.
+class PreparedHistory:
+    """Accepted action plans and their chronological Source ownership.
 
     Attributes:
         program: Shared guarded exact program.
-        roots: Boundary, actor, and action coordinates for compiled roots.
-        historical_dependencies: Chronological Source relation used by the
+        accepted_actions: Chronological Source relation used by the
             Mistaken Action fixed point.
         source_by_transition: Canonical Source row for each historical
             transition, or ``-1`` where the transition is not a clue Source.
-        early_game: Scalar current-root Early Game classification input.
         within_capacity: Whether every clue-owned canonical row fit.
     """
 
     program: GuardedTemporalConstraintProgram
-    roots: CompiledSemanticRootIndex
-    historical_dependencies: HistoricalSourceDependencies
+    accepted_actions: AcceptedActions
     source_by_transition: jnp.ndarray
-    early_game: jnp.ndarray
     within_capacity: jnp.ndarray
 
 
@@ -120,6 +117,31 @@ def _map_valid_prefix(
     )
 
 
+def _action_local_boundary(
+    boundary: PreparedReplayBoundary,
+    root_boundary: jnp.ndarray,
+) -> PreparedReplayBoundary:
+    """Select one pre-action actor row through the shared boundary interface."""
+
+    actors = boundary.actors
+    return boundary.replace(
+        active=(
+            actors.valid[root_boundary]
+            & ~boundary.replay.terminal[root_boundary]
+        ),
+        actor=actors.actor[root_boundary],
+        hand_card_ids=actors.hand_card_ids[root_boundary],
+        literal_gotten=actors.literal_gotten[root_boundary],
+        playable_identity_membership=(
+            actors.playable_identity_membership[root_boundary]
+        ),
+        trash_identity_membership=actors.trash_identity_membership[root_boundary],
+        candidate_identity_masks=actors.candidate_identity_masks[root_boundary],
+        cell_valid=actors.hand_valid[root_boundary],
+        remaining_identity_counts=actors.remaining_identity_counts[root_boundary],
+    )
+
+
 def compile_chronological_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
@@ -127,45 +149,17 @@ def compile_chronological_knowledge(
     *,
     knowledge_queries_enabled: bool = True,
 ) -> ChronologicalKnowledgeCompilation:
-    """Compile the selected archive prefix into its observer-facing projection.
+    """Compile chronological knowledge for one observer-relative boundary.
 
-    This compiler milestone projects physical hand structure and literal clue
-    knowledge. Convention interpretation and exact solving populate the
-    remaining result axes in later phases.
-
-    Args:
-        boundary: Canonical literal/grounded plan for the evaluation coordinate.
-        request: Target/evidence boundaries and selected observer perspective.
-        shape: Proof-derived capacities for this topology and output mode.
-        knowledge_queries_enabled: Whether the static program shape can contain
-            exact Knowledge Query rows.
-
-    Returns:
-        The transient guarded program and current observer projection.
+    Literal/Grounded rows, actor-relative frames, and exact pre-action candidate
+    masks are constructed here. Convention-derived plans are appended later.
     """
-
-    return _compile_chronological_knowledge(
-        boundary,
-        request,
-        shape,
-        knowledge_queries_enabled=knowledge_queries_enabled,
-    )
-
-
-def _compile_chronological_knowledge(
-    boundary: PreparedReplayBoundary,
-    request: HSMEvaluationRequest,
-    shape: RuntimeShape,
-    *,
-    knowledge_queries_enabled: bool,
-) -> ChronologicalKnowledgeCompilation:
-    """Compile chronological knowledge for one observer-relative boundary."""
 
     archive = boundary.replay
     semantic_actor = boundary.actor
     hand_card_ids = boundary.hand_card_ids
     hand_valid = boundary.actors.hand_valid[request.target_boundary]
-    program, roots = compile_guarded_program(
+    program = compile_guarded_program(
         archive,
         request,
         shape,
@@ -285,8 +279,13 @@ def _compile_chronological_knowledge(
     # A scalar map is intentional. Batching the branch with ``vmap`` executes
     # copy-feasibility matching for all padded MAX_BOUNDARIES rows, even though
     # only the valid root prefix can contribute semantic history.
-    root_hand_valid, root_hand_card_ids, root_candidate_masks = _map_valid_prefix(
-        roots.valid,
+    represented_boundary = jnp.arange(
+        shape.history.target_bound + 1, dtype=jnp.int16
+    )
+    represented_valid = represented_boundary <= request.target_boundary
+    represented_actor = boundary.actors.actor[represented_boundary]
+    _, _, actor_candidate_masks = _map_valid_prefix(
+        represented_valid,
         (
             jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_),
             jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int8),
@@ -294,20 +293,15 @@ def _compile_chronological_knowledge(
         ),
         lambda root_id: project_root_hand(
             (
-                roots.valid[root_id],
-                roots.root_boundary[root_id],
-                roots.historical_actor[root_id],
+                represented_valid[root_id],
+                represented_boundary[root_id],
+                represented_actor[root_id],
             )
         ),
     )
-    roots = roots.replace(
-        hand_valid=root_hand_valid,
-        hand_card_ids=root_hand_card_ids,
-        candidate_identity_masks=root_candidate_masks,
-    )
     return ChronologicalKnowledgeCompilation(
         program=program,
-        roots=roots,
+        actor_candidate_identity_masks=actor_candidate_masks,
         solver_state=solver_state,
         hand_valid=hand_valid,
         hand_card_ids=hand_card_ids,
@@ -315,56 +309,31 @@ def _compile_chronological_knowledge(
     )
 
 
-def compile_multi_root_semantics(
+def interpret_accepted_actions(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
-    early_game: jnp.ndarray,
-    *,
-    selected_action_id: jnp.ndarray | None = None,
-) -> CompiledMultiRootSemantics:
-    """Build the fixed root/action/source index for semantic row compilation.
+) -> PreparedHistory:
+    """Emit only accepted actions into the canonical pre-fixed-point program.
 
-    This phase emits only each historical root's accepted Canonical Action so
-    the Mistaken fixed point has no current-root derived inputs. Current legal
-    actions are appended later by :func:`finalize_current_semantics` from the
-    resolved disabled-Source mask; ``selected_action_id`` selects the eventual
-    width-one training slice.
+    Current legal actions are appended after the Mistaken fixed point resolves
+    retractable convention Sources.
     """
 
-    return _compile_multi_root_semantics(
-        boundary,
-        compilation,
-        request,
-        early_game,
-        selected_action_id=selected_action_id,
-    )
-
-
-def _compile_multi_root_semantics(
-    boundary: PreparedReplayBoundary,
-    compilation: ChronologicalKnowledgeCompilation,
-    request: HSMEvaluationRequest,
-    early_game: jnp.ndarray,
-    *,
-    selected_action_id: jnp.ndarray | None,
-) -> CompiledMultiRootSemantics:
-    """Emit historical clue roots into the canonical pre-fixed-point program."""
-
     projection = boundary.replay
-    roots = compilation.roots
+    represented_count = compilation.actor_candidate_identity_masks.shape[0]
+    accepted_capacity = max(represented_count - 1, 1)
+    accepted_boundary = jnp.arange(accepted_capacity, dtype=jnp.int16)
+    accepted_valid = accepted_boundary < request.target_boundary
+    accepted_actor = projection.current_player[accepted_boundary]
+    accepted_action_id = projection.transition_action_id[accepted_boundary]
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
-    historical_root = roots.valid & (roots.root_boundary < request.target_boundary)
-    historical_legal = historical_root[:, None] & (
-        action_axis[None, :] == roots.accepted_action_id[:, None]
+    historical_legal = accepted_valid[:, None] & (
+        action_axis[None, :] == accepted_action_id[:, None]
     )
-    root_legal_action_mask = historical_legal
-    root_count = roots.valid.size
-    source_transition_count = max(root_count - 1, 1)
-    transition_axis = jnp.arange(source_transition_count, dtype=jnp.int16)
-    root_source_transition_mask = roots.valid[:, None] & (
-        transition_axis[None, :] < roots.root_boundary[:, None]
-    )
+    accepted_legal_action_mask = historical_legal
+    root_count = accepted_capacity
+    source_transition_count = accepted_capacity
 
     program, source_by_transition, sources_within_capacity = install_clue_sources(
         compilation.program,
@@ -372,7 +341,7 @@ def _compile_multi_root_semantics(
         request.target_boundary,
         transition_capacity=source_transition_count,
     )
-    historical_tape, historical_clue_contexts = compile_historical_semantic_tape(
+    source_graph = compile_source_graph(
         boundary,
         request.target_boundary,
         jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
@@ -383,39 +352,56 @@ def _compile_multi_root_semantics(
         """Append one root's clue plan while preserving a contiguous slice."""
 
         current_program, all_within_capacity = carry
-        root_boundary = roots.root_boundary[root_id]
-        root_actor = roots.historical_actor[root_id]
+        root_boundary = accepted_boundary[root_id]
+        root_actor = accepted_actor[root_id]
         root_valid = (
-            roots.valid[root_id]
-            & historical_root[root_id]
+            accepted_valid[root_id]
             & (root_actor >= 0)
-            & jnp.any(root_legal_action_mask[root_id])
+            & jnp.any(accepted_legal_action_mask[root_id])
         )
 
         def emit_valid(_: None):
             root_request = request.replace(
                 target_boundary=root_boundary,
-                legal_action_mask=root_legal_action_mask[root_id],
+                legal_action_mask=accepted_legal_action_mask[root_id],
             )
-            historical_replay = replay_relationships_at_boundary(
-                historical_tape,
+            action_boundary = _action_local_boundary(boundary, root_boundary)
+            source_view = source_graph_view(
+                source_graph,
                 root_boundary,
             )
             emitted_program, within_capacity = compile_clue_action_plan(
-                boundary,
+                action_boundary,
                 root_request,
                 current_program,
                 root_actor,
-                historical_replay,
-                historical_clue_contexts,
+                source_view.target,
+                source_view.chronology.already_gotten_before[root_boundary],
+                source_view.chronology.effective_identity_mask_before[
+                    root_boundary
+                ],
                 source_by_transition,
-                retained_action_id=roots.accepted_action_id[root_id],
+                retained_action_id=accepted_action_id[root_id],
+            )
+            emitted_program, play_discard_fit = append_play_discard_action_plan(
+                emitted_program,
+                action_boundary,
+                root_request,
+                source_view.relationships,
+                compilation.actor_candidate_identity_masks[root_id],
+                is_early_game(
+                    boundary,
+                    root_boundary,
+                    compilation.actor_candidate_identity_masks,
+                ),
+                retained_action_id=accepted_action_id[root_id],
             )
             return (
                 emitted_program,
                 all_within_capacity
-                & historical_replay.relationships.within_capacity
-                & within_capacity,
+                & source_view.relationships.within_capacity
+                & within_capacity
+                & play_discard_fit,
             )
 
         def emit_invalid(_: None):
@@ -437,40 +423,36 @@ def _compile_multi_root_semantics(
         (program, sources_within_capacity),
         jnp.arange(root_count, dtype=jnp.int32),
     )
-    return CompiledMultiRootSemantics(
+    return PreparedHistory(
         program=program,
-        roots=roots,
-        historical_dependencies=HistoricalSourceDependencies(
-            outer_observer=roots.outer_observer,
-            root_valid=roots.valid,
-            root_boundary=roots.root_boundary,
-            root_actor=roots.historical_actor,
-            accepted_action_id=roots.accepted_action_id,
-            root_legal_action_mask=root_legal_action_mask,
-            root_source_transition_mask=root_source_transition_mask,
+        accepted_actions=AcceptedActions(
+            observer=request.perspective_player,
+            valid=accepted_valid,
+            pre_action_boundary=accepted_boundary,
+            historical_actor=accepted_actor,
+            action_id=accepted_action_id,
         ),
         source_by_transition=source_by_transition,
-        early_game=early_game,
         within_capacity=within_capacity,
     )
 
 
-def finalize_current_semantics(
+def append_current_action_plans(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
-    multi_root: CompiledMultiRootSemantics,
+    history: PreparedHistory,
     disabled_source_transitions: jnp.ndarray,
     *,
     selected_action_id: jnp.ndarray | None,
-) -> CompiledMultiRootSemantics:
+) -> PreparedHistory:
     """Append current semantics from the resolved canonical Source lifecycle.
 
     Args:
         boundary: Prepared observer-relative replay and physical evidence.
         compilation: Literal chronological knowledge and current hand domains.
         request: Current target boundary, observer, and legal action catalogue.
-        multi_root: Historical-only semantic program and canonical Sources.
+        history: Accepted action plans and canonical Sources.
         disabled_source_transitions: ``[MAX_TRANSITIONS]`` Mistaken mask from
             the historical fixed point.
         selected_action_id: Optional single action retained by training; the
@@ -478,25 +460,21 @@ def finalize_current_semantics(
 
     Returns:
         The same canonical program with current clue, relationship, and
-        Play/Discard rows appended from a masked tape. Historical rows retain
+        Play/Discard rows appended from a masked graph. Accepted rows retain
         their original Source IDs and stable relationship identities.
     """
 
-    transition_capacity = multi_root.historical_dependencies.root_source_transition_mask.shape[1]
-    historical_tape, historical_clue_contexts = compile_historical_semantic_tape(
+    transition_capacity = history.accepted_actions.valid.size
+    source_graph = compile_source_graph(
         boundary,
         request.target_boundary,
         disabled_source_transitions,
         transition_capacity=transition_capacity,
     )
-    current_replay = replay_relationships_at_boundary(
-        historical_tape,
+    current_source_view = source_graph_view(
+        source_graph,
         request.target_boundary,
     )
-    roots = multi_root.roots
-    current_root = roots.valid & (roots.root_boundary == request.target_boundary)
-    current_root_valid = jnp.any(current_root)
-    current_root_index = jnp.argmax(current_root).astype(jnp.int32)
 
     def append_current_clue(program: GuardedTemporalConstraintProgram):
         """Append the sole valid current root's legal clue meanings."""
@@ -505,34 +483,38 @@ def finalize_current_semantics(
             boundary,
             request,
             program,
-            roots.historical_actor[current_root_index],
-            current_replay,
-            historical_clue_contexts,
-            multi_root.source_by_transition,
+            boundary.actor,
+            current_source_view.target,
+            current_source_view.chronology.already_gotten_before[
+                request.target_boundary
+            ],
+            current_source_view.chronology.effective_identity_mask_before[
+                request.target_boundary
+            ],
+            history.source_by_transition,
             retained_action_id=selected_action_id,
         )
         return emitted, within_capacity
 
-    program, clue_within_capacity = lax.cond(
-        current_root_valid,
-        append_current_clue,
-        lambda program: (program, jnp.asarray(True)),
-        multi_root.program,
-    )
-    program, play_discard_within_capacity = append_current_play_discard_plan(
+    program, clue_within_capacity = append_current_clue(history.program)
+    program, play_discard_within_capacity = append_play_discard_action_plan(
         program,
         boundary,
         request,
-        current_replay,
+        current_source_view.relationships,
         compilation.candidate_identity_masks,
-        multi_root.early_game,
+        is_early_game(
+            boundary,
+            request.target_boundary,
+            compilation.actor_candidate_identity_masks,
+        ),
         retained_action_id=selected_action_id,
     )
-    return multi_root.replace(
+    return history.replace(
         program=program,
         within_capacity=(
-            multi_root.within_capacity
-            & current_replay.relationships.within_capacity
+            history.within_capacity
+            & current_source_view.relationships.within_capacity
             & clue_within_capacity
             & play_discard_within_capacity
         ),

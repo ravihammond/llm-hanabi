@@ -419,76 +419,8 @@ class RelationshipState:
 
 
 @struct.dataclass
-class HistoricalSemanticTimeline:
-    """Effective relationship geometry before every represented boundary.
-
-    Attributes:
-        focus_card_id: ``[boundary]`` canonical focus, or ``-1``.
-        already_gotten_before: ``[boundary, MAX_CARDS]`` effective gotten mask.
-        effective_identity_mask_before: Identity domains on that same axis.
-        blocked_finesse_owner_before: ``[boundary, MAX_PLAYERS]`` owner mask.
-    """
-
-    focus_card_id: jnp.ndarray
-    already_gotten_before: jnp.ndarray
-    effective_identity_mask_before: jnp.ndarray
-    blocked_finesse_owner_before: jnp.ndarray
-
-
-@struct.dataclass
-class HistoricalSourceFacts:
-    """Creation facts for every relationship identity owned by a clue Source.
-
-    Attributes:
-        relationship_id: ``[source, 5]`` stable relationship keys, or ``-1``.
-        active: Valid creation lanes on the Source/focus-lane axes.
-        play_established: Whether each lane establishes Play meaning.
-        good_touch_accepted: Whether each lane survives Good Touch.
-        focus_card_id: Focus Stable Card per lane, or ``-1``.
-        focus_identity_mask: Creation-time focus identities per lane.
-        prerequisite_count: Ordered prerequisite count per lane.
-        prerequisite_identities: ``[..., MAX_HAND_SIZE]`` identity sequence.
-        prerequisite_kinds: Valid-gated Prompt/Finesse kinds per prerequisite.
-        prerequisite_owners: Owning players per prerequisite, or ``-1``.
-        candidate_card_ids: Candidate Stable Cards by prerequisite/slot.
-        candidate_counts: Candidate counts by prerequisite.
-    """
-
-    relationship_id: jnp.ndarray
-    active: jnp.ndarray
-    play_established: jnp.ndarray
-    good_touch_accepted: jnp.ndarray
-    focus_card_id: jnp.ndarray
-    focus_identity_mask: jnp.ndarray
-    prerequisite_count: jnp.ndarray
-    prerequisite_identities: jnp.ndarray
-    prerequisite_kinds: jnp.ndarray
-    prerequisite_owners: jnp.ndarray
-    candidate_card_ids: jnp.ndarray
-    candidate_counts: jnp.ndarray
-
-
-@struct.dataclass
-class HistoricalBoundaryProjection:
-    """Surviving relationship lifecycle state at one Replay Boundary.
-
-    Attributes:
-        relationship_id: Stable keys on the ``[source, 5]`` lanes.
-        connection_supported: Whether each creation relationship survives.
-        focus_identity_mask: Boundary-refined focus identities.
-        current_prerequisite: Live prerequisite index; ``MAX_HAND_SIZE`` means
-            the connection is ready.
-        obligation_id: Stable live obligation keys, or ``-1``.
-        obligation_valid: Whether an ordered obligation remains unresolved.
-        obligation_kind: Valid-gated Prompt/Finesse kinds.
-        obligation_owner: Current owner seats, or ``-1``.
-        candidate_card_ids: Current candidates; missing IDs use ``-1``.
-        candidate_count: Number of current candidates.
-        current_candidate_index: Ordered selected candidate, or ``-1``.
-        current_candidate_card_id: Selected Stable Card, or ``-1``.
-        current_candidate_card_ids_by_prerequisite: Candidate IDs for every
-            prerequisite and hand slot, with ``-1`` padding.
-    """
+class SourceGraphBoundary:
+    """Surviving relationship lifecycle state at one Replay Boundary."""
 
     relationship_id: jnp.ndarray
     connection_supported: jnp.ndarray
@@ -503,40 +435,3 @@ class HistoricalBoundaryProjection:
     current_candidate_index: jnp.ndarray
     current_candidate_card_id: jnp.ndarray
     current_candidate_card_ids_by_prerequisite: jnp.ndarray
-
-
-@struct.dataclass
-class HistoricalSemanticTape:
-    """Root-independent accepted relationship chronology through one boundary.
-
-    Attributes:
-        built_through_boundary: Greatest materialized Replay Boundary.
-        sources: Creation facts on fixed Source/focus-lane axes.
-        boundary_projections: Lifecycle state for every represented boundary.
-        timeline: Effective gotten, identity, and Finesse-blocking chronology.
-    """
-
-    built_through_boundary: jnp.ndarray
-    sources: HistoricalSourceFacts
-    boundary_projections: HistoricalBoundaryProjection
-    timeline: HistoricalSemanticTimeline
-
-
-@struct.dataclass
-class HistoricalSemanticReplay:
-    """One boundary view shared by accepted and current semantic consumers.
-
-    Attributes:
-        relationships: Compact surviving connections and obligations.
-        sources: Original creation facts preserving stable identity.
-        target: Unpacked Source-lane projection at the selected boundary.
-        timeline: Full effective chronology through the tape boundary.
-        ready_play_source_by_card: ``[MAX_CARDS]`` earliest ready Source
-            transition per Stable Card, or ``-1``.
-    """
-
-    relationships: RelationshipState
-    sources: HistoricalSourceFacts
-    target: HistoricalBoundaryProjection
-    timeline: HistoricalSemanticTimeline
-    ready_play_source_by_card: jnp.ndarray

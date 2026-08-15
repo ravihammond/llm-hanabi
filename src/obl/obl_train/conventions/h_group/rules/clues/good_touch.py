@@ -214,7 +214,7 @@ def _good_touch_payload(
     )
 
 
-def historical_good_touch_facts(
+def project_source_good_touch(
     boundary: PreparedReplayBoundary,
     clue: ActionLocalClueContext,
     candidate_card_ids: jnp.ndarray,

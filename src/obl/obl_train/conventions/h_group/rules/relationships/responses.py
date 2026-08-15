@@ -21,7 +21,7 @@ from .schema import ObligationKind, Obligations, PlayConnections
 
 
 @struct.dataclass
-class CurrentRelationshipFacts:
+class ActionRelationshipFacts:
     """Relationship-owned facts for current plays and discards.
 
     Attributes:
@@ -38,12 +38,12 @@ class CurrentRelationshipFacts:
     effective_gotten_by_slot: jnp.ndarray
 
 
-def compile_current_relationship_catalogue(
+def compile_action_relationships(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     connections: PlayConnections,
     obligations: Obligations,
-) -> CurrentRelationshipFacts:
+) -> ActionRelationshipFacts:
     """Compile durable current Prompt/Finesse facts for every action.
 
     Args:
@@ -58,7 +58,7 @@ def compile_current_relationship_catalogue(
         ``[MAX_ACTIONS, MAX_HAND_SIZE]``. Invalid actions are false padding.
     """
 
-    def compile_action(action_id: jnp.ndarray) -> CurrentRelationshipFacts:
+    def compile_action(action_id: jnp.ndarray) -> ActionRelationshipFacts:
         """Compile one action without exposing relationship internals."""
 
         action = action_id.astype(jnp.int32)
@@ -145,7 +145,7 @@ def classify_current_relationships(
     slot: jnp.ndarray,
     active: jnp.ndarray,
     is_play: jnp.ndarray,
-) -> CurrentRelationshipFacts:
+) -> ActionRelationshipFacts:
     """Project durable current response and effective-gotten facts once.
 
     Args:
@@ -192,7 +192,7 @@ def classify_current_relationships(
         0,
         effective_gotten_by_card.size - 1,
     )
-    return CurrentRelationshipFacts(
+    return ActionRelationshipFacts(
         ready_play=active & is_play & _ready_play_slot(boundary, connections, slot),
         prompt_follow=jnp.any(
             selected_obligation & (obligations.kind == int(ObligationKind.PROMPT))
@@ -207,7 +207,7 @@ def classify_current_relationships(
 
 
 def relationship_rule_rows(
-    facts: CurrentRelationshipFacts,
+    facts: ActionRelationshipFacts,
 ) -> tuple[tuple[Classifier, jnp.ndarray, bool], ...]:
     """Return relationship-owned final response rows."""
 
@@ -217,9 +217,9 @@ def relationship_rule_rows(
     )
 
 
-def install_current_relationship_rows(
+def install_action_relationship_rows(
     classification: ActionClassification,
-    facts: CurrentRelationshipFacts,
+    facts: ActionRelationshipFacts,
 ) -> ActionClassification:
     """Install relationship-owned Prompt/Finesse response rows.
 

@@ -20,11 +20,7 @@ from .identity import play_connection_identity
 from .obligations import unresolved_finesse_owner_mask
 from .schema import (
     CanonicalPlayConnectionProjection,
-    HistoricalSemanticReplay,
-    HistoricalSourceFacts,
-    ObligationKind,
 )
-
 if TYPE_CHECKING:
     from ..clues.context import ActionLocalClueContext
 
@@ -481,17 +477,19 @@ def identity_lanes(
 def project_clue_play_connections(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    historical_replay: HistoricalSemanticReplay,
     clue: ActionLocalClueContext,
+    *,
+    obligation_valid: jnp.ndarray,
+    obligation_kind: jnp.ndarray,
+    obligation_owner: jnp.ndarray,
 ) -> tuple[CanonicalPlayConnectionProjection, jnp.ndarray]:
     """Project identity-lane connections from one action-local clue context."""
 
     archive = boundary.replay
-    target = historical_replay.target
     owner_has_unresolved_finesse = unresolved_finesse_owner_mask(
-        target.obligation_valid,
-        target.obligation_kind,
-        target.obligation_owner,
+        obligation_valid,
+        obligation_kind,
+        obligation_owner,
     )
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     transition = request.target_boundary.astype(jnp.int32)
@@ -517,93 +515,3 @@ def project_clue_play_connections(
         blocked_finesse_owner=owner_has_unresolved_finesse,
     )
     return projection, owner_has_unresolved_finesse
-
-
-def materialize_historical_relationship_source(
-    projection: CanonicalPlayConnectionProjection,
-    *,
-    clue_valid: jnp.ndarray,
-    focus_card_id: jnp.ndarray,
-    lane_valid: jnp.ndarray,
-    identity_masks: jnp.ndarray,
-    play_meaning: jnp.ndarray,
-    good_touch: jnp.ndarray,
-    focus_useful_domain: jnp.ndarray,
-) -> HistoricalSourceFacts:
-    """Attach one accepted clue's relationship facts to stable identities."""
-
-    prerequisite_count = projection.prerequisite_count
-    prompt_found = projection.prompt_owner_count == 1
-    selected_owner = jnp.where(
-        prompt_found,
-        projection.prompt_owner,
-        projection.finesse_owner[:, None],
-    )
-    prerequisite_kind = jnp.where(
-        prompt_found,
-        int(ObligationKind.PROMPT),
-        int(ObligationKind.FINESSE),
-    ).astype(jnp.uint8)
-    prerequisite_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int16)
-    prerequisite_valid = prerequisite_axis < prerequisite_count[:, None]
-    bounded_candidate_count = jnp.where(
-        prerequisite_valid,
-        projection.candidate_counts,
-        jnp.asarray(0, dtype=projection.candidate_counts.dtype),
-    )
-    candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
-    candidate_valid = (
-        candidate_axis[None, None, :]
-        < bounded_candidate_count[:, :, None]
-    )
-    return HistoricalSourceFacts(
-        relationship_id=jnp.where(
-            lane_valid,
-            projection.relationship_id,
-            jnp.int32(-1),
-        ),
-        active=clue_valid & lane_valid,
-        play_established=clue_valid & lane_valid & play_meaning,
-        good_touch_accepted=(
-            clue_valid
-            & lane_valid
-            & good_touch
-            & ((focus_useful_domain & identity_masks) != 0)
-        ),
-        focus_card_id=jnp.where(
-            lane_valid,
-            focus_card_id.astype(jnp.int8),
-            jnp.int8(-1),
-        ),
-        focus_identity_mask=identity_masks,
-        prerequisite_count=jnp.where(
-            lane_valid,
-            prerequisite_count,
-            jnp.int16(0),
-        ),
-        prerequisite_identities=jnp.where(
-            lane_valid[:, None] & prerequisite_valid,
-            projection.prerequisite_identities,
-            jnp.int16(-1),
-        ),
-        prerequisite_kinds=jnp.where(
-            lane_valid[:, None] & prerequisite_valid,
-            prerequisite_kind,
-            jnp.uint8(0),
-        ),
-        prerequisite_owners=jnp.where(
-            lane_valid[:, None] & prerequisite_valid,
-            selected_owner,
-            jnp.int8(-1),
-        ),
-        candidate_card_ids=jnp.where(
-            lane_valid[:, None, None] & candidate_valid,
-            projection.candidate_card_ids,
-            jnp.int8(-1),
-        ),
-        candidate_counts=jnp.where(
-            lane_valid[:, None],
-            bounded_candidate_count,
-            jnp.int8(0),
-        ),
-    )

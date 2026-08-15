@@ -5,11 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
-from flax import struct
 
 from ..replay.limits import (
     MAX_CARDS,
-    MAX_HAND_SIZE,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
@@ -32,36 +30,6 @@ from .program_initialization import empty_constraint_program
 
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-
-
-@struct.dataclass
-class CompiledSemanticRootIndex:
-    """Coordinate-only index into one chronological guarded program.
-
-    This structure owns no convention rules. It preserves the historical
-    actor/action coordinate needed by the Mistaken fixed point. Behavioral
-    owners attach their guards and Action Licenses directly to the executable
-    program instead of adding rule-family schemas to this solver index.
-
-    Attributes:
-        valid: Replay Boundaries represented by the compilation.
-        outer_observer: Unchanged possible-world observer for every root.
-        root_boundary: Replay Boundary selected by each row.
-        historical_actor: Acting Roster Player at each represented boundary.
-        accepted_action_id: Accepted action for historical roots, otherwise -1.
-        hand_valid: Valid historical-actor hand slots at each root.
-        hand_card_ids: Stable Cards held by the historical actor at each root.
-        candidate_identity_masks: Historical actor knowledge at each root.
-    """
-
-    valid: jnp.ndarray
-    outer_observer: jnp.ndarray
-    root_boundary: jnp.ndarray
-    historical_actor: jnp.ndarray
-    accepted_action_id: jnp.ndarray
-    hand_valid: jnp.ndarray
-    hand_card_ids: jnp.ndarray
-    candidate_identity_masks: jnp.ndarray
 
 
 def knowledge_frame_id(
@@ -195,7 +163,7 @@ def compile_guarded_program(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     shape: RuntimeShape,
-) -> tuple[GuardedTemporalConstraintProgram, CompiledSemanticRootIndex]:
+) -> GuardedTemporalConstraintProgram:
     """Compile temporal Knowledge Frames and identity constraints.
 
     Args:
@@ -205,10 +173,9 @@ def compile_guarded_program(
         shape: Static capacities and history bounds selected for the request.
 
     Returns:
-        The compiled constraint program and bounded semantic-root index.
+        The compiled literal/grounded constraint program.
     """
     program = empty_constraint_program(shape)
-    root_count = shape.history.target_bound + 1
     frames = _compile_knowledge_frames(program, archive, request, shape)
     frame_work_count = frames.valid.shape[0]
     restriction_capacity = shape.compiler.table_rows[ProgramTable.IDENTITY_RESTRICTIONS]
@@ -273,11 +240,6 @@ def compile_guarded_program(
         archive.card_birth_boundary <= request.evidence_boundary
     )
     identity_decision_count = jnp.sum(born_by_evidence, dtype=jnp.int32)
-    boundary_axis = jnp.arange(root_count, dtype=jnp.int32)
-    accepted_action_ids = archive.transition_action_id[: root_count - 1]
-    accepted_action_ids = jnp.concatenate(
-        (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
-    )
     decision_valid = decision_axis < identity_decision_count
     decision_cards = jnp.clip(decision_axis, 0, MAX_CARDS - 1)
     decision_domains = _grounded_domains(
@@ -297,33 +259,9 @@ def compile_guarded_program(
         ),
     )
     cardinalities = _compile_copy_cardinalities(program, archive, request, shape)
-    root_valid = boundary_axis <= request.target_boundary
-    root_index = CompiledSemanticRootIndex(
-        valid=root_valid,
-        outer_observer=request.perspective_player,
-        root_boundary=boundary_axis.astype(jnp.int16),
-        historical_actor=jnp.where(
-            root_valid,
-            archive.current_player[boundary_axis],
-            jnp.asarray(-1, dtype=jnp.int8),
-        ),
-        accepted_action_id=jnp.where(
-            boundary_axis < request.target_boundary,
-            accepted_action_ids,
-            jnp.asarray(-1, dtype=jnp.int8),
-        ),
-        hand_valid=jnp.zeros((root_count, MAX_HAND_SIZE), dtype=jnp.bool_),
-        hand_card_ids=jnp.full((root_count, MAX_HAND_SIZE), -1, dtype=jnp.int8),
-        candidate_identity_masks=jnp.zeros(
-            (root_count, MAX_HAND_SIZE), dtype=jnp.uint32
-        ),
-    )
-    return (
-        program.replace(
-            decisions=decisions,
-            knowledge_frames=frames,
-            identity_restrictions=restrictions,
-            cardinalities=cardinalities,
-        ),
-        root_index,
+    return program.replace(
+        decisions=decisions,
+        knowledge_frames=frames,
+        identity_restrictions=restrictions,
+        cardinalities=cardinalities,
     )

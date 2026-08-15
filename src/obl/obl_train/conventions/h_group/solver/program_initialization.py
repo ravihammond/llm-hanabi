@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE
 from .capacities import ProgramTable, RuntimeShape
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from .source_schema import (
+from ..history.source_schema import (
     EvidenceAvailabilityTable,
     ProvenanceTable,
     SourceTable,

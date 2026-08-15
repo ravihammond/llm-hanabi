@@ -140,10 +140,6 @@ def empty_hsm_result(
                 0,
                 dtype=jnp.int32,
             ),
-            historical_multi_root_solver_invocation_count=jnp.asarray(
-                0,
-                dtype=jnp.int32,
-            ),
             historical_root_evaluation_count=jnp.asarray(0, dtype=jnp.int32),
             decision_choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
             immediately_inconsistent_choice_count=jnp.asarray(

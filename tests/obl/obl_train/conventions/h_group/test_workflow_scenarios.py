@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -17,47 +16,14 @@ import pytest
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import FollowViolation, HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
-from obl.obl_train.conventions.h_group.history.chronology import (
-    HistoricalSourceDependencies,
-    resolve_mistaken_actions,
-)
-from obl.obl_train.conventions.h_group.projections.chronological_knowledge import (
-    CompiledMultiRootSemantics,
-    finalize_current_semantics,
-)
-from obl.obl_train.conventions.h_group.projections.evaluation import (
-    _profile_telemetry_from_result,
-)
-from obl.obl_train.conventions.h_group.projections.profile_status import (
-    profiled_catalogue_status,
-)
-from obl.obl_train.conventions.h_group.projections.semantic import empty_hsm_result
 from obl.obl_train.conventions.h_group.replay import (
     BoundaryZeroGame,
     CanonicalReplay,
     GroundedRepair,
     HGroupLaneState,
 )
-from obl.obl_train.conventions.h_group.replay.limits import MAX_ACTIONS, MAX_TRANSITIONS
-from obl.obl_train.conventions.h_group.rules.clues.history import (
-    compile_historical_semantic_tape,
-)
+from obl.obl_train.conventions.h_group.replay.limits import MAX_ACTIONS
 from obl.obl_train.conventions.h_group.rules.meaning import Classifier, EvidenceFlag
-from obl.obl_train.conventions.h_group.rules.relationships.replay import (
-    replay_relationships_at_boundary,
-)
-from obl.obl_train.conventions.h_group.rules.relationships.responses import (
-    compile_current_relationship_catalogue,
-)
-from obl.obl_train.conventions.h_group.rules.relationships.schema import ObligationKind
-from obl.obl_train.conventions.h_group.solver.capacities import ProgramTable
-from obl.obl_train.conventions.h_group.solver.program_initialization import (
-    empty_constraint_program,
-)
-from obl.obl_train.conventions.h_group.solver.vocabulary import (
-    KnowledgeFrameKind,
-    LicenseKind,
-)
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
     CardinalityRelation,
     PhysicalCSPCase,
@@ -181,101 +147,6 @@ def _record_action(
         lane,
         selected_action_id=jnp.asarray(action_id, dtype=jnp.int8),
     )
-
-
-def _resolved_mistaken_prompt_mask(
-    history: HGroupLaneState,
-    request: Any,
-) -> jnp.ndarray:
-    """Prove the fixture's two accepted clue Sources Mistaken exactly.
-
-    Args:
-        history: Canonical two-clue archive whose actions are 15 and 26.
-        request: Boundary-two profiler coordinate for outer observer Cathy.
-
-    Returns:
-        The exact fixed point's ``[MAX_TRANSITIONS]`` disabled-Source mask.
-    """
-
-    program = empty_constraint_program(
-        SimpleNamespace(
-            compiler=SimpleNamespace(table_rows=(8,) * len(ProgramTable))
-        )
-    )
-    frames = program.knowledge_frames
-    licenses = program.action_licenses
-    program = program.replace(
-        knowledge_frames=frames.replace(
-            count=jnp.asarray(2, dtype=jnp.int32),
-            valid=frames.valid.at[:2].set(True),
-            kind=frames.kind.at[:2].set(int(KnowledgeFrameKind.ONTIC)),
-            boundary=frames.boundary.at[:2].set(
-                jnp.asarray((0, 1), dtype=frames.boundary.dtype)
-            ),
-            observer_player=frames.observer_player.at[:2].set(
-                request.perspective_player
-            ),
-        ),
-        action_licenses=licenses.replace(
-            count=jnp.asarray(2, dtype=jnp.int32),
-            valid=licenses.valid.at[:2].set(True),
-            positive=licenses.positive.at[:2].set(True),
-            root_boundary=licenses.root_boundary.at[:2].set(
-                jnp.asarray((0, 1), dtype=licenses.root_boundary.dtype)
-            ),
-            action_id=licenses.action_id.at[:2].set(
-                jnp.asarray((15, 26), dtype=licenses.action_id.dtype)
-            ),
-            classifier_id=licenses.classifier_id.at[:2].set(
-                jnp.asarray(
-                    (int(Classifier.GOOD_TOUCH), int(Classifier.FOCUSED_CLUE)),
-                    dtype=licenses.classifier_id.dtype,
-                )
-            ),
-            kind=licenses.kind.at[:2].set(int(LicenseKind.VIOLATION)),
-        ),
-    )
-    root_legal = (
-        jnp.zeros((3, MAX_ACTIONS), dtype=jnp.bool_)
-        .at[0, 15]
-        .set(True)
-        .at[1, 26]
-        .set(True)
-    )
-    dependencies = HistoricalSourceDependencies(
-        outer_observer=request.perspective_player,
-        root_valid=jnp.asarray((True, True, False)),
-        root_boundary=jnp.asarray((0, 1, 2), dtype=jnp.int16),
-        root_actor=jnp.asarray((0, 1, 2), dtype=jnp.int8),
-        accepted_action_id=jnp.asarray((15, 26, -1), dtype=jnp.int8),
-        root_legal_action_mask=root_legal,
-        root_source_transition_mask=jnp.asarray(
-            ((False, False), (True, False), (True, True))
-        ),
-    )
-    seed = empty_hsm_result(
-        generation_id=history.archive.generation_id,
-        request=request,
-    )
-    mistaken, _work, within_capacity = resolve_mistaken_actions(
-        request,
-        program,
-        dependencies,
-        seed.mistaken_actions,
-        iteration_bound=2,
-        knowledge_queries_enabled=False,
-        license_row_capacity=4,
-        physical_predicate_width=5,
-    )
-    assert bool(within_capacity)
-    assert mistaken.valid[:2].tolist() == [True, True]
-    assert bool(
-        mistaken.rule_violation_mask[0, int(Classifier.GOOD_TOUCH)]
-    )
-    assert bool(
-        mistaken.rule_violation_mask[1, int(Classifier.FOCUSED_CLUE)]
-    )
-    return mistaken.valid
 
 
 def _admit_grounded_repair(
@@ -1247,324 +1118,6 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
 
 
 @pytest.mark.jax
-def test_resolved_mistaken_sources_retract_relationship_contributions() -> None:
-    """Retract Prompt/Finesse lifecycle facts through canonical Source masks."""
-
-    history = _initialize_lane(
-        generation_id=232,
-        deck_order=_deck_with_prefix(
-            (1, 17, 18, 19, 14, 10, 11, 12, 13, 9, 0, 2, 2, 5, 6)
-        ),
-        num_players=3,
-        source_id="mistaken-prompt-lifecycle",
-    )
-    # The second clue is the sole Prompt-producing Source. The fixed point
-    # retracts it after its prerequisite clue Source is proven Mistaken.
-    for action_id in (15, 26):
-        history = _record_action(history, action_id=action_id)
-
-    replay = CanonicalReplay()
-    legal = (
-        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[5]
-        .set(True)
-        .at[7]
-        .set(True)
-    )
-    request = replay.profile_evaluation_request(
-        history.archive,
-        boundary=jnp.asarray(2, dtype=jnp.int16),
-        perspective_player=jnp.asarray(2, dtype=jnp.int8),
-        legal_action_mask=legal,
-    )
-    boundary = replay.prepare(history.archive, request)
-    enabled_tape, _ = compile_historical_semantic_tape(
-        boundary,
-        request.target_boundary,
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-        transition_capacity=2,
-    )
-    resolved_mask = _resolved_mistaken_prompt_mask(history, request)
-    resolved_tape, _ = compile_historical_semantic_tape(
-        boundary,
-        request.target_boundary,
-        resolved_mask,
-        transition_capacity=2,
-    )
-    enabled = replay_relationships_at_boundary(enabled_tape, request.target_boundary)
-    resolved = replay_relationships_at_boundary(resolved_tape, request.target_boundary)
-    enabled_facts = compile_current_relationship_catalogue(
-        boundary,
-        request,
-        enabled.relationships.play_connections,
-        enabled.relationships.obligations,
-    )
-    resolved_facts = compile_current_relationship_catalogue(
-        boundary,
-        request,
-        resolved.relationships.play_connections,
-        resolved.relationships.obligations,
-    )
-
-    assert int(jnp.sum(enabled.relationships.play_connections.valid)) == 2
-    assert int(jnp.sum(enabled.relationships.obligations.valid)) == 1
-    assert int(enabled.relationships.obligations.kind[0]) == int(
-        ObligationKind.PROMPT
-    )
-    assert bool(enabled_facts.ready_play[5])
-    assert bool(enabled_facts.prompt_follow[7])
-    assert not bool(jnp.any(resolved.relationships.play_connections.valid))
-    assert not bool(jnp.any(resolved.relationships.obligations.valid))
-    assert not bool(resolved_facts.ready_play[5])
-    assert not bool(resolved_facts.prompt_follow[7])
-    assert boundary.hand_card_ids.tolist() == [10, 11, 12, 13, 14]
-
-    program = empty_constraint_program(
-        SimpleNamespace(
-            compiler=SimpleNamespace(table_rows=(256,) * len(ProgramTable))
-        )
-    )
-    roots = SimpleNamespace(
-        valid=jnp.asarray((False,)),
-        root_boundary=jnp.asarray((2,), dtype=jnp.int16),
-        historical_actor=jnp.asarray((2,), dtype=jnp.int8),
-    )
-    dependencies = HistoricalSourceDependencies(
-        outer_observer=jnp.asarray(2, dtype=jnp.int8),
-        root_valid=roots.valid,
-        root_boundary=roots.root_boundary,
-        root_actor=roots.historical_actor,
-        accepted_action_id=jnp.asarray((-1,), dtype=jnp.int16),
-        root_legal_action_mask=jnp.zeros((1, MAX_ACTIONS), dtype=jnp.bool_),
-        root_source_transition_mask=jnp.zeros((1, 2), dtype=jnp.bool_),
-    )
-    multi_root = CompiledMultiRootSemantics(
-        program=program,
-        roots=roots,
-        historical_dependencies=dependencies,
-        source_by_transition=jnp.full(
-            (MAX_TRANSITIONS,), -1, dtype=jnp.int32
-        ),
-        early_game=jnp.asarray(False),
-        within_capacity=jnp.asarray(True),
-    )
-    compilation = SimpleNamespace(
-        candidate_identity_masks=boundary.replay.card_identity_mask[
-            jnp.maximum(boundary.hand_card_ids, 0)
-        ]
-    )
-    enabled_program = finalize_current_semantics(
-        boundary,
-        compilation,
-        request,
-        multi_root,
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-        selected_action_id=None,
-    ).program
-    resolved_program = finalize_current_semantics(
-        boundary,
-        compilation,
-        request,
-        multi_root,
-        resolved_mask,
-        selected_action_id=None,
-    ).program
-
-    def has_license(
-        candidate_program: Any,
-        action_id: int,
-        classifier: Classifier,
-        kind: LicenseKind,
-    ) -> bool:
-        """Return whether one finalized current classification row exists."""
-
-        licenses = candidate_program.action_licenses
-        return bool(
-            jnp.any(
-                licenses.valid
-                & (licenses.action_id == action_id)
-                & (licenses.classifier_id == int(classifier))
-                & (licenses.kind == int(kind))
-            )
-        )
-
-    assert has_license(
-        enabled_program, 5, Classifier.PLAY_RESPONSE, LicenseKind.FOLLOW
-    )
-    assert has_license(
-        enabled_program, 7, Classifier.PROMPT_RESPONSE, LicenseKind.FOLLOW
-    )
-    assert not has_license(
-        resolved_program, 7, Classifier.PROMPT_RESPONSE, LicenseKind.FOLLOW
-    )
-    assert has_license(
-        resolved_program, 5, Classifier.PLAY_RESPONSE, LicenseKind.VIOLATION
-    )
-    assert has_license(
-        resolved_program, 7, Classifier.PLAY_RESPONSE, LicenseKind.VIOLATION
-    )
-
-    # A sole Finesse Source contributes response and effective-gotten state.
-    # Masking it removes those facts while relationships from unrelated Sources
-    # retain their creation-time stable identities and readiness.
-    finesse_history = _initialize_lane(
-        generation_id=233,
-        deck_order=_deck_with_prefix(
-            (10, 11, 12, 13, 14, 0, 20, 21, 22, 23, 1, 5, 6, 7, 8)
-        ),
-        num_players=3,
-        source_id="mistaken-finesse-lifecycle",
-    )
-    for action_id in (14, 17, 20, 15):
-        finesse_history = _record_action(finesse_history, action_id=action_id)
-    finesse_request = replay.profile_evaluation_request(
-        finesse_history.archive,
-        boundary=jnp.asarray(4, dtype=jnp.int16),
-        perspective_player=jnp.asarray(1, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[:10]
-        .set(True),
-    )
-    finesse_boundary = replay.prepare(finesse_history.archive, finesse_request)
-    finesse_enabled_tape, _ = compile_historical_semantic_tape(
-        finesse_boundary,
-        finesse_request.target_boundary,
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-        transition_capacity=4,
-    )
-    finesse_resolved_tape, _ = compile_historical_semantic_tape(
-        finesse_boundary,
-        finesse_request.target_boundary,
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[3].set(True),
-        transition_capacity=4,
-    )
-    finesse_enabled = replay_relationships_at_boundary(
-        finesse_enabled_tape, finesse_request.target_boundary
-    )
-    finesse_resolved = replay_relationships_at_boundary(
-        finesse_resolved_tape, finesse_request.target_boundary
-    )
-    finesse_enabled_facts = compile_current_relationship_catalogue(
-        finesse_boundary,
-        finesse_request,
-        finesse_enabled.relationships.play_connections,
-        finesse_enabled.relationships.obligations,
-    )
-    finesse_resolved_facts = compile_current_relationship_catalogue(
-        finesse_boundary,
-        finesse_request,
-        finesse_resolved.relationships.play_connections,
-        finesse_resolved.relationships.obligations,
-    )
-
-    assert int(finesse_enabled.relationships.obligations.kind[0]) == int(
-        ObligationKind.FINESSE
-    )
-    assert bool(finesse_enabled_facts.finesse_follow[5])
-    assert bool(finesse_enabled_facts.effective_gotten_by_slot[0, 0])
-    assert not bool(jnp.any(finesse_resolved.relationships.obligations.valid))
-    assert not bool(finesse_resolved_facts.finesse_follow[5])
-    assert not bool(finesse_resolved_facts.effective_gotten_by_slot[0, 0])
-    assert bool(finesse_resolved_facts.ready_play[9])
-    enabled_unrelated_ids = sorted(
-        int(relationship_id)
-        for valid, source, relationship_id in zip(
-            finesse_enabled.relationships.play_connections.valid,
-            finesse_enabled.relationships.play_connections.source_transition_index,
-            finesse_enabled.relationships.play_connections.relationship_id,
-            strict=True,
-        )
-        if bool(valid) and int(source) != 3
-    )
-    resolved_ids = sorted(
-        int(relationship_id)
-        for valid, relationship_id in zip(
-            finesse_resolved.relationships.play_connections.valid,
-            finesse_resolved.relationships.play_connections.relationship_id,
-            strict=True,
-        )
-        if bool(valid)
-    )
-
-    assert resolved_ids == enabled_unrelated_ids
-
-
-@pytest.mark.jax
-def test_profiler_statistics_exclude_retracted_relationship_sources() -> None:
-    """Filter profiler relationship rows through resolved canonical Sources."""
-
-    history = _initialize_lane(
-        generation_id=234,
-        deck_order=_deck_with_prefix(
-            (1, 17, 18, 19, 14, 10, 11, 12, 13, 9, 0, 2, 2, 5, 6)
-        ),
-        num_players=3,
-        source_id="mistaken-profiler-lifecycle",
-    )
-    for action_id in (15, 26):
-        history = _record_action(history, action_id=action_id)
-    replay = CanonicalReplay()
-    request = replay.profile_evaluation_request(
-        history.archive,
-        boundary=jnp.asarray(2, dtype=jnp.int16),
-        perspective_player=jnp.asarray(2, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-    )
-    boundary = replay.prepare(history.archive, request)
-
-    # The profiler projection consumes the real canonical Source schema. Tiny
-    # capacities keep this projection-only integration independent of solving.
-    program = empty_constraint_program(
-        SimpleNamespace(
-            compiler=SimpleNamespace(table_rows=(2,) * len(ProgramTable))
-        )
-    )
-    program = program.replace(
-        sources=program.sources.replace(
-            count=jnp.asarray(2, dtype=jnp.int32),
-            valid=jnp.ones((2,), dtype=jnp.bool_),
-            source_transition_index=jnp.asarray((0, 1), dtype=jnp.int16),
-        ),
-        play_connections=program.play_connections.replace(
-            count=jnp.asarray(2, dtype=jnp.int32),
-            valid=jnp.ones((2,), dtype=jnp.bool_),
-            source_id=jnp.asarray((0, 1), dtype=jnp.int32),
-        ),
-        obligations=program.obligations.replace(
-            count=jnp.asarray(2, dtype=jnp.int32),
-            valid=jnp.ones((2,), dtype=jnp.bool_),
-            source_id=jnp.asarray((0, 1), dtype=jnp.int32),
-        ),
-    )
-    roots = SimpleNamespace(
-        valid=jnp.asarray((True, True, True)),
-        root_boundary=jnp.asarray((0, 1, 2), dtype=jnp.int16),
-    )
-    result = empty_hsm_result(
-        generation_id=history.archive.generation_id,
-        request=request,
-    )
-    result = result.replace(
-        mistaken_actions=result.mistaken_actions.replace(
-            valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:2].set(True)
-        )
-    )
-    success, failure = profiled_catalogue_status(result, request)
-    telemetry = _profile_telemetry_from_result(
-        result,
-        request,
-        SimpleNamespace(program=program, roots=roots),
-        boundary.replay,
-        success_valid=success,
-        failure=failure,
-        include_decisions=False,
-    )
-
-    assert int(telemetry.program.connections) == 0
-    assert int(telemetry.program.obligations) == 0
-
-
-@pytest.mark.jax
 def test_successful_nonmatching_prompt_play_advances_selected_response() -> None:
     """Advance to the next ordered Prompt candidate after an off-color play."""
 
@@ -2231,7 +1784,7 @@ def test_two_player_clue_has_no_finesse_response_in_both_seams(
 def test_compaction_chronology_blind_play_violates_in_installed_profiler(
     tmp_path: Path,
 ) -> None:
-    """Report the same post-compaction classification from the profiler."""
+    """Keep the accepted blind Play mistaken after its identity is revealed."""
 
     json_output = tmp_path / "canonical-exact-solver.json"
     completed, structured = _run_installed_profiler(
@@ -2247,6 +1800,7 @@ def test_compaction_chronology_blind_play_violates_in_installed_profiler(
     )
 
     assert re.search(r"^Play card 0 \(5\).*VIOLATES$", completed.stdout, re.MULTILINE)
+    assert "Past actions proven mistaken: 1" in completed.stdout
     selected = next(
         action for action in _profile_actions(structured) if action["action_id"] == 5
     )
