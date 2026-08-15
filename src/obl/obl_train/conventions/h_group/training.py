@@ -42,6 +42,11 @@ class HGroupRuntime:
 
         Returns:
             The selected-action training integration.
+
+        Raises:
+            ValueError: If the selected route is not ``h-group``, a legacy flat
+                convention field is present, or ``HSM_ENABLE_MCVP`` is not a
+                Boolean.
         """
 
         validate_h_group_training_config(config)

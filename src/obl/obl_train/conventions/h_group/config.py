@@ -1,4 +1,10 @@
-"""Static semantic-option configuration for the canonical HSM."""
+"""Validate selected-action HSM routes and resolve their semantic options.
+
+The module owns canonical training-route validation and the static Minimum Clue
+Value Principle option. Selected-action HSM configuration must identify the
+``h-group`` route, must not retain fields owned by legacy flat verifiers, and
+must express the optional rule as a Boolean.
+"""
 
 from __future__ import annotations
 

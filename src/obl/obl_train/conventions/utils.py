@@ -1,4 +1,9 @@
-"""Resolve legacy flat convention verifiers."""
+"""Resolve reproduction-only legacy flat convention verifiers.
+
+The public ``get_verifier`` factory returns unit or legacy H-Group-flat
+verifiers and their labels. Canonical HSM configuration is deliberately
+rejected because selected-action training owns that distinct runtime contract.
+"""
 
 from typing import Union
 
@@ -51,6 +56,21 @@ def get_verifier(
     Canonical ``h-group`` callers use the selected-action training interface
     directly because the HSM is not a flat verifier and evaluation must not
     acquire an HSM import through this legacy resolver.
+
+    Args:
+        config: Convention configuration. ``VERIFIER_TYPE`` may select ``unit``
+            or ``legacy-h-group-flat``; each route consumes its configured
+            ``CONVENTIONS`` list, while the legacy route rejects canonical HSM
+            options.
+
+    Returns:
+        A tuple containing the resolved union verifier and its display labels.
+
+    Raises:
+        ValueError: If the route is canonical ``h-group`` or unknown, the
+            legacy route contains a canonical HSM option, or a configured
+            legacy convention is unknown.
+        AssertionError: If ``CONVENTIONS`` is not a nonempty list.
     """
 
     verifier_type = config.get("VERIFIER_TYPE", "unit")

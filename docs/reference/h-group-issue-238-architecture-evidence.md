@@ -11,6 +11,10 @@ Game Authority, live-play, evaluation, or Willflame algorithm.
 All 24 criteria were initially unchecked. Their exact text and clause-level
 evidence follow.
 
+The follow-up repair on `sandcastle/issue-238` preserves the evidence for the
+22 criteria already checked in GitHub and strengthens only criteria 10 and 20,
+which were the two criteria still unchecked when the repair began.
+
 1. **Folder, rendering, replay, self-play, cross-play, proxy, belief, and training-triggered evaluation complete their supported behavior with canonical HSM implementation code unavailable.** Folder, rendering, replay, self-play, cross-play, proxy, belief, and training-triggered entry points are each imported in a fresh interpreter that rejects every canonical HSM import. Existing folder, rendering, replay, proxy, belief, and training-schedule behavior tests remain green.
 
 2. **Normal no-debug Hanabi.live play completes its supported behavior with canonical HSM implementation code unavailable, and no HSM live-debugging route is restored.** The no-debug CLI test crosses import, stack start, join, accepted action, Saved Replay, and shutdown with both removed live HSM modules and canonical HSM modules unavailable. The new slice test independently completes no-stack Single Game configuration under the canonical HSM blocker. The residue inventory proves no debug entry point remains.
@@ -29,7 +33,7 @@ evidence follow.
 
 9. **Broad live or host-history dependencies retained only to provide action geometry are replaced by the authoritative neutral boundary and then deleted; no parallel conversion adapter remains.** Canonical Transition geometry is private to canonical replay normalization. Normal live modules do not import replay or HSM. The real Willflame bridge owns only its distinct external-protocol/JAXMARL boundary.
 
-10. **Workflow-disconnection evidence exercises each named evaluation and live workflow with canonical HSM implementation code unavailable and fails if a direct, lazy, optional, reflective, callback, subprocess, or fallback dependency survives.** Fresh-process runtime blockers exercise all named entry modules; the static whole-`src` import gate permits only `train.py` to import canonical HSM; the reflective-import and removed-symbol gates reject alternate routes.
+10. **Workflow-disconnection evidence exercises each named evaluation and live workflow with canonical HSM implementation code unavailable and fails if a direct, lazy, optional, reflective, callback, subprocess, or fallback dependency survives.** A test-owned `sitecustomize` blocker now makes the canonical HSM physical source unavailable under both package aliases in each fresh workflow process and every inherited Python child. It records attempted loads before raising, so swallowed optional or fallback attempts still fail the parent proof. The focused runtime matrix executes folder summaries, self-play and cross-play scheduling, rendering, Saved Replay opening, raw proxy authority, belief scheduling, training-triggered proxy evaluation, full no-debug live play through an accepted random-bot action and Saved Replay, and the external Willflame URL seam. Separate mutation-sensitivity cases prove that direct, lazy, optional, reflective-module, reflective-file, callback, subprocess, and fallback access each makes the evidence fail.
 
 11. **HSM absence is established without weakening or removing the workflows themselves, their Game Authority legality, or their existing externally observable results.** Existing folder summaries, render results, explicit Game Seed behavior, replay opening, proxy raw-authority state, live Saved Replay, Willflame action/score parity, and JAXMARL legal-action projection tests pass unchanged.
 
@@ -49,7 +53,7 @@ evidence follow.
 
 19. **Test-only helpers and scenarios reside under test ownership or are deleted; no test-only implementation remains in production ownership.** The moved/deleted helper inventory below names every retained test owner and former production owner.
 
-20. **Static and runtime dependency evidence proves every named unrelated workflow cannot reach HSM implementation code through any direct, lazy, optional, reflective, callback, subprocess, or fallback edge.** Runtime import rejection, direct import inventory, reflective literal inspection, removed-route symbol inspection, and existing behavior tests jointly cover those edge forms.
+20. **Static and runtime dependency evidence proves every named unrelated workflow cannot reach HSM implementation code through any direct, lazy, optional, reflective, callback, subprocess, or fallback edge.** The static proof is a physical-file, root-specific transitive graph for folder, rendering, replay, self-play, cross-play, proxy, belief, training-triggered, normal-live, and external-Willflame workflows. It resolves canonical and script-style aliases, imports in every execution scope and branch, reflective import/file-load APIs, production callback owners, `python file.py` targets, and `python -m` targets. Route-sensitive roots distinguish the permitted selected-action training import from its unrelated raw-score and belief callbacks. Every root closure has no HSM file and no unresolved reflective target; analyzer mutation cases independently establish all seven prohibited edge classes. The inherited runtime audit supplies matching executed evidence across process boundaries.
 
 21. **The final module dependency graph is acyclic, preserves genuine Game Authority ownership, and contains no private implementation reach-through; owned types, schemas, capacities, and invariants are colocated with their behavior.** The 111-module HSM graph has 436 local edges and zero cycles. External code reaches only the package-root selected training contract; profiler implementation remains behind its installed command. HSM config validation is colocated in `h_group/config.py`.
 
@@ -93,39 +97,45 @@ No submodule entry changed. The final gitlink modes and commits remain:
 | `conventions/utils.py` | Legacy unit and legacy flat verifier construction only | `get_verifier` | evaluation/training reproduction code → legacy verifier implementations; never HSM |
 | `h_group/config.py` | Selected-action HSM configuration validation and MCVP option | `validate_h_group_training_config`, `mcvp_enabled_from_config` | HSM training → owned configuration |
 | `h_group/training.py` | Selected-action training integration | `HGroupRuntime.from_config`, `wrap_environment` | package root → training → wrapper/composition |
-| `train.py` | Compose either selected-action HSM training or a legacy verifier | package/CLI training entry | training → package-root HSM contract or legacy verifier, never both |
+| `train.py` | Compose either selected-action HSM training or a legacy verifier | package/CLI training entry | route selection → lazy package-root HSM contract or legacy verifier, never both; evaluation callbacks do not reach HSM |
 | `proxy_eval/sample_crossplay.py` | Raw policy evaluation and legacy-only optional metrics | existing evaluation CLI/functions | proxy evaluation → raw JAXMARL authority; legacy config → `get_verifier` |
 | `hanabi_live` | Hanabi.live Game Authority and normal/live Willflame orchestration | installed live CLI/control protocol | live → live authority only; no canonical HSM edge |
 | `willflame_interface` | External native Willflame raw cross-play | `run_eval`, raw action bridge, WebSocket client | external bot protocol ↔ JAXMARL authority; no canonical HSM edge |
 | `tests/test_hsm_free_workflows.py` | Runtime blocker and structural conformance evidence | pytest only | tests may inspect production; production never imports tests |
 
-The static graph gate parses every production Python import. Outside the HSM
-package, `src/obl/obl_train/train.py` is the sole canonical HSM importer. It
-uses only the package-root `HGroupRuntime`, one of the two supported ADR 0023
-paths. There are no literal reflective imports. The installed `hsm-profiler`
-entry point remains the other supported path.
+The static graph gate traces local physical files from each workflow root. It
+resolves direct and branch-local imports, both runtime alias layouts,
+reflective APIs, callback owners, and Python subprocess targets. The only
+non-HSM source edge into canonical HSM remains the lazy route-selected import
+inside `train.make_train`; it is reachable only after selecting the permitted
+ADR 0023 selected-action pathway. Function-rooted training evaluation closures
+exclude that composition edge and cannot reach HSM. The installed
+`hsm-profiler` entry point remains the other supported path.
 
 ## Workflow HSM-unreachability evidence
 
 | Workflow | Runtime root exercised with HSM unavailable | Preserved behavior evidence |
 | --- | --- | --- |
-| Folder | `eval_folder` | folder selection/summary tests |
-| Rendering | `hanabi_render`, `utils.render_self_play_game` imports | single-game render result tests |
-| Replay | `manual_game`, Hanabi.live replay CLI | Saved Replay open and manual-game tests |
-| Self-play | `eval`, `utils.get_cross_play_scores` imports | folder SP and explicit Game Seed tests |
-| Cross-play | `eval`, `utils.get_cross_play_scores` imports | folder XP and proxy tests |
-| Proxy | `proxy_eval.sample_crossplay` | real JAXMARL raw-authority wrapper-state test |
-| Belief | `eval`, `utils.evaluate_belief_models` imports | evaluation import and existing supported legacy behavior tests; HSM schedules remain intentionally absent |
-| Training-triggered | `pipeline_train`, raw evaluation utility imports | canonical training configuration and raw-evaluation scheduling tests |
-| Normal live | `hanabi_live.cli` | import/start/join/action/Saved Replay/shutdown blocker test |
-| External Willflame | `willflame_interface.bridge`, `eval_driver` | external URL test and native Node bot parity for both seats |
+| Folder | `eval_folder.run_folder_eval` | checkpoint selection and score summary complete |
+| Rendering | `run_folder_eval(render=True)`, compact authority renderer | a single-game render result and complete authority snapshot are emitted |
+| Replay | `hanabi_live.cli replay open` | Saved Replay is imported and its local replay URL is exposed |
+| Self-play | `run_folder_eval(all_models=True)`, `get_cross_play_scores` | self-play summaries and explicit Game Seed range are preserved |
+| Cross-play | `run_folder_eval(all_models=True)`, `get_cross_play_scores` | directed cross-play summaries and batching are preserved |
+| Proxy | `sample_crossplay.maybe_wrap_env_with_conventions` | canonical configuration retains raw JAXMARL authority inside `LogWrapper` |
+| Belief | `eval.evaluate` | canonical configuration omits unsupported belief evaluation; legacy configuration dispatches its supported callback and metrics |
+| Training-triggered | `pipeline_train.run_proxy_eval`, training evaluation callbacks | the real proxy scheduler child completes with an empty checkpoint directory; callback closures and proxy fallback have HSM-free graphs |
+| Normal live | `hanabi_live.cli play` | stack start, game creation/join, accepted random-bot child action, Saved Replay, and shutdown complete |
+| External Willflame | `willflame_interface.eval_driver.run_eval` | external bot URL evaluation returns and writes its supported structured score result |
 
-The runtime blocker raises `ModuleNotFoundError` for the entire
-`obl.obl_train.conventions.h_group` namespace. It therefore fails on eager,
-lazy, or optional imports. Static import and literal-call inspection rejects
-direct and reflective routes. Removed callback, subprocess, sidecar, fallback,
-and comparison identifiers are checked across `src`, `configs`, and
-`pyproject.toml`.
+The runtime blocker rejects both `obl.obl_train.conventions.h_group` and
+`conventions.h_group`, and patches source loading so a renamed module cannot
+execute any file below the physical HSM root. Its append-only audit is shared
+through inherited environment and `PYTHONPATH`, covering grandchildren even
+when a caller ignores their exit status. The static graph proves callback and
+process targets before execution; the runtime matrix crosses the folder
+streaming subprocess, proxy scheduler child, proxy subprocess fallback, and
+live random-bot child. The zero-residue symbol scan remains supplemental and is
+not used as reachability evidence.
 
 ## Retained and obsolete normalization adapters
 
@@ -172,7 +182,7 @@ The static zero-residue symbols are `HSM_EVAL_DIAGNOSTICS`,
 | `tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py` | Worked Deck Orders, action histories, Grounded Repairs, and two-path scenario assertions |
 | `tests/obl/obl_train/conventions/h_group/physical_csp_oracle.py` | Independent exhaustive physical oracle |
 | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | Offline exhaustive capacity proof machinery |
-| `tests/test_hsm_free_workflows.py` | Import blocker, production import inventory, cycle/size checks, zero-residue gate |
+| `tests/test_hsm_free_workflows.py` | Inherited physical-source blocker, root-specific dependency graph, executed workflow matrix, graph/runtime mutation cases, cycle/size checks, and supplemental zero-residue gate |
 
 No test helper moved into production in this slice. Former production
 `scenarios.py`, `workflow_adapters.py`, replay fixtures, synthetic comparison
@@ -196,8 +206,8 @@ reach-through, or generic public HSM result.
 
 The conformance test counts comments and docstrings. It reports 111 handwritten
 HSM Python files, largest file `rules/relationships/emission.py` at 990 lines,
-and no file over 1,000. The two affected HSM files are `config.py` at 64 lines
-and `training.py` at 55 lines.
+and no file over 1,000. The two affected HSM files are `config.py` at 70 lines
+and `training.py` at 60 lines.
 
 Every function above 200 physical lines was reviewed:
 
@@ -236,6 +246,17 @@ wrappers rather than a deeper module. No waiver is used.
 - `tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py` passed all 6 tests in its sole H-Group pytest process.
 - `uv run python -m compileall -q src tests` passed.
 - `git diff --check` passed.
+
+The follow-up repair for criteria 10 and 20 additionally passed:
+
+- All 31 nodes in `uv run pytest tests/test_hsm_free_workflows.py -q`.
+- The 9 nearest existing folder, self-play, cross-play, rendering, replay,
+  proxy, normal-live, and external-Willflame workflow nodes.
+- All 23 route-validation nodes in
+  `tests/obl/obl_train/conventions/test_configuration_routes.py`.
+- The 2 short, explicitly selected H-Group training-schedule nodes proving raw
+  evaluation runs and unsupported belief evaluation is not scheduled.
+- A fresh JAX import check, followed by the syntax and whitespace checks above.
 
 The H-Group aggregate guardrail was respected: no H-Group directory, glob,
 loop, or broader suite was collected. No training, benchmark, W&B, or broad
