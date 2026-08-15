@@ -106,7 +106,7 @@ Counts include comments and docstrings. Every affected file is at most 1,000 lin
 | Affected handwritten file | Physical lines | Largest function/method | Lines |
 | --- | ---: | --- | ---: |
 | `profiler/__init__.py` | 1 | (none) | 0 |
-| `profiler/cleanup.py` | 235 | `terminate_process_group` | 117 |
+| `profiler/cleanup.py` | 198 | `terminate_process_group` | 117 |
 | `profiler/command.py` | 52 | `main` | 35 |
 | `profiler/configuration.py` | 242 | `parse_profile_args` | 126 |
 | `profiler/execution.py` | 271 | `_replay_failure` | 81 |
@@ -119,7 +119,7 @@ Counts include comments and docstrings. Every affected file is at most 1,000 lin
 | `profiler/resources.py` | 133 | `process_tree_sample` | 21 |
 | `profiler/streams.py` | 40 | `drain_worker_stream` | 8 |
 | `profiler/structured.py` | 52 | `structured_result` | 42 |
-| `profiler/supervision.py` | 563 | `supervise_profile_worker` | 165 |
+| `profiler/supervision.py` | 562 | `supervise_profile_worker` | 165 |
 | `profiler/terminal.py` | 199 | `_interactive_report` | 55 |
 | `profiler/text.py` | 367 | `_success_text` | 78 |
 | `profiler/transport.py` | 166 | `_apply_terminal` | 28 |

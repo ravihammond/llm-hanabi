@@ -94,7 +94,7 @@ For `T` accepted transitions and authority-legal action `a`, use exactly:
 Profiler = ReplayScan(T) + SharedPrepare(T)
            + sum over legal actions a of (L_a + N_a + W_a R)
 
-Training = CurrentOrArchivePrepare(T) + SharedPrepare(T)
+Training = ArchiveUpdate + Shared/CurrentPrepare
            + L_selected + N_selected + W_selected R
 ```
 
@@ -104,11 +104,14 @@ hierarchy-reduction work per world. Training has a legal-action multiplier of
 one. Profiler work is a sum of independent candidate-action work and never a
 product across candidate worlds.
 
-`ReplayScan(T)` contains physical and literal replay only. `SharedPrepare(T)`
-does not absorb action-local or historical convention work. Record accepted
-historical-action lowering, search/propagation, feasible worlds, and semantic
-reduction in four separate ledger fields. Exact CSP remains exponential in the
-worst case; fixed Hanabi capacities do not establish polynomial complexity.
+`ReplayScan(T)` contains physical and literal replay only. `ArchiveUpdate`
+records the accepted transition in HSM Archive State. `Shared/CurrentPrepare`
+prepares the current Replay Boundary through the shared replay and observer
+projection owners and does not absorb action-local or historical convention
+work. Record accepted historical-action lowering, search/propagation, feasible
+worlds, and semantic reduction in four separate ledger fields. Exact CSP
+remains exponential in the worst case; fixed Hanabi capacities do not establish
+polynomial complexity.
 
 ## Pre-slice budget
 
