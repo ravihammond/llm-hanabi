@@ -81,7 +81,7 @@ child.once("close", (code, signal) => {
     process.stderr.write("\nSANDCASTLE_GIT_OUTPUT_LIMIT_EXCEEDED\n");
     process.exit(125);
   }
-  process.exit(code ?? (signal === null ? 1 : 128));
+  process.exitCode = code ?? (signal === null ? 1 : 128);
 });
 `;
 

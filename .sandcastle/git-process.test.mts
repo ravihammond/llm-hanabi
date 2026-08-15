@@ -36,6 +36,35 @@ test('host Git processes use gh for GitHub HTTPS credentials', () => {
   ]);
 });
 
+test('bounded Git runner flushes successful output larger than 64 KiB', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'sandcastle-large-git-output-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+
+  const wrapper = path.join(root, 'git');
+  const expectedBytes = 70 * 1024;
+
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh
+"${process.execPath}" -e 'process.stdout.write("x".repeat(${expectedBytes}))'
+`,
+    'utf8',
+  );
+  chmodSync(wrapper, 0o755);
+
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${root}${path.delimiter}${previousPath ?? ''}`;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+
+  const output = gitOutput(root, ['status']);
+
+  assert.equal(Buffer.byteLength(output), expectedBytes);
+  assert.equal(output.at(-1), 'x');
+});
+
 test('bounded Git runner terminates a sleeping process and reports deadline context', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'sandcastle-git-timeout-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
