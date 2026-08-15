@@ -17,12 +17,8 @@ if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from obl.obl_train.conventions import h_group
-from conventions.utils import (
-    HGroupRuntime,
-    get_convention_runtime,
-    get_verifier,
-    h_group_config,
-)
+from obl.obl_train.conventions.h_group import HGroupRuntime
+from conventions.utils import get_verifier
 
 
 def test_canonical_h_group_package_owns_public_integration_names() -> None:
@@ -79,7 +75,7 @@ def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
 def test_canonical_h_group_routes_to_complete_hsm() -> None:
     """The canonical route selects the replay-and-solve training integration."""
 
-    runtime = get_convention_runtime(
+    runtime = HGroupRuntime.from_config(
         {
             "VERIFIER_TYPE": "h-group",
             "HSM_ENABLE_MCVP": True,
@@ -93,19 +89,18 @@ def test_canonical_h_group_routes_to_complete_hsm() -> None:
 def test_canonical_h_group_runtime_does_not_publish_the_profiler_owner() -> None:
     """The root training contract does not expose a library profiler route."""
 
-    runtime = get_convention_runtime({"VERIFIER_TYPE": "h-group"})
+    runtime = HGroupRuntime.from_config({"VERIFIER_TYPE": "h-group"})
 
     assert isinstance(runtime, HGroupRuntime)
     assert not hasattr(runtime, "implementation")
 
 
-def test_h_group_config_projection_owns_static_semantic_options() -> None:
-    """Workflow adapters share the canonical static MCVP option."""
+def test_h_group_runtime_owns_static_semantic_options() -> None:
+    """Selected-action training owns the canonical static MCVP option."""
 
-    assert h_group_config({"VERIFIER_TYPE": "h-group"}) == {
-        "VERIFIER_TYPE": "h-group",
-        "HSM_ENABLE_MCVP": False,
-    }
+    runtime = HGroupRuntime.from_config({"VERIFIER_TYPE": "h-group"})
+
+    assert runtime.mcvp_enabled is False
 
 
 def test_verifier_names_are_matched_exactly() -> None:
@@ -146,7 +141,7 @@ def test_h_group_training_config_uses_only_canonical_hsm_fields() -> None:
     path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
     config = yaml.safe_load(path.read_text())
 
-    runtime = get_convention_runtime(config)
+    runtime = HGroupRuntime.from_config(config)
 
     assert isinstance(runtime, HGroupRuntime)
     assert config["VERIFIER_TYPE"] == "h-group"
@@ -180,7 +175,7 @@ def test_canonical_h_group_rejects_legacy_belief_fields(
     """Canonical HSM configuration cannot retain convention-belief controls."""
 
     with pytest.raises(ValueError, match=legacy_field):
-        get_convention_runtime(
+        HGroupRuntime.from_config(
             {
                 "VERIFIER_TYPE": "h-group",
                 legacy_field: False,
@@ -265,7 +260,7 @@ def test_h_group_route_rejects_legacy_fields_before_reporting_cutover(
     """Mixed configurations must identify the incompatible field directly."""
 
     with pytest.raises(ValueError, match=legacy_field):
-        get_verifier(
+        HGroupRuntime.from_config(
             {
                 "VERIFIER_TYPE": "h-group",
                 legacy_field: False,

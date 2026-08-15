@@ -8,7 +8,9 @@ authority normalization nor profiler catalogue retention.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
+
+from .config import mcvp_enabled_from_config, validate_h_group_training_config
 
 if TYPE_CHECKING:
     from jaxmarl.environments.multi_agent_env import MultiAgentEnv
@@ -30,6 +32,20 @@ class HGroupRuntime:
 
     mcvp_enabled: bool = False
     labels: tuple[str, ...] = ("HSM",)
+
+    @classmethod
+    def from_config(cls, config: Any) -> HGroupRuntime:
+        """Resolve selected-action training from its owned configuration.
+
+        Args:
+            config: Mapping-like canonical H-Group training configuration.
+
+        Returns:
+            The selected-action training integration.
+        """
+
+        validate_h_group_training_config(config)
+        return cls(mcvp_enabled=mcvp_enabled_from_config(config))
 
     def wrap_environment(self, environment: MultiAgentEnv) -> HGroupWrapper:
         """Wrap an environment with selected-action H-Group training."""

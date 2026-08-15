@@ -244,20 +244,19 @@ def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
 
     ensure_train_code_on_path()
     from conventions.base import BaseConventionRewardWrapper  # noqa: WPS433 (import inside for path hack)
-    from conventions.utils import FlatVerifierRuntime, get_convention_runtime  # noqa: WPS433
+    from conventions.utils import get_verifier  # noqa: WPS433
 
-    convention_runtime = get_convention_runtime(convention_cfg)
-    assert isinstance(convention_runtime, FlatVerifierRuntime)
+    verifier, labels = get_verifier(convention_cfg)
     r_mix = convention_cfg.get("R_MIX")
     if r_mix is False:
         r_mix = None
     # None → wrapper uses [(0,0,0)]*n_verifiers; list of tuples → use as-is.
     env = BaseConventionRewardWrapper(
         env=base_env,
-        verifier=convention_runtime.verifier,
+        verifier=verifier,
         r_mix=r_mix,
     )
-    return env, True, list(convention_runtime.labels)
+    return env, True, labels
 
 
 def load_flax_safetensors(path: str):
@@ -544,7 +543,6 @@ class RLConvPolicy:
         ensure_train_code_on_path()
 
         from agent import Agent as TrainAgent  # noqa: WPS433 (import inside for path hack)
-        from conventions.utils import get_convention_runtime  # noqa: WPS433
         from safetensors.flax import load_file as st_load_flax  # noqa: WPS433
 
         if config_dict is None and config_yaml_path is None:
@@ -621,8 +619,9 @@ class RLConvPolicy:
             self.verifier = None
             self.mask_type = None
         else:
-            convention_runtime = get_convention_runtime(config)
-            self.verifier = convention_runtime.verifier
+            from conventions.utils import get_verifier  # noqa: WPS433
+
+            self.verifier, _ = get_verifier(config)
             self.mask_type = config.get("CONV_PI_INJECTION", None)
 
         # Load full ActorCritic params (eval.py style).
