@@ -1,18 +1,86 @@
-"""Parse and validate installed profiler command coordinates."""
+"""Own installed profiler coordinates and execution limits."""
 
 from __future__ import annotations
 
 import argparse
 import math
 import sys
+from dataclasses import dataclass
 
-from .model import ProfileConfig
-from .supervision_models import (
-    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-    DEFAULT_SAMPLE_INTERVAL_SECONDS,
-    DEFAULT_TERMINATION_GRACE_SECONDS,
-    DEFAULT_TIMEOUT_SECONDS,
-)
+from llm_hanabi.game_seed import game_seed_from_run_coordinates
+
+from ..solver.capacities import standard_topology_shape
+
+DEFAULT_TIMEOUT_SECONDS = 120.0
+DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
+DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
+DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    """Validated coordinates and operational limits for one command run."""
+
+    run_seed: int = 0
+    game_index: int = 0
+    replay_boundary: int = 0
+    preset_action_ids: tuple[int, ...] | None = None
+    num_players: int = 2
+    hsm_detail: str | None = None
+    json_output: str | None = None
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
+    sample_interval_seconds: float = DEFAULT_SAMPLE_INTERVAL_SECONDS
+    termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
+
+    def __post_init__(self) -> None:
+        """Reject coordinates or limits outside the installed command contract."""
+
+        topology = standard_topology_shape(self.num_players)
+        if min(self.run_seed, self.game_index, self.replay_boundary) < 0:
+            raise ValueError(
+                "run number, game number, and turn must be zero or greater"
+            )
+        game_seed_from_run_coordinates(self.run_seed, self.game_index)
+        if self.preset_action_ids is None:
+            raise ValueError("preset actions must be supplied")
+        if len(self.preset_action_ids) != self.replay_boundary:
+            raise ValueError(
+                "preset actions must contain exactly one action ID for each "
+                "earlier turn"
+            )
+        if any(
+            action_id < 0 or action_id >= topology.action_count - 1
+            for action_id in self.preset_action_ids
+        ):
+            raise ValueError(
+                "each preset action ID must fit the action range for a "
+                f"{self.num_players}-player game "
+                f"(0 through {topology.action_count - 2})"
+            )
+        if self.replay_boundary > topology.max_transitions:
+            raise ValueError(
+                f"a {self.num_players}-player game can contain at most "
+                f"{topology.max_transitions} actions"
+            )
+        if self.hsm_detail not in (None, "decisions"):
+            raise ValueError(
+                "the only available optional detail is the search-choice list"
+            )
+        timing_limits = (
+            self.timeout_seconds,
+            self.heartbeat_interval_seconds,
+            self.sample_interval_seconds,
+            self.termination_grace_seconds,
+        )
+        if not all(math.isfinite(value) and value > 0 for value in timing_limits):
+            raise ValueError("profiler timing limits must be positive and finite")
+
+    @property
+    def game_seed(self) -> int:
+        """Return the reproducible Game Seed selected by this run."""
+
+        return game_seed_from_run_coordinates(self.run_seed, self.game_index)
 
 
 def _non_negative(value: str) -> int:

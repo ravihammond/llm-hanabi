@@ -1,4 +1,4 @@
-"""Discover and clean the profiler-owned process tree."""
+"""Discover, terminate, and reap the profiler-owned process tree."""
 
 from __future__ import annotations
 
@@ -6,32 +6,10 @@ import os
 import signal
 import subprocess
 import time
-from typing import TYPE_CHECKING
 
 import psutil
 
-from .protocol import ProfileWorkerPhase
-
-if TYPE_CHECKING:
-    pass
-
-_SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
-_OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
-
-
-_PHASE_DISPLAY_NAMES = {
-    ProfileWorkerPhase.STARTUP: "Starting the game",
-    ProfileWorkerPhase.PREPARATION: "Preparing the game state",
-    ProfileWorkerPhase.LOWERING: "Preparing executable game logic",
-    ProfileWorkerPhase.COMPILATION: "Compiling the game logic",
-    ProfileWorkerPhase.BOUNDARY_ADVANCEMENT: "Replaying earlier actions",
-    ProfileWorkerPhase.TARGET_DISPATCH: "Starting inspection",
-    ProfileWorkerPhase.TARGET_SYNCHRONIZATION: "Inspecting boundary",
-    ProfileWorkerPhase.REPORT_MATERIALIZATION: "Building the explanation",
-}
-
-
-from .supervision_models import ProcessCleanup
+from .resources import OWNERSHIP_TOKEN_ENV, ProcessCleanup
 
 
 def process_group_exists(process_group_id: int) -> bool:
@@ -65,7 +43,7 @@ def _discover_owned_processes(
     owned: list[psutil.Process] = []
     for candidate in psutil.process_iter():
         try:
-            if candidate.environ().get(_OWNERSHIP_TOKEN_ENV) == ownership_token:
+            if candidate.environ().get(OWNERSHIP_TOKEN_ENV) == ownership_token:
                 owned.append(candidate)
         except psutil.Error:
             continue

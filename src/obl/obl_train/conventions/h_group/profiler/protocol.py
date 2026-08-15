@@ -1,4 +1,4 @@
-"""Define the private bounded wire contract for the profiler worker.
+"""Own the private bounded wire contract for the profiler worker.
 
 The same-version parent and worker exchange length-prefixed JSON frames through
 one inherited binary pipe. This module owns the recognized frame and payload
@@ -13,9 +13,10 @@ import struct
 from enum import Enum, IntEnum
 from typing import Any, BinaryIO
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 PROTOCOL_FD_ENV = "HSM_PROFILER_PROTOCOL_FD"
 FRAME_MAGIC = b"HSMW"
+MAX_CONFIG_PAYLOAD_BYTES = 64 * 1024
 MAX_DECODED_PAYLOAD_BYTES = 32 * 1024**2
 
 _FRAME_HEADER = struct.Struct("!4sBBI")
