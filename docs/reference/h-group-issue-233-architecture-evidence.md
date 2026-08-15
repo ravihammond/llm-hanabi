@@ -14,6 +14,8 @@ h_group/
     source_schema.py
     source_types.py
     source_view.py
+  profiling/
+    rendering.py
   projections/
     evaluation.py
     knowledge.py
@@ -55,12 +57,13 @@ h_group/
 | `rules/clues/action_plan.py` | One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship plan for current and accepted actions. | `compile_clue_action_plan` |
 | `rules/play_discard/plan.py` | One Play/Discard and response plan for current and accepted actions. | `append_play_discard_action_plan` |
 | `solver/selected.py` | One selected action exact-solve interface shared by training and historical trust checks. | `solve_selected_action_plan` |
+| `profiling/rendering.py` | Command-owned text projection after deletion of obsolete historical multi-root telemetry. | `technical_telemetry_rows`, `format_production_success_report` |
 
 ## Permitted dependency direction
 
-Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, and the static import graph is acyclic.
+Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections → profiler rendering. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, profiler rendering remains downstream of semantic calculation, and the static import graph is acyclic.
 
-## Direct history import graph
+## Direct history and affected-module import graph
 
 - `history` → (none)
 - `history.chronology` → history.mistaken, replay.limits, replay.projection, rules.meaning, solver.cache, solver.executable, solver.results, solver.selected, solver.vocabulary, solver.work
@@ -71,6 +74,28 @@ Canonical replay and actor evidence → history ownership and chronological Sour
 - `history.source_schema` → (none)
 - `history.source_types` → rules.relationships.schema
 - `history.source_view` → history.source_types, replay.limits, rules.relationships.schema
+- `profiling.rendering` → profiling.model, projections.profile_result, rules.meaning, solver.vocabulary
+- `projections.evaluation` → history.interpretation, projections.knowledge, projections.profile_result, projections.profile_status, projections.selected, replay.preparation, replay.projection, solver.capacities, solver.decisions, solver.limits, solver.vocabulary
+- `projections.knowledge` → history.chronology, history.interpretation, projections.declared_notes, projections.profile_result, projections.program_result, projections.semantic, projections.work, replay.limits, replay.preparation, replay.projection, rules.clues.licenses, solver.cache, solver.capacities, solver.knowledge, solver.knowledge_plan, solver.vocabulary, solver.work
+- `projections.profile_result` → history.mistaken, replay.limits, rules.evidence, rules.meaning, solver.diagnostics, solver.limits
+- `projections.program_result` → projections.semantic, projections.work, replay.limits, replay.preparation, replay.projection, rules.meaning, solver.action_licenses, solver.cache, solver.catalogue, solver.executable, solver.knowledge_plan, solver.limits, solver.selected, solver.vocabulary, solver.work
+- `projections.semantic` → history.mistaken, replay.limits, replay.projection, rules.evidence, rules.meaning, solver.diagnostics, solver.limits
+- `projections.work` → projections.semantic, replay.limits, solver.capacities, solver.diagnostics, solver.results, solver.vocabulary, solver.work
+- `rules.clues.action_plan` → replay.limits, replay.preparation, replay.projection, rules.clues.branch, rules.clues.context, rules.clues.direct_play, rules.clues.focused_saves, rules.clues.good_touch, rules.clues.licenses, rules.clues.mcvp, rules.clues.outputs, rules.clues.physical, rules.clues.save_principle, rules.clues.tempo, rules.relationships.emission, rules.relationships.ownership, rules.relationships.schema, solver.executable
+- `rules.clues.good_touch` → replay.limits, replay.preparation, replay.projection, replay.state, rules.clues.context, rules.clues.license_storage, rules.clues.output_storage, rules.meaning, solver.executable, solver.vocabulary
+- `rules.play_discard.classification` → replay.limits, replay.preparation, replay.projection, rules.evidence, rules.meaning, rules.relationships.responses
+- `rules.play_discard.plan` → replay.limits, replay.preparation, replay.projection, rules.clues.availability, rules.evidence, rules.meaning, rules.play_discard.classification, rules.relationships.responses, rules.relationships.schema, solver.action_licenses, solver.executable, solver.vocabulary
+- `rules.relationships.ownership` → replay.limits, replay.preparation, replay.projection, replay.state, rules.clues.context, rules.relationships.identity, rules.relationships.obligations, rules.relationships.schema
+- `rules.relationships.responses` → replay.limits, replay.preparation, replay.projection, rules.evidence, rules.meaning, rules.relationships.obligations, rules.relationships.schema
+- `rules.relationships.schema` → replay.limits, solver.vocabulary
+- `solver.catalogue` → replay.limits, solver.cache, solver.executable, solver.results, solver.selected, solver.vocabulary, solver.work
+- `solver.diagnostics` → (none)
+- `solver.executable` → history.source_schema, rules.clues.schema, rules.relationships.schema, solver.decision_schema, solver.knowledge_schema, solver.license_schema, solver.output_schema, solver.predicate_schema
+- `solver.knowledge_plan` → replay.limits, replay.projection, solver.capacities, solver.executable, solver.knowledge_schema, solver.program_initialization, solver.vocabulary
+- `solver.program_initialization` → history.source_schema, replay.limits, rules.clues.schema, rules.relationships.schema, solver.capacities, solver.decision_schema, solver.executable, solver.knowledge_schema, solver.license_schema, solver.limits, solver.output_schema, solver.predicate_schema, solver.vocabulary
+- `solver.results` → replay.limits
+- `solver.selected` → replay.limits, solver.action_licenses, solver.activation, solver.cache, solver.decision_order, solver.decisions, solver.executable, solver.hierarchy, solver.knowledge, solver.relations, solver.results, solver.semantic_cells, solver.state, solver.vocabulary, solver.work
+- `solver.work` → replay.limits, solver.cache, solver.executable, solver.limits, solver.results
 
 ## Physical line-count report
 
@@ -83,8 +108,9 @@ Comments and docstrings are counted; no production file is excluded from the 1,0
 | `history/source_advancement.py` | 608 |
 | `history/source_graph.py` | 540 |
 | `history/source_schema.py` | 79 |
-| `history/source_types.py` | 77 |
+| `history/source_types.py` | 123 |
 | `history/source_view.py` | 288 |
+| `profiling/rendering.py` | 862 |
 | `projections/evaluation.py` | 646 |
 | `projections/knowledge.py` | 429 |
 | `projections/profile_result.py` | 560 |
@@ -97,7 +123,7 @@ Comments and docstrings are counted; no production file is excluded from the 1,0
 | `rules/play_discard/plan.py` | 276 |
 | `rules/relationships/ownership.py` | 517 |
 | `rules/relationships/responses.py` | 244 |
-| `rules/relationships/schema.py` | 437 |
+| `rules/relationships/schema.py` | 455 |
 | `solver/catalogue.py` | 266 |
 | `solver/diagnostics.py` | 110 |
 | `solver/executable.py` | 76 |
@@ -143,7 +169,8 @@ Comments and docstrings are counted; no production file is excluded from the 1,0
 | Historical clue-context carrier and translator | Deleted; current and accepted clues call `prepare_clue_context` and `compile_clue_action_plan`. |
 | Historical/current Play/Discard and relationship names | Deleted; action-local owners are phase-neutral. |
 | Historical semantic tape schemas and old compiler | Deleted; the chronological graph has typed nodes, edges, stable relationship IDs, and boundary views. |
-| Obsolete multi-root capacities, caches, diagnostics, profiler counters, and rendering | Deleted with the multi-root solver. |
+| Obsolete multi-root capacities, caches, diagnostics, and profiler counters | Deleted with the multi-root solver. |
+| `profiling/rendering.py` historical multi-root limit label and grouped-calculation telemetry row | Deleted with `HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS`; canonical historical-root telemetry remains. |
 | Private layout/helper tests for historical carriers | Deleted; supported selected-training and installed-profiler scenarios retain behavioral coverage. |
 | Old owners under `rules/clues/history.py`, `rules/relationships/{advancement,replay}.py`, and `solver/source_schema.py` | Deleted; chronological ownership and Source schemas live under `history/`. |
 
@@ -174,4 +201,4 @@ The executable gate rejects old files and tokens, generic catch-all basenames, r
 
 ## Validation evidence
 
-The RALPH commit records the permitted targeted JAX nodes, architecture gate, compileall check, generator run, and their actual passing results.
+The issue #233 implementation commits record the permitted targeted checks, architecture gate, compileall check, generator idempotence check, inventory-to-diff comparison, and their actual passing results.

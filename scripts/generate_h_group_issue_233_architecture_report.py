@@ -76,6 +76,7 @@ AFFECTED_CURRENT_PATHS = {
     "history/source_schema.py",
     "history/source_types.py",
     "history/source_view.py",
+    "profiling/rendering.py",
     "projections/evaluation.py",
     "projections/knowledge.py",
     "projections/profile_result.py",
@@ -205,6 +206,17 @@ def _resolve_import(module: str, path: Path, node: ast.ImportFrom) -> str | None
 
 
 def _dependency_graph(files: list[Path]) -> dict[str, set[str]]:
+    """Build the direct internal-import graph for production modules.
+
+    Args:
+        files: H-Group production modules to parse.
+
+    Returns:
+        A mapping from each canonical package module name to the set of package
+        modules it imports directly. Every input module is present, including
+        modules with no internal dependencies.
+    """
+
     modules = {_module_name(path): path for path in files}
     graph: dict[str, set[str]] = defaultdict(set)
     for module, path in modules.items():
@@ -223,6 +235,17 @@ def _dependency_graph(files: list[Path]) -> dict[str, set[str]]:
 
 
 def _cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+    """Find deterministic closed paths in a module dependency graph.
+
+    Args:
+        graph: Direct dependencies keyed by canonical package module name. Every
+            dependency must also be present as a key.
+
+    Returns:
+        Discovered cycles in sorted traversal order. Each cycle repeats its
+        starting module as the final element so the closing edge is explicit.
+    """
+
     cycles: list[list[str]] = []
     active: list[str] = []
     finished: set[str] = set()
@@ -246,6 +269,16 @@ def _cycles(graph: dict[str, set[str]]) -> list[list[str]]:
 
 
 def _function_rows(path: Path) -> list[tuple[str, int]]:
+    """Measure every function's physical source span in lexical order.
+
+    Args:
+        path: Python module to parse.
+
+    Returns:
+        Tuples of qualified lexical function name and inclusive physical line
+        count. Class and enclosing-function names qualify nested definitions.
+    """
+
     rows: list[tuple[str, int]] = []
 
     class Visitor(ast.NodeVisitor):
@@ -300,7 +333,31 @@ def _folder_tree() -> list[str]:
 
 
 def _validate(files: list[Path]) -> tuple[dict[str, int], list[tuple[str, str, int]]]:
+    """Validate the final issue #233 architecture and collect size evidence.
+
+    Args:
+        files: Complete set of current H-Group production Python modules.
+
+    Returns:
+        A pair containing physical line counts keyed by package-relative file
+        name and function rows of ``(file, qualified name, physical lines)``.
+
+    Raises:
+        RuntimeError: If required history ownership is missing; displaced or
+            forbidden residue remains; an affected inventory path is absent;
+            exports, dependencies, or shared plan owners violate the contract;
+            or a file/function exceeds its physical-size gate without the
+            required cohesion review.
+    """
+
     failures: list[str] = []
+    current_paths = {_relative(path) for path in files}
+    absent_affected_paths = AFFECTED_CURRENT_PATHS - current_paths
+    if absent_affected_paths:
+        failures.append(
+            "affected production paths are absent: "
+            + ", ".join(sorted(absent_affected_paths))
+        )
     missing = REQUIRED_HISTORY_MODULES - {path.name for path in HISTORY.glob("*.py")}
     if missing:
         failures.append("missing history owners: " + ", ".join(sorted(missing)))
@@ -392,6 +449,23 @@ def _render(
     line_counts: dict[str, int],
     function_counts: list[tuple[str, str, int]],
 ) -> str:
+    """Render deterministic Markdown from validated architecture evidence.
+
+    Args:
+        files: Complete current H-Group production module set.
+        line_counts: Validated physical line counts keyed by package-relative
+            production path.
+        function_counts: Validated ``(path, qualified name, physical lines)``
+            rows for every production function.
+
+    Returns:
+        The complete issue #233 architecture-evidence document.
+
+    Raises:
+        KeyError: If validated size or cohesion evidence is incomplete for an
+            affected file or a function above the review threshold.
+    """
+
     affected = [path for path in files if _relative(path) in AFFECTED_CURRENT_PATHS]
     lines = [
         "# H-Group issue #233 chronological Source-graph architecture evidence",
@@ -416,17 +490,21 @@ def _render(
         "| `rules/clues/action_plan.py` | One direct/focused clue, Good Touch, Save, Tempo, MCVP, and relationship plan for current and accepted actions. | `compile_clue_action_plan` |",
         "| `rules/play_discard/plan.py` | One Play/Discard and response plan for current and accepted actions. | `append_play_discard_action_plan` |",
         "| `solver/selected.py` | One selected action exact-solve interface shared by training and historical trust checks. | `solve_selected_action_plan` |",
+        "| `profiling/rendering.py` | Command-owned text projection after deletion of obsolete historical multi-root telemetry. | `technical_telemetry_rows`, `format_production_success_report` |",
         "",
         "## Permitted dependency direction",
         "",
-        "Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, and the static import graph is acyclic.",
+        "Canonical replay and actor evidence → history ownership and chronological Source graph → canonical clue/Play/Discard rule owners → canonical Program → selected exact solver → selected/profiler projections → profiler rendering. Literal and Grounded facts enter the Program outside retractable convention Sources. Rule owners do not import history modules, profiler rendering remains downstream of semantic calculation, and the static import graph is acyclic.",
         "",
-        "## Direct history import graph",
+        "## Direct history and affected-module import graph",
         "",
     ]
     graph = _dependency_graph(files)
+    affected_modules = {
+        _module_name(PACKAGE / relative) for relative in AFFECTED_CURRENT_PATHS
+    }
     for module in sorted(graph):
-        if module.startswith("history"):
+        if module.startswith("history") or module in affected_modules:
             dependencies = ", ".join(sorted(graph[module])) or "(none)"
             lines.append(f"- `{module}` → {dependencies}")
     lines.extend(
@@ -461,7 +539,8 @@ def _render(
             "| Historical clue-context carrier and translator | Deleted; current and accepted clues call `prepare_clue_context` and `compile_clue_action_plan`. |",
             "| Historical/current Play/Discard and relationship names | Deleted; action-local owners are phase-neutral. |",
             "| Historical semantic tape schemas and old compiler | Deleted; the chronological graph has typed nodes, edges, stable relationship IDs, and boundary views. |",
-            "| Obsolete multi-root capacities, caches, diagnostics, profiler counters, and rendering | Deleted with the multi-root solver. |",
+            "| Obsolete multi-root capacities, caches, diagnostics, and profiler counters | Deleted with the multi-root solver. |",
+            "| `profiling/rendering.py` historical multi-root limit label and grouped-calculation telemetry row | Deleted with `HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS`; canonical historical-root telemetry remains. |",
             "| Private layout/helper tests for historical carriers | Deleted; supported selected-training and installed-profiler scenarios retain behavioral coverage. |",
             "| Old owners under `rules/clues/history.py`, `rules/relationships/{advancement,replay}.py`, and `solver/source_schema.py` | Deleted; chronological ownership and Source schemas live under `history/`. |",
             "",
@@ -492,7 +571,7 @@ def _render(
             "",
             "## Validation evidence",
             "",
-            "The RALPH commit records the permitted targeted JAX nodes, architecture gate, compileall check, generator run, and their actual passing results.",
+            "The issue #233 implementation commits record the permitted targeted checks, architecture gate, compileall check, generator idempotence check, inventory-to-diff comparison, and their actual passing results.",
             "",
         ]
     )

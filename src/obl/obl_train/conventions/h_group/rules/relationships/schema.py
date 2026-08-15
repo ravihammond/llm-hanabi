@@ -420,7 +420,25 @@ class RelationshipState:
 
 @struct.dataclass
 class SourceGraphBoundary:
-    """Surviving relationship lifecycle state at one Replay Boundary."""
+    """Surviving relationship lifecycle state at one Replay Boundary.
+
+    Attributes:
+        relationship_id: Stable keys on the Source and focus-lane axes.
+        connection_supported: Whether each creation relationship survives.
+        focus_identity_mask: Boundary-refined focus Candidate Identity Masks.
+        current_prerequisite: Live prerequisite index; ``MAX_HAND_SIZE`` means
+            the connection is ready.
+        obligation_id: Stable live obligation keys, or ``-1``.
+        obligation_valid: Whether an ordered obligation remains unresolved.
+        obligation_kind: Valid-gated Prompt/Finesse kinds.
+        obligation_owner: Current owner seats, or ``-1``.
+        candidate_card_ids: Current candidates; missing IDs use ``-1``.
+        candidate_count: Number of current candidates.
+        current_candidate_index: Ordered selected candidate, or ``-1``.
+        current_candidate_card_id: Selected Stable Card, or ``-1``.
+        current_candidate_card_ids_by_prerequisite: Candidate IDs for every
+            prerequisite and hand slot, with ``-1`` padding.
+    """
 
     relationship_id: jnp.ndarray
     connection_supported: jnp.ndarray
