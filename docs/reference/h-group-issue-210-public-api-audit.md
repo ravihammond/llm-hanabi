@@ -1,41 +1,66 @@
 # H-Group issue #210 public API audit
 
 Issue #210 implements the public-surface contraction in PRD #185. The package
-root exports only `HGroupRuntime` and `FollowViolation`. Training imports its
-owners through the training runtime, which exposes only environment wrapping and
-labels; the installed profiler imports its archive, runtime, protocol, and report
-owners directly. Canonical training configuration exposes MCVP as one static
-default-off option without a semantic profile name or identifier.
+root exports only `HGroupRuntime` and `FollowViolation`. `HGroupRuntime` owns
+selected-action training configuration and environment wrapping; it exposes
+MCVP as one static default-off option and rejects the removed
+`HSM_SEMANTIC_PROFILE` selector. The installed `hsm-profiler` command remains
+an independent process interface with versioned command-owned structured
+output.
 
-## Call-graph result
+## Compile-time projection result
 
-As amended by issue #228, production exposes two semantic compositions:
+Production has exactly two concrete semantic compositions:
 
-1. `runtime.evaluate_h_group_selected_action` returns the width-one training
-   `FollowViolation` result.
-2. `runtime.evaluate_h_group_profiled_catalogue` returns the private
-   profiler catalogue computation consumed by `hsm-profiler`.
+1. `projections.selected.evaluate_selected_action` owns width-one training and
+   returns only `FollowViolation`.
+2. `projections.profiler.evaluate_profiled_catalogue` owns the private
+   all-legal-action computation reached directly by profiler boundary
+   inspection.
 
-`ArchiveReplay` owns physical chronology only and has no semantic method.
+The training wrapper imports the selected owner directly. Profiler inspection
+imports the catalogue owner directly, while the installed command imports its
+configuration, report, structured-output, supervision, presentation, and
+worker owners from the private profiler package. The concrete Python owner is
+therefore selected before JIT. `HSMEvaluationRequest.mcvp_enabled` is static
+PyTree metadata rather than a traced projection selector.
 
-The generic API module, generic evaluator, mode-selected overloads, adapter
-evaluation facades, scenario execution route, and profiler implementation
-injection were removed. Full-diagnostic compiler and materialization internals
-remain disconnected for their explicit deletion in issue #212.
+Both compositions share observer-relative replay preparation, chronological
+history, rule compilation, exact physical traversal, and hierarchy reduction.
+Accepted historical-action proof is an internal step used by both
+compositions, not a constructible third projection. The generic evaluator,
+mode/result unions, full and selected-profiler variants, overloads,
+compatibility facades, public profile/program identities, live adapters,
+scenarios, assertions, and diagnostic exports have no package-root route.
+Full-diagnostic runtime implementation was subsequently deleted by issue
+#212; no old/new pair remains.
 
-## Fast Sandcastle evidence
+## RED and GREEN evidence
 
-- Clean package-root import through `uv run python`: 0.79 seconds wall time.
-- Package-root and configuration-route tests: 27 passed.
-- Selected-action runtime tests: 7 passed.
-- Direct archive initialization/play checks: 2 passed.
-- Installed-command help and supervised-success checks: 3 passed.
-- `uv run python -m compileall -q src tests`: passed.
+- Running the supported root-import assertions against the pre-contraction Git
+  object `cb5b710b^` fails because the root contains generic modes, evaluator
+  facades, result unions, diagnostics, scenarios, and profile/program
+  identities.
+- A current-tree supported training test failed because
+  `HGroupRuntime.from_config` silently accepted `HSM_SEMANTIC_PROFILE`; the
+  production host-seam validator now rejects that removed compatibility field.
+- Nine targeted configuration and public-interface cases pass, covering the
+  exact root exports, installed command, training route, absence of a runtime
+  profiler owner, static default-off MCVP, removed profile rejection, the
+  canonical checked-in configuration, the repository configuration audit, and
+  training entry-point construction.
+- Three focused MCVP configuration cases pass.
+- Two installed-command cases pass for schema-versioned text/JSON projection
+  and the supported help surface.
+- Shared selected/profiler observer preparation and Follow/Violation hierarchy
+  cases pass individually.
+- With JAX 0.4.33, the selected closed-JAXPR acceptance node passes and finds no
+  action-catalogue axis in the width-one training composition.
+- `uv run python -m compileall -q src tests` passes.
 
-The fixed training compile/memory/specialization evidence remains recorded in
-`h-group-issue-209-training-cutover-audit.md`; this contraction adds no traced
-selector, result leaf, catalogue dispatch, or training state. The real
-multi-minute profiler corpus, warm latency, result-byte, and compilation-count
-reruns were intentionally not executed under the Sandcastle fast-validation
-guardrail. Host validation should rerun those existing budgets before final
-acceptance.
+The final implementation delta is confined to host-side configuration
+validation, its supported-interface test, and this audit. It changes no replay,
+projection, solver, JIT, profiler dispatch, structured-result, or storage code;
+the fixed #208/#209 behavior and performance evidence therefore remains the
+applicable regression baseline without adding compilation, dispatch, or padded
+result storage.

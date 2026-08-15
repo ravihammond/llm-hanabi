@@ -103,6 +103,18 @@ def test_h_group_runtime_owns_static_semantic_options() -> None:
     assert runtime.mcvp_enabled is False
 
 
+def test_canonical_h_group_rejects_the_removed_profile_name() -> None:
+    """The training interface exposes MCVP without a profile selector."""
+
+    with pytest.raises(ValueError, match="HSM_SEMANTIC_PROFILE"):
+        HGroupRuntime.from_config(
+            {
+                "VERIFIER_TYPE": "h-group",
+                "HSM_SEMANTIC_PROFILE": "level-1",
+            }
+        )
+
+
 def test_verifier_names_are_matched_exactly() -> None:
     """Names merely containing h-group must not silently select a verifier."""
 
@@ -203,6 +215,7 @@ def _contains_mixed_h_group(value: object) -> bool:
         verifier_type = value.get("VERIFIER_TYPE", value.get("verifier_type"))
         legacy_fields = {
             "CONVENTIONS",
+            "HSM_SEMANTIC_PROFILE",
             "R_MIX",
             "CONV_PI_INJECTION",
             "CONV_ACTION_LOSS_MASKS",

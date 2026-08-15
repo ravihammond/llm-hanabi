@@ -2,8 +2,8 @@
 
 The module owns canonical training-route validation and the static Minimum Clue
 Value Principle option. Selected-action HSM configuration must identify the
-``h-group`` route, must not retain fields owned by legacy flat verifiers, and
-must express the optional rule as a Boolean.
+``h-group`` route, must not retain removed HSM selectors or fields owned by
+legacy flat verifiers, and must express the optional rule as a Boolean.
 """
 
 from __future__ import annotations
@@ -11,9 +11,10 @@ from __future__ import annotations
 from typing import Any
 
 
-_LEGACY_H_GROUP_FIELDS = frozenset(
+_INCOMPATIBLE_H_GROUP_FIELDS = frozenset(
     {
         "CONVENTIONS",
+        "HSM_SEMANTIC_PROFILE",
         "R_MIX",
         "CONV_PI_INJECTION",
         "CONV_BELIEF_INJECTION",
@@ -38,12 +39,14 @@ def validate_h_group_training_config(config: Any) -> None:
 
     Raises:
         ValueError: If the route is not canonical H-Group training or retains
-            a field owned by legacy flat convention workflows.
+            a removed selector or legacy flat convention field.
     """
 
     if config.get("VERIFIER_TYPE") != "h-group":
         raise ValueError("selected-action HSM training requires VERIFIER_TYPE h-group")
-    mixed_fields = sorted(field for field in _LEGACY_H_GROUP_FIELDS if field in config)
+    mixed_fields = sorted(
+        field for field in _INCOMPATIBLE_H_GROUP_FIELDS if field in config
+    )
     if mixed_fields:
         joined = ", ".join(mixed_fields)
         raise ValueError(
