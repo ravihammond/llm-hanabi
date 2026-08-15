@@ -578,18 +578,23 @@ def _render(
             "`resolve_mistaken_actions` receives one `PreparedHistory`: canonical "
             "historical roots, the immutable chronological Source graph, canonical "
             "action-local plans, and an initially empty Source-row set. Each pass "
-            "evaluates roots through `solve_selected_action_plan`, derives Mistaken "
-            "Action proofs, directly retracts only Convention Application and "
+            "evaluates roots through `solve_selected_action_plan`, uses that pass-local "
+            "proof snapshot to directly retract only Convention Application and "
             "Derived Belief nodes, follows graph edges for dependents, and unions the "
-            "corresponding nonliteral Source rows. Literal and Grounded facts have no "
+            "corresponding nonliteral Source rows. The prior proof snapshot is "
+            "discarded rather than unioned: no Mistaken Action or transition set is "
+            "accumulated in the recurrence. Literal and Grounded facts have no "
             "authorized row in that union. All roots are admitted simultaneously, so "
-            "row order cannot affect the least fixed point.",
+            "row order cannot affect the least fixed point. After at most one changing "
+            "pass per accepted Source, one final equality pass leaves its overwritten "
+            "proof snapshot aligned with the completed Source set for publication.",
             "",
             "The test-only offline oracle proves, independently for 2–5 players, that "
             "accepted actions and retractable Sources are bounded by the topology's "
             "maximum transitions, every changing pass removes at least one previously "
-            "enabled Source, six propagation steps close the acyclic node-kind graph, "
-            "and both retained runtime shapes have sufficient Source storage and "
+            "enabled Source, and one additional pass observes equality. Six "
+            "propagation steps close the acyclic node-kind graph, and both retained "
+            "runtime shapes have sufficient Source storage and boundary-derived "
             "iteration bounds. No allocator index or row placement is published as a "
             "runtime API.",
             "",
@@ -600,16 +605,18 @@ def _render(
             "canonical row order, evaluates every root through the same exact "
             "selected-action solver, admits each pass with commutative Boolean "
             "scatter-max and union operations, and stops only on the deterministic "
-            "Source-set equality check or the proved static bound. The accumulated "
-            "Mistaken Action projection does not feed later passes; only the "
-            "disabled-Source set can alter the next solve.",
+            "Source-set equality check or the proved static bound. Each latest proof "
+            "snapshot overwrites the prior snapshot and is never unioned or read by "
+            "the next transition; only the disabled-Source set can alter the next "
+            "solve. The final snapshot is projected for publication only after "
+            "equality and cannot feed progression.",
             "",
             "Consequently identical prepared inputs produce an identical disabled "
             "Source set and graph recompilation, hence identical surviving Derived "
             "Beliefs. Both selected and catalogue projection then use that same set "
             "and the exact solver's canonical Decision order, so their matching "
-            "candidate classifications are identical without a second historical "
-            "solve.",
+            "candidate classifications are identical without per-candidate historical "
+            "resolution.",
             "",
             "## Final public exports and no-facade proof",
             "",

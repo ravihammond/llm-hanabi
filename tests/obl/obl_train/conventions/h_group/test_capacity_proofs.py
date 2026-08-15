@@ -97,7 +97,9 @@ def test_mistaken_action_fixed_point_is_bounded_for_each_topology(
 
     assert proof.accepted_action_bound == selected.topology.max_transitions
     assert proof.retractable_source_bound <= proof.accepted_action_bound
-    assert proof.fixed_point_pass_bound <= selected.history.target_bound
+    assert proof.fixed_point_pass_bound == proof.retractable_source_bound + 1
+    assert proof.fixed_point_pass_bound <= selected.topology.max_boundaries
+    assert proof.fixed_point_pass_bound <= profiler.topology.max_boundaries
     assert proof.dependency_propagation_bound == 6
     assert (
         selected.compiler.table_rows[ProgramTable.SOURCES]

@@ -74,7 +74,7 @@ Comments and docstrings are counted. The generator enforces the 1,000-line file 
 
 | File | Physical lines |
 | --- | ---: |
-| `history/fixed_point.py` | 426 |
+| `history/fixed_point.py` | 473 |
 | `history/interpretation.py` | 537 |
 | `history/source_graph.py` | 552 |
 | `projections/declared_notes.py` | 105 |
@@ -94,16 +94,17 @@ Comments and docstrings are counted. The generator enforces the 1,000-line file 
 | File | Function or method | Physical lines |
 | --- | --- | ---: |
 | `history/fixed_point.py` | `empty_mistaken_actions` | 13 |
-| `history/fixed_point.py` | `_mistaken_actions_from_proofs` | 76 |
-| `history/fixed_point.py` | `_dependent_source_nodes` | 39 |
+| `history/fixed_point.py` | `_proven_historical_roots` | 18 |
+| `history/fixed_point.py` | `_mistaken_actions_from_proofs` | 55 |
+| `history/fixed_point.py` | `_dependent_source_nodes` | 50 |
 | `history/fixed_point.py` | `_dependent_source_nodes.propagate` | 9 |
 | `history/fixed_point.py` | `_disable_proven_sources` | 29 |
 | `history/fixed_point.py` | `_evaluate_historical_roots` | 94 |
 | `history/fixed_point.py` | `_evaluate_historical_roots.evaluate_root` | 50 |
 | `history/fixed_point.py` | `_evaluate_historical_roots.evaluate_root.evaluate_valid` | 33 |
-| `history/fixed_point.py` | `resolve_mistaken_actions` | 97 |
-| `history/fixed_point.py` | `resolve_mistaken_actions.continue_resolving` | 5 |
-| `history/fixed_point.py` | `resolve_mistaken_actions.solve_pass` | 32 |
+| `history/fixed_point.py` | `resolve_mistaken_actions` | 134 |
+| `history/fixed_point.py` | `resolve_mistaken_actions.continue_resolving` | 13 |
+| `history/fixed_point.py` | `resolve_mistaken_actions.solve_pass` | 39 |
 | `history/interpretation.py` | `_map_valid_prefix` | 19 |
 | `history/interpretation.py` | `_map_valid_prefix.store_row` | 5 |
 | `history/interpretation.py` | `_action_local_boundary` | 20 |
@@ -213,15 +214,15 @@ Every old fixed-point dependency, root solver, duplicate plan, cache, capacity, 
 
 ## Fixed-point invariants and bounded termination
 
-`resolve_mistaken_actions` receives one `PreparedHistory`: canonical historical roots, the immutable chronological Source graph, canonical action-local plans, and an initially empty Source-row set. Each pass evaluates roots through `solve_selected_action_plan`, derives Mistaken Action proofs, directly retracts only Convention Application and Derived Belief nodes, follows graph edges for dependents, and unions the corresponding nonliteral Source rows. Literal and Grounded facts have no authorized row in that union. All roots are admitted simultaneously, so row order cannot affect the least fixed point.
+`resolve_mistaken_actions` receives one `PreparedHistory`: canonical historical roots, the immutable chronological Source graph, canonical action-local plans, and an initially empty Source-row set. Each pass evaluates roots through `solve_selected_action_plan`, uses that pass-local proof snapshot to directly retract only Convention Application and Derived Belief nodes, follows graph edges for dependents, and unions the corresponding nonliteral Source rows. The prior proof snapshot is discarded rather than unioned: no Mistaken Action or transition set is accumulated in the recurrence. Literal and Grounded facts have no authorized row in that union. All roots are admitted simultaneously, so row order cannot affect the least fixed point. After at most one changing pass per accepted Source, one final equality pass leaves its overwritten proof snapshot aligned with the completed Source set for publication.
 
-The test-only offline oracle proves, independently for 2–5 players, that accepted actions and retractable Sources are bounded by the topology's maximum transitions, every changing pass removes at least one previously enabled Source, six propagation steps close the acyclic node-kind graph, and both retained runtime shapes have sufficient Source storage and iteration bounds. No allocator index or row placement is published as a runtime API.
+The test-only offline oracle proves, independently for 2–5 players, that accepted actions and retractable Sources are bounded by the topology's maximum transitions, every changing pass removes at least one previously enabled Source, and one additional pass observes equality. Six propagation steps close the acyclic node-kind graph, and both retained runtime shapes have sufficient Source storage and boundary-derived iteration bounds. No allocator index or row placement is published as a runtime API.
 
 ## Determinism proof
 
-The fixed point has no random, clock, UUID, unordered-container, or external inputs. It traverses the immutable historical-root prefix in canonical row order, evaluates every root through the same exact selected-action solver, admits each pass with commutative Boolean scatter-max and union operations, and stops only on the deterministic Source-set equality check or the proved static bound. The accumulated Mistaken Action projection does not feed later passes; only the disabled-Source set can alter the next solve.
+The fixed point has no random, clock, UUID, unordered-container, or external inputs. It traverses the immutable historical-root prefix in canonical row order, evaluates every root through the same exact selected-action solver, admits each pass with commutative Boolean scatter-max and union operations, and stops only on the deterministic Source-set equality check or the proved static bound. Each latest proof snapshot overwrites the prior snapshot and is never unioned or read by the next transition; only the disabled-Source set can alter the next solve. The final snapshot is projected for publication only after equality and cannot feed progression.
 
-Consequently identical prepared inputs produce an identical disabled Source set and graph recompilation, hence identical surviving Derived Beliefs. Both selected and catalogue projection then use that same set and the exact solver's canonical Decision order, so their matching candidate classifications are identical without a second historical solve.
+Consequently identical prepared inputs produce an identical disabled Source set and graph recompilation, hence identical surviving Derived Beliefs. Both selected and catalogue projection then use that same set and the exact solver's canonical Decision order, so their matching candidate classifications are identical without per-candidate historical resolution.
 
 ## Final public exports and no-facade proof
 

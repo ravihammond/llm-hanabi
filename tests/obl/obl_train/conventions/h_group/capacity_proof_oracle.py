@@ -365,13 +365,14 @@ def mistaken_action_fixed_point_bounds(
     The bound is deliberately independent of production allocator indices. An
     accepted transition can emit at most one canonical convention Source row,
     every changing fixed-point pass disables at least one previously enabled
-    row, and the acyclic graph has six ordered semantic node kinds.
+    row, one final pass observes equality and supplies the publication proof,
+    and the acyclic graph has six ordered semantic node kinds.
     """
 
     transitions = _domain_sizes(players)["transitions"]
     return MistakenActionFixedPointBounds(
         accepted_action_bound=transitions,
         retractable_source_bound=transitions,
-        fixed_point_pass_bound=transitions,
+        fixed_point_pass_bound=transitions + 1,
         dependency_propagation_bound=6,
     )

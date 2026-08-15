@@ -59,7 +59,7 @@ class MistakenActionResolution:
 
     Attributes:
         mistaken_actions: Final universal historical violation proofs.
-        disabled_sources: Canonical Source-row set disabled by those proofs.
+        disabled_sources: Canonical Source-row set established by progression.
     """
 
     mistaken_actions: MistakenActions
@@ -81,23 +81,17 @@ def empty_mistaken_actions() -> MistakenActions:
     )
 
 
-def _mistaken_actions_from_proofs(
+def _proven_historical_roots(
     request: HSMEvaluationRequest,
     history: PreparedHistory,
     satisfiable: jnp.ndarray,
     universal_final_violation: jnp.ndarray,
-    universal_rule_violation: jnp.ndarray,
     within_capacity: jnp.ndarray,
-    initial: MistakenActions,
-) -> MistakenActions:
-    """Accumulate one pass's root proofs for final publication.
-
-    The accumulated projection never feeds a later solve; the disabled-Source
-    set remains the sole behavior-changing fixed-point state.
-    """
+) -> jnp.ndarray:
+    """Return the historical roots proven mistaken in one exact evaluation."""
 
     roots = history.historical_roots
-    proven_root = (
+    return (
         roots.valid
         & (roots.pre_action_boundary < request.target_boundary)
         & (roots.action_id >= 0)
@@ -105,6 +99,16 @@ def _mistaken_actions_from_proofs(
         & satisfiable
         & universal_final_violation
     )
+
+
+def _mistaken_actions_from_proofs(
+    history: PreparedHistory,
+    proven_root: jnp.ndarray,
+    universal_rule_violation: jnp.ndarray,
+) -> MistakenActions:
+    """Publish Mistaken Actions from the completed fixed-point evaluation."""
+
+    roots = history.historical_roots
     transition = roots.pre_action_boundary.astype(jnp.int32)
     transition_in_range = (transition >= 0) & (transition < MAX_TRANSITIONS)
     safe_transition = jnp.clip(transition, 0, MAX_TRANSITIONS - 1)
@@ -143,36 +147,42 @@ def _mistaken_actions_from_proofs(
         .at[safe_transition]
         .max(proven_root[:, None] & universal_rule_violation)
     )
-    valid = initial.valid | proven
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
     return MistakenActions(
-        count=jnp.sum(valid, dtype=jnp.int16),
-        valid=valid,
-        transition_index=jnp.where(valid, transition_axis, jnp.int16(-1)),
-        historical_actor=jnp.where(proven, proven_actor, initial.historical_actor),
-        action_id=jnp.where(proven, proven_action_id, initial.action_id),
-        rule_violation_mask=jnp.where(
-            proven[:, None],
-            proven_rule_violation,
-            initial.rule_violation_mask,
-        ),
+        count=jnp.sum(proven, dtype=jnp.int16),
+        valid=proven,
+        transition_index=jnp.where(proven, transition_axis, jnp.int16(-1)),
+        historical_actor=proven_actor,
+        action_id=proven_action_id,
+        rule_violation_mask=proven_rule_violation,
     )
 
 
 def _dependent_source_nodes(
     history: PreparedHistory,
-    mistaken_actions: MistakenActions,
+    proven_roots: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return directly retracted and graph-dependent Source nodes."""
 
     graph = history.source_graph
+    roots = history.historical_roots
+    root_transition = roots.pre_action_boundary.astype(jnp.int32)
+    root_transition_in_range = (root_transition >= 0) & (
+        root_transition < MAX_TRANSITIONS
+    )
+    safe_root_transition = jnp.clip(root_transition, 0, MAX_TRANSITIONS - 1)
+    proven_transition = (
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+        .at[safe_root_transition]
+        .max(proven_roots & root_transition_in_range)
+    )
     transition = graph.node_source_transition.astype(jnp.int32)
     transition_in_range = (transition >= 0) & (transition < MAX_TRANSITIONS)
     safe_transition = jnp.clip(transition, 0, MAX_TRANSITIONS - 1)
     directly_retracted = (
         graph.node_valid
         & transition_in_range
-        & mistaken_actions.valid[safe_transition]
+        & proven_transition[safe_transition]
         & (
             (graph.node_kind == int(SourceNodeKind.CONVENTION_APPLICATION))
             | (graph.node_kind == int(SourceNodeKind.DERIVED_BELIEF))
@@ -202,13 +212,13 @@ def _dependent_source_nodes(
 
 def _disable_proven_sources(
     history: PreparedHistory,
-    mistaken_actions: MistakenActions,
+    proven_roots: jnp.ndarray,
     disabled_sources: jnp.ndarray,
 ) -> jnp.ndarray:
     """Grow only canonical nonliteral Source rows authorized by the graph."""
 
     graph = history.source_graph
-    dependent_nodes = _dependent_source_nodes(history, mistaken_actions)
+    dependent_nodes = _dependent_source_nodes(history, proven_roots)
     transition = graph.node_source_transition.astype(jnp.int32)
     transition_in_range = (transition >= 0) & (transition < MAX_TRANSITIONS)
     safe_transition = jnp.clip(transition, 0, MAX_TRANSITIONS - 1)
@@ -359,22 +369,42 @@ def resolve_mistaken_actions(
         & (licenses.root_boundary < request.target_boundary)
     )
     active_iteration_bound = jnp.minimum(
-        request.target_boundary.astype(jnp.int32),
-        jnp.asarray(shape.history.target_bound, dtype=jnp.int32),
+        request.target_boundary.astype(jnp.int32) + 1,
+        jnp.asarray(shape.history.target_bound + 1, dtype=jnp.int32),
     )
-    empty_actions = empty_mistaken_actions()
     empty_sources = jnp.zeros_like(program.sources.valid)
+    empty_proven_roots = jnp.zeros_like(history.historical_roots.valid)
+    empty_rule_violation = jnp.zeros(
+        (history.historical_roots.valid.size, NUM_CLASSIFIERS),
+        dtype=jnp.bool_,
+    )
 
     def continue_resolving(state) -> jnp.ndarray:
         """Continue while a bounded pass can grow disabled Sources."""
 
-        iteration, _actions, _disabled, changed, _work, within_capacity = state
+        (
+            iteration,
+            _disabled,
+            changed,
+            _latest_proven,
+            _latest_rule,
+            _work,
+            within_capacity,
+        ) = state
         return (iteration < active_iteration_bound) & changed & within_capacity
 
     def solve_pass(state):
         """Evaluate every root and admit one simultaneous Source-set growth."""
 
-        iteration, _actions, disabled, _changed, work, within_capacity = state
+        (
+            iteration,
+            disabled,
+            _changed,
+            _latest_proven,
+            _latest_rule,
+            work,
+            within_capacity,
+        ) = state
         (
             satisfiable,
             universal_final_violation,
@@ -382,39 +412,56 @@ def resolve_mistaken_actions(
             pass_work,
             pass_within_capacity,
         ) = _evaluate_historical_roots(request, history, disabled, shape)
-        actions = _mistaken_actions_from_proofs(
+        proven_roots = _proven_historical_roots(
             request,
             history,
             satisfiable,
             universal_final_violation,
-            universal_rule_violation,
             pass_within_capacity,
-            _actions,
         )
-        updated_disabled = _disable_proven_sources(history, actions, disabled)
+        updated_disabled = _disable_proven_sources(history, proven_roots, disabled)
         pass_work = pass_work.replace(
             mistaken_action_fixed_point_passes=jnp.asarray(1, dtype=jnp.int32),
         )
         return (
             iteration + 1,
-            actions,
             updated_disabled,
             jnp.any(updated_disabled != disabled),
+            proven_roots,
+            universal_rule_violation,
             add_knowledge_work_counts(work, pass_work),
             within_capacity & pass_within_capacity,
         )
 
-    _, actions, disabled_sources, _, work, within_capacity = lax.while_loop(
+    (
+        _,
+        disabled_sources,
+        changed,
+        proven_roots,
+        universal_rule_violation,
+        work,
+        within_capacity,
+    ) = lax.while_loop(
         continue_resolving,
         solve_pass,
         (
             jnp.asarray(0, dtype=jnp.int32),
-            empty_actions,
             empty_sources,
-            (active_iteration_bound > 0) & historical_violation_possible,
+            historical_violation_possible,
+            empty_proven_roots,
+            empty_rule_violation,
             empty_knowledge_work_counts(),
             jnp.asarray(True, dtype=jnp.bool_),
         ),
+    )
+    # At most one Source per accepted transition can grow the set, so the extra
+    # pass proves equality and leaves its overwritten proof snapshot aligned to
+    # the completed set. A still-changing terminal state is a capacity failure.
+    within_capacity &= ~changed
+    actions = _mistaken_actions_from_proofs(
+        history,
+        proven_roots & within_capacity,
+        universal_rule_violation,
     )
     return (
         MistakenActionResolution(
