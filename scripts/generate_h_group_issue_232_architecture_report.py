@@ -145,6 +145,17 @@ def _relative(path: Path) -> str:
 
 
 def _function_rows(path: Path) -> list[tuple[str, int, int, int]]:
+    """Return source-ordered qualified function spans from one Python file.
+
+    Args:
+        path: Python source file parsed with its filesystem name.
+
+    Returns:
+        Qualified name, first line, final line, and inclusive physical length
+        for every synchronous or asynchronous function. Missing AST end lines
+        conservatively fall back to the definition line.
+    """
+
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     rows: list[tuple[str, int, int, int]] = []
 
@@ -195,6 +206,18 @@ def _resolve_relative_import(
     *,
     package_module: bool,
 ) -> str | None:
+    """Resolve an AST import to this report's package-relative module name.
+
+    Args:
+        module: Importing module name relative to the H-Group package.
+        node: ``from`` import syntax to resolve.
+        package_module: Whether ``module`` denotes an ``__init__.py`` package.
+
+    Returns:
+        Resolved dotted module, or ``None`` for an import above the package or
+        an empty target. Resolution never probes the runtime import system.
+    """
+
     current = module.split(".")
     if node.level:
         package = current if package_module else current[:-1]
@@ -209,6 +232,17 @@ def _resolve_relative_import(
 
 
 def _dependency_graph(files: list[Path]) -> dict[str, set[str]]:
+    """Build the direct internal import graph for supplied production files.
+
+    Args:
+        files: Complete Python-file inventory to treat as graph vertices.
+
+    Returns:
+        Every supplied module mapped to supplied modules it directly imports,
+        including empty dependency sets. External imports are excluded and
+        relative imports use package-aware static resolution.
+    """
+
     modules = {_module_name(path): path for path in files}
     graph: dict[str, set[str]] = defaultdict(set)
     for module, path in modules.items():
@@ -240,6 +274,16 @@ def _dependency_graph(files: list[Path]) -> dict[str, set[str]]:
 
 
 def _cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+    """Return deterministic closed dependency cycles from a complete graph.
+
+    Args:
+        graph: Module-to-dependency map whose dependencies are also keys.
+
+    Returns:
+        Sorted-depth-first cycles, each ending with its repeated start node.
+        Already completed vertices are not revisited.
+    """
+
     cycles: list[list[str]] = []
     visiting: list[str] = []
     visited: set[str] = set()
@@ -263,6 +307,13 @@ def _cycles(graph: dict[str, set[str]]) -> list[list[str]]:
 
 
 def _folder_tree() -> list[str]:
+    """Render the configured affected-path inventory as a deterministic tree.
+
+    Returns:
+        Lines rooted at ``h_group/`` with sorted children and slash-marked
+        directories. Every configured affected path appears exactly once.
+    """
+
     tree: dict[str, dict] = {}
     for relative in sorted(AFFECTED_CURRENT_PATHS):
         branch = tree
@@ -280,7 +331,21 @@ def _folder_tree() -> list[str]:
     return rows
 
 
-def _validate(files: list[Path]) -> tuple[list[str], dict[str, int], list[tuple[str, str, int]]]:
+def _validate(
+    files: list[Path],
+) -> tuple[list[str], dict[str, int], list[tuple[str, str, int]]]:
+    """Validate architecture gates and collect deterministic size evidence.
+
+    Args:
+        files: Complete production Python-file inventory.
+
+    Returns:
+        Accumulated failure messages, physical line counts by relative path,
+        and qualified function lengths. Validation reports every applicable
+        gate in one pass, including ownership, imports, exports, size, cycles,
+        and required relationship identity fields.
+    """
+
     failures: list[str] = []
     present = {path.name for path in RELATIONSHIPS.glob("*.py")}
     missing = REQUIRED_MODULES - present
@@ -365,6 +430,22 @@ def _render(
     line_counts: dict[str, int],
     function_counts: list[tuple[str, str, int]],
 ) -> str:
+    """Render the deterministic Markdown architecture report.
+
+    Args:
+        files: Complete production Python-file inventory.
+        line_counts: Validated physical lines keyed by relative path.
+        function_counts: Relative path, qualified name, and physical length.
+
+    Returns:
+        Markdown containing the affected tree, responsibility and dependency
+        maps, every file count, function-size evidence, and cohesion notes.
+
+    Raises:
+        AssertionError: If a file over 200 lines lacks a configured cohesion
+            rationale, preventing silent evidence omissions.
+    """
+
     graph = _dependency_graph(files)
     affected_files = [path for path in files if _relative(path) in AFFECTED_CURRENT_PATHS]
     lines = [
@@ -469,7 +550,7 @@ def _render(
             "",
             "## Profiler projection proof",
             "",
-            "`append_clue_relationship_rows` emits each exact relationship output with its direct executable row in `target_index`, its stable relationship or obligation identity in `application_subject_id`, and its canonical Source, Guard, physical predicate, and provenance coordinates. `_project_catalogue` runs the exact catalogue solver once and projects only notes and action classification; the former connection/obligation rematch aggregators are absent. Profiler program statistics count `program.play_connections.valid` and `program.obligations.valid` directly, so reporting cannot construct or solve a second relationship graph.",
+            "`append_clue_relationship_rows` emits each exact relationship output with its direct executable row in `target_index`, its stable relationship or obligation identity in `application_subject_id`, and its canonical Source, Guard, physical predicate, and provenance coordinates. After the Mistaken fixed point, current-root semantics are derived from the disabled-Source mask and profiler program statistics filter canonical connection, obligation, license, and Decision rows through those same Sources. The former connection/obligation rematch aggregators are absent, so reporting cannot construct or solve a second relationship graph.",
             "",
             "## Final public exports and no-facade proof",
             "",

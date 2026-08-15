@@ -42,8 +42,19 @@ def _append_connection_tables(
     prerequisite_identity_masks: jnp.ndarray,
     prerequisite_kinds: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append the connection, prerequisite, progress, and decision rows."""
+    """Append one connection package atomically.
 
+    Args:
+        program: Canonical program; ``publish`` and ``within_capacity`` gate it.
+        source_id, guard_id: Historical Source/current Guard; unused is ``-1``.
+        relationship_id, provenance_id: Stable key and parent provenance.
+        physical_predicate_set_count, physical_predicate_set_ids: Count/IDs.
+        focus_card_id, focus_identity_mask: Focus Stable Card/domain.
+        prerequisite_count, prerequisite_card_ids, prerequisite_identity_masks,
+            prerequisite_kinds: Ordered ``MAX_HAND_SIZE`` prerequisite facts.
+    Returns:
+        Updated program and row ID, or ``-1``; every child table commits jointly.
+    """
     connection_start = program.play_connections.count.astype(jnp.int32)
     prerequisite_start = program.play_prerequisites.count.astype(jnp.int32)
     decision_start = program.decisions.count.astype(jnp.int32)
@@ -308,8 +319,19 @@ def _append_obligation_tables(
     provenance_start: jnp.ndarray,
     preceding_output_count: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append an active Prompt/Finesse obligation and its candidate witnesses."""
+    """Append one Prompt/Finesse obligation package atomically.
 
+    Args:
+        program: Canonical program; ``publish`` and ``within_capacity`` gate it.
+        source_id, guard_id: Historical Source/current Guard; unused is ``-1``.
+        relationship_id, obligation_id, connection_id: Stable parent/child IDs.
+        owner, witness_kind: Owning player and Prompt/Finesse kind.
+        candidate_count, candidate_card_ids, candidate_identity_mask: Ordered
+            ``MAX_HAND_SIZE`` candidate facts.
+        provenance_start, preceding_output_count: Reserved output offsets.
+    Returns:
+        Updated program/row ID; every witness, progress, and Decision commits jointly.
+    """
     obligation_start = program.obligations.count.astype(jnp.int32)
     witness_start = program.witnesses.count.astype(jnp.int32)
     decision_start = program.decisions.count.astype(jnp.int32)
@@ -534,7 +556,20 @@ def _append_relationship_outputs(
     candidate_identity_mask: jnp.ndarray,
     within_capacity: jnp.ndarray,
 ) -> GuardedTemporalConstraintProgram:
-    """Append direct relationship outputs and their canonical provenance."""
+    """Append relationship outputs and paired provenance atomically.
+
+    Args:
+        program, request: Canonical program and root/observer coordinate.
+        acting_player, outer_observer, source_id, guard_id: Authority/gate IDs.
+        relationship_id, obligation_id, connection_id, obligation_row: Stable IDs.
+        publish_connection, publish_obligation, within_capacity: Atomic gates.
+        prerequisite_count, prerequisite_card_ids, prerequisite_identity_masks:
+            Ordered ``MAX_HAND_SIZE`` prerequisite facts.
+        focus_card_id, focus_identity_mask: Focus Stable Card/domain.
+        candidate_count, candidate_card_ids, candidate_identity_mask: Candidate facts.
+    Returns:
+        Program whose parent/children have paired Output and Provenance rows.
+    """
 
     prerequisite_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
     candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
@@ -787,7 +822,17 @@ def append_clue_relationship_rows(
     physical_predicate_set_ids: jnp.ndarray,
     source_by_transition: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append one action's canonical connection package from identity facts."""
+    """Append one action's canonical connection package from identity facts.
+
+    Args:
+        program, request: Canonical program and root/action coordinate.
+        acting_player, outer_observer, guard_id: Authority and current Guard IDs.
+        clue, focused_play, connection_projection: Focus and relationship facts.
+        physical_predicate_set_ids: ``[5, MAX_PLAYERS]`` Finesse predicate IDs.
+        source_by_transition: ``[MAX_TRANSITIONS]`` Source map; non-clues ``-1``.
+    Returns:
+        Updated program/all-rows-fit proof with stable IDs and ordered children.
+    """
 
     focus_identity = jnp.argmax(
         (clue.outer_focus_post_clue_identity_domain & clue.identity_bits) != 0

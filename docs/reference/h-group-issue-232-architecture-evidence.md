@@ -79,7 +79,7 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 
 | File | Physical lines |
 | --- | ---: |
-| `projections/chronological_knowledge.py` | 466 |
+| `projections/chronological_knowledge.py` | 539 |
 | `projections/profile_result.py` | 564 |
 | `projections/program_result.py` | 588 |
 | `projections/semantic.py` | 188 |
@@ -89,20 +89,20 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 | `rules/clues/history.py` | 408 |
 | `rules/clues/outputs.py` | 516 |
 | `rules/clues/physical.py` | 338 |
-| `rules/clues/schema.py` | 22 |
+| `rules/clues/schema.py` | 35 |
 | `rules/evidence.py` | 95 |
 | `rules/play_discard/classification.py` | 265 |
 | `rules/play_discard/plan.py` | 276 |
 | `rules/relationships/__init__.py` | 3 |
-| `rules/relationships/advancement.py` | 572 |
-| `rules/relationships/emission.py` | 955 |
+| `rules/relationships/advancement.py` | 605 |
+| `rules/relationships/emission.py` | 1000 |
 | `rules/relationships/identity.py` | 67 |
 | `rules/relationships/obligations.py` | 77 |
-| `rules/relationships/ownership.py` | 584 |
-| `rules/relationships/physical.py` | 278 |
+| `rules/relationships/ownership.py` | 609 |
+| `rules/relationships/physical.py` | 326 |
 | `rules/relationships/replay.py` | 289 |
-| `rules/relationships/responses.py` | 236 |
-| `rules/relationships/schema.py` | 343 |
+| `rules/relationships/responses.py` | 244 |
+| `rules/relationships/schema.py` | 542 |
 | `solver/diagnostics.py` | 112 |
 | `solver/executable.py` | 76 |
 | `solver/knowledge_plan.py` | 329 |
@@ -120,10 +120,12 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 | `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_valid.solve_historical` | 27 |
 | `projections/chronological_knowledge.py` | `_compile_chronological_knowledge.project_root_hand.project_invalid` | 10 |
 | `projections/chronological_knowledge.py` | `compile_multi_root_semantics` | 24 |
-| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics` | 138 |
-| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root` | 61 |
-| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root.emit_valid` | 34 |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics` | 112 |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root` | 52 |
+| `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root.emit_valid` | 25 |
 | `projections/chronological_knowledge.py` | `_compile_multi_root_semantics.emit_root.emit_invalid` | 5 |
+| `projections/chronological_knowledge.py` | `finalize_current_semantics` | 82 |
+| `projections/chronological_knowledge.py` | `finalize_current_semantics.append_current_clue` | 14 |
 | `projections/profile_result.py` | `empty_hsm_profile_telemetry` | 209 |
 | `projections/program_result.py` | `_pad_diagnostic_axis` | 12 |
 | `projections/program_result.py` | `_disable_nonliteral_sources` | 28 |
@@ -180,14 +182,15 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 | `rules/relationships/advancement.py` | `batch_historical_source_facts` | 16 |
 | `rules/relationships/advancement.py` | `successful_play_by_boundary` | 17 |
 | `rules/relationships/advancement.py` | `empty_historical_semantic_timeline` | 20 |
-| `rules/relationships/advancement.py` | `project_historical_sources_at_boundary` | 300 |
-| `rules/relationships/advancement.py` | `project_historical_sources_at_boundary.matches_first_supported_lane` | 16 |
+| `rules/relationships/advancement.py` | `_same_connection_semantics` | 36 |
+| `rules/relationships/advancement.py` | `_same_connection_semantics.matches` | 11 |
+| `rules/relationships/advancement.py` | `project_historical_sources_at_boundary` | 295 |
 | `rules/relationships/advancement.py` | `effective_geometry_from_projection` | 121 |
 | `rules/relationships/advancement.py` | `effective_geometry_from_projection.selected_reference` | 13 |
-| `rules/relationships/emission.py` | `_append_connection_tables` | 264 |
-| `rules/relationships/emission.py` | `_append_obligation_tables` | 218 |
-| `rules/relationships/emission.py` | `_append_relationship_outputs` | 262 |
-| `rules/relationships/emission.py` | `append_clue_relationship_rows` | 179 |
+| `rules/relationships/emission.py` | `_append_connection_tables` | 275 |
+| `rules/relationships/emission.py` | `_append_obligation_tables` | 229 |
+| `rules/relationships/emission.py` | `_append_relationship_outputs` | 275 |
+| `rules/relationships/emission.py` | `append_clue_relationship_rows` | 189 |
 | `rules/relationships/identity.py` | `play_connection_identity` | 33 |
 | `rules/relationships/identity.py` | `connection_obligation_identity` | 23 |
 | `rules/relationships/obligations.py` | `current_obligation_candidate_card_ids` | 23 |
@@ -198,12 +201,12 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 | `rules/relationships/ownership.py` | `select_finesse_owner` | 38 |
 | `rules/relationships/ownership.py` | `_prefer_exact_identity_candidates` | 31 |
 | `rules/relationships/ownership.py` | `compile_prompt_connections` | 115 |
-| `rules/relationships/ownership.py` | `create_play_connections` | 127 |
+| `rules/relationships/ownership.py` | `create_play_connections` | 152 |
 | `rules/relationships/ownership.py` | `identity_lanes` | 19 |
 | `rules/relationships/ownership.py` | `project_clue_play_connections` | 39 |
 | `rules/relationships/ownership.py` | `materialize_historical_relationship_source` | 88 |
-| `rules/relationships/physical.py` | `finesse_uniqueness` | 81 |
-| `rules/relationships/physical.py` | `finesse_physical_predicates` | 161 |
+| `rules/relationships/physical.py` | `finesse_uniqueness` | 99 |
+| `rules/relationships/physical.py` | `finesse_physical_predicates` | 180 |
 | `rules/relationships/replay.py` | `_pack_replay_prerequisites` | 29 |
 | `rules/relationships/replay.py` | `replay_relationships_at_boundary` | 236 |
 | `rules/relationships/responses.py` | `compile_current_relationship_catalogue` | 48 |
@@ -212,7 +215,7 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 | `rules/relationships/responses.py` | `classify_current_relationships` | 67 |
 | `rules/relationships/responses.py` | `relationship_rule_rows` | 9 |
 | `rules/relationships/responses.py` | `install_current_relationship_rows` | 25 |
-| `rules/relationships/schema.py` | `empty_relationship_tables` | 99 |
+| `rules/relationships/schema.py` | `empty_relationship_tables` | 114 |
 | `rules/relationships/schema.py` | `empty_relationship_tables.base` | 5 |
 | `rules/relationships/schema.py` | `empty_relationship_tables.refs` | 3 |
 | `solver/knowledge_plan.py` | `knowledge_frame_id` | 12 |
@@ -232,10 +235,10 @@ Comments and docstrings are counted. No handwritten production file is excluded.
 - `rules/clues/context.py:prepare_clue_context` (259 lines): Retained as one immutable action-local clue context calculation. The relationship algorithms consume this value but no relationship creation, advancement, or response behavior remains in the function.
 - `rules/clues/history.py:compile_historical_semantic_tape` (219 lines): Retained as the chronological scan that composes clue contexts with relationship-owned creation and advancement interfaces; extracting another stage would recreate a transitional tape adapter.
 - `rules/clues/outputs.py:_append_clue_output_rows` (289 lines): Retained as one atomic clue output/provenance append. Relationship outputs use their separate canonical emitter and are not handled here.
-- `rules/relationships/advancement.py:project_historical_sources_at_boundary` (300 lines): Retained as one boundary-state transition: splitting would pass the same correlated lane, prerequisite, candidate, and successful-play arrays through an artificial intermediate protocol. Creation and response classification remain separate modules.
-- `rules/relationships/emission.py:_append_connection_tables` (264 lines): Retained as one atomic append across a connection's prerequisite, Decision, and Progress rows so all counts and parent identities commit under one capacity proof.
-- `rules/relationships/emission.py:_append_obligation_tables` (218 lines): Retained as one atomic append across an obligation's Witness, Decision, and Progress rows so no child can be published without its parent IDs.
-- `rules/relationships/emission.py:_append_relationship_outputs` (262 lines): Retained as one paired output/provenance append because both tables share one valid prefix and every explanation row must name the same stable relationship subject.
+- `rules/relationships/advancement.py:project_historical_sources_at_boundary` (295 lines): Retained as one boundary-state transition: splitting would pass the same correlated lane, prerequisite, candidate, and successful-play arrays through an artificial intermediate protocol. Creation and response classification remain separate modules.
+- `rules/relationships/emission.py:_append_connection_tables` (275 lines): Retained as one atomic append across a connection's prerequisite, Decision, and Progress rows so all counts and parent identities commit under one capacity proof.
+- `rules/relationships/emission.py:_append_obligation_tables` (229 lines): Retained as one atomic append across an obligation's Witness, Decision, and Progress rows so no child can be published without its parent IDs.
+- `rules/relationships/emission.py:_append_relationship_outputs` (275 lines): Retained as one paired output/provenance append because both tables share one valid prefix and every explanation row must name the same stable relationship subject.
 - `rules/relationships/replay.py:replay_relationships_at_boundary` (236 lines): Retained as one direct boundary compaction of connections, obligations, and ready-source coordinates; creation and advancement are already separate, and another split would introduce a replay carrier.
 - `solver/program_initialization.py:_empty_tables` (239 lines): Retained as fixed-shape allocation for the non-relationship program tables after relationship allocation moved to its schema owner; the function contains no lifecycle logic.
 
@@ -262,7 +265,7 @@ Every listed former materializer, carrier, schema, diagnostic, import, and compa
 
 ## Profiler projection proof
 
-`append_clue_relationship_rows` emits each exact relationship output with its direct executable row in `target_index`, its stable relationship or obligation identity in `application_subject_id`, and its canonical Source, Guard, physical predicate, and provenance coordinates. `_project_catalogue` runs the exact catalogue solver once and projects only notes and action classification; the former connection/obligation rematch aggregators are absent. Profiler program statistics count `program.play_connections.valid` and `program.obligations.valid` directly, so reporting cannot construct or solve a second relationship graph.
+`append_clue_relationship_rows` emits each exact relationship output with its direct executable row in `target_index`, its stable relationship or obligation identity in `application_subject_id`, and its canonical Source, Guard, physical predicate, and provenance coordinates. After the Mistaken fixed point, current-root semantics are derived from the disabled-Source mask and profiler program statistics filter canonical connection, obligation, license, and Decision rows through those same Sources. The former connection/obligation rematch aggregators are absent, so reporting cannot construct or solve a second relationship graph.
 
 ## Final public exports and no-facade proof
 

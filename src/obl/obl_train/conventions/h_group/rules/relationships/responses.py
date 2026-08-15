@@ -22,7 +22,15 @@ from .schema import ObligationKind, Obligations, PlayConnections
 
 @struct.dataclass
 class CurrentRelationshipFacts:
-    """Relationship-owned facts for one possible current play or discard."""
+    """Relationship-owned facts for current plays and discards.
+
+    Attributes:
+        ready_play: Scalar or ``[MAX_ACTIONS]`` ready-connection mask.
+        prompt_follow: Same-shaped Prompt response mask.
+        finesse_follow: Same-shaped Finesse response mask.
+        effective_gotten_by_slot: ``[..., MAX_HAND_SIZE]`` literal-or-obligated
+            gotten state; invalid hand slots are false.
+    """
 
     ready_play: jnp.ndarray
     prompt_follow: jnp.ndarray

@@ -147,6 +147,44 @@ def empty_historical_semantic_timeline(
     )
 
 
+def _same_connection_semantics(
+    sources: HistoricalSourceFacts,
+    first_supported_lane: jnp.ndarray,
+) -> jnp.ndarray:
+    """Compare every Source lane with its first surviving relationship lane.
+
+    Args:
+        sources: Creation facts on ``[source, 5, ...]`` lanes.
+        first_supported_lane: Reference lane index per Source.
+
+    Returns:
+        ``[source, 5]`` equality across every relationship-defining field.
+    """
+
+    source_count = sources.active.shape[0]
+
+    def matches(values: jnp.ndarray) -> jnp.ndarray:
+        gather = first_supported_lane.reshape(
+            (source_count, 1) + (1,) * (values.ndim - 2)
+        )
+        gather = jnp.broadcast_to(gather, (source_count, 1) + values.shape[2:])
+        equal = values == jnp.take_along_axis(values, gather, axis=1)
+        return (
+            jnp.all(equal, axis=tuple(range(2, values.ndim)))
+            if values.ndim > 2
+            else equal
+        )
+
+    return (
+        matches(sources.prerequisite_count)
+        & matches(sources.prerequisite_identities)
+        & matches(sources.prerequisite_kinds)
+        & matches(sources.prerequisite_owners)
+        & matches(sources.candidate_card_ids)
+        & matches(sources.candidate_counts)
+    )
+
+
 def project_historical_sources_at_boundary(
     archive: ObserverReplayProjection,
     boundary: jnp.ndarray,
@@ -154,7 +192,23 @@ def project_historical_sources_at_boundary(
     literal_identity_masks: jnp.ndarray,
     successful_play_before: jnp.ndarray,
 ) -> HistoricalBoundaryProjection:
-    """Advance and validate every accepted source at one Replay Boundary."""
+    """Advance and validate every accepted Source at one Replay Boundary.
+
+    Args:
+        archive: Privacy-filtered observer replay with public zones/fireworks.
+        boundary: Scalar Replay Boundary to project.
+        sources: Creation facts on ``[source_capacity, 5, ...]`` lanes.
+        literal_identity_masks: ``[boundary_capacity, MAX_PLAYERS,
+            MAX_CARDS]`` literal observer domains.
+        successful_play_before: ``[boundary_capacity, MAX_CARDS]`` public
+            successful-play mask.
+
+    Returns:
+        Source/ five-lane boundary projection. Only earlier active Sources can
+        survive; relationship and obligation IDs remain their creation-time
+        stable identities. Candidate progress uses public plays and
+        observer-relative domains without reading hidden physical identity.
+    """
 
     source_count = sources.active.shape[0]
     source_axis = jnp.arange(source_count, dtype=jnp.int16)
@@ -320,30 +374,9 @@ def project_historical_sources_at_boundary(
         lane_count - 1,
     )
 
-    def matches_first_supported_lane(values: jnp.ndarray) -> jnp.ndarray:
-        """Compare every source lane with its first surviving meaning."""
-
-        grouped = values
-        gather_index = safe_first_supported_lane.reshape(
-            (source_count, 1) + (1,) * (grouped.ndim - 2)
-        )
-        gather_index = jnp.broadcast_to(
-            gather_index,
-            (source_count, 1) + grouped.shape[2:],
-        )
-        reference = jnp.take_along_axis(grouped, gather_index, axis=1)
-        equal = grouped == reference
-        if grouped.ndim > 2:
-            equal = jnp.all(equal, axis=tuple(range(2, grouped.ndim)))
-        return equal
-
-    same_semantics = (
-        matches_first_supported_lane(sources.prerequisite_count)
-        & matches_first_supported_lane(sources.prerequisite_identities)
-        & matches_first_supported_lane(sources.prerequisite_kinds)
-        & matches_first_supported_lane(sources.prerequisite_owners)
-        & matches_first_supported_lane(sources.candidate_card_ids)
-        & matches_first_supported_lane(sources.candidate_counts)
+    same_semantics = _same_connection_semantics(
+        sources,
+        safe_first_supported_lane,
     )
     every_possible_lane_supported = jnp.all(
         ~grouped_possible | grouped_supported,

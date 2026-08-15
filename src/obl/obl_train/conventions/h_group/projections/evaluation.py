@@ -55,6 +55,42 @@ SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
 PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
 
 
+def _active_source_rows(
+    program: Any,
+    row_source_ids: jnp.ndarray,
+    disabled_source_transitions: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return rows whose canonical Source survives Mistaken retraction.
+
+    Source-less current rows remain active. Historical rows require a valid
+    Source whose transition is not present in the resolved disabled mask.
+
+    Args:
+        program: Canonical program containing the Source table.
+        row_source_ids: Source row per projected item; ``-1`` means current.
+        disabled_source_transitions: Resolved ``[MAX_TRANSITIONS]`` mask.
+
+    Returns:
+        Boolean activity with the same leading shape as ``row_source_ids``.
+    """
+
+    sources = program.sources
+    has_source = row_source_ids >= 0
+    safe_source = jnp.clip(row_source_ids, 0, sources.valid.size - 1)
+    transition = sources.source_transition_index[safe_source].astype(jnp.int32)
+    safe_transition = jnp.clip(
+        transition,
+        0,
+        disabled_source_transitions.size - 1,
+    )
+    source_active = (
+        sources.valid[safe_source]
+        & (transition >= 0)
+        & ~disabled_source_transitions[safe_transition]
+    )
+    return ~has_source | source_active
+
+
 def _compile_chronological_knowledge(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
@@ -169,7 +205,7 @@ def _solve_and_project_profiled_catalogue(
     """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result = project_profiled_catalogue_knowledge(
+        result, finalized_multi_root = project_profiled_catalogue_knowledge(
             boundary,
             request,
             compilation,
@@ -180,7 +216,7 @@ def _solve_and_project_profiled_catalogue(
             boundary,
             request,
             compilation,
-            multi_root,
+            finalized_multi_root,
             result,
         )
         success_valid, failure = profiled_catalogue_status(
@@ -190,7 +226,7 @@ def _solve_and_project_profiled_catalogue(
         telemetry = _profile_telemetry_from_result(
             result,
             request,
-            multi_root,
+            finalized_multi_root,
             boundary.replay,
             modeled_self_beliefs,
             success_valid=success_valid,
@@ -239,7 +275,15 @@ def _profile_telemetry_from_result(
     roots = multi_root.roots
     historical_roots = roots.valid & (roots.root_boundary < request.target_boundary)
     current_roots = roots.valid & (roots.root_boundary == request.target_boundary)
-    represented_decisions = jnp.sum(program.decisions.valid, dtype=jnp.int32)
+    represented_decisions = jnp.sum(
+        program.decisions.valid
+        & _active_source_rows(
+            program,
+            program.decisions.source_id,
+            result.mistaken_actions.valid,
+        ),
+        dtype=jnp.int32,
+    )
     relevant_decisions = jnp.sum(
         result.solver_diagnostics.search_decision_mask,
         dtype=jnp.int32,
@@ -299,12 +343,18 @@ def _profile_telemetry_from_result(
             program.decisions.valid.shape[0],
             MAX_DECISION_DIAGNOSTIC_ROWS,
         )
+        decision_active = _active_source_rows(
+            program,
+            program.decisions.source_id,
+            result.mistaken_actions.valid,
+        )
         decision_card, decision_source, decision_root, decision_rule = (
             profile_decision_coordinates(program)
         )
         ledger = ledger.replace(
             valid=ledger.valid.at[:decision_capacity].set(
                 program.decisions.valid[:decision_capacity]
+                & decision_active[:decision_capacity]
             ),
             decision_index=ledger.decision_index.at[:decision_capacity].set(
                 jnp.arange(decision_capacity, dtype=jnp.int16)
@@ -446,11 +496,32 @@ def _profile_telemetry_from_result(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
             current_roots=jnp.sum(current_roots, dtype=jnp.int32),
             rule_candidates=jnp.sum(
-                program.action_licenses.valid,
+                program.action_licenses.valid
+                & _active_source_rows(
+                    program,
+                    program.action_licenses.source_id,
+                    result.mistaken_actions.valid,
+                ),
                 dtype=jnp.int32,
             ),
-            connections=jnp.sum(program.play_connections.valid, dtype=jnp.int32),
-            obligations=jnp.sum(program.obligations.valid, dtype=jnp.int32),
+            connections=jnp.sum(
+                program.play_connections.valid
+                & _active_source_rows(
+                    program,
+                    program.play_connections.source_id,
+                    result.mistaken_actions.valid,
+                ),
+                dtype=jnp.int32,
+            ),
+            obligations=jnp.sum(
+                program.obligations.valid
+                & _active_source_rows(
+                    program,
+                    program.obligations.source_id,
+                    result.mistaken_actions.valid,
+                ),
+                dtype=jnp.int32,
+            ),
             represented_decisions=represented_decisions,
             relevant_search_decisions=relevant_decisions,
             pruned_decisions=jnp.maximum(

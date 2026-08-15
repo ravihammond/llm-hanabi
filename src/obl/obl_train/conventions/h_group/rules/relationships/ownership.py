@@ -328,6 +328,31 @@ def create_play_connections(
     Current candidates and accepted historical actions enter through this one
     owner. Every returned row receives its immutable relationship identity at
     creation, before classification, replay, solving, or reporting.
+
+    Args:
+        source_boundary: Scalar creation Replay Boundary.
+        action_id: Scalar Canonical clue Action ID.
+        focus_identity: Five candidate focused identities.
+        focus_card_id: Matching focus Stable Card IDs.
+        giver: Scalar clue-giver seat.
+        recipient: Five-lane clue-recipient seats.
+        num_players: Scalar roster size.
+        fireworks: ``[5]`` public completed-rank counts.
+        hand_card_ids: ``[MAX_PLAYERS, MAX_HAND_SIZE]`` Stable Cards.
+        card_in_hand: ``[MAX_CARDS]`` public hand-zone mask.
+        card_owner: ``[MAX_CARDS]`` public owner seats.
+        card_slot: ``[MAX_CARDS]`` public hand slots.
+        already_gotten_by_card: Effective gotten mask used for Finesse position.
+        prompt_candidate_gotten_by_card: Literal gotten mask used by Prompt.
+        prompt_identity_domains: Owner-visible Prompt identity domains.
+        finesse_identity_domains: Outer-observer Finesse identity domains.
+        blocked_finesse_owner: ``[MAX_PLAYERS]`` unresolved Finesse-owner mask.
+
+    Returns:
+        Five-lane canonical relationship projection. Prompt selection precedes
+        Finesse selection; candidate and prerequisite axes are bounded by
+        ``MAX_HAND_SIZE``, missing Stable Cards use ``-1``, and all hidden-card
+        predicates consume observer domains rather than physical truth.
     """
 
     prompt = compile_prompt_connections(

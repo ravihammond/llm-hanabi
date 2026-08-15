@@ -8,7 +8,20 @@ from flax import struct
 
 @struct.dataclass
 class FocusedInterpretationTable:
-    """Guarded peer focused-meaning packages emitted by clue rules."""
+    """Guarded peer focused-meaning packages emitted by clue rules.
+
+    Attributes:
+        count: Scalar valid-prefix length.
+        valid: ``[capacity]`` row validity.
+        source_id: Canonical clue Source rows, or ``-1``.
+        action_id: Canonical clue Action IDs, or ``-1``.
+        focus_card_id: Focus Stable Card IDs, or ``-1``.
+        meaning_decision_id: Focused-meaning Decision rows, or ``-1``.
+        guard_id: Guard rows selecting the interpretation, or ``-1``.
+        provenance_id: Provenance rows, or ``-1``.
+        output_start: First paired output contribution, or ``-1``.
+        meaning: Valid-gated focused-meaning enum value.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray

@@ -18,7 +18,13 @@ _FOCUS_LANE_COUNT = 5
 
 
 class FinesseUniqueness(NamedTuple):
-    """Physical clauses and observer-relative owner truth for one Finesse."""
+    """Physical clauses and observer-relative owner truth for one Finesse.
+
+    Attributes:
+        clauses: Signed DNF on owner/clause and bounded physical-atom axes.
+        possible_owner_mask: ``[..., MAX_PLAYERS]`` observer-possible owners.
+        proven_owner_mask: Same-shape owners true in every physical world.
+    """
 
     clauses: CanonicalSignedDNF
     possible_owner_mask: jnp.ndarray
@@ -26,7 +32,12 @@ class FinesseUniqueness(NamedTuple):
 
 
 class FinessePhysicalPredicates(NamedTuple):
-    """Guarded physical predicates for each focus lane and possible owner."""
+    """Guarded physical predicates for each focus lane and possible owner.
+
+    Attributes:
+        clauses: Signed DNF on ``[5, MAX_PLAYERS, clause, atom]`` trailing axes.
+        valid: ``[5, MAX_PLAYERS]`` lane/owner validity; false rows are padding.
+    """
 
     clauses: CanonicalSignedDNF
     valid: jnp.ndarray
@@ -48,6 +59,24 @@ def finesse_uniqueness(
     This is the sole physical implementation of intervening-seat ordering and
     Finesse-owner uniqueness. It consumes observer-relative identity domains;
     hidden Physical Card Identities are never read.
+
+    Args:
+        giver: Scalar or batched clue-giver seat.
+        recipient: Matching clue-recipient seat.
+        num_players: Active roster size.
+        finesse_card_by_owner: ``[..., MAX_PLAYERS]`` Stable Cards, or ``-1``.
+        blocked_owner_mask: Same-shaped unresolved-owner exclusion mask.
+        required_identity_mask: Required Finesse identity domain.
+        prompt_candidate_exists: Whether Prompt already owns the prerequisite.
+        outer_identity_domains: ``[..., MAX_CARDS]`` observer identity domains.
+
+    Returns:
+        Canonical signed DNF and possible/proven owner masks. Eligible owners
+        are strictly between giver and recipient, Prompt precedes Finesse, and
+        padding cannot become physically active.
+
+    Raises:
+        ValueError: If player or Stable Card trailing axes are not canonical.
     """
 
     if finesse_card_by_owner.shape[-1:] != (MAX_PLAYERS,):
@@ -128,7 +157,26 @@ def finesse_physical_predicates(
     blocked_finesse_owner: jnp.ndarray,
     outer_identity_domains: jnp.ndarray,
 ) -> FinessePhysicalPredicates:
-    """Build the sole guarded-Finesse physical predicate package."""
+    """Build the sole guarded-Finesse physical predicate package.
+
+    Args:
+        active: Scalar clue-root validity.
+        focus_card_id: Scalar focus Stable Card ID, or ``-1``.
+        focus_identity_domain: Observer-legal focus identities.
+        clue_identity_bits: Five singleton clue-identity lane masks.
+        giver: Scalar clue-giver seat.
+        recipient: Scalar clue-recipient seat.
+        num_players: Scalar active roster size.
+        connection_projection: Creation-time candidates and owner geometry.
+        blocked_finesse_owner: ``[MAX_PLAYERS]`` unresolved-owner mask.
+        outer_identity_domains: ``[MAX_CARDS]`` observer identity domains.
+
+    Returns:
+        Five-lane/by-player predicate validity and canonical signed DNF. Rows
+        are valid only for active, focus-possible, waiting Finesses with a
+        unique eligible owner; invalid clause/atom padding cannot constrain a
+        solve or expose hidden physical identity.
+    """
 
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
