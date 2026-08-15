@@ -10,7 +10,7 @@ from ...replay.limits import MAX_HAND_SIZE
 from ...replay.preparation import PreparedReplayBoundary
 from ...replay.projection import HSMEvaluationRequest
 from ...solver.executable import GuardedTemporalConstraintProgram
-from ..relationships.schema import HistoricalSemanticReplay
+from ..relationships.schema import RelationshipState, SourceGraphBoundary
 from .branch import append_clue_branch
 from .context import ActionLocalClueContext, prepare_clue_context
 from .direct_play import direct_play_meaning
@@ -30,74 +30,34 @@ def _prepare_root_clue_contexts(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     acting_player: jnp.ndarray,
-    historical_replay: HistoricalSemanticReplay,
-    historical_clue_contexts: ActionLocalClueContext,
+    already_gotten_by_card: jnp.ndarray,
+    effective_identity_domains: jnp.ndarray,
 ) -> ActionLocalClueContext:
     """Prepare every authority-legal clue context once for one semantic root."""
 
     archive = boundary.replay
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
 
-    def reuse_historical(_: None) -> ActionLocalClueContext:
-        """Broadcast the context already prepared by chronological history."""
-
-        context = jax.tree.map(
-            lambda value: value[request.target_boundary],
-            historical_clue_contexts,
-        )
-        contexts = jax.tree.map(
-            lambda value: jnp.broadcast_to(
-                value,
-                (request.legal_action_mask.size,) + value.shape,
-            ),
-            context,
-        )
-        return contexts.replace(
-            valid=(
-                context.valid
-                & request.legal_action_mask
-                & (action_axis == context.action_id)
-            )
-        )
-
-    def prepare_current(_: None) -> ActionLocalClueContext:
-        """Prepare every authority-legal current clue exactly once."""
-
-        already_gotten_by_card = historical_replay.timeline.already_gotten_before[
-            request.target_boundary
-        ]
-        effective_identity_domains = (
-            historical_replay.timeline.effective_identity_mask_before[
-                request.target_boundary
-            ]
-        )
-        clue_start = 2 * archive.hand_size.astype(jnp.int32)
-        clue_valid = (
-            request.legal_action_mask
-            & (action_axis >= clue_start)
-            & (action_axis < request.noop_action_id)
-            & ~archive.terminal[request.target_boundary]
-        )
-        return jax.vmap(
-            lambda action_id, active: prepare_clue_context(
-                boundary,
-                target_boundary=request.target_boundary,
-                noop_action_id=request.noop_action_id,
-                source_boundary=request.target_boundary,
-                action_id=action_id,
-                giver=acting_player,
-                active=active,
-                already_gotten_by_card=already_gotten_by_card,
-                effective_identity_domains=effective_identity_domains,
-            )
-        )(action_axis, clue_valid)
-
-    return lax.cond(
-        request.target_boundary < request.evidence_boundary,
-        reuse_historical,
-        prepare_current,
-        operand=None,
+    clue_start = 2 * archive.hand_size.astype(jnp.int32)
+    clue_valid = (
+        request.legal_action_mask
+        & (action_axis >= clue_start)
+        & (action_axis < request.noop_action_id)
+        & ~archive.terminal[request.target_boundary]
     )
+    return jax.vmap(
+        lambda action_id, active: prepare_clue_context(
+            boundary,
+            target_boundary=request.target_boundary,
+            noop_action_id=request.noop_action_id,
+            source_boundary=request.target_boundary,
+            action_id=action_id,
+            giver=acting_player,
+            active=active,
+            already_gotten_by_card=already_gotten_by_card,
+            effective_identity_domains=effective_identity_domains,
+        )
+    )(action_axis, clue_valid)
 
 
 def _append_action_local_clue(
@@ -105,7 +65,7 @@ def _append_action_local_clue(
     request: HSMEvaluationRequest,
     program: GuardedTemporalConstraintProgram,
     clue: ActionLocalClueContext,
-    historical_replay: HistoricalSemanticReplay,
+    source_boundary: SourceGraphBoundary,
     source_by_transition: jnp.ndarray,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
     """Calculate one clue meaning and append every owned canonical relation."""
@@ -116,8 +76,10 @@ def _append_action_local_clue(
     connection_projection, blocked_finesse_owner = project_clue_play_connections(
         boundary,
         request,
-        historical_replay,
         clue,
+        obligation_valid=source_boundary.obligation_valid,
+        obligation_kind=source_boundary.obligation_kind,
+        obligation_owner=source_boundary.obligation_owner,
     )
     connection_supported = (
         connection_projection.prompt_connection
@@ -296,8 +258,9 @@ def compile_clue_action_plan(
     request: HSMEvaluationRequest,
     program: GuardedTemporalConstraintProgram,
     acting_player: jnp.ndarray,
-    historical_replay: HistoricalSemanticReplay,
-    historical_clue_contexts: ActionLocalClueContext,
+    source_boundary: SourceGraphBoundary,
+    already_gotten_by_card: jnp.ndarray,
+    effective_identity_domains: jnp.ndarray,
     source_by_transition: jnp.ndarray,
     *,
     retained_action_id: jnp.ndarray | None = None,
@@ -308,8 +271,8 @@ def compile_clue_action_plan(
         boundary,
         request,
         acting_player,
-        historical_replay,
-        historical_clue_contexts,
+        already_gotten_by_card,
+        effective_identity_domains,
     )
     action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
     retained = (
@@ -330,7 +293,7 @@ def compile_clue_action_plan(
                 request,
                 current_program,
                 clue,
-                historical_replay,
+                source_boundary,
                 source_by_transition,
             )
             return emitted_program, all_within_capacity & within_capacity

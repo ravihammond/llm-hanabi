@@ -38,7 +38,6 @@ class SolverDiagnostics:
             solves. A selected-action request contributes one; a catalogue
             contributes one for each authority-legal action.
         mistaken_action_fixed_point_pass_count: Historical fixed-point passes.
-        historical_multi_root_solver_invocation_count: Historical shared solves.
         historical_root_evaluation_count: Historical roots evaluated by passes.
         decision_choice_attempt_count: Candidate Decision values attempted.
         immediately_inconsistent_choice_count: Choices rejected by propagation.
@@ -78,7 +77,6 @@ class SolverDiagnostics:
     matching_avoided_duplicate_work_count: jnp.ndarray
     selected_exact_solver_invocation_count: jnp.ndarray
     mistaken_action_fixed_point_pass_count: jnp.ndarray
-    historical_multi_root_solver_invocation_count: jnp.ndarray
     historical_root_evaluation_count: jnp.ndarray
     decision_choice_attempt_count: jnp.ndarray
     immediately_inconsistent_choice_count: jnp.ndarray

@@ -1,7 +1,7 @@
 """Compose the two workflow projections over one prepared exact evaluation.
 
 Selected training and profiler catalogue evaluation share chronology,
-multi-root compilation, exact solving, and hierarchy. They diverge only at
+accepted-action interpretation, exact solving, and hierarchy. They diverge only at
 their static collectors and final workflow-owned projections; this owner never
 normalizes or mutates replay state.
 """
@@ -14,10 +14,10 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from .chronological_knowledge import (
+from ..history.interpretation import (
     ChronologicalKnowledgeCompilation,
     compile_chronological_knowledge,
-    compile_multi_root_semantics,
+    interpret_accepted_actions,
 )
 from .profile_status import profiled_catalogue_status
 from .knowledge import (
@@ -34,11 +34,10 @@ from .profile_result import (
 from .selected import FollowViolation
 from ..replay.preparation import PreparedReplayBoundary
 from ..replay.projection import HSMEvaluationRequest
-from ..rules.play_discard.early_game import is_early_game
 from ..solver.capacities import RuntimeShape
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 from ..solver.decisions import profile_decision_coordinates
-from .chronological_knowledge import CompiledMultiRootSemantics
+from ..history.interpretation import PreparedHistory
 from ..solver.vocabulary import KnowledgeFrameKind
 
 
@@ -47,7 +46,7 @@ class HSMNamedRegion(str, Enum):
 
     OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
     CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
-    MULTI_ROOT_SEMANTIC_COMPILATION = "multi_root_semantic_compilation"
+    ACCEPTED_ACTION_INTERPRETATION = "accepted_action_interpretation"
     EXACT_SOLVING_RESULT_PROJECTION = "exact_solving_result_projection"
 
 
@@ -109,27 +108,22 @@ def _compile_chronological_knowledge(
         )
 
 
-def _compile_multi_root_semantics(
+def _interpret_accepted_actions(
     boundary: PreparedReplayBoundary,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
-    early_game: jnp.ndarray,
-    selected_action_id: jnp.ndarray | None = None,
-) -> CompiledMultiRootSemantics:
-    """Compile trusted multi-root semantics.
+) -> PreparedHistory:
+    """Compile trusted accepted-action semantics.
 
-    ``selected_action_id`` limits current-root license materialization. Base
-    semantic construction emits independently indexed action-local plans for
-    every authority-legal action.
+    Base semantic construction emits the accepted Canonical Action at each
+    historical root. Current action selection occurs after Source resolution.
     """
 
-    with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
-        return compile_multi_root_semantics(
+    with jax.named_scope(HSMNamedRegion.ACCEPTED_ACTION_INTERPRETATION.value):
+        return interpret_accepted_actions(
             boundary,
             compilation,
             request,
-            early_game,
-            selected_action_id=selected_action_id,
         )
 
 
@@ -137,7 +131,7 @@ def _solve_and_project_selected_action(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
+    history: PreparedHistory,
     selected_action_id: jnp.ndarray,
     *,
     runtime_shape: RuntimeShape,
@@ -148,7 +142,7 @@ def _solve_and_project_selected_action(
         boundary: Once-prepared observer-relative Replay Boundary.
         request: Selected observer, chronology coordinate, and authority mask.
         compilation: Historical knowledge shared with profiler candidates.
-        multi_root: Shared compiled semantic roots containing the selected row.
+        history: Shared compiled semantic roots containing the selected row.
         selected_action_id: Authority-legal Canonical Action ID to classify.
         runtime_shape: Static supported-topology capacities for exact solving.
 
@@ -162,7 +156,7 @@ def _solve_and_project_selected_action(
             boundary,
             request,
             compilation,
-            multi_root,
+            history,
             selected_action_id,
             runtime_shape,
         )
@@ -185,7 +179,7 @@ def _solve_and_project_profiled_catalogue(
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
+    history: PreparedHistory,
     *,
     runtime_shape: RuntimeShape,
     include_decisions: bool,
@@ -196,7 +190,7 @@ def _solve_and_project_profiled_catalogue(
         boundary: Once-prepared observer-relative boundary state.
         request: Catalogue coordinate and authority-legal action mask.
         compilation: Chronological knowledge shared by all candidate actions.
-        multi_root: Compiled historical and current action semantics.
+        history: Compiled historical and current action semantics.
         runtime_shape: Static topology-specific capacity contract.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
@@ -205,18 +199,18 @@ def _solve_and_project_profiled_catalogue(
     """
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result, finalized_multi_root = project_profiled_catalogue_knowledge(
+        result, finalized_history = project_profiled_catalogue_knowledge(
             boundary,
             request,
             compilation,
-            multi_root,
+            history,
             runtime_shape,
         )
         result, modeled_self_beliefs = project_modeled_self_beliefs(
             boundary,
             request,
             compilation,
-            finalized_multi_root,
+            finalized_history,
             result,
         )
         success_valid, failure = profiled_catalogue_status(
@@ -226,7 +220,7 @@ def _solve_and_project_profiled_catalogue(
         telemetry = _profile_telemetry_from_result(
             result,
             request,
-            finalized_multi_root,
+            finalized_history,
             boundary.replay,
             modeled_self_beliefs,
             success_valid=success_valid,
@@ -244,7 +238,7 @@ def _solve_and_project_profiled_catalogue(
 def _profile_telemetry_from_result(
     result: Any,
     request: Any,
-    multi_root: Any,
+    history: Any,
     projection: Any,
     modeled_self_beliefs: Any | None = None,
     *,
@@ -257,7 +251,7 @@ def _profile_telemetry_from_result(
     Args:
         result: Same-solve semantic result for the legal catalogue.
         request: Catalogue coordinate and authority-legal action mask.
-        multi_root: Compiled historical and current action semantics.
+        history: Compiled historical and current action semantics.
         projection: Observer replay projection used by the solve.
         modeled_self_beliefs: Optional precomputed multi-hand belief projection.
         success_valid: Whether the semantic result completed successfully.
@@ -271,10 +265,9 @@ def _profile_telemetry_from_result(
     telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
     if modeled_self_beliefs is None:
         modeled_self_beliefs = telemetry.modeled_self_beliefs
-    program = multi_root.program
-    roots = multi_root.roots
-    historical_roots = roots.valid & (roots.root_boundary < request.target_boundary)
-    current_roots = roots.valid & (roots.root_boundary == request.target_boundary)
+    program = history.program
+    historical_roots = history.accepted_actions.valid
+    current_root_count = jnp.asarray(1, dtype=jnp.int32)
     represented_decisions = jnp.sum(
         program.decisions.valid
         & _active_source_rows(
@@ -300,7 +293,6 @@ def _profile_telemetry_from_result(
     search_values = (
         diagnostics.selected_exact_solver_invocation_count.astype(jnp.int32),
         diagnostics.mistaken_action_fixed_point_pass_count.astype(jnp.int32),
-        diagnostics.historical_multi_root_solver_invocation_count.astype(jnp.int32),
         diagnostics.historical_root_evaluation_count.astype(jnp.int32),
         diagnostics.decision_choice_attempt_count.astype(jnp.int32),
         diagnostics.immediately_inconsistent_choice_count.astype(jnp.int32),
@@ -408,9 +400,6 @@ def _profile_telemetry_from_result(
         mistaken_action_fixed_point_passes=search_values[
             int(HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES)
         ],
-        historical_multi_root_solver_invocations=search_values[
-            int(HSMProfileCounter.HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS)
-        ],
         historical_roots_evaluated=search_values[
             int(HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED)
         ],
@@ -494,7 +483,7 @@ def _profile_telemetry_from_result(
         independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
         program=telemetry.program.replace(
             historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
-            current_roots=jnp.sum(current_roots, dtype=jnp.int32),
+            current_roots=current_root_count,
             rule_candidates=jnp.sum(
                 program.action_licenses.valid
                 & _active_source_rows(
@@ -568,24 +557,16 @@ def evaluate_profiled_catalogue_jax(
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
-        early_game = is_early_game(
-            boundary,
-            request.target_boundary,
-            compilation.roots.candidate_identity_masks,
-        )
-
-        multi_root = _compile_multi_root_semantics(
+        history = _interpret_accepted_actions(
             boundary,
             compilation,
             request,
-            early_game,
-            selected_action_id=None,
         )
         return _solve_and_project_profiled_catalogue(
             boundary,
             request,
             compilation,
-            multi_root,
+            history,
             runtime_shape=runtime_shape,
             include_decisions=include_decisions,
         )
@@ -623,24 +604,16 @@ def _evaluate_selected_action_computation_jax(
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
-        early_game = is_early_game(
-            boundary,
-            request.target_boundary,
-            compilation.roots.candidate_identity_masks,
-        )
-
-        multi_root = _compile_multi_root_semantics(
+        history = _interpret_accepted_actions(
             boundary,
             compilation,
             request,
-            early_game,
-            selected_action_id,
         )
         return _solve_and_project_selected_action(
             boundary,
             request,
             compilation,
-            multi_root,
+            history,
             selected_action_id,
             runtime_shape=runtime_shape,
         )

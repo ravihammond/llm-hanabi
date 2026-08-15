@@ -1,4 +1,4 @@
-"""Build the immutable chronological tape of literal and semantic Sources."""
+"""Build the immutable chronological Source graph for accepted actions."""
 
 from __future__ import annotations
 
@@ -7,35 +7,40 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
-from ...replay.limits import (
+from ..replay.limits import (
     MAX_CARDS,
+    MAX_HAND_SIZE,
     MAX_PLAYERS,
     MAX_TRANSITIONS,
 )
-from ...replay.preparation import PreparedReplayBoundary
-from ...replay.projection import ObserverReplayProjection
-from ...replay.state import ActionKind, CardZone
-from ...solver.executable import GuardedTemporalConstraintProgram
-from .context import ActionLocalClueContext, prepare_clue_context
-from .direct_play import direct_play_meaning
-from .good_touch import historical_good_touch_facts
+from ..replay.preparation import PreparedReplayBoundary
+from ..replay.projection import ObserverReplayProjection
+from ..replay.state import ActionKind, CardZone
+from ..solver.executable import GuardedTemporalConstraintProgram
+from ..rules.clues.context import ActionLocalClueContext, prepare_clue_context
+from ..rules.clues.direct_play import direct_play_meaning
+from ..rules.clues.good_touch import project_source_good_touch
 
-_MAX_HISTORICAL_FOCUS_LANES = 5
-from ..relationships.schema import (
-    HistoricalSemanticTape,
-    HistoricalSemanticTimeline,
-    HistoricalSourceFacts,
+_FOCUS_IDENTITY_LANES = 5
+from .source_types import (
+    ChronologicalSourceGraph,
+    SourceChronology,
+    ConventionSourceNodes,
+    SourceNodeKind,
 )
-from ..relationships.ownership import (
+from ..rules.relationships.ownership import (
     create_play_connections,
     identity_lanes,
-    materialize_historical_relationship_source,
 )
-from ..relationships.advancement import (
-    batch_historical_source_facts,
+from ..rules.relationships.schema import (
+    CanonicalPlayConnectionProjection,
+    ObligationKind,
+)
+from .source_advancement import (
+    batch_convention_source_nodes,
     effective_geometry_from_projection,
-    empty_historical_source_facts,
-    project_historical_sources_at_boundary,
+    empty_convention_source_nodes,
+    project_source_graph_boundary,
     successful_play_by_boundary,
 )
 
@@ -93,7 +98,164 @@ def install_clue_sources(
     )
 
 
-def _compose_historical_clue_source(
+def _convention_source_nodes(
+    projection: CanonicalPlayConnectionProjection,
+    *,
+    clue_valid: jnp.ndarray,
+    focus_card_id: jnp.ndarray,
+    lane_valid: jnp.ndarray,
+    identity_masks: jnp.ndarray,
+    play_meaning: jnp.ndarray,
+    good_touch: jnp.ndarray,
+    focus_useful_domain: jnp.ndarray,
+) -> ConventionSourceNodes:
+    """Attach one accepted clue's derived nodes to its chronological Source."""
+
+    prerequisite_count = projection.prerequisite_count
+    prompt_found = projection.prompt_owner_count == 1
+    selected_owner = jnp.where(
+        prompt_found,
+        projection.prompt_owner,
+        projection.finesse_owner[:, None],
+    )
+    prerequisite_kind = jnp.where(
+        prompt_found,
+        int(ObligationKind.PROMPT),
+        int(ObligationKind.FINESSE),
+    ).astype(jnp.uint8)
+    prerequisite_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int16)
+    prerequisite_valid = prerequisite_axis < prerequisite_count[:, None]
+    bounded_candidate_count = jnp.where(
+        prerequisite_valid,
+        projection.candidate_counts,
+        jnp.asarray(0, dtype=projection.candidate_counts.dtype),
+    )
+    candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
+    candidate_valid = (
+        candidate_axis[None, None, :] < bounded_candidate_count[:, :, None]
+    )
+    return ConventionSourceNodes(
+        relationship_id=jnp.where(lane_valid, projection.relationship_id, -1),
+        active=clue_valid & lane_valid,
+        play_established=clue_valid & lane_valid & play_meaning,
+        good_touch_accepted=(
+            clue_valid
+            & lane_valid
+            & good_touch
+            & ((focus_useful_domain & identity_masks) != 0)
+        ),
+        focus_card_id=jnp.where(lane_valid, focus_card_id, -1).astype(jnp.int8),
+        focus_identity_mask=identity_masks,
+        prerequisite_count=jnp.where(
+            lane_valid, prerequisite_count, 0
+        ).astype(jnp.int16),
+        prerequisite_identities=jnp.where(
+            lane_valid[:, None] & prerequisite_valid,
+            projection.prerequisite_identities,
+            jnp.int16(-1),
+        ),
+        prerequisite_kinds=jnp.where(
+            lane_valid[:, None] & prerequisite_valid,
+            prerequisite_kind,
+            jnp.uint8(0),
+        ),
+        prerequisite_owners=jnp.where(
+            lane_valid[:, None] & prerequisite_valid,
+            selected_owner,
+            jnp.int8(-1),
+        ),
+        candidate_card_ids=jnp.where(
+            lane_valid[:, None, None] & candidate_valid,
+            projection.candidate_card_ids,
+            jnp.int8(-1),
+        ),
+        candidate_counts=jnp.where(
+            lane_valid[:, None], bounded_candidate_count, jnp.int8(0)
+        ),
+    )
+
+
+def _dependency_rows(
+    sources: ConventionSourceNodes,
+) -> tuple[jnp.ndarray, ...]:
+    """Build deterministic transition/lane-major nodes and dependency edges."""
+
+    active = sources.active.reshape(-1)
+    belief = sources.good_touch_accepted.reshape(-1)
+    connection = active & (sources.relationship_id.reshape(-1) >= 0)
+    obligation = connection & (sources.prerequisite_count.reshape(-1) > 0)
+    justification = active & (
+        sources.play_established | sources.good_touch_accepted
+    ).reshape(-1)
+    meaning = active
+    node_valid = jnp.stack(
+        (active, belief, connection, obligation, justification, meaning), axis=1
+    ).reshape(-1)
+    node_kind = jnp.broadcast_to(
+        jnp.arange(len(SourceNodeKind), dtype=jnp.uint8),
+        (active.size, len(SourceNodeKind)),
+    ).reshape(-1)
+    transition = jnp.repeat(
+        jnp.arange(sources.active.shape[0], dtype=jnp.int16),
+        sources.active.shape[1] * len(SourceNodeKind),
+    )
+    relationship = jnp.repeat(
+        sources.relationship_id.reshape(-1), len(SourceNodeKind)
+    ).astype(jnp.int32)
+
+    lane = jnp.arange(active.size, dtype=jnp.int32)
+    node_base = lane * len(SourceNodeKind)
+    convention_node = node_base + int(SourceNodeKind.CONVENTION_APPLICATION)
+    belief_node = node_base + int(SourceNodeKind.DERIVED_BELIEF)
+    connection_node = node_base + int(SourceNodeKind.PLAY_CONNECTION)
+    obligation_node = node_base + int(SourceNodeKind.CONNECTION_OBLIGATION)
+    justification_node = node_base + int(SourceNodeKind.JUSTIFICATION_FORMULA)
+    meaning_node = node_base + int(SourceNodeKind.MEANING_CONSTRAINT)
+    edge_valid = jnp.stack(
+        (
+            belief,
+            connection,
+            obligation,
+            belief & justification,
+            connection & justification,
+            justification & meaning,
+        ),
+        axis=1,
+    ).reshape(-1)
+    edge_from = jnp.stack(
+        (
+            convention_node,
+            convention_node,
+            connection_node,
+            belief_node,
+            connection_node,
+            justification_node,
+        ),
+        axis=1,
+    ).reshape(-1)
+    edge_to = jnp.stack(
+        (
+            belief_node,
+            connection_node,
+            obligation_node,
+            justification_node,
+            justification_node,
+            meaning_node,
+        ),
+        axis=1,
+    ).reshape(-1)
+    return (
+        node_valid,
+        node_kind,
+        transition,
+        relationship,
+        edge_valid,
+        edge_from,
+        edge_to,
+    )
+
+
+def _compile_source_node(
     boundary: PreparedReplayBoundary,
     archive: ObserverReplayProjection,
     card_axis: jnp.ndarray,
@@ -102,7 +264,7 @@ def _compose_historical_clue_source(
     already_gotten_by_card: jnp.ndarray,
     blocked_finesse_owner: jnp.ndarray,
     clue: ActionLocalClueContext,
-) -> HistoricalSourceFacts:
+) -> ConventionSourceNodes:
     """Compose clue context with the canonical relationship creation owner."""
 
     actor = archive.transition_actor[source]
@@ -122,9 +284,9 @@ def _compose_historical_clue_source(
         source_boundary=source,
         action_id=clue.action_id,
         focus_identity=identities,
-        focus_card_id=jnp.broadcast_to(focus, (_MAX_HISTORICAL_FOCUS_LANES,)),
+        focus_card_id=jnp.broadcast_to(focus, (_FOCUS_IDENTITY_LANES,)),
         giver=actor,
-        recipient=jnp.broadcast_to(target, (_MAX_HISTORICAL_FOCUS_LANES,)),
+        recipient=jnp.broadcast_to(target, (_FOCUS_IDENTITY_LANES,)),
         num_players=archive.num_players,
         fireworks=fireworks,
         hand_card_ids=archive.hand_card_ids[source],
@@ -140,14 +302,14 @@ def _compose_historical_clue_source(
     ready = connection_projection.prerequisite_count == 0
     waiting = connection_projection.waiting_play
     direct_play = direct_play_meaning(ready=ready, waiting=waiting)
-    good_touch, source_useful_domains = historical_good_touch_facts(
+    good_touch, source_useful_domains = project_source_good_touch(
         boundary,
         clue,
         card_axis,
         touched_before,
     )
     focus_useful_domain = source_useful_domains[safe_focus]
-    return materialize_historical_relationship_source(
+    return _convention_source_nodes(
         connection_projection,
         clue_valid=clue.valid & (focus >= 0),
         focus_card_id=focus,
@@ -159,53 +321,26 @@ def _compose_historical_clue_source(
     )
 
 
-def _prepare_historical_clue_context(
-    boundary: PreparedReplayBoundary,
-    target_boundary: jnp.ndarray,
-    source_boundary: jnp.ndarray,
-    active: jnp.ndarray,
-    already_gotten_by_card: jnp.ndarray,
-    effective_identity_domains: jnp.ndarray,
-) -> ActionLocalClueContext:
-    """Prepare the sole action-local context for one historical clue Source."""
-
-    archive = boundary.replay
-    noop_action_id = 2 * archive.hand_size.astype(jnp.int32) + 10 * (
-        archive.num_players.astype(jnp.int32) - 1
-    )
-    return prepare_clue_context(
-        boundary,
-        target_boundary=target_boundary,
-        noop_action_id=noop_action_id,
-        source_boundary=source_boundary,
-        action_id=archive.transition_action_id[source_boundary],
-        giver=archive.transition_actor[source_boundary],
-        active=active,
-        already_gotten_by_card=already_gotten_by_card,
-        effective_identity_domains=effective_identity_domains,
-    )
-
-
 @partial(jit, static_argnames=("transition_capacity",))
-def compile_historical_semantic_tape(
+def compile_source_graph(
     boundary: PreparedReplayBoundary,
     target_boundary: jnp.ndarray,
     disabled_source_transitions: jnp.ndarray,
     *,
     transition_capacity: int,
-) -> tuple[HistoricalSemanticTape, ActionLocalClueContext]:
-    """Compile root-independent historical semantics through one boundary.
+) -> ChronologicalSourceGraph:
+    """Compile convention-derived chronology through one Replay Boundary.
 
     Args:
         boundary: Prepared replay and actor-relative physical evidence.
-        target_boundary: Greatest Replay Boundary represented by the tape.
+        target_boundary: Greatest Replay Boundary represented by the graph.
         disabled_source_transitions: Historical sources removed by universal
             violation proofs.
         transition_capacity: Static historical transition prefix represented
             by this compilation's semantic roots.
 
     Returns:
-        Canonical relationship tape and separately owned clue contexts.
+        The canonical chronological Source graph.
     """
     archive = boundary.replay
     transition_slice = slice(0, transition_capacity)
@@ -227,26 +362,13 @@ def compile_historical_semantic_tape(
 
     empty_source_lanes = jax.tree.map(
         lambda value: jnp.broadcast_to(
-            value, (_MAX_HISTORICAL_FOCUS_LANES,) + value.shape
+            value, (_FOCUS_IDENTITY_LANES,) + value.shape
         ),
-        empty_historical_source_facts(),
+        empty_convention_source_nodes(),
     )
     literal_gotten_before = archive.literal_gotten_before[:boundary_capacity]
-    empty_context = _prepare_historical_clue_context(
-        boundary,
-        target_boundary,
-        jnp.asarray(0, dtype=jnp.int16),
-        jnp.asarray(False),
-        literal_gotten_before[0],
-        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32),
-    )
-    empty_contexts = jax.tree.map(
-        lambda value: jnp.broadcast_to(value, (transition_capacity,) + value.shape),
-        empty_context,
-    )
-
     def compile_source(source_boundary, state):
-        """Compile one chronological Source into the immutable tape state."""
+        """Compile one chronological Source into the immutable graph state."""
 
         (
             sources,
@@ -254,9 +376,8 @@ def compile_historical_semantic_tape(
             gotten_before,
             effective_identity_before,
             blocked_finesse_owner_before,
-            clue_contexts,
         ) = state
-        projection = project_historical_sources_at_boundary(
+        projection = project_source_graph_boundary(
             archive,
             source_boundary,
             sources,
@@ -283,17 +404,23 @@ def compile_historical_semantic_tape(
         active_source = (
             past_clue[source_boundary] & ~disabled_source_transitions[source_boundary]
         )
-        clue_context = _prepare_historical_clue_context(
+        noop_action_id = 2 * archive.hand_size.astype(jnp.int32) + 10 * (
+            archive.num_players.astype(jnp.int32) - 1
+        )
+        clue_context = prepare_clue_context(
             boundary,
-            target_boundary,
-            source_boundary,
-            active_source,
-            gotten,
-            effective_identity,
+            target_boundary=target_boundary,
+            noop_action_id=noop_action_id,
+            source_boundary=source_boundary,
+            action_id=archive.transition_action_id[source_boundary],
+            giver=archive.transition_actor[source_boundary],
+            active=active_source,
+            already_gotten_by_card=gotten,
+            effective_identity_domains=effective_identity,
         )
         lanes = lax.cond(
             active_source,
-            lambda _: _compose_historical_clue_source(
+            lambda _: _compile_source_node(
                 boundary,
                 archive,
                 card_axis,
@@ -309,22 +436,16 @@ def compile_historical_semantic_tape(
         sources = jax.tree.map(
             lambda values, value: values.at[source_boundary].set(value), sources, lanes
         )
-        clue_contexts = jax.tree.map(
-            lambda values, value: values.at[source_boundary].set(value),
-            clue_contexts,
-            clue_context,
-        )
         return (
             sources,
             projections,
             gotten_before,
             effective_identity_before,
             blocked_finesse_owner_before,
-            clue_contexts,
         )
 
-    empty_sources = batch_historical_source_facts(transition_capacity)
-    empty_projection = project_historical_sources_at_boundary(
+    empty_sources = batch_convention_source_nodes(transition_capacity)
+    empty_projection = project_source_graph_boundary(
         archive,
         jnp.asarray(0, dtype=jnp.int16),
         empty_sources,
@@ -341,7 +462,6 @@ def compile_historical_semantic_tape(
         already_gotten_before,
         effective_identity_before,
         blocked_finesse_owner_before,
-        historical_clue_contexts,
     ) = lax.fori_loop(
         0,
         target_boundary.astype(jnp.int32),
@@ -352,10 +472,9 @@ def compile_historical_semantic_tape(
             literal_gotten_before,
             jnp.zeros((boundary_capacity, MAX_CARDS), dtype=jnp.uint32),
             jnp.zeros((boundary_capacity, MAX_PLAYERS), dtype=jnp.bool_),
-            empty_contexts,
         ),
     )
-    target_projection = project_historical_sources_at_boundary(
+    target_projection = project_source_graph_boundary(
         archive,
         target_boundary,
         source_facts_by_transition,
@@ -391,18 +510,31 @@ def compile_historical_semantic_tape(
         source_focus_by_transition,
         archive.focus_card_id[transition_slice],
     )
-    timeline = HistoricalSemanticTimeline(
+    chronology = SourceChronology(
         focus_card_id=canonical_focus,
         already_gotten_before=already_gotten_before,
         effective_identity_mask_before=effective_identity_before,
         blocked_finesse_owner_before=blocked_finesse_owner_before,
     )
-    return (
-        HistoricalSemanticTape(
-            built_through_boundary=target_boundary,
-            sources=source_facts_by_transition,
-            boundary_projections=boundary_projections,
-            timeline=timeline,
-        ),
-        historical_clue_contexts,
+    (
+        node_valid,
+        node_kind,
+        node_source_transition,
+        node_relationship_id,
+        edge_valid,
+        edge_from,
+        edge_to,
+    ) = _dependency_rows(source_facts_by_transition)
+    return ChronologicalSourceGraph(
+        built_through_boundary=target_boundary,
+        sources=source_facts_by_transition,
+        boundary_projections=boundary_projections,
+        chronology=chronology,
+        node_valid=node_valid,
+        node_kind=node_kind,
+        node_source_transition=node_source_transition,
+        node_relationship_id=node_relationship_id,
+        edge_valid=edge_valid,
+        edge_from=edge_from,
+        edge_to=edge_to,
     )

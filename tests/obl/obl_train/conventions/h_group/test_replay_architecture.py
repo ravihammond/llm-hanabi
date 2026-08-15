@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+from collections import Counter
+
 import jax
 import jax.numpy as jnp
 
@@ -11,7 +14,7 @@ from obl.obl_train.conventions.h_group.rules.relationships.identity import (
     connection_obligation_identity,
     play_connection_identity,
 )
-from scripts import generate_h_group_issue_232_architecture_report as architecture
+from scripts import generate_h_group_issue_233_architecture_report as architecture
 from tests.obl.obl_train.conventions.h_group.test_canonical_replay import (
     _boundary_zero_game,
 )
@@ -21,8 +24,50 @@ def test_generated_architecture_invariants_hold() -> None:
     """Enforce ownership, DAG, residue, export, and physical-size gates."""
 
     report = architecture.render()
+    responsibility_map = report.split(
+        "## Module responsibility and interface map\n", maxsplit=1
+    )[1].split("## Permitted dependency direction\n", maxsplit=1)[0]
+    mapped_modules = {
+        line.split("`")[1]
+        for line in responsibility_map.splitlines()
+        if line.startswith("| `")
+    }
+    function_report = report.split(
+        "### Affected function and method line counts\n", maxsplit=1
+    )[1].split("### Explicit decomposition and cohesion review\n", maxsplit=1)[0]
+    reported_functions: Counter[tuple[str, str, int]] = Counter()
+    for line in function_report.splitlines():
+        if not line.startswith("| `"):
+            continue
+        relative, qualified_name, line_count = (
+            column.strip() for column in line.strip("|").split("|")
+        )
+        reported_functions[
+            (
+                relative.strip("`"),
+                qualified_name.strip("`").rsplit(".", maxsplit=1)[-1],
+                int(line_count),
+            )
+        ] += 1
+
+    expected_functions: Counter[tuple[str, str, int]] = Counter()
+    for relative in architecture.AFFECTED_CURRENT_PATHS:
+        path = architecture.PACKAGE / relative
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            first_line = min(
+                (decorator.lineno for decorator in node.decorator_list),
+                default=node.lineno,
+            )
+            expected_functions[
+                (relative, node.name, (node.end_lineno or node.lineno) - first_line + 1)
+            ] += 1
 
     assert "Module responsibility and interface map" in report
+    assert mapped_modules == architecture.AFFECTED_CURRENT_PATHS
+    assert reported_functions == expected_functions
     assert "Zero-residue and deletion inventory" in report
     assert "Final public exports and no-facade proof" in report
 

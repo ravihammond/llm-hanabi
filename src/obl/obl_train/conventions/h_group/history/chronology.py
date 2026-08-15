@@ -17,66 +17,64 @@ from jax import lax
 from ..replay.limits import MAX_TRANSITIONS
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.meaning import NUM_CLASSIFIERS
-from ..solver.catalogue import solve_exact_multi_root
 from ..solver.executable import GuardedTemporalConstraintProgram
-from ..solver.vocabulary import LicenseKind
-from ..solver.results import KnowledgeWorkCounts, MultiRootExactSummary
+from ..solver.selected import solve_selected_action_plan
+from ..solver.vocabulary import KnowledgeFrameKind, LicenseKind
+from ..solver.results import KnowledgeWorkCounts
 from ..solver.cache import DEFAULT_KNOWLEDGE_CACHE_CAPACITY
 from ..solver.work import (
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
+    scheduler_knowledge_work_counts,
 )
 from .mistaken import MistakenActions
 
 
 @struct.dataclass
-class HistoricalSourceDependencies:
+class AcceptedActions:
     """One chronological dependency relation shared by historical roots.
 
     Attributes:
-        outer_observer: Scalar observer whose evidence bounds compatible worlds.
-        root_valid: Boolean vector of structurally valid accepted-action roots.
-        root_boundary: Pre-action Replay Boundary for each root.
-        root_actor: Historical actor whose convention meaning is interpreted for
+        observer: Scalar observer whose evidence bounds compatible worlds.
+        valid: Boolean vector of structurally valid accepted actions.
+        pre_action_boundary: Exact pre-action Replay Boundary for each action.
+        historical_actor: Actor whose convention meaning is interpreted for
             each root.
-        accepted_action_id: Accepted Canonical Action ID for each root.
-        root_legal_action_mask: Boolean matrix shaped
-            ``[root_count, MAX_ACTIONS]`` selecting each root's accepted action.
-        root_source_transition_mask: Boolean matrix shaped
-            ``[root_count, MAX_TRANSITIONS]`` identifying the earlier Sources
-            available to each root.
+        action_id: Accepted Canonical Action ID for each root.
+        Earlier active Sources are selected chronologically from each root's
+            pre-action Replay Boundary rather than stored as a second mask.
     """
 
-    outer_observer: jnp.ndarray
-    root_valid: jnp.ndarray
-    root_boundary: jnp.ndarray
-    root_actor: jnp.ndarray
-    accepted_action_id: jnp.ndarray
-    root_legal_action_mask: jnp.ndarray
-    root_source_transition_mask: jnp.ndarray
+    observer: jnp.ndarray
+    valid: jnp.ndarray
+    pre_action_boundary: jnp.ndarray
+    historical_actor: jnp.ndarray
+    action_id: jnp.ndarray
 
 
 def _prove_mistaken_actions(
     request: HSMEvaluationRequest,
-    dependencies: HistoricalSourceDependencies,
-    summary: MultiRootExactSummary,
+    dependencies: AcceptedActions,
+    satisfiable: jnp.ndarray,
+    universal_final_violation: jnp.ndarray,
+    universal_rule_violation: jnp.ndarray,
+    within_capacity: jnp.ndarray,
     initial: MistakenActions,
 ) -> MistakenActions:
     """Admit every newly universal historical violation simultaneously."""
 
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    root_count = min(dependencies.root_valid.shape[0], MAX_TRANSITIONS)
+    root_count = min(dependencies.valid.shape[0], MAX_TRANSITIONS)
     historical_root = (
-        summary.root_valid[:root_count]
-        & dependencies.root_valid[:root_count]
-        & (dependencies.root_boundary[:root_count] < request.target_boundary)
-        & (dependencies.accepted_action_id[:root_count] >= 0)
+        dependencies.valid[:root_count]
+        & (dependencies.pre_action_boundary[:root_count] < request.target_boundary)
+        & (dependencies.action_id[:root_count] >= 0)
     )
     proven_roots = (
         historical_root
-        & summary.within_capacity
-        & summary.satisfiable[:root_count]
-        & summary.universal_final_violation[:root_count]
+        & within_capacity
+        & satisfiable[:root_count]
+        & universal_final_violation[:root_count]
     )
     proven = (
         jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(proven_roots)
@@ -90,14 +88,14 @@ def _prove_mistaken_actions(
             proven,
             jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
             .at[:root_count]
-            .set(dependencies.root_actor[:root_count]),
+            .set(dependencies.historical_actor[:root_count]),
             initial.historical_actor,
         ),
         action_id=jnp.where(
             proven,
             jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
             .at[:root_count]
-            .set(dependencies.accepted_action_id[:root_count]),
+            .set(dependencies.action_id[:root_count]),
             initial.action_id,
         ),
         rule_violation_mask=jnp.where(
@@ -107,8 +105,128 @@ def _prove_mistaken_actions(
                 dtype=jnp.bool_,
             )
             .at[:root_count]
-            .set(summary.universal_rule_violation_mask[:root_count]),
+            .set(universal_rule_violation[:root_count]),
             initial.rule_violation_mask,
+        ),
+    )
+
+
+def _solve_accepted_actions(
+    program: GuardedTemporalConstraintProgram,
+    dependencies: AcceptedActions,
+    historical_root_valid: jnp.ndarray,
+    disabled_source_transitions: jnp.ndarray,
+    *,
+    license_row_capacity: int,
+    physical_predicate_width: int,
+    knowledge_cache_capacity: int,
+    knowledge_queries_enabled: bool,
+) -> tuple[
+    jnp.ndarray,
+    jnp.ndarray,
+    jnp.ndarray,
+    KnowledgeWorkCounts,
+    jnp.ndarray,
+]:
+    """Solve accepted roots independently through the selected-action owner."""
+
+    root_count = dependencies.valid.size
+    frames = program.knowledge_frames
+    satisfiable = jnp.zeros((root_count,), dtype=jnp.bool_)
+    universal_final = jnp.zeros((root_count,), dtype=jnp.bool_)
+    universal_rule = jnp.zeros(
+        (root_count, NUM_CLASSIFIERS), dtype=jnp.bool_
+    )
+
+    def solve_root(
+        root_id: int,
+        state: tuple[
+            jnp.ndarray,
+            jnp.ndarray,
+            jnp.ndarray,
+            KnowledgeWorkCounts,
+            jnp.ndarray,
+        ],
+    ) -> tuple[
+        jnp.ndarray,
+        jnp.ndarray,
+        jnp.ndarray,
+        KnowledgeWorkCounts,
+        jnp.ndarray,
+    ]:
+        """Solve one valid root through the action-local interpreter."""
+
+        root_satisfiable, root_final, root_rule, work, all_fit = state
+        boundary = dependencies.pre_action_boundary[root_id]
+        frame_matches = (
+            frames.valid
+            & (frames.kind == int(KnowledgeFrameKind.ONTIC))
+            & (frames.boundary == boundary)
+            & (frames.observer_player == dependencies.observer)
+        )
+        frame_exists = jnp.any(frame_matches)
+        frame_id = jnp.argmax(frame_matches).astype(jnp.int32)
+        valid = historical_root_valid[root_id] & frame_exists
+
+        def solve_valid(
+            current: tuple[
+                jnp.ndarray,
+                jnp.ndarray,
+                jnp.ndarray,
+                KnowledgeWorkCounts,
+                jnp.ndarray,
+            ],
+        ) -> tuple[
+            jnp.ndarray,
+            jnp.ndarray,
+            jnp.ndarray,
+            KnowledgeWorkCounts,
+            jnp.ndarray,
+        ]:
+            """Collect one accepted action's canonical selected solve."""
+
+            current_satisfiable, current_final, current_rule, current_work, fit = (
+                current
+            )
+            exact, root_fit = solve_selected_action_plan(
+                program,
+                frame_id=frame_id,
+                root_boundary=boundary,
+                selected_action_id=dependencies.action_id[root_id],
+                disabled_source_transitions=disabled_source_transitions,
+                license_row_capacity=license_row_capacity,
+                physical_predicate_width=physical_predicate_width,
+                knowledge_cache_capacity=knowledge_cache_capacity,
+                knowledge_queries_enabled=knowledge_queries_enabled,
+            )
+            root_work = scheduler_knowledge_work_counts(exact.scheduler).replace(
+                historical_roots_evaluated=jnp.asarray(1, dtype=jnp.int32),
+                retained_interpretations=exact.retained_interpretation_count,
+            )
+            return (
+                current_satisfiable.at[root_id].set(exact.satisfiable),
+                current_final.at[root_id].set(
+                    exact.satisfiable & exact.universal_final_violation
+                ),
+                current_rule.at[root_id].set(
+                    exact.satisfiable & exact.universal_rule_violation_mask
+                ),
+                add_knowledge_work_counts(current_work, root_work),
+                fit & root_fit,
+            )
+
+        return lax.cond(valid, solve_valid, lambda current: current, state)
+
+    return lax.fori_loop(
+        0,
+        root_count,
+        solve_root,
+        (
+            satisfiable,
+            universal_final,
+            universal_rule,
+            empty_knowledge_work_counts(),
+            jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
 
@@ -116,7 +234,7 @@ def _prove_mistaken_actions(
 def resolve_mistaken_actions(
     request: HSMEvaluationRequest,
     program: GuardedTemporalConstraintProgram,
-    dependencies: HistoricalSourceDependencies,
+    dependencies: AcceptedActions,
     initial: MistakenActions,
     *,
     iteration_bound: int = MAX_TRANSITIONS,
@@ -124,7 +242,6 @@ def resolve_mistaken_actions(
     knowledge_queries_enabled: bool = True,
     license_row_capacity: int | None = None,
     physical_predicate_width: int | None = None,
-    physical_predicate_set_capacity: int | None = None,
 ) -> tuple[MistakenActions, KnowledgeWorkCounts, jnp.ndarray]:
     """Return the least monotone Mistaken Action fixed point.
 
@@ -143,7 +260,6 @@ def resolve_mistaken_actions(
         knowledge_queries_enabled: Whether exact Knowledge Queries are present.
         license_row_capacity: Static Action License rows owned by one root.
         physical_predicate_width: Static physical predicates per license.
-        physical_predicate_set_capacity: Static physical predicate-set rows.
 
     Returns:
         The least fixed point, accumulated exact work, and capacity status.
@@ -162,9 +278,19 @@ def resolve_mistaken_actions(
         & (licenses.root_boundary < request.target_boundary)
     )
     historical_root_valid = (
-        dependencies.root_valid
-        & (dependencies.root_boundary < request.target_boundary)
-        & (dependencies.accepted_action_id >= 0)
+        dependencies.valid
+        & (dependencies.pre_action_boundary < request.target_boundary)
+        & (dependencies.action_id >= 0)
+    )
+    selected_license_capacity = (
+        program.action_licenses.valid.size
+        if license_row_capacity is None
+        else license_row_capacity
+    )
+    selected_predicate_width = (
+        program.action_licenses.physical_card_ids.shape[1]
+        if physical_predicate_width is None
+        else physical_predicate_width
     )
 
     def continue_resolving(
@@ -199,44 +325,40 @@ def resolve_mistaken_actions(
         """Solve all roots once and admit newly proven violations together."""
 
         iteration, mistaken, _, work, within_capacity = state
-        summary = solve_exact_multi_root(
+        (
+            satisfiable,
+            universal_final_violation,
+            universal_rule_violation,
+            pass_work,
+            pass_within_capacity,
+        ) = _solve_accepted_actions(
             program,
-            outer_observer=dependencies.outer_observer,
-            root_valid=historical_root_valid,
-            root_boundary=dependencies.root_boundary,
-            root_actor=dependencies.root_actor,
-            root_legal_action_mask=dependencies.root_legal_action_mask,
-            root_source_transition_mask=(dependencies.root_source_transition_mask),
-            disabled_source_transitions=mistaken.valid,
+            dependencies,
+            historical_root_valid,
+            mistaken.valid,
+            license_row_capacity=selected_license_capacity,
+            physical_predicate_width=selected_predicate_width,
             knowledge_cache_capacity=knowledge_cache_capacity,
             knowledge_queries_enabled=knowledge_queries_enabled,
-            license_row_capacity=license_row_capacity,
-            physical_predicate_width=physical_predicate_width,
-            physical_predicate_set_capacity=physical_predicate_set_capacity,
         )
         updated = _prove_mistaken_actions(
             request,
             dependencies,
-            summary,
+            satisfiable,
+            universal_final_violation,
+            universal_rule_violation,
+            pass_within_capacity,
             mistaken,
         )
-        pass_work = summary.knowledge_work.replace(
+        pass_work = pass_work.replace(
             mistaken_action_fixed_point_passes=jnp.asarray(1, dtype=jnp.int32),
-            historical_multi_root_solver_invocations=jnp.asarray(
-                1,
-                dtype=jnp.int32,
-            ),
-            historical_roots_evaluated=jnp.sum(
-                summary.root_valid,
-                dtype=jnp.int32,
-            ),
         )
         return (
             iteration + 1,
             updated,
             jnp.any(updated.valid != mistaken.valid),
             add_knowledge_work_counts(work, pass_work),
-            within_capacity & summary.within_capacity,
+            within_capacity & pass_within_capacity,
         )
 
     _, resolved, _, work, within_capacity = lax.while_loop(

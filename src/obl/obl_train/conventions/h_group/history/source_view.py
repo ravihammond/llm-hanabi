@@ -6,17 +6,16 @@ import jax
 import jax.numpy as jnp
 from jax import jit
 
-from ...replay.limits import MAX_CARDS, MAX_HAND_SIZE, NUM_IDENTITIES
-from .schema import (
+from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE, NUM_IDENTITIES
+from .source_types import SourceGraphView, ChronologicalSourceGraph
+from ..rules.relationships.schema import (
     MAX_REPLAY_RELATIONSHIPS,
-    HistoricalSemanticReplay,
-    HistoricalSemanticTape,
     Obligations,
     PlayConnections,
     RelationshipState,
 )
 
-_MAX_HISTORICAL_FOCUS_LANES = 5
+_FOCUS_IDENTITY_LANES = 5
 
 
 def _pack_replay_prerequisites(
@@ -51,10 +50,10 @@ def _pack_replay_prerequisites(
 
 
 @jit
-def replay_relationships_at_boundary(
-    tape: HistoricalSemanticTape,
+def source_graph_view(
+    graph: ChronologicalSourceGraph,
     boundary: jnp.ndarray,
-) -> HistoricalSemanticReplay:
+) -> SourceGraphView:
     """Materialize the relationship lifecycle at one Replay Boundary.
 
     The returned state is a direct projection of creation-time relationship
@@ -62,21 +61,21 @@ def replay_relationships_at_boundary(
     interpretation or translate through the generic profiler result.
 
     Args:
-        tape: Root-independent chronology compiled through the requested view.
+        graph: Root-independent chronology compiled through the requested view.
         boundary: Replay Boundary to select.
 
     Returns:
         Boundary-specific historical relationship semantics.
     """
 
-    transition_capacity = tape.sources.active.shape[0]
-    boundary_capacity = tape.boundary_projections.connection_supported.shape[0]
-    lane_capacity = transition_capacity * _MAX_HISTORICAL_FOCUS_LANES
+    transition_capacity = graph.sources.active.shape[0]
+    boundary_capacity = graph.boundary_projections.connection_supported.shape[0]
+    lane_capacity = transition_capacity * _FOCUS_IDENTITY_LANES
     safe_boundary = jnp.clip(boundary, 0, boundary_capacity - 1)
-    boundary_available = (boundary >= 0) & (boundary <= tape.built_through_boundary)
+    boundary_available = (boundary >= 0) & (boundary <= graph.built_through_boundary)
     target_projection = jax.tree.map(
         lambda values: values[safe_boundary],
-        tape.boundary_projections,
+        graph.boundary_projections,
     )
     target_projection = target_projection.replace(
         connection_supported=(
@@ -84,7 +83,7 @@ def replay_relationships_at_boundary(
         ),
         obligation_valid=target_projection.obligation_valid & boundary_available,
     )
-    sources = tape.sources
+    sources = graph.sources
     packed_sources = jax.tree.map(
         lambda values: values.reshape((lane_capacity,) + values.shape[2:]),
         sources,
@@ -96,7 +95,7 @@ def replay_relationships_at_boundary(
     transition_axis = jnp.arange(transition_capacity, dtype=jnp.int16)
     source_transition = jnp.broadcast_to(
         transition_axis[:, None],
-        (transition_capacity, _MAX_HISTORICAL_FOCUS_LANES),
+        (transition_capacity, _FOCUS_IDENTITY_LANES),
     ).reshape(lane_capacity)
 
     connection_source_indices = jnp.nonzero(
@@ -234,7 +233,7 @@ def replay_relationships_at_boundary(
 
     grouped_source_valid = packed_target.connection_supported.reshape(
         transition_capacity,
-        _MAX_HISTORICAL_FOCUS_LANES,
+        _FOCUS_IDENTITY_LANES,
     )
     grouped_source_ready = (
         packed_target.connection_supported
@@ -242,7 +241,7 @@ def replay_relationships_at_boundary(
             packed_target.current_prerequisite
             >= packed_sources.prerequisite_count
         )
-    ).reshape(transition_capacity, _MAX_HISTORICAL_FOCUS_LANES)
+    ).reshape(transition_capacity, _FOCUS_IDENTITY_LANES)
     source_unconditionally_ready = jnp.any(
         grouped_source_valid,
         axis=1,
@@ -252,7 +251,7 @@ def replay_relationships_at_boundary(
     )
     grouped_focus = packed_sources.focus_card_id.reshape(
         transition_capacity,
-        _MAX_HISTORICAL_FOCUS_LANES,
+        _FOCUS_IDENTITY_LANES,
     )
     ready_focus = jnp.max(
         jnp.where(grouped_source_ready, grouped_focus, jnp.int8(-1)),
@@ -273,7 +272,7 @@ def replay_relationships_at_boundary(
         ready_play_source_by_card,
         jnp.int16(-1),
     )
-    return HistoricalSemanticReplay(
+    return SourceGraphView(
         relationships=RelationshipState(
             play_connections=connections,
             obligations=obligations,
@@ -284,6 +283,6 @@ def replay_relationships_at_boundary(
         ),
         sources=sources,
         target=target_projection,
-        timeline=tape.timeline,
+        chronology=graph.chronology,
         ready_play_source_by_card=ready_play_source_by_card,
     )

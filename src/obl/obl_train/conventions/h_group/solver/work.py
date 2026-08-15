@@ -52,7 +52,6 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         semantic_cells_verified=zero,
         semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
         mistaken_action_fixed_point_passes=zero,
-        historical_multi_root_solver_invocations=zero,
         historical_roots_evaluated=zero,
         decision_choice_attempts=zero,
         immediately_inconsistent_choices=zero,
@@ -85,6 +84,59 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         per_decision_counter_overflow=jnp.zeros(
             (MAX_DECISION_DIAGNOSTIC_ROWS, 4),
             dtype=jnp.bool_,
+        ),
+    )
+
+
+def scheduler_knowledge_work_counts(
+    scheduler: SchedulerDiagnostics,
+) -> KnowledgeWorkCounts:
+    """Project one canonical action-local scheduler to shared work counts."""
+
+    return empty_knowledge_work_counts().replace(
+        frame_solve_requests=scheduler.knowledge_frame_solve_requests,
+        frame_cache_hits=scheduler.knowledge_frame_cache_hits,
+        frame_cache_misses=scheduler.knowledge_frame_cache_misses,
+        frame_cache_fallbacks=scheduler.knowledge_frame_cache_fallbacks,
+        query_cache_hits=scheduler.knowledge_query_cache_hits,
+        query_cache_misses=scheduler.knowledge_query_cache_misses,
+        query_cache_fallbacks=scheduler.knowledge_query_cache_fallbacks,
+        cardinality_passes_avoided=scheduler.cardinality_passes_avoided,
+        cardinality_propagation_passes=scheduler.cardinality_propagation_passes,
+        matching_requests=scheduler.matching_requests,
+        complete_matching_traversals=scheduler.complete_matching_traversals,
+        exact_matching_reused_results=scheduler.exact_matching_reused_results,
+        supported_identity_edges=scheduler.supported_identity_edges,
+        matching_avoided_duplicate_work=(scheduler.matching_avoided_duplicate_work),
+        semantic_cells_attempted=scheduler.semantic_cell_attempt_count,
+        semantic_cells_verified=scheduler.semantic_cell_verified_count,
+        semantic_cell_counter_overflow=scheduler.counter_overflow,
+        decision_choice_attempts=scheduler.choice_attempt_count,
+        immediately_inconsistent_choices=(
+            scheduler.immediately_inconsistent_choice_count
+        ),
+        completed_residuals=scheduler.completed_branch_count,
+        completed_state_reuses=scheduler.reused_residual_count,
+        cache_misses=scheduler.cache_miss_count,
+        cache_fallbacks=scheduler.cache_fallback_count,
+        search_decision_mask=pad_profile_decision_axis(
+            scheduler.search_decision_mask
+        ),
+        per_decision_choice_attempts=pad_profile_decision_axis(
+            scheduler.decision_choice_attempt_count
+        ),
+        per_decision_feasible_children=pad_profile_decision_axis(
+            scheduler.decision_feasible_child_count
+        ),
+        per_decision_contradictory_children=pad_profile_decision_axis(
+            scheduler.decision_contradictory_child_count
+        ),
+        per_decision_completed_residuals=pad_profile_decision_axis(
+            scheduler.decision_completed_residual_count
+        ),
+        search_counter_overflow=scheduler.counter_overflow,
+        per_decision_counter_overflow=pad_profile_decision_axis(
+            scheduler.decision_counter_overflow
         ),
     )
 
@@ -291,7 +343,6 @@ def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
         semantic_cells_verified=work.semantic_cells_verified,
         semantic_cell_counter_overflow=work.semantic_cell_counter_overflow,
         mistaken_action_fixed_point_passes=jnp.asarray(0, dtype=jnp.int32),
-        historical_multi_root_solver_invocations=jnp.asarray(0, dtype=jnp.int32),
         historical_roots_evaluated=jnp.asarray(0, dtype=jnp.int32),
         decision_choice_attempts=jnp.asarray(0, dtype=jnp.int32),
         immediately_inconsistent_choices=jnp.asarray(0, dtype=jnp.int32),

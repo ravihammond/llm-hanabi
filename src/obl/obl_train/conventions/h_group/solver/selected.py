@@ -9,13 +9,17 @@ and completed-residual reuse.
 
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 from jax import lax
 
 from ..replay.limits import (
     MAX_ACTIONS,
+    MAX_TRANSITIONS,
 )
+from .action_licenses import compact_action_licenses
 from .hierarchy import reduce_hierarchy
 from .vocabulary import NUM_CLASSIFIERS
 from .executable import GuardedTemporalConstraintProgram
@@ -663,3 +667,110 @@ def _enumerate_selected_program(
         knowledge_queries_enabled=knowledge_queries_enabled,
     )
     return result.selected
+
+
+@partial(
+    jax.jit,
+    static_argnames=(
+        "license_row_capacity",
+        "physical_predicate_width",
+        "merge_cache_capacity",
+        "knowledge_cache_capacity",
+        "knowledge_queries_enabled",
+    ),
+)
+def solve_selected_action_plan(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    root_boundary: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    disabled_source_transitions: jnp.ndarray,
+    license_row_capacity: int,
+    physical_predicate_width: int,
+    reverse_values: bool = False,
+    most_constrained_first: bool = True,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+) -> tuple[ExactSelectedSolveResult, jnp.ndarray]:
+    """Solve one root/action slice of the canonical guarded plan.
+
+    Current training and accepted historical actions call this same interface.
+    The root coordinate selects Action Licenses and makes only earlier,
+    non-retracted convention Sources active. Literal Sources are immutable.
+
+    Args:
+        program: Canonical guarded plan containing action-local rule rows.
+        frame_id: Observer-relative physical Knowledge Frame for exact solving.
+        root_boundary: Exact pre-action Replay Boundary owned by the root.
+        selected_action_id: Authority-accepted Canonical Action ID.
+        disabled_source_transitions: Monotone Mistaken Action Source mask.
+        license_row_capacity: Static selected-action license bound.
+        physical_predicate_width: Static predicates retained per license.
+        reverse_values: Whether finite values are traversed in reverse.
+        most_constrained_first: Whether narrower domains sort first.
+        enable_relevance_pruning: Whether semantic don't-cares collapse.
+        merge_cache_capacity: Correctness-neutral completed-state cache rows.
+        knowledge_cache_capacity: Correctness-neutral knowledge cache rows.
+        knowledge_queries_enabled: Whether exact Knowledge Queries run.
+
+    Returns:
+        The exact selected result and whether every selected row fit.
+    """
+
+    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
+        raise ValueError("performance cache capacities must be non-negative")
+    if not 0 < license_row_capacity <= program.action_licenses.valid.size:
+        raise ValueError("selected Action License capacity is invalid")
+    source_transition = program.sources.source_transition_index.astype(jnp.int32)
+    source_in_range = (source_transition >= 0) & (
+        source_transition < MAX_TRANSITIONS
+    )
+    safe_source_transition = jnp.clip(source_transition, 0, MAX_TRANSITIONS - 1)
+    source_active = program.sources.literal | (
+        source_in_range
+        & (source_transition < root_boundary)
+        & ~disabled_source_transitions[safe_source_transition]
+    )
+    program = program.replace(
+        sources=program.sources.replace(valid=program.sources.valid & source_active)
+    )
+    licenses = program.action_licenses
+    selected_rows = (
+        licenses.valid
+        & (licenses.root_boundary == root_boundary)
+        & (licenses.action_id == selected_action_id)
+    )
+    raw_count = jnp.sum(selected_rows, dtype=jnp.int32)
+    predicate_width_fits = jnp.all(
+        ~selected_rows
+        | (licenses.physical_predicate_count <= physical_predicate_width)
+    )
+    compact = compact_action_licenses(
+        licenses,
+        selected_rows,
+        capacity=license_row_capacity,
+        physical_predicate_width=physical_predicate_width,
+    )
+    within_capacity = (
+        (raw_count <= license_row_capacity)
+        & predicate_width_fits
+        & (compact.count <= compact.valid.size)
+    )
+    selected_program = program.replace(action_licenses=compact)
+    return (
+        _enumerate_selected_program(
+            selected_program,
+            frame_id=frame_id,
+            selected_action_id=selected_action_id,
+            reverse_values=reverse_values,
+            most_constrained_first=most_constrained_first,
+            enable_relevance_pruning=enable_relevance_pruning,
+            merge_cache_capacity=merge_cache_capacity,
+            knowledge_cache_capacity=knowledge_cache_capacity,
+            knowledge_queries_enabled=knowledge_queries_enabled,
+        ),
+        within_capacity,
+    )

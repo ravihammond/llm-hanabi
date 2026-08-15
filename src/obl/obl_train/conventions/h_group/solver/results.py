@@ -69,8 +69,7 @@ class KnowledgeWorkCounts:
         semantic_cell_counter_overflow: Whether either semantic-cell counter
             saturated.
         mistaken_action_fixed_point_passes: Historical fixed-point iterations.
-        historical_multi_root_solver_invocations: Historical shared solves.
-        historical_roots_evaluated: Past semantic roots included in those solves.
+        historical_roots_evaluated: Past semantic roots evaluated by trust passes.
         decision_choice_attempts: Candidate Decision values attempted.
         immediately_inconsistent_choices: Choices rejected by propagation.
         completed_residuals: Search leaves handed to exact reducers.
@@ -105,7 +104,6 @@ class KnowledgeWorkCounts:
     semantic_cells_verified: jnp.ndarray
     semantic_cell_counter_overflow: jnp.ndarray
     mistaken_action_fixed_point_passes: jnp.ndarray
-    historical_multi_root_solver_invocations: jnp.ndarray
     historical_roots_evaluated: jnp.ndarray
     decision_choice_attempts: jnp.ndarray
     immediately_inconsistent_choices: jnp.ndarray
@@ -121,33 +119,6 @@ class KnowledgeWorkCounts:
     per_decision_completed_residuals: jnp.ndarray
     search_counter_overflow: jnp.ndarray
     per_decision_counter_overflow: jnp.ndarray
-
-
-@struct.dataclass
-class MultiRootExactSummary:
-    """Minimal exact outcomes for every compiled semantic root.
-
-    This is the only exact-solver surface consumed by the Mistaken Action
-    fixed point. It deliberately has no output-contribution or
-    public-result fields: one row answers only whether the accepted action at
-    that historical root is satisfiable and universally violating.
-
-    Attributes:
-        root_valid: Roots included in the fused exact evaluation.
-        satisfiable: Whether each root has at least one feasible physical world.
-        universal_final_violation: Whether every feasible world finally violates.
-        universal_rule_violation_mask: Rule rows violating in every feasible
-            world for each root.
-        within_capacity: Whether every root-local semantic working set fit.
-        knowledge_work: Exact knowledge/cache work performed across all roots.
-    """
-
-    root_valid: jnp.ndarray
-    satisfiable: jnp.ndarray
-    universal_final_violation: jnp.ndarray
-    universal_rule_violation_mask: jnp.ndarray
-    within_capacity: jnp.ndarray
-    knowledge_work: KnowledgeWorkCounts
 
 
 @struct.dataclass
@@ -388,12 +359,3 @@ class _SelectedInterpretationAggregate:
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
     supported_output_active: jnp.ndarray
-
-
-@struct.dataclass
-class _MultiRootInterpretationAggregate:
-    """Universal reducers for one fused semantic-root batch."""
-
-    count: jnp.ndarray
-    universal_rule_violation: jnp.ndarray
-    universal_final_violation: jnp.ndarray

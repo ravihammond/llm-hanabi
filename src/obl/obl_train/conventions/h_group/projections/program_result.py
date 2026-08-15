@@ -26,16 +26,15 @@ from ..solver.cache import (
     DEFAULT_COMPLETED_STATE_CAPACITY,
     DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 )
-from ..solver.catalogue import (
-    solve_exact_catalogue_program,
-    solve_exact_selected_program,
-)
+from ..solver.catalogue import solve_exact_catalogue_program
 from ..solver.executable import GuardedTemporalConstraintProgram
 from ..solver.knowledge_plan import knowledge_frame_id
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
+from ..solver.selected import solve_selected_action_plan
 from ..solver.vocabulary import KnowledgeFrameKind, OutputKind
+from ..solver.work import scheduler_knowledge_work_counts
 from .semantic import HSMResult
-from .work import merge_knowledge_work_diagnostics, scheduler_knowledge_work_counts
+from .work import merge_knowledge_work_diagnostics
 
 
 def _pad_diagnostic_axis(
@@ -187,6 +186,9 @@ def _project_selected_action(
     result: HSMResult,
     selected_action_id: jnp.ndarray,
     *,
+    disabled_source_transitions: jnp.ndarray,
+    selected_license_capacity: int,
+    selected_physical_predicate_width: int,
     merge_cache_capacity: int,
     knowledge_cache_capacity: int,
     knowledge_queries_enabled: bool,
@@ -201,10 +203,14 @@ def _project_selected_action(
         archive.num_players,
         KnowledgeFrameKind.ONTIC,
     )
-    exact = solve_exact_selected_program(
+    exact, selected_fit = solve_selected_action_plan(
         program,
         frame_id=frame_id,
+        root_boundary=request.target_boundary,
         selected_action_id=selected_action_id,
+        disabled_source_transitions=disabled_source_transitions,
+        license_row_capacity=selected_license_capacity,
+        physical_predicate_width=selected_physical_predicate_width,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
@@ -268,7 +274,9 @@ def _project_selected_action(
     )
     capacity = result.capacity_diagnostics.replace(
         within_proven_capacity=(
-            result.capacity_diagnostics.within_proven_capacity & within_capacity
+            result.capacity_diagnostics.within_proven_capacity
+            & within_capacity
+            & selected_fit
         )
     )
     return result.replace(
@@ -551,32 +559,36 @@ def solve_compiled_action_plan(
         projected into the supplied fixed-shape result template.
     """
 
-    program = _disable_nonliteral_sources(
-        program, request, disabled_source_transitions
-    )
-    program, licenses_fit = _compact_target_action_licenses(
-        program,
-        request,
-        catalogue_actions=catalogue_actions,
-        selected_action_id=selected_action_id,
-        selected_license_capacity=selected_license_capacity,
-        selected_physical_predicate_width=selected_physical_predicate_width,
-    )
-    within_capacity = within_capacity & licenses_fit
     if not catalogue_actions:
         if selected_action_id is None:
             raise ValueError("selected aggregation requires one Canonical Action ID")
+        if selected_license_capacity is None or selected_physical_predicate_width is None:
+            raise ValueError("selected aggregation requires static license bounds")
         return _project_selected_action(
             program,
             boundary,
             request,
             result,
             selected_action_id,
+            disabled_source_transitions=disabled_source_transitions,
+            selected_license_capacity=selected_license_capacity,
+            selected_physical_predicate_width=selected_physical_predicate_width,
             merge_cache_capacity=merge_cache_capacity,
             knowledge_cache_capacity=knowledge_cache_capacity,
             knowledge_queries_enabled=knowledge_queries_enabled,
             within_capacity=within_capacity,
         )
+    program = _disable_nonliteral_sources(
+        program, request, disabled_source_transitions
+    )
+    program, licenses_fit = _compact_target_action_licenses(
+        program,
+        request,
+        catalogue_actions=True,
+        selected_action_id=None,
+        selected_license_capacity=None,
+        selected_physical_predicate_width=None,
+    )
     return _project_catalogue(
         program,
         boundary,
@@ -584,5 +596,5 @@ def solve_compiled_action_plan(
         result,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
-        within_capacity=within_capacity,
+        within_capacity=within_capacity & licenses_fit,
     )

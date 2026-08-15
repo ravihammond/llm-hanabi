@@ -1,4 +1,4 @@
-"""Emit current Play/Discard behavior into the canonical executable plan."""
+"""Emit action-local Play/Discard behavior into the canonical executable plan."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from ..clues.availability import direct_qualifying_clue_remains
 from ..evidence import empty_action_classification
 from ..meaning import Classifier, FocusedMeaning
 from ..relationships.responses import (
-    compile_current_relationship_catalogue,
-    install_current_relationship_rows,
+    compile_action_relationships,
+    install_action_relationship_rows,
 )
-from ..relationships.schema import HistoricalSemanticReplay
-from .classification import compile_current_play_discard_classification
+from ..relationships.schema import RelationshipState
+from .classification import compile_play_discard_classification
 
 
-def _append_historical_save_response_licenses(
+def _append_source_save_response_licenses(
     program: GuardedTemporalConstraintProgram,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
@@ -189,17 +189,17 @@ def _append_historical_save_response_licenses(
     return program.replace(action_licenses=licenses), within_capacity
 
 
-def append_current_play_discard_plan(
+def append_play_discard_action_plan(
     program: GuardedTemporalConstraintProgram,
     boundary: PreparedReplayBoundary,
     request: HSMEvaluationRequest,
-    historical_replay: HistoricalSemanticReplay,
+    source_relationships: RelationshipState,
     candidate_identity_masks: jnp.ndarray,
     early_game: jnp.ndarray,
     *,
     retained_action_id: jnp.ndarray | None = None,
 ) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
-    """Append current Play/Discard and response licenses directly.
+    """Append one action-local Play/Discard and response plan directly.
 
     Historical clue interpretation has already emitted its canonical Sources
     and relationships. This consumer projects only response readiness and
@@ -210,29 +210,29 @@ def append_current_play_discard_plan(
         program: Canonical executable plan receiving current Action Licenses.
         boundary: Prepared current replay boundary.
         request: Authority legality and evaluation coordinate.
-        historical_replay: Accepted historical relationship projection.
+        source_relationships: Accepted chronological relationship projection.
         candidate_identity_masks: Exact current-actor hand domains.
         early_game: Whether public history remains in Early Game.
-        retained_action_id: Optional width-one current action selection.
+        retained_action_id: Optional width-one action selection.
 
     Returns:
         Updated plan and a scalar capacity proof.
     """
 
     classification = empty_action_classification(request.action_count)
-    relationships = compile_current_relationship_catalogue(
+    relationships = compile_action_relationships(
         boundary,
         request,
-        historical_replay.relationships.play_connections,
-        historical_replay.relationships.obligations,
+        source_relationships.play_connections,
+        source_relationships.obligations,
     )
-    classification = install_current_relationship_rows(classification, relationships)
+    classification = install_action_relationship_rows(classification, relationships)
     clue_remains = direct_qualifying_clue_remains(
         boundary,
         request,
-        historical_replay.relationships.obligations,
+        source_relationships.obligations,
     )
-    classification = compile_current_play_discard_classification(
+    classification = compile_play_discard_classification(
         boundary,
         request,
         classification,
@@ -267,7 +267,7 @@ def append_current_play_discard_plan(
         rule_violation=classification.rule_violation_mask[classifier_ids],
     )
     program = program.replace(action_licenses=licenses)
-    program, save_responses_fit = _append_historical_save_response_licenses(
+    program, save_responses_fit = _append_source_save_response_licenses(
         program,
         boundary,
         request,
