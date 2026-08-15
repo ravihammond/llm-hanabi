@@ -154,9 +154,6 @@ def append_rule_outputs(
         inherited_decision_id=plan.provenance.inherited_decision_id.at[
             provenance_target
         ].set(-1, mode="drop"),
-        evidence_id=plan.provenance.evidence_id.at[provenance_target].set(
-            -1, mode="drop"
-        ),
         boundary=plan.provenance.boundary.at[provenance_target].set(
             jnp.where(write, request.target_boundary, -1), mode="drop"
         ),

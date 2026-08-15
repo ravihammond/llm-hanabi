@@ -82,9 +82,9 @@ def _append_connection_tables(
         valid=plan.play_connections.valid.at[connection_target].set(
             connection_write, mode="drop"
         ),
-        relationship_id=plan.play_connections.relationship_id.at[
-            connection_target
-        ].set(jnp.where(connection_write, relationship_id, -1), mode="drop"),
+        relationship_id=plan.play_connections.relationship_id.at[connection_target].set(
+            jnp.where(connection_write, relationship_id, -1), mode="drop"
+        ),
         source_id=plan.play_connections.source_id.at[connection_target].set(
             jnp.where(connection_write, source_id, -1), mode="drop"
         ),
@@ -118,9 +118,7 @@ def _append_connection_tables(
             )
         ),
         physical_predicate_set_ids=(
-            plan.play_connections.physical_predicate_set_ids.at[
-                connection_target
-            ].set(
+            plan.play_connections.physical_predicate_set_ids.at[connection_target].set(
                 jnp.where(
                     connection_write,
                     physical_predicate_set_ids,
@@ -159,9 +157,9 @@ def _append_connection_tables(
         relationship_id=plan.play_prerequisites.relationship_id.at[
             prerequisite_target
         ].set(jnp.where(prerequisite_write, relationship_id, -1), mode="drop"),
-        connection_id=plan.play_prerequisites.connection_id.at[
-            prerequisite_target
-        ].set(jnp.where(prerequisite_write, connection_start, -1), mode="drop"),
+        connection_id=plan.play_prerequisites.connection_id.at[prerequisite_target].set(
+            jnp.where(prerequisite_write, connection_start, -1), mode="drop"
+        ),
         order=plan.play_prerequisites.order.at[prerequisite_target].set(
             jnp.where(prerequisite_write, prerequisite_axis, 0), mode="drop"
         ),
@@ -184,9 +182,7 @@ def _append_connection_tables(
             jnp.where(prerequisite_write, prerequisite_kinds, 0).astype(jnp.uint8),
             mode="drop",
         ),
-        identity_mask=plan.play_prerequisites.identity_mask.at[
-            prerequisite_target
-        ].set(
+        identity_mask=plan.play_prerequisites.identity_mask.at[prerequisite_target].set(
             jnp.where(
                 prerequisite_write,
                 prerequisite_identity_masks,
@@ -211,9 +207,7 @@ def _append_connection_tables(
             decision_start + 1 + prerequisite_count,
             decision_start,
         ),
-        valid=plan.decisions.valid.at[decision_target].set(
-            decision_write, mode="drop"
-        ),
+        valid=plan.decisions.valid.at[decision_target].set(decision_write, mode="drop"),
         kind=plan.decisions.kind.at[decision_target].set(
             jnp.where(
                 decision_write,
@@ -267,9 +261,9 @@ def _append_connection_tables(
         connection_id=plan.progress.connection_id.at[progress_target].set(
             jnp.where(connection_write, connection_start, -1), mode="drop"
         ),
-        progress_decision_id=plan.progress.progress_decision_id.at[
-            progress_target
-        ].set(progress_decision_id, mode="drop"),
+        progress_decision_id=plan.progress.progress_decision_id.at[progress_target].set(
+            progress_decision_id, mode="drop"
+        ),
         satisfied_prefix=plan.progress.satisfied_prefix.at[progress_target].set(
             0, mode="drop"
         ),
@@ -402,9 +396,7 @@ def _append_obligation_tables(
         count=jnp.where(
             obligation_write, witness_start + candidate_count, witness_start
         ),
-        valid=plan.witnesses.valid.at[witness_target].set(
-            witness_write, mode="drop"
-        ),
+        valid=plan.witnesses.valid.at[witness_target].set(witness_write, mode="drop"),
         relationship_id=plan.witnesses.relationship_id.at[witness_target].set(
             jnp.where(witness_write, relationship_id, -1), mode="drop"
         ),
@@ -423,9 +415,9 @@ def _append_obligation_tables(
         card_id=plan.witnesses.card_id.at[witness_target].set(
             jnp.where(witness_write, candidate_card_ids, -1), mode="drop"
         ),
-        identity_decision_id=plan.witnesses.identity_decision_id.at[
-            witness_target
-        ].set(jnp.where(witness_write, candidate_card_ids, -1), mode="drop"),
+        identity_decision_id=plan.witnesses.identity_decision_id.at[witness_target].set(
+            jnp.where(witness_write, candidate_card_ids, -1), mode="drop"
+        ),
         guard_id=plan.witnesses.guard_id.at[witness_target].set(
             jnp.where(witness_write, guard_id, -1), mode="drop"
         ),
@@ -458,9 +450,9 @@ def _append_obligation_tables(
         connection_id=plan.obligations.connection_id.at[obligation_target].set(
             jnp.where(obligation_write, connection_id, -1), mode="drop"
         ),
-        owner_decision_id=plan.obligations.owner_decision_id.at[
-            obligation_target
-        ].set(jnp.where(obligation_write, owner_decision_id, -1), mode="drop"),
+        owner_decision_id=plan.obligations.owner_decision_id.at[obligation_target].set(
+            jnp.where(obligation_write, owner_decision_id, -1), mode="drop"
+        ),
         progress_decision_id=plan.obligations.progress_decision_id.at[
             obligation_target
         ].set(jnp.where(obligation_write, progress_decision_id, -1), mode="drop"),
@@ -498,9 +490,9 @@ def _append_obligation_tables(
         connection_id=plan.progress.connection_id.at[progress_target].set(
             jnp.where(obligation_write, connection_id, -1), mode="drop"
         ),
-        progress_decision_id=plan.progress.progress_decision_id.at[
-            progress_target
-        ].set(jnp.where(obligation_write, progress_decision_id, -1), mode="drop"),
+        progress_decision_id=plan.progress.progress_decision_id.at[progress_target].set(
+            jnp.where(obligation_write, progress_decision_id, -1), mode="drop"
+        ),
         satisfied_prefix=plan.progress.satisfied_prefix.at[progress_target].set(
             0, mode="drop"
         ),
@@ -645,9 +637,7 @@ def _append_relationship_outputs(
     output_provenance_ids = provenance_start + local_axis
     outputs = plan.output_contributions.replace(
         count=jnp.where(within_capacity, output_start + local_count, output_start),
-        valid=plan.output_contributions.valid.at[output_target].set(
-            write, mode="drop"
-        ),
+        valid=plan.output_contributions.valid.at[output_target].set(write, mode="drop"),
         positive=plan.output_contributions.positive.at[output_target].set(
             write, mode="drop"
         ),
@@ -672,9 +662,9 @@ def _append_relationship_outputs(
             ].set(0, mode="drop")
         ),
         physical_predicate_set_ids=(
-            plan.output_contributions.physical_predicate_set_ids.at[
-                output_target
-            ].set(-1, mode="drop")
+            plan.output_contributions.physical_predicate_set_ids.at[output_target].set(
+                -1, mode="drop"
+            )
         ),
         physical_predicate_set_expected=(
             plan.output_contributions.physical_predicate_set_expected.at[
@@ -696,18 +686,18 @@ def _append_relationship_outputs(
         source_id=plan.output_contributions.source_id.at[output_target].set(
             jnp.where(write, source_id, -1), mode="drop"
         ),
-        auxiliary_index=plan.output_contributions.auxiliary_index.at[
-            output_target
-        ].set(jnp.where(write, selected_auxiliary, -1), mode="drop"),
+        auxiliary_index=plan.output_contributions.auxiliary_index.at[output_target].set(
+            jnp.where(write, selected_auxiliary, -1), mode="drop"
+        ),
         identity_mask=plan.output_contributions.identity_mask.at[output_target].set(
             jnp.where(write, selected_identity_mask, jnp.uint32(0)), mode="drop"
         ),
         historical_actor=plan.output_contributions.historical_actor.at[
             output_target
         ].set(jnp.where(write, acting_player, -1).astype(jnp.int8), mode="drop"),
-        outer_observer=plan.output_contributions.outer_observer.at[
-            output_target
-        ].set(jnp.where(write, outer_observer, -1).astype(jnp.int8), mode="drop"),
+        outer_observer=plan.output_contributions.outer_observer.at[output_target].set(
+            jnp.where(write, outer_observer, -1).astype(jnp.int8), mode="drop"
+        ),
         application_rule_id=plan.output_contributions.application_rule_id.at[
             output_target
         ].set(jnp.where(write, selected_rule, -1), mode="drop"),
@@ -737,9 +727,7 @@ def _append_relationship_outputs(
             )
         ),
         application_provenance_id=(
-            plan.output_contributions.application_provenance_id.at[
-                output_target
-            ].set(
+            plan.output_contributions.application_provenance_id.at[output_target].set(
                 jnp.where(
                     write,
                     selected_subject_id,
@@ -770,9 +758,6 @@ def _append_relationship_outputs(
             plan.provenance.inherited_decision_id.at[provenance_target].set(
                 -1, mode="drop"
             )
-        ),
-        evidence_id=plan.provenance.evidence_id.at[provenance_target].set(
-            -1, mode="drop"
         ),
         boundary=plan.provenance.boundary.at[provenance_target].set(
             jnp.where(write, request.target_boundary, -1), mode="drop"
@@ -925,10 +910,7 @@ def append_clue_relationship_rows(
             output_start + relationship_output_count
             <= plan.output_contributions.valid.size
         )
-        & (
-            provenance_start + relationship_output_count
-            <= plan.provenance.valid.size
-        )
+        & (provenance_start + relationship_output_count <= plan.provenance.valid.size)
     )
     plan, connection_id = _append_connection_tables(
         plan,

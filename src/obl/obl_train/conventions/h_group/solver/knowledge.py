@@ -1,4 +1,4 @@
-"""Solve observer-relative knowledge frames and derived knowledge queries.
+"""Solve observer-relative knowledge frames.
 
 The routines combine monotone domain propagation, bounded search, and
 solver-owned caches without exposing intermediate mutable frames. Returned
@@ -10,37 +10,24 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES
 from .plan import ActionLocalPlan
-from .vocabulary import KnowledgeQueryKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 from .cache import (
     KnowledgeWorkCache,
     knowledge_key_hash,
     cardinality_cache_lookup,
     cardinality_cache_store,
-    empty_knowledge_work_cache,
     knowledge_frame_cache_lookup,
     knowledge_frame_cache_store,
-    query_cache_lookup,
-    query_cache_store,
 )
 from .cardinality import propagate_cardinalities
 from .matching import has_complete_copy_assignment, enforce_copy_feasibility
-from .predicates import guard_is_true, source_is_active
 from .propagation import prepare_knowledge_frame_domains
 from .matching import FrameSolution
-from .state import SolverState, initialize_solver_state, narrow_decision
+from .state import SolverState, initialize_solver_state
 from .work import saturating_add_count
 
 
@@ -302,159 +289,6 @@ def solve_knowledge_frame_cached(
         )
 
     return lax.cond(hit, lambda current: (cached, current), compute, work)
-
-
-def solve_knowledge_queries_cached(
-    plan: ActionLocalPlan,
-    state: SolverState,
-    work: KnowledgeWorkCache,
-) -> tuple[SolverState, KnowledgeWorkCache]:
-    """Resolve dependency-ordered queries with exact request-local reuse."""
-
-    queries = plan.knowledge_queries
-
-    def solve_query(index, current):
-        """Resolve one dependency-ordered knowledge query into its Decision."""
-
-        current_state, current_work = current
-        active = (
-            queries.valid[index]
-            & guard_is_true(
-                plan, current_state.decision_domains, queries.guard_id[index]
-            )
-            & source_is_active(
-                plan,
-                current_state,
-                queries.source_id[index],
-                queries.frame_id[index],
-            )
-        )
-
-        def resolve(value):
-            """Solve or reuse one active query and narrow its result Decision."""
-
-            value_state, value_work = value
-            query_mask = queries.identity_mask[index]
-            is_possible = queries.kind[index] == int(KnowledgeQueryKind.POSSIBLE)
-            assumption = jnp.where(
-                is_possible,
-                query_mask,
-                jnp.uint32(_FULL_IDENTITY_MASK) & ~query_mask,
-            )
-            query_hit, cached_answer = query_cache_lookup(
-                value_work.queries,
-                kind=queries.kind[index],
-                frame_id=queries.frame_id[index],
-                card_id=queries.card_id[index],
-                identity_mask=queries.identity_mask[index],
-                decision_domains=value_state.decision_domains,
-                consistent=value_state.consistent,
-            )
-            query_room = (
-                jnp.any(~value_work.queries.valid)
-                if value_work.queries.valid.shape[0] > 0
-                else jnp.asarray(False)
-            )
-
-            def compute(work_value: KnowledgeWorkCache):
-                """Compute one guarded query result and complete cache update.
-
-                Args:
-                    work_value: Current bounded knowledge-work caches.
-
-                Returns:
-                    Boolean query result, consistency bit, and updated caches.
-                    All card domains retain the solver's fixed Stable-Card axis.
-                """
-
-                subsolve, work_value = solve_knowledge_frame_cached(
-                    plan,
-                    queries.frame_id[index],
-                    value_state,
-                    work_value,
-                    assumed_card_id=queries.card_id[index],
-                    assumed_identity_mask=assumption,
-                )
-                # Marginals alone are insufficient for exact epistemic answers.
-                satisfiable = subsolve.satisfiable & has_feasible_frame_candidate(
-                    plan,
-                    queries.frame_id[index],
-                    value_state,
-                    subsolve,
-                )
-                answer = jnp.where(is_possible, satisfiable, ~satisfiable)
-                return answer, work_value.replace(
-                    queries=query_cache_store(
-                        work_value.queries,
-                        kind=queries.kind[index],
-                        frame_id=queries.frame_id[index],
-                        card_id=queries.card_id[index],
-                        identity_mask=queries.identity_mask[index],
-                        decision_domains=value_state.decision_domains,
-                        consistent=value_state.consistent,
-                        answer=answer,
-                    )
-                )
-
-            answer, value_work = lax.cond(
-                query_hit,
-                lambda work_value: (cached_answer, work_value),
-                compute,
-                value_work,
-            )
-            value_work = value_work.replace(
-                query_cache_hits=saturating_add_count(
-                    value_work.query_cache_hits,
-                    query_hit.astype(jnp.int32),
-                ),
-                query_cache_misses=saturating_add_count(
-                    value_work.query_cache_misses,
-                    (~query_hit).astype(jnp.int32),
-                ),
-                query_cache_fallbacks=saturating_add_count(
-                    value_work.query_cache_fallbacks,
-                    (~query_hit & ~query_room).astype(jnp.int32),
-                ),
-            )
-            answer_domain = jnp.where(answer, jnp.uint32(2), jnp.uint32(1))
-            return (
-                narrow_decision(
-                    value_state,
-                    plan,
-                    queries.result_decision_id[index],
-                    answer_domain,
-                ),
-                value_work,
-            )
-
-        return lax.cond(active, resolve, lambda value: value, current)
-
-    # Every complete dependency of row i is owned by a row < i. One prefix pass
-    # therefore observes final dependency values exactly once. This is O(Q)
-    # dynamic work; a fixed-point rescan would be O(Q²) in the longest chain.
-    return lax.fori_loop(0, queries.count, solve_query, (state, work))
-
-
-def solve_knowledge_queries(
-    plan: ActionLocalPlan,
-    state: SolverState,
-) -> SolverState:
-    """Resolve dependency-ordered POSSIBLE and KNOWN rows by exact subsolves.
-
-    Args:
-        plan: Compiled plan with dependency-ordered exact query rows.
-        state: Complete Decision context for the owning Knowledge Frames.
-
-    Returns:
-        State narrowed by every active exact query answer.
-    """
-
-    solved, _ = solve_knowledge_queries_cached(
-        plan,
-        state,
-        empty_knowledge_work_cache(plan, capacity=0),
-    )
-    return solved
 
 
 def has_feasible_frame_candidate(

@@ -15,23 +15,13 @@ from ..replay.limits import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     NUM_IDENTITIES,
-    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from .plan import ActionLocalPlan
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 from .predicates import (
     PredicateFormulaTruth,
-    evidence_is_available,
     guard_is_true,
     physical_predicate_set_conjunction_truth,
     predicate_formula_gate_holds,
@@ -40,6 +30,7 @@ from .predicates import (
     predicate_formula_truth,
 )
 from .state import SolverState
+
 
 @struct.dataclass
 class _PlayConnectionPackageRelations:
@@ -102,9 +93,7 @@ def _play_connection_package_relations(
         )
     )
     safe_connection_decisions = jnp.maximum(connections.identity_decision_id, 0)
-    safe_prerequisite_decisions = jnp.maximum(
-        prerequisites.identity_decision_id, 0
-    )
+    safe_prerequisite_decisions = jnp.maximum(prerequisites.identity_decision_id, 0)
     safe_connection_cards = jnp.maximum(connections.focus_card_id, 0)
     safe_prerequisite_cards = jnp.maximum(prerequisites.card_id, 0)
     card_valid = physical_identity_domains != 0
@@ -389,12 +378,8 @@ def _apply_identity_relations(
         relations.owned_prerequisite_valid
         & prerequisite_active[relations.owned_prerequisite_id]
     )
-    owned_prerequisite_cards = safe_prerequisite_cards[
-        relations.owned_prerequisite_id
-    ]
-    owned_prerequisite_masks = prerequisite_masks[
-        relations.owned_prerequisite_id
-    ]
+    owned_prerequisite_cards = safe_prerequisite_cards[relations.owned_prerequisite_id]
+    owned_prerequisite_masks = prerequisite_masks[relations.owned_prerequisite_id]
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     prerequisite_for_card = owned_prerequisite[:, :, None] & (
         owned_prerequisite_cards[:, :, None] == card_axis[None, None, :]
@@ -519,13 +504,8 @@ def prepare_knowledge_frame_domains(
         applies = (
             restrictions.valid[index]
             & (restrictions.frame_id[index] == frame_id)
-            & guard_is_true(
-                plan, state.decision_domains, restrictions.guard_id[index]
-            )
+            & guard_is_true(plan, state.decision_domains, restrictions.guard_id[index])
             & source_is_active(plan, state, restrictions.source_id[index], frame_id)
-            & evidence_is_available(
-                plan, state, restrictions.evidence_id[index], frame_id
-            )
             & (card >= 0)
             & (card < MAX_CARDS)
         )

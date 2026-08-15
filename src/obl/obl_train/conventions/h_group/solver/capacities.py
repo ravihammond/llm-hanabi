@@ -19,21 +19,19 @@ class PlanRelation(IntEnum):
     GUARDS = 1
     KNOWLEDGE_FRAMES = 2
     IDENTITY_RESTRICTIONS = 3
-    KNOWLEDGE_QUERIES = 4
-    CARDINALITIES = 5
-    FOCUSED_INTERPRETATIONS = 6
-    PLAY_CONNECTIONS = 7
-    PLAY_PREREQUISITES = 8
-    WITNESSES = 9
-    OBLIGATIONS = 10
-    PROGRESS = 11
-    ACTION_LICENSES = 12
-    SOURCES = 13
-    EVIDENCE_AVAILABILITY = 14
-    PROVENANCE = 15
-    OUTPUT_CONTRIBUTIONS = 16
-    PHYSICAL_PREDICATE_SETS = 17
-    PREDICATE_FORMULAS = 18
+    CARDINALITIES = 4
+    FOCUSED_INTERPRETATIONS = 5
+    PLAY_CONNECTIONS = 6
+    PLAY_PREREQUISITES = 7
+    WITNESSES = 8
+    OBLIGATIONS = 9
+    PROGRESS = 10
+    ACTION_LICENSES = 11
+    SOURCES = 12
+    PROVENANCE = 13
+    OUTPUT_CONTRIBUTIONS = 14
+    PHYSICAL_PREDICATE_SETS = 15
+    PREDICATE_FORMULAS = 16
 
 
 @dataclass(frozen=True)
@@ -84,11 +82,11 @@ class CacheShape:
     """Performance-only caches whose zero widths select exact uncached work.
 
     Attributes:
-        knowledge_queries: Exact-query cache rows.
+        knowledge: Exact knowledge-frame and cardinality cache rows.
         merges: Residual-merge cache rows.
     """
 
-    knowledge_queries: int = 0
+    knowledge: int = 0
     merges: int = 0
 
 
@@ -124,7 +122,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         99,
         720,
         40995,
-        1,
         2250,
         356,
         445,
@@ -134,7 +131,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         445,
         14625,
         89,
-        1,
         4450,
         3084,
         1485,
@@ -145,7 +141,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         100,
         972,
         53150,
-        1,
         2025,
         320,
         400,
@@ -155,7 +150,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         400,
         21228,
         80,
-        1,
         4000,
         2979,
         2000,
@@ -166,7 +160,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         109,
         1280,
         68436,
-        1,
         2000,
         316,
         316,
@@ -176,7 +169,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         316,
         18895,
         79,
-        1,
         3950,
         2819,
         2725,
@@ -187,7 +179,6 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         112,
         1460,
         77098,
-        1,
         1825,
         288,
         288,
@@ -197,26 +188,12 @@ _ACTION_LOCAL_COMPILER_ROWS = {
         288,
         19862,
         72,
-        1,
         3600,
         2785,
         3360,
         400,
     ),
 }
-
-
-def license_contribution_count(hand_size: int) -> int:
-    """Return ordinary action-license rows per classifier and action.
-
-    Args:
-        hand_size: Static HSM Hand Slot count for the topology.
-
-    Returns:
-        Follow, focus Bad Touch, and one side-card row per HSM Hand Slot.
-    """
-
-    return 2 + hand_size
 
 
 def standard_topology_shape(num_players: int) -> TopologyShape:

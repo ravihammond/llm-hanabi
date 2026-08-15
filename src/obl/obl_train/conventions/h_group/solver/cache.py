@@ -24,33 +24,6 @@ from .matching import FrameSolution
 
 
 @struct.dataclass
-class KnowledgeQueryCache:
-    """Optional collision-safe exact-query cache with fixed capacity.
-
-    Attributes:
-        valid: Rows containing a stored exact answer.
-        key_hash: Non-authoritative shortlist hash for the complete key.
-        kind: Knowledge Query kind component of each key.
-        frame_id: Owning Knowledge Frame component of each key.
-        card_id: Stable Card ID component of each key.
-        identity_mask: Candidate Identity Mask component of each key.
-        decision_domains: Complete decision context component of each key.
-        consistent: Inherited consistency component of each key.
-        answer: Exact Boolean answer stored for each valid row.
-    """
-
-    valid: jnp.ndarray
-    key_hash: jnp.ndarray
-    kind: jnp.ndarray
-    frame_id: jnp.ndarray
-    card_id: jnp.ndarray
-    identity_mask: jnp.ndarray
-    decision_domains: jnp.ndarray
-    consistent: jnp.ndarray
-    answer: jnp.ndarray
-
-
-@struct.dataclass
 class KnowledgeFrameCache:
     """Fixed-capacity complete answers for exact Knowledge Frame keys.
 
@@ -131,14 +104,10 @@ class KnowledgeWorkCache:
     Attributes:
         frames: Fixed-capacity complete Knowledge Frame answers.
         cardinalities: Fixed-capacity cardinality fixed-point answers.
-        queries: Fixed-capacity complete Knowledge Query answers.
         frame_solve_requests: Complete frame answers requested.
         frame_cache_hits: Complete exact frame-key hits.
         frame_cache_misses: Complete exact frame-key misses.
         frame_cache_fallbacks: Disabled/full frame-cache exact solves.
-        query_cache_hits: Complete exact query-key hits.
-        query_cache_misses: Complete exact query-key misses.
-        query_cache_fallbacks: Disabled/full query-cache exact solves.
         cardinality_passes_avoided: Fixed-point passes skipped by reuse.
         cardinality_propagation_passes: Fixed-point passes actually executed.
         matching_requests: Base and edge copy-feasibility answers requested.
@@ -154,14 +123,10 @@ class KnowledgeWorkCache:
 
     frames: KnowledgeFrameCache
     cardinalities: CardinalityCache
-    queries: KnowledgeQueryCache
     frame_solve_requests: jnp.ndarray
     frame_cache_hits: jnp.ndarray
     frame_cache_misses: jnp.ndarray
     frame_cache_fallbacks: jnp.ndarray
-    query_cache_hits: jnp.ndarray
-    query_cache_misses: jnp.ndarray
-    query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
     matching_requests: jnp.ndarray
@@ -212,35 +177,6 @@ class ProfiledCompletedStateIndex:
     cache_miss_count: jnp.ndarray
     cache_fallback_count: jnp.ndarray
     knowledge_work: "KnowledgeWorkCache"
-
-
-def empty_knowledge_query_cache(
-    plan: ActionLocalPlan,
-    *,
-    capacity: int,
-) -> KnowledgeQueryCache:
-    """Allocate an optional performance cache; zero disables caching.
-
-    Args:
-        plan: Plan whose Decision capacity determines exact-key shape.
-        capacity: Maximum number of cached answers.
-
-    Returns:
-        An empty fixed-capacity Knowledge Query cache.
-    """
-
-    decision_capacity = plan.decisions.domain_mask.shape[0]
-    return KnowledgeQueryCache(
-        valid=jnp.zeros((capacity,), dtype=jnp.bool_),
-        key_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        kind=jnp.zeros((capacity,), dtype=jnp.uint8),
-        frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
-        card_id=jnp.zeros((capacity,), dtype=jnp.int32),
-        identity_mask=jnp.zeros((capacity,), dtype=jnp.uint32),
-        decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
-        consistent=jnp.zeros((capacity,), dtype=jnp.bool_),
-        answer=jnp.zeros((capacity,), dtype=jnp.bool_),
-    )
 
 
 def empty_knowledge_frame_cache(
@@ -591,14 +527,10 @@ def empty_knowledge_work_cache(
     return KnowledgeWorkCache(
         frames=empty_knowledge_frame_cache(plan, capacity=capacity),
         cardinalities=empty_cardinality_cache(plan, capacity=capacity),
-        queries=empty_knowledge_query_cache(plan, capacity=capacity),
         frame_solve_requests=zero,
         frame_cache_hits=zero,
         frame_cache_misses=zero,
         frame_cache_fallbacks=zero,
-        query_cache_hits=zero,
-        query_cache_misses=zero,
-        query_cache_fallbacks=zero,
         cardinality_passes_avoided=zero,
         cardinality_propagation_passes=zero,
         matching_requests=zero,
@@ -675,115 +607,6 @@ def empty_profiled_completed_state_index(
             capacity=knowledge_cache_capacity,
         ),
     )
-
-
-def query_cache_lookup(
-    cache: KnowledgeQueryCache,
-    *,
-    kind: jnp.ndarray,
-    frame_id: jnp.ndarray,
-    card_id: jnp.ndarray,
-    identity_mask: jnp.ndarray,
-    decision_domains: jnp.ndarray,
-    consistent: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return a cached answer only after collision-safe exact-key equality.
-
-    Args:
-        cache: Fixed-capacity Knowledge Query cache.
-        kind: Requested Knowledge Query kind.
-        frame_id: Requested owning Knowledge Frame.
-        card_id: Requested Stable Card ID.
-        identity_mask: Requested Candidate Identity Mask.
-        decision_domains: Complete current decision context.
-        consistent: Inherited Solver State consistency.
-
-    Returns:
-        A pair containing the exact-key hit flag and cached answer.
-    """
-
-    if cache.valid.shape[0] == 0:
-        return jnp.asarray(False), jnp.asarray(False)
-    key_hash = knowledge_key_hash(
-        kind,
-        frame_id,
-        card_id,
-        identity_mask,
-        decision_domains,
-        consistent,
-    )
-    matches = (
-        cache.valid
-        & (cache.key_hash == key_hash)
-        & (cache.kind == kind)
-        & (cache.frame_id == frame_id)
-        & (cache.card_id == card_id)
-        & (cache.identity_mask == identity_mask)
-        & (cache.consistent == consistent)
-        & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
-    )
-    hit = jnp.any(matches)
-    row = jnp.argmax(matches).astype(jnp.int32)
-    return hit, jnp.where(hit, cache.answer[row], False)
-
-
-def query_cache_store(
-    cache: KnowledgeQueryCache,
-    *,
-    kind: jnp.ndarray,
-    frame_id: jnp.ndarray,
-    card_id: jnp.ndarray,
-    identity_mask: jnp.ndarray,
-    decision_domains: jnp.ndarray,
-    consistent: jnp.ndarray,
-    answer: jnp.ndarray,
-) -> KnowledgeQueryCache:
-    """Store into the first free row, leaving a full cache unchanged.
-
-    Args:
-        cache: Fixed-capacity Knowledge Query cache.
-        kind: Knowledge Query kind to include in the key.
-        frame_id: Owning Knowledge Frame to include in the key.
-        card_id: Stable Card ID to include in the key.
-        identity_mask: Candidate Identity Mask to include in the key.
-        decision_domains: Complete decision context to include in the key.
-        consistent: Inherited Solver State consistency to include in the key.
-        answer: Exact Boolean query answer.
-
-    Returns:
-        The updated cache, or the original cache when no row is free.
-    """
-
-    if cache.valid.shape[0] == 0:
-        return cache
-    key_hash = knowledge_key_hash(
-        kind,
-        frame_id,
-        card_id,
-        identity_mask,
-        decision_domains,
-        consistent,
-    )
-    free = ~cache.valid
-    has_free = jnp.any(free)
-    row = jnp.argmax(free).astype(jnp.int32)
-
-    def store(value):
-        """Store one exact knowledge-query answer in the selected free row."""
-
-        return value.replace(
-            valid=value.valid.at[row].set(True),
-            key_hash=value.key_hash.at[row].set(key_hash),
-            kind=value.kind.at[row].set(kind),
-            frame_id=value.frame_id.at[row].set(frame_id),
-            card_id=value.card_id.at[row].set(card_id),
-            identity_mask=value.identity_mask.at[row].set(identity_mask),
-            decision_domains=value.decision_domains.at[row].set(decision_domains),
-            consistent=value.consistent.at[row].set(consistent),
-            answer=value.answer.at[row].set(answer),
-        )
-
-    return lax.cond(has_free, store, lambda value: value, cache)
 
 
 def knowledge_key_hash(*values: jnp.ndarray) -> jnp.ndarray:

@@ -44,9 +44,7 @@ def append_clue_branch(
             <= plan.identity_restrictions.valid.size
         )
     )
-    decision_target = jnp.where(
-        within_capacity, decision_id, plan.decisions.valid.size
-    )
+    decision_target = jnp.where(within_capacity, decision_id, plan.decisions.valid.size)
     guard_target = jnp.where(within_capacity, guard_id, plan.guards.valid.size)
     decisions = plan.decisions.replace(
         count=jnp.where(within_capacity, decision_id + 1, decision_id),
@@ -117,9 +115,6 @@ def append_clue_branch(
         ),
         guard_id=plan.identity_restrictions.guard_id.at[target].set(
             jnp.where(write, guard_id, -1), mode="drop"
-        ),
-        evidence_id=plan.identity_restrictions.evidence_id.at[target].set(
-            -1, mode="drop"
         ),
         source_id=plan.identity_restrictions.source_id.at[target].set(
             jnp.where(write, source_id, -1), mode="drop"

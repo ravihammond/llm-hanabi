@@ -10,18 +10,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import MAX_CARDS, NUM_IDENTITIES
 from .plan import ActionLocalPlan
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 from .predicates import guard_is_true, source_is_active
 from .state import SolverState

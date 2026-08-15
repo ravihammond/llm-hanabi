@@ -15,7 +15,6 @@ _TABLES = (
     "guards",
     "knowledge_frames",
     "identity_restrictions",
-    "knowledge_queries",
     "cardinalities",
     "focused_interpretations",
     "play_connections",
@@ -25,7 +24,6 @@ _TABLES = (
     "progress",
     "action_licenses",
     "sources",
-    "evidence_availability",
     "provenance",
     "output_contributions",
     "physical_predicate_sets",
@@ -99,15 +97,6 @@ _EMISSION_TERMS = (
         "hand_slots",
     ),
     _term(
-        "exact_knowledge_query",
-        "knowledge_queries",
-        "boundaries",
-        "players",
-        "knowledge_frame_kinds",
-        "cards",
-        "knowledge_query_kinds",
-    ),
-    _term(
         "identity_copy_cardinality",
         "cardinalities",
         "boundaries",
@@ -160,14 +149,6 @@ _EMISSION_TERMS = (
         "correlated_duplicate_predicates",
     ),
     _term("convention_source", "sources", "transitions"),
-    _term(
-        "evidence_availability",
-        "evidence_availability",
-        "transitions",
-        "boundaries",
-        "players",
-        "knowledge_frame_kinds",
-    ),
     _term("source_provenance", "provenance", "transitions", "cards", children=4),
     _term(
         "action_output_contribution",
@@ -236,25 +217,10 @@ _EMISSION_TERMS = (
 
 REVIEWED_EMISSION_SITE_COUNT = len(_EMISSION_TERMS)
 
-_SELECTED_INACTIVE_TABLES = {
-    "knowledge_queries",
-    "evidence_availability",
-}
-
-# Both retained runtime compositions omit these former profiler-only tables.
-# They own no emission site; one invalid sentinel row remains for fixed-schema
-# indexing inside the exact-engine relation schema.
-_RETAINED_INACTIVE_TABLES = {
-    "knowledge_queries",
-    "evidence_availability",
-}
-
 
 def _selected_term(term: _EmissionTerm) -> _EmissionTerm:
     """Return the width-one projection of one complete-catalogue proof term."""
 
-    if term.table in _SELECTED_INACTIVE_TABLES:
-        return replace(term, domains=("selected_sentinels",))
     overrides = {
         "decision_guard": ("selected_compiled_clue_roots",),
         "clue_branch_identity_restriction": (
@@ -307,7 +273,6 @@ def _domain_sizes(players: int) -> dict[str, int]:
         "hand_slots": hand_slots,
         "identities": 25,
         "knowledge_frame_kinds": 4,
-        "knowledge_query_kinds": 2,
         "focused_meanings": 4,
         "witness_kinds": 2,
         "classifiers": 9,
@@ -323,7 +288,6 @@ def _domain_sizes(players: int) -> dict[str, int]:
         "predicate_conjunction_stages": 4,
         "selected_actions": 1,
         "selected_compiled_clue_roots": transitions + clue_actions,
-        "selected_sentinels": 1,
     }
 
 
@@ -342,8 +306,6 @@ def compiler_row_minima(players: int, *, selected: bool) -> tuple[int, ...]:
     )
     rows = {table: 0 for table in _TABLES}
     for term in terms:
-        if term.table in _RETAINED_INACTIVE_TABLES:
-            continue
         rows[term.table] += term.rows_per_iteration * prod(
             sizes[domain] for domain in term.domains
         )
@@ -366,7 +328,7 @@ def mistaken_action_fixed_point_bounds(
     accepted transition can emit at most one canonical convention Source row,
     every changing fixed-point pass disables at least one previously enabled
     row, one final pass observes equality and supplies the publication proof,
-    and the acyclic graph has six ordered semantic node kinds.
+    and the acyclic graph has five ordered semantic node kinds.
     """
 
     transitions = _domain_sizes(players)["transitions"]
@@ -374,5 +336,5 @@ def mistaken_action_fixed_point_bounds(
         accepted_action_bound=transitions,
         retractable_source_bound=transitions,
         fixed_point_pass_bound=transitions + 1,
-        dependency_propagation_bound=6,
+        dependency_propagation_bound=5,
     )

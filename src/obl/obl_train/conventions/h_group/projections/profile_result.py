@@ -18,7 +18,8 @@ from ..replay.limits import (
     NUM_IDENTITIES,
 )
 from ..rules.evidence import ActionClassification, CardNotes
-from ..rules.meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
+from ..rules.meaning import NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
+from ..solver.vocabulary import NUM_CLASSIFIERS
 from ..solver.limits import MAX_DECISION_DIAGNOSTIC_ROWS
 from .profile_semantic import CapacityDiagnostics
 

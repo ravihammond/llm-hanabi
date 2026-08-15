@@ -7,21 +7,6 @@ import jax.numpy as jnp
 from .plan import ActionLocalPlan
 
 
-def derived_knowledge_query_decisions(
-    plan: ActionLocalPlan,
-) -> jnp.ndarray:
-    """Return result Decisions solved exactly rather than searched as choices."""
-
-    queries = plan.knowledge_queries
-    result_id = queries.result_decision_id
-    safe_result = jnp.maximum(result_id, 0)
-    return (
-        jnp.zeros_like(plan.decisions.valid)
-        .at[safe_result]
-        .max(queries.valid & (result_id >= 0), mode="drop")
-    )
-
-
 def canonical_decision_keys(
     plan: ActionLocalPlan,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:

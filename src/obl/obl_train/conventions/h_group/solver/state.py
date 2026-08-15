@@ -12,18 +12,7 @@ from enum import IntEnum
 import jax.numpy as jnp
 from flax import struct
 
-from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .plan import ActionLocalPlan
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 
 class GuardStatus(IntEnum):

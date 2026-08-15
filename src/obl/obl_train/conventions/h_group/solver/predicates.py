@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from flax import struct
 from jax import lax
 
-from ..replay.limits import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
+from ..replay.limits import MAX_CARDS
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
 from .plan import ActionLocalPlan
 from .license_schema import ActionLicenseTable
@@ -20,16 +20,6 @@ from .predicate_schema import PhysicalPredicateSetTable
 from .vocabulary import (
     PhysicalPredicatePolarity,
     PredicateFormulaKind,
-)
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
 )
 
 from .state import SolverState
@@ -55,9 +45,7 @@ def guard_is_true(
     )
 
 
-def _frame_boundary(
-    plan: ActionLocalPlan, frame_id: jnp.ndarray
-) -> jnp.ndarray:
+def _frame_boundary(plan: ActionLocalPlan, frame_id: jnp.ndarray) -> jnp.ndarray:
     """Return the selected frame boundary through a padded-safe lookup."""
 
     safe_frame = jnp.maximum(frame_id, 0)
@@ -382,26 +370,6 @@ def physical_predicate_set_conjunction_truth(
     )
 
 
-def evidence_is_available(
-    plan: ActionLocalPlan,
-    state: SolverState,
-    evidence_id: jnp.ndarray,
-    frame_id: jnp.ndarray,
-) -> jnp.ndarray:
-    """Resolve one explicit frame-local Evidence Availability row."""
-
-    safe_evidence = jnp.maximum(evidence_id, 0)
-    row = plan.evidence_availability
-    available = (
-        row.valid[safe_evidence]
-        & row.available[safe_evidence]
-        & (row.frame_id[safe_evidence] == frame_id)
-        & guard_is_true(plan, state.decision_domains, row.guard_id[safe_evidence])
-        & source_is_active(plan, state, row.source_id[safe_evidence], frame_id)
-    )
-    return (evidence_id < 0) | available
-
-
 def provenance_activation(
     plan: ActionLocalPlan,
     state: SolverState,
@@ -426,7 +394,6 @@ def provenance_activation(
             & parents_active
             & guard_is_true(plan, state.decision_domains, table.guard_id[index])
             & source_is_active(plan, state, table.source_id[index], frame_id)
-            & evidence_is_available(plan, state, table.evidence_id[index], frame_id)
         )
         return current.at[index].set(row_active)
 

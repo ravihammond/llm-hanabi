@@ -52,42 +52,6 @@ class _ProfiledSearchMeasurements:
     decision_counter_overflow: jnp.ndarray
 
 
-def _future_relevant_decisions(
-    plan: ActionLocalPlan,
-) -> jnp.ndarray:
-    """Prove syntactic relevance to feasibility, provenance, cost, or output."""
-
-    relevant = jnp.zeros_like(plan.decisions.valid)
-
-    def include(current, table, field: str):
-        """Mark every valid Decision referenced by one executable table field."""
-
-        decision_ids = getattr(table, field)
-        safe_ids = jnp.maximum(decision_ids, 0)
-        return current.at[safe_ids].max(table.valid & (decision_ids >= 0), mode="drop")
-
-    references = (
-        (plan.guards, "decision_id"),
-        (plan.knowledge_queries, "result_decision_id"),
-        (plan.focused_interpretations, "meaning_decision_id"),
-        (plan.play_connections, "identity_decision_id"),
-        (plan.play_connections, "progress_decision_id"),
-        (plan.play_prerequisites, "identity_decision_id"),
-        (plan.play_prerequisites, "witness_decision_id"),
-        (plan.witnesses, "owner_decision_id"),
-        (plan.witnesses, "identity_decision_id"),
-        (plan.obligations, "owner_decision_id"),
-        (plan.obligations, "progress_decision_id"),
-        (plan.progress, "progress_decision_id"),
-        (plan.action_licenses, "decision_id"),
-        (plan.provenance, "inherited_decision_id"),
-        (plan.output_contributions, "identity_decision_id"),
-    )
-    for table, field in references:
-        relevant = include(relevant, table, field)
-    return relevant
-
-
 def _scoped_relevant_decisions(
     plan: ActionLocalPlan,
     *,
@@ -104,7 +68,6 @@ def _scoped_relevant_decisions(
     decisions = jnp.zeros_like(plan.decisions.valid)
     guards = jnp.zeros_like(plan.guards.valid)
     sources = jnp.zeros_like(plan.sources.valid)
-    evidence = jnp.zeros_like(plan.evidence_availability.valid)
     provenance = jnp.zeros_like(plan.provenance.valid)
 
     def include(current, references, active):
@@ -163,24 +126,6 @@ def _scoped_relevant_decisions(
             guards = include(guards, table.guard_id, table.valid)
         if hasattr(table, "source_id"):
             sources = include(sources, table.source_id, table.valid)
-    # Query results may feed active provenance across frame boundaries. Keep
-    # their dependencies global until that transitive relation is frame-tagged.
-    guards = include(
-        guards,
-        plan.knowledge_queries.guard_id,
-        plan.knowledge_queries.valid,
-    )
-    sources = include(
-        sources,
-        plan.knowledge_queries.source_id,
-        plan.knowledge_queries.valid,
-    )
-    active_restrictions = rows_in_active_frames(plan.identity_restrictions)
-    evidence = include(
-        evidence,
-        plan.identity_restrictions.evidence_id,
-        active_restrictions,
-    )
     provenance = include(
         provenance,
         plan.witnesses.provenance_id,
@@ -188,11 +133,6 @@ def _scoped_relevant_decisions(
     )
 
     decision_fields = (
-        (
-            plan.knowledge_queries,
-            "result_decision_id",
-            plan.knowledge_queries.valid,
-        ),
         (
             plan.play_connections,
             "identity_decision_id",
@@ -220,20 +160,13 @@ def _scoped_relevant_decisions(
         decisions = include(decisions, getattr(table, field), active)
 
     def close_dependencies(_, dependency_state):
-        """Expand Source, evidence, provenance, and Guard dependencies once."""
+        """Expand Source, provenance, and Guard dependencies once."""
 
-        current_guards, current_sources, current_evidence, current_provenance = (
-            dependency_state
-        )
+        current_guards, current_sources, current_provenance = dependency_state
         current_provenance = include(
             current_provenance,
             plan.sources.provenance_id,
             current_sources & plan.sources.valid,
-        )
-        current_provenance = include(
-            current_provenance,
-            plan.evidence_availability.provenance_id,
-            current_evidence & plan.evidence_availability.valid,
         )
         parent_active = (
             current_provenance[:, None]
@@ -248,16 +181,6 @@ def _scoped_relevant_decisions(
             plan.provenance.parent_ids,
             parent_active,
         )
-        current_evidence = include(
-            current_evidence,
-            plan.provenance.evidence_id,
-            current_provenance & plan.provenance.valid,
-        )
-        current_guards = include(
-            current_guards,
-            plan.evidence_availability.guard_id,
-            current_evidence & plan.evidence_availability.valid,
-        )
         current_guards = include(
             current_guards,
             plan.provenance.guard_id,
@@ -270,33 +193,23 @@ def _scoped_relevant_decisions(
         )
         current_sources = include(
             current_sources,
-            plan.evidence_availability.source_id,
-            current_evidence & plan.evidence_availability.valid,
-        )
-        current_sources = include(
-            current_sources,
             plan.provenance.source_id,
             current_provenance & plan.provenance.valid,
         )
         return (
             current_guards,
             current_sources,
-            current_evidence,
             current_provenance,
         )
 
     safety_bound = (
-        plan.guards.count
-        + plan.sources.count
-        + plan.evidence_availability.count
-        + plan.provenance.count
-        + jnp.int32(1)
+        plan.guards.count + plan.sources.count + plan.provenance.count + jnp.int32(1)
     )
 
     def closure_condition(loop_state):
         """Continue dependency closure while a bounded pass changes a mask."""
 
-        _, _, _, _, changed, iteration = loop_state
+        _, _, _, changed, iteration = loop_state
         return changed & (iteration < safety_bound)
 
     def closure_body(loop_state):
@@ -305,7 +218,6 @@ def _scoped_relevant_decisions(
         (
             current_guards,
             current_sources,
-            current_evidence,
             current_provenance,
             _,
             iteration,
@@ -315,25 +227,22 @@ def _scoped_relevant_decisions(
             (
                 current_guards,
                 current_sources,
-                current_evidence,
                 current_provenance,
             ),
         )
         changed = (
             jnp.any(next_masks[0] != current_guards)
             | jnp.any(next_masks[1] != current_sources)
-            | jnp.any(next_masks[2] != current_evidence)
-            | jnp.any(next_masks[3] != current_provenance)
+            | jnp.any(next_masks[2] != current_provenance)
         )
         return (*next_masks, changed, iteration + jnp.int32(1))
 
-    guards, sources, evidence, provenance, _, _ = lax.while_loop(
+    guards, sources, provenance, _, _ = lax.while_loop(
         closure_condition,
         closure_body,
         (
             guards,
             sources,
-            evidence,
             provenance,
             jnp.asarray(True),
             jnp.asarray(0, dtype=jnp.int32),
@@ -769,12 +678,8 @@ def run_profiled_decision_search(
         completed_residual_count=zero,
         decision_choice_attempt_count=jnp.zeros((decision_capacity,), jnp.int32),
         decision_feasible_child_count=jnp.zeros((decision_capacity,), jnp.int32),
-        decision_contradictory_child_count=jnp.zeros(
-            (decision_capacity,), jnp.int32
-        ),
-        decision_completed_residual_count=jnp.zeros(
-            (decision_capacity,), jnp.int32
-        ),
+        decision_contradictory_child_count=jnp.zeros((decision_capacity,), jnp.int32),
+        decision_completed_residual_count=jnp.zeros((decision_capacity,), jnp.int32),
         counter_overflow=jnp.asarray(False),
         decision_counter_overflow=jnp.zeros((decision_capacity, 4), jnp.bool_),
     )
@@ -793,10 +698,8 @@ def run_profiled_decision_search(
         residual_count, residual_overflow = saturating_add_with_overflow(
             current.completed_residual_count, leaf.astype(jnp.int32)
         )
-        choice_by_decision, choice_by_decision_overflow = (
-            saturating_add_with_overflow(
-                current.decision_choice_attempt_count[decision_id], jnp.int32(1)
-            )
+        choice_by_decision, choice_by_decision_overflow = saturating_add_with_overflow(
+            current.decision_choice_attempt_count[decision_id], jnp.int32(1)
         )
         feasible_by_decision, feasible_by_decision_overflow = (
             saturating_add_with_overflow(
