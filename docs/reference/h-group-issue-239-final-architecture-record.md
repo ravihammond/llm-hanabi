@@ -2020,7 +2020,19 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_235_architecture_report.py` | function | `render` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_235_architecture_report.py` | import | `__future__:annotations` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_235_architecture_report.py` | import | `ast` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_cycles` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_dependency_graph` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_function_rows` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_module_name` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_production_files` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_relative` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_235_architecture_report.py` | import | `pathlib:Path` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_cycles` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_dependency_graph` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_function_rows` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_module_name` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_production_files` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_235_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_relative` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_235_architecture_report.py` | module | `scripts/generate_h_group_issue_235_architecture_report.py` | `594953bd58ac` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | capacity/constant | `COHESION_REVIEWS` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
@@ -2049,7 +2061,25 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_236_architecture_report.py` | function | `render` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | import | `__future__:annotations` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | import | `ast` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_cycles` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_dependency_graph` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_function_rows` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_module_name` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_production_files` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_234_architecture_report:_relative` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_235_architecture_report:FORBIDDEN_BASENAMES` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_235_architecture_report:FORBIDDEN_PATHS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `generate_h_group_issue_235_architecture_report:FORBIDDEN_TOKENS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | import | `pathlib:Path` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_cycles` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_dependency_graph` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_function_rows` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_module_name` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_production_files` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_234_architecture_report:_relative` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_235_architecture_report:FORBIDDEN_BASENAMES` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_235_architecture_report:FORBIDDEN_PATHS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
+| `scripts/generate_h_group_issue_236_architecture_report.py` | import | `scripts.generate_h_group_issue_235_architecture_report:FORBIDDEN_TOKENS` | `00c9b51d436d` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_236_architecture_report.py` | module | `scripts/generate_h_group_issue_236_architecture_report.py` | `3842734c94ed` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | capacity/constant | `AFFECTED_CURRENT_PATHS` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | capacity/constant | `AFFECTED_MODULE_RESPONSIBILITIES` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
@@ -2133,6 +2163,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_short` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk_nested_statement_containers` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_unused_imports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_validate` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `main` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
@@ -2180,6 +2211,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | function | `classify_jaxmarl_source` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | function | `resolve_seeded_initial_layout` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `__future__:annotations` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `classify_jaxmarl_source:jaxmarl` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `contextlib` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `hanabi_live.layout:SeededInitialLayout` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `hanabi_live.layout:assignment_map_from_seat_order` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -2188,6 +2220,9 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `io` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `pathlib:Path` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `resolve_seeded_initial_layout:jax` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `resolve_seeded_initial_layout:jaxmarl.environments.hanabi:Hanabi` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `resolve_seeded_initial_layout:llm_hanabi.game_seed:key_from_game_seed` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | import | `typing:Any` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/jaxmarl_layout.py` | module | `src/hanabi_live/adapters/jaxmarl_layout.py` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | adapter | `OblModelPathAdapter` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -2203,6 +2238,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/adapters/obl_model.py` | function | `_seed_zero_checkpoint` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | function | `_slot_index` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | function | `load_model_adapter` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/adapters/obl_model.py` | import | `OblModelPathAdapter.load:obl.obl_train.eval_inference:load_eval_inference_policy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | import | `__future__:annotations` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | import | `dataclasses:dataclass` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/adapters/obl_model.py` | import | `dataclasses:field` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -2291,6 +2327,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/cli.py` | function | `_setup_tasks_for_payload` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/cli.py` | function | `_setup_update` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/cli.py` | function | `_shutdown_tasks` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/cli.py` | function | `_shutdown_tasks.stop_stack` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/cli.py` | function | `_stack_is_running` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/cli.py` | function | `_start_remote_human_setup` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/cli.py` | function | `_start_remote_join_access` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -2712,6 +2749,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:contextlib` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:io` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:jax.numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `BotGameMirror._initialize_policy_inputs:jaxmarl.environments.hanabi:Hanabi` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `__future__:annotations` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `_json_array:numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `copy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -2733,6 +2771,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/hanabi_live/single_game.py` | import | `llm_hanabi.game_seed_contract:GAME_SEED_CONTRACT_VERSION` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `obl.obl_train.conventions.h_group.config:semantic_profile_from_config` | `e70e661147a3` | `01d67952359d` | deleted — physically absent |
 | `src/hanabi_live/single_game.py` | import | `pathlib:Path` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/hanabi_live/single_game.py` | import | `run_persistent_single_game:hanabi_live.adapters.jaxmarl_layout:resolve_seeded_initial_layout` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `tempfile` | `e70e661147a3` | `01d67952359d` | deleted — physically absent |
 | `src/hanabi_live/single_game.py` | import | `time` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/hanabi_live/single_game.py` | import | `typing:Any` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -3122,6 +3161,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_selected_action` | `a3fdb85f0135` | `420e1cc87484` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | function | `project_selected_follow_violation` | `a48def2be562` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..archive:ObserverReplayProjection` | `a3fdb85f0135` | `838b82e85449` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..compiler:SelectedActionSemantics` | `94ef06313521` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:ActionClassification` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:ActionKind` | `441a70ead1b3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/analyzer.py` | import | `..contract:Classifier` | `a3fdb85f0135` | `a7e9abc0186a` | deleted — physically absent |
@@ -3257,6 +3297,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `..replay:PreparedReplayBoundary` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `..replay:select_chop_slot` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `..replay:select_focus_slot` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `.analyzer:SelectedActionSemantics` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `.connections:effective_gotten` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `__future__:annotations` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/clue_availability.py` | import | `jax.numpy` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
@@ -3445,6 +3486,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds.continue_training` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds.fold_choice` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds.scan_choice` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds.visit_choice` | `cf51550fff89` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_fold_feasible_worlds.visit_choice.solve_branch` | `7004610e0781` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/_shared_core/solver.py` | function | `_matching_feasible` | `41edeb061935` | `a8915d5e7fb3` | deleted — physically absent |
@@ -3549,12 +3591,16 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/archive.py` | class | `ObserverReplayProjection` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | class | `ReplayBoundaryRef` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | class | `ReplayBoundaryState` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm.evaluate_selected` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm.reject_preflight` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm.reject_selected_preflight` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm.retain_failure_telemetry` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue.evaluate` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue.reject` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `generation_id_from_game_seed_key` | `d29dce8062ef` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `observer_identity_domains` | `acd2113d2819` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | function | `project_observer_replay` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `.config:SemanticProfile` | `a48def2be562` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.contract:ActionKind` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.contract:BoundaryZeroGame` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.contract:CanonicalTransition` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
@@ -3580,16 +3626,21 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.focused_clues:select_focus_slot` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.outcomes:profiled_catalogue_preflight_failure` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `.outcomes:structural_preflight_failure_outcome` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `.pipeline:HSMStageExecution` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.__init__:._runtime_shapes:RetainedProjection` | `3c857a027e6d` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.__init__:._runtime_shapes:retained_runtime_shape` | `3c857a027e6d` | `32bfdef18b90` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.__init__:.config:semantic_profile_from_config` | `a48def2be562` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.__init__:.manifests:generate_fixed_profile_catalogue_manifest` | `e70e661147a3` | `a48def2be562` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.__init__:.manifests:generate_fixed_selected_action_manifest` | `e70e661147a3` | `6b27fac97c76` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.contract:empty_hsm_profile_telemetry` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.manifests:OutputMode` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.manifests:generate_capacity_manifest` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.manifests:generate_fixed_profile_catalogue_manifest` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.manifests:generate_fixed_selected_action_manifest` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.pipeline:HSMStageExecutor` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.pipeline:evaluate_hsm_staged` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.pipeline:evaluate_profiled_selected_action_jax` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm:.pipeline:evaluate_selected_action_jax` | `e70e661147a3` | `e77405b4300d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue:._runtime_shapes:RetainedProjection` | `3c857a027e6d` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue:._runtime_shapes:retained_runtime_shape` | `3c857a027e6d` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/archive.py` | import | `ArchiveReplaySpine.evaluate_hsm_profiled_catalogue:.contract:empty_hsm_profile_telemetry` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
@@ -3937,6 +3988,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_compiled_knowledge` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_diagnostic_observer_card_notes` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_discards` | `e70e661147a3` | `9a47cf849543` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_discards.classify_historical_trash` | `e70e661147a3` | `9a47cf849543` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_discards.classify_historical_trash.solve` | `e70e661147a3` | `9a47cf849543` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_historical_card_notes` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_historical_card_notes.collect` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `_project_historical_card_notes.source_identity_masks_by_transition` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
@@ -3975,6 +4028,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `select_action_semantics` | `94ef06313521` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | function | `validate_chronological_compilation` | `e70e661147a3` | `faf31764f2bd` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `._runtime_shapes:ProgramTable` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/compiler.py` | import | `._runtime_shapes:RuntimeShape` | `bf788815503e` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `._runtime_shapes:correlated_duplicate_predicate_count` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `._runtime_shapes:guarded_clue_physical_predicate_set_count` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `._runtime_shapes:license_contribution_count` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
@@ -4054,8 +4108,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.focused_clues:select_focus_slot` | `e70e661147a3` | `74eb83d36d99` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.history.chronology:HistoricalSourceDependencies` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.history.chronology:resolve_mistaken_actions` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:CorrectnessCapacities` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `45b4b63b1819` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:CorrectnessCapacities` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:ProgramTable` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:correlated_duplicate_predicate_count` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/compiler.py` | import | `.manifests:guarded_clue_physical_predicate_set_count` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
@@ -4400,6 +4454,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/contract.py` | function | `empty_hsm_result` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/contract.py` | import | `.config:SemanticProfile` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/contract.py` | import | `.identity:canonical_semantic_program_digest` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/contract.py` | import | `.replay.projection:HSMEvaluationRequest` | `0c9c3a9757e4` | `74eb83d36d99` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/contract.py` | import | `.replay:HSMEvaluationRequest` | `f1d388051bc8` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/contract.py` | import | `__future__:annotations` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/contract.py` | import | `dataclasses:dataclass` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/contract.py` | import | `enum:IntEnum` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
@@ -5047,10 +5103,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..rules.evidence:CardNotes` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..rules.relationships.projection:HistoricalSemanticReplay` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..rules.relationships.projection:historical_side_good_touch_identity_masks` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..solver.knowledge_plan:build_clue_identity_mask` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `9685ae714de2` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `__future__:annotations` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `jax` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/card_notes.py` | import | `jax.numpy` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -5142,6 +5200,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:add_knowledge_work_counts` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:empty_knowledge_work_counts` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `..solver.work:scheduler_knowledge_work_counts` | `d0cb4215675c` | `3842734c94ed` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `.interpretation:PreparedHistory` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `.source_types:SourceNodeKind` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `__future__:annotations` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/fixed_point.py` | import | `flax:struct` | `d0cb4215675c` | `issue-239` | canonical — sole current owner |
@@ -5195,6 +5254,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..rules.clues.action_plan:compile_clue_action_plan` | `334eacf43424` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..rules.play_discard.early_game:is_early_game` | `334eacf43424` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..rules.play_discard.plan:append_play_discard_action_plan` | `334eacf43424` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..solver.capacities:RuntimeShape` | `334eacf43424` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..solver.executable:GuardedTemporalConstraintProgram` | `334eacf43424` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..solver.knowledge:solve_knowledge_frame` | `334eacf43424` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/history/interpretation.py` | import | `..solver.knowledge:solve_knowledge_queries` | `334eacf43424` | `3842734c94ed` | deleted — physically absent |
@@ -5286,6 +5346,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..rules.relationships.license_packing:pack_action_license_opportunities` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..rules.relationships.projection:map_valid_prefix` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..rules.relationships.state:ObligationKind` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.knowledge:solve_knowledge_frame` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.knowledge:solve_knowledge_queries` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -5304,6 +5365,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.state:initialize_solver_state` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `bae9a4e5661e` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `.chronology:HistoricalSourceDependencies` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `.semantic_tape:compile_historical_semantic_tape` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/knowledge.py` | import | `__future__:annotations` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -5394,10 +5456,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..rules.relationships.projection:identity_lanes` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..rules.relationships.projection:literal_owner_identity_domains` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..rules.relationships.state:ObligationKind` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..solver.knowledge_plan:build_clue_identity_mask` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `.source_projection:_batch_historical_source_facts` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `.source_projection:_effective_geometry_from_projection` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/semantic_tape.py` | import | `.source_projection:_empty_historical_source_facts` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -5525,9 +5589,11 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..rules.relationships.projection:HistoricalSemanticTimeline` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..rules.relationships.projection:HistoricalSourceFacts` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..rules.relationships.state:ObligationKind` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `52051a149ec8` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `__future__:annotations` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `flax:struct` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/history/source_projection.py` | import | `jax` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
@@ -6104,8 +6170,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.contract:MAX_UNSATISFIABLE_CORE_ROWS` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.contract:SelectedActionMode` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.contract:empty_hsm_result` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.manifests:OutputMode` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `45b4b63b1819` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.manifests:OutputMode` | `e70e661147a3` | `45b4b63b1819` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.manifests:generate_capacity_manifest` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.projections.profile_result:HSMEvaluationFailure` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/outcomes.py` | import | `.projections.profile_result:HSMEvaluationFailureCategory` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -6168,6 +6234,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_compile_multi_root_semantics` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_current_root_action_license_capacity` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_evaluate_selected_action_computation_jax` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_evaluate_selected_action_computation_jax.compile_semantics` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_evaluate_selected_action_computation_jax.compile_semantics.solve` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_evaluate_selected_action_computation_jax.structural_failure` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_prepare_boundary` | `86e636b7a2f6` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_prepare_replay_boundary` | `6cea877149d2` | `efd4b47d5601` | deleted — physically absent |
@@ -6180,33 +6248,44 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `_solve_and_project_selected_action` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_hsm_staged` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_profiled_catalogue_jax` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_profiled_catalogue_jax.compile_semantics` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_profiled_catalogue_jax.compile_semantics.solve` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_profiled_catalogue_jax.structural_failure` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_profiled_selected_action_jax` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | function | `evaluate_selected_action_jax` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._runtime_shapes:RuntimeShape` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._runtime_shapes:RuntimeShape` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._runtime_shapes:selected_action_license_count` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._shared_core.analyzer:HierarchyWork` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._shared_core.analyzer:is_early_game` | `8e9b1cc28281` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._shared_core.analyzer:project_profiler_catalogue` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._shared_core.analyzer:project_selected_follow_violation` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.archive:ObserverReplayProjection` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:ChronologicalKnowledgeCompilation` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:CompiledMultiRootSemantics` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `._shared_core.boundary:BoundaryPlan` | `86e636b7a2f6` | `32bfdef18b90` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.archive:HSMArchiveState` | `e70e661147a3` | `32bfdef18b90` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.archive:ObserverReplayProjection` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:ChronologicalKnowledgeCompilation` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:CompiledMultiRootSemantics` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:compile_chronological_knowledge` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:compile_multi_root_semantics` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:project_compiled_knowledge` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:project_modeled_self_beliefs` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.compiler:project_profiled_catalogue_knowledge` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:FollowViolation` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMEvaluationRequest` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:FollowViolation` | `a48def2be562` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:FullDiagnosticMode` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMEvaluationRequest` | `e70e661147a3` | `9016e20fc5a7` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMExactFullDiagnosticComputation` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMFullDiagnosticOutcome` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMProfileCounter` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMProfiledCatalogueComputation` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMProfiledCatalogueComputation` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMProfiledSelectedActionComputation` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSMSelectedActionOutcome` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:HSM_PROFILE_COUNTER_COUNT` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:MAX_HSM_PROFILE_DECISIONS` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:SelectedActionMode` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.contract:empty_hsm_profile_telemetry` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.history.knowledge:ChronologicalKnowledgeCompilation` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.history.knowledge:compile_chronological_knowledge` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.history.knowledge:compile_multi_root_semantics` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `45b4b63b1819` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.observer_preparation:PreparedReplayBoundary` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.observer_preparation:prepare_replay_boundary` | `6cea877149d2` | `9016e20fc5a7` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `.outcomes:profiled_catalogue_status` | `6cea877149d2` | `a7e9abc0186a` | deleted — physically absent |
@@ -6279,7 +6358,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.contract:MAX_HSM_PROFILE_DECISIONS` | `e70e661147a3` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.contract:empty_hsm_profile_telemetry` | `e70e661147a3` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.program:KnowledgeFrameKind` | `e70e661147a3` | `32bfdef18b90` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.solver:profile_decision_coordinates` | `e70e661147a3` | `532d78903fed` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.solver.decisions:profile_decision_coordinates` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_profile_telemetry_from_result:.solver:profile_decision_coordinates` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_project_observer_replay:.archive:project_observer_replay` | `e70e661147a3` | `32bfdef18b90` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_publish_full_diagnostic_exact_computation:.outcomes:full_diagnostic_outcome` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/pipeline.py` | import | `_publish_full_diagnostic_exact_computation:.outcomes:materialize_full_diagnostic_computation` | `e70e661147a3` | `7edc86057deb` | deleted — physically absent |
@@ -6704,6 +6784,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | function | `_validated_hsm_search_counters` | `e70e661147a3` | `a74c3f404c70` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | function | `_validated_timings` | `e70e661147a3` | `a74c3f404c70` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | function | `supervise_profile_worker` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | import | `.profile:ProfileConfig` | `8e91dfa8e4b5` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | import | `.profile_protocol:FRAME_HEADER_BYTES` | `a74c3f404c70` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | import | `.profile_protocol:PROTOCOL_FD_ENV` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_supervisor.py` | import | `.profile_protocol:PROTOCOL_VERSION` | `e70e661147a3` | `2194ebb7878c` | deleted — physically absent |
@@ -6835,6 +6916,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | function | `decode_profile_config` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | function | `encode_profile_config` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | function | `main` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile:ProfileConfig` | `e70e661147a3` | `6e684681f4b4` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_protocol:PROTOCOL_FD_ENV` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_protocol:PROTOCOL_VERSION` | `e70e661147a3` | `2194ebb7878c` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_protocol:ProfileWorkerFailureKind` | `8e91dfa8e4b5` | `a7e9abc0186a` | deleted — physically absent |
@@ -6843,6 +6925,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_protocol:encode_frame` | `a74c3f404c70` | `a74c3f404c70` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_supervisor:ProfileWorkerFailureKind` | `e70e661147a3` | `a74c3f404c70` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profile_supervisor:ProfileWorkerPhase` | `e70e661147a3` | `a74c3f404c70` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `.profiler.run:ProfileConfig` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `__future__:annotations` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `argparse` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profile_worker.py` | import | `base64` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
@@ -6892,6 +6975,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `..contract:HSMProfileCounter` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `..contract:HSMProfileTelemetry` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `..program:DecisionKind` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `.report:_AuthorityHandSnapshot` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `.report:_IdentityContext` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `__future__:annotations` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `typing:Any` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/catalogue.py` | import | `typing:TYPE_CHECKING` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
@@ -7241,6 +7326,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `.catalogue:_technical_telemetry_rows` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `.configuration:ProfileConfig` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `.host:PLAYER_NAMES` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `.inspection:_ProfileStepState` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `.run:ProfileConfig` | `1d0cd4a6e050` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `__future__:annotations` | `1d0cd4a6e050` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/profiler/report.py` | import | `dataclasses:dataclass` | `1d0cd4a6e050` | `issue-239` | canonical — sole current owner |
@@ -7801,6 +7887,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | capacity/constant | `_SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | class | `LivePipeline` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | class | `LivePipelineTask` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | import | `.protocol:FRAME_HEADER_BYTES` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | import | `.protocol:PROTOCOL_FD_ENV` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/live_progress.py` | import | `.protocol:ProfileWorkerFailureKind` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -7969,6 +8056,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | function | `plain_termination_actions` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | function | `process_group_exists` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | function | `terminate_process_group` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | import | `.protocol:FRAME_HEADER_BYTES` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | import | `.protocol:PROTOCOL_FD_ENV` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/process_cleanup.py` | import | `.protocol:ProfileWorkerFailureKind` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -8251,6 +8339,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.rendering:profile_rate_records` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.rendering:render_seconds` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.rendering:technical_telemetry_rows` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.replay_execution:ProfileStepState` | `e068dcdb4d8f` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.supervision_models:DEFAULT_HEARTBEAT_INTERVAL_SECONDS` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.supervision_models:DEFAULT_SAMPLE_INTERVAL_SECONDS` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/reporting.py` | import | `.supervision_models:DEFAULT_TERMINATION_GRACE_SECONDS` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -8297,6 +8386,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | function | `supervise_profile_worker` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.live_progress:LIVE_ANIMATION_INTERVAL_SECONDS` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.live_progress:LivePipeline` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.process_cleanup:cleanup_owned_process_group` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.process_cleanup:plain_termination_actions` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision.py` | import | `.process_cleanup:process_group_exists` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -8379,6 +8469,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | function | `phase_display_name` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | function | `public_phase_observations` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | function | `resource_phase` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `c3679766c02a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | import | `.protocol:FRAME_HEADER_BYTES` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | import | `.protocol:PROTOCOL_FD_ENV` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_models.py` | import | `.protocol:ProfileWorkerFailureKind` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
@@ -8477,6 +8568,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | function | `read_message` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | function | `read_protocol` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | function | `terminal_mapping` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | import | `.protocol:FRAME_HEADER_BYTES` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | import | `.protocol:PROTOCOL_FD_ENV` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_protocol.py` | import | `.protocol:ProfileWorkerFailureKind` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
@@ -8525,6 +8617,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | function | `malformed_run` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | function | `plain_protocol_issue` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | function | `resource_failure_report` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | import | `.process_cleanup:exit_state` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | import | `.process_cleanup:plain_termination_actions` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/supervision_reports.py` | import | `.protocol:FRAME_HEADER_BYTES` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -8565,6 +8658,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | function | `decode_profile_config` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | function | `encode_profile_config` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | function | `main` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/profiling/worker.py` | import | `.model:ProfileConfig` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | import | `.protocol:PROTOCOL_FD_ENV` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | import | `.protocol:ProfileWorkerFailureKind` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/profiling/worker.py` | import | `.protocol:ProtocolWriter` | `c3679766c02a` | `677f72aba923` | deleted — physically absent |
@@ -8640,6 +8734,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/program.py` | function | `maximum_constraint_program` | `e70e661147a3` | `dba56e8a7492` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | function | `validate_constraint_program` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `._runtime_shapes:ProgramTable` | `1c84555e5a8d` | `a7e9abc0186a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/program.py` | import | `._runtime_shapes:RuntimeShape` | `bf788815503e` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:MAX_CARDS` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:MAX_HAND_SIZE` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:MAX_PHYSICAL_PREDICATE_ATOMS` | `e70e661147a3` | `a7e9abc0186a` | deleted — physically absent |
@@ -8648,7 +8743,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:NUM_CLASSIFIERS` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:NUM_FOCUSED_MEANINGS` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.contract:NUM_IDENTITIES` | `e70e661147a3` | `542b96416ad6` | deleted — physically absent |
-| `src/obl/obl_train/conventions/h_group/program.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/program.py` | import | `.manifests:CapacityManifest` | `e70e661147a3` | `45b4b63b1819` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.manifests:ProgramTable` | `e70e661147a3` | `3c857a027e6d` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.replay.limits:MAX_CARDS` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/program.py` | import | `.replay.limits:MAX_HAND_SIZE` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
@@ -8959,6 +9054,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..rules.relationships.projection:pad_profile_decision_axis` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.action_licenses:append_classification_licenses` | `123e2f714f5e` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.action_licenses:compact_action_licenses` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.catalogue:solve_exact_catalogue_program` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_context.py` | import | `..solver.catalogue:solve_exact_selected_program` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
@@ -9035,6 +9131,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.action_licenses:compact_action_licenses` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.cache:DEFAULT_COMPLETED_STATE_CAPACITY` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.cache:DEFAULT_KNOWLEDGE_CACHE_CAPACITY` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.catalogue:solve_exact_catalogue_program` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.catalogue:solve_exact_selected_program` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
@@ -9051,6 +9148,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.work:DEFAULT_COMPLETED_STATE_CAPACITY` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `..solver.work:DEFAULT_KNOWLEDGE_CACHE_CAPACITY` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `.action_context:compact_projected_action_licenses` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `.action_context:prepare_action_semantic_context` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/action_semantics.py` | import | `.action_context:solve_projected_action_semantics` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
@@ -9125,6 +9223,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..rules.relationships.projection:HistoricalSemanticTape` | `707ffd3a1106` | `707ffd3a1106` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..rules.relationships.projection:map_valid_prefix` | `123e2f714f5e` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..rules.relationships.replay:replay_relationships_at_boundary` | `1ec261cb3386` | `76b51f90d8d5` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..solver.capacities:RuntimeShape` | `123e2f714f5e` | `76b51f90d8d5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..solver.capacities:license_contribution_count` | `123e2f714f5e` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..solver.executable:GuardedTemporalConstraintProgram` | `123e2f714f5e` | `76b51f90d8d5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/chronological_knowledge.py` | import | `..solver.knowledge:solve_knowledge_frame` | `123e2f714f5e` | `76b51f90d8d5` | deleted — physically absent |
@@ -9238,6 +9337,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `.profile_status:profiled_catalogue_status` | `123e2f714f5e` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `.selected:FollowViolation` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `__future__:annotations` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `_profile_telemetry_from_result:.solver.decisions:profile_decision_coordinates` | `fbf5d773ddf2` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `enum:Enum` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `jax` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/evaluation.py` | import | `jax.numpy` | `fbf5d773ddf2` | `2f83a19235fe` | deleted — physically absent |
@@ -9288,6 +9388,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.card_notes:project_historical_card_notes` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.chronology:resolve_mistaken_actions` | `0090bbc0a349` | `e424de4f05fb` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.fixed_point:resolve_mistaken_actions` | `d0cb4215675c` | `2f83a19235fe` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.interpretation:ChronologicalKnowledgeCompilation` | `334eacf43424` | `2f83a19235fe` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.interpretation:PreparedHistory` | `334eacf43424` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.interpretation:append_current_action_plans` | `334eacf43424` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.semantic_tape:compile_historical_semantic_tape` | `123e2f714f5e` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..history.source_projection:ProjectedBaseKnowledge` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -9314,6 +9416,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..rules.relationships.projection:HistoricalSemanticTape` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.cache:DEFAULT_COMPLETED_STATE_CAPACITY` | `fbf5d773ddf2` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.cache:DEFAULT_KNOWLEDGE_CACHE_CAPACITY` | `fbf5d773ddf2` | `d03d7b7f5c7b` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.capacities:selected_action_license_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.diagnostics:SolverDiagnostics` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
@@ -9335,8 +9438,11 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.work:KnowledgeWorkCounts` | `594953bd58ac` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.work:add_knowledge_work_counts` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `..solver.work:empty_knowledge_work_counts` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.action_semantics:_aggregate_projected_action_semantics` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.action_semantics:aggregate_projected_action_semantics` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.chronological_knowledge:ChronologicalKnowledgeCompilation` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.chronological_knowledge:CompiledMultiRootSemantics` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.chronological_knowledge:finalize_current_semantics` | `f912c055f081` | `76b51f90d8d5` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.declared_notes:project_declared_card_notes` | `707ffd3a1106` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/knowledge.py` | import | `.profile_projection:project_profiled_plan` | `594953bd58ac` | `2f83a19235fe` | deleted — physically absent |
@@ -9416,6 +9522,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..rules.relationships.projection:historical_side_good_touch_identity_masks` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..rules.relationships.projection:pad_profile_decision_axis` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..solver.action_licenses:compact_action_licenses` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..solver.catalogue:solve_exact_catalogue_program` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/output_rows.py` | import | `..solver.catalogue:solve_exact_selected_program` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -9730,6 +9837,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..replay.limits:MAX_HAND_SIZE` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..replay.limits:MAX_TRANSITIONS` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..replay.limits:NULL_CARD_ID` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..replay.projection:HSMEvaluationRequest` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..rules.evidence:ActionClassification` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..rules.evidence:CardNotes` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/projections/profile_semantic.py` | import | `..rules.evidence:empty_action_classification` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
@@ -10056,6 +10164,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..rules.relationships.projection:historical_side_good_touch_identity_masks` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..rules.relationships.projection:pad_profile_decision_axis` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..solver.action_licenses:compact_action_licenses` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..solver.catalogue:solve_exact_catalogue_program` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/relationship_rows.py` | import | `..solver.catalogue:solve_exact_selected_program` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
@@ -10132,6 +10241,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..replay.limits:MAX_TRANSITIONS` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..replay.limits:NULL_CARD_ID` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..replay.limits:NULL_PLAYER_ID` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..rules.evidence:ActionClassification` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..rules.evidence:CardNotes` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/semantic.py` | import | `..rules.evidence:empty_action_classification` | `1ec261cb3386` | `d03d7b7f5c7b` | deleted — physically absent |
@@ -10222,6 +10332,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..rules.relationships.historical:project_historical_connections_at_boundary` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..rules.relationships.historical:project_obligation_notes` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..rules.relationships.projection:HistoricalSemanticTape` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.capacities:license_contribution_count` | `c3679766c02a` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.capacities:selected_action_license_count` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.diagnostics:SolverDiagnostics` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
@@ -10240,6 +10351,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.work:KnowledgeWorkCounts` | `594953bd58ac` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.work:add_knowledge_work_counts` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `..solver.work:empty_knowledge_work_counts` | `0090bbc0a349` | `2f83a19235fe` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `.profile_result:ModeledSelfBeliefs` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `.profile_semantic:ProfileSemanticResult` | `594953bd58ac` | `2f83a19235fe` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/projections/work.py` | import | `.profile_semantic:SolverDiagnostics` | `594953bd58ac` | `2f83a19235fe` | deleted — physically absent |
@@ -10952,6 +11064,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.availability:direct_clue_connector_found` | `123e2f714f5e` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.connections:effective_gotten` | `bae9a4e5661e` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.connections:select_finesse_position_slot` | `bae9a4e5661e` | `bae9a4e5661e` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.current:SelectedRelationshipState` | `bae9a4e5661e` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.obligations:effective_gotten` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.obligations:unresolved_finesse_owner_mask` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/availability.py` | import | `..relationships.ownership:create_play_connections` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
@@ -11519,6 +11632,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...replay.limits:MAX_PLAYERS` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...replay.limits:NUM_IDENTITIES` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...replay.limits:STANDARD_IDENTITY_COPY_COUNTS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...solver.license_opportunities:CluePhysicalSemanticOpportunities` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `...solver.license_opportunities:GUARDED_CLUE_LICENSE_COUNT` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -11545,6 +11659,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `..relationships.physical:finesse_physical_predicates` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `..relationships.projection:CanonicalPlayConnectionProjection` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `..relationships.schema:CanonicalPlayConnectionProjection` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `.focused_saves:two_save_visible_copy_dnf` | `b3dbd1498c1a` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `__future__:annotations` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/clues/physical.py` | import | `jax.numpy` | `0090bbc0a349` | `issue-239` | canonical — sole current owner |
@@ -11639,6 +11754,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...replay.state:CardZone` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `...solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `9685ae714de2` | deleted — physically absent |
@@ -11661,6 +11777,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `..relationships.projection:pack_public_play_prerequisites` | `c3679766c02a` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `..relationships.projection:representative_identity` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `..relationships.state:ObligationKind` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `__future__:annotations` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `functools:partial` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/clues/post_clue.py` | import | `jax.numpy` | `0090bbc0a349` | `9685ae714de2` | deleted — physically absent |
@@ -12269,6 +12386,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `fbf5d773ddf2` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...replay.state:ActionKind` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...replay.state:CardZone` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...solver.knowledge_plan:build_clue_identity_mask` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `...solver.license_opportunities:ActionLicenseOpportunities` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -12294,6 +12412,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `..relationships.projection:canonical_play_connection_projection` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `..relationships.projection:effective_or_observer_identity_domains` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `..relationships.projection:literal_owner_identity_domains` | `0090bbc0a349` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `.clue_license_context:_prepare_historical_clue_license_context` | `fcf6f143b0ad` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `.clue_license_context:prepare_historical_clue_license_context` | `47d2e984bb0c` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/play_discard/licenses.py` | import | `__future__:annotations` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
@@ -12432,6 +12551,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...replay.preparation:PreparedReplayBoundary` | `191e06f6d9d8` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...solver.executable:GuardedTemporalConstraintProgram` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `...solver.knowledge_plan:representative_identity` | `123e2f714f5e` | `b3dbd1498c1a` | deleted — physically absent |
@@ -12446,6 +12566,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `..evidence:ActionClassification` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `..meaning:FocusedMeaning` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `..meaning:NUM_CLASSIFIERS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `.guarded:ConditionalEffectiveGeometry` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `.guarded:GuardedResultSemanticReferences` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/conditional.py` | import | `.projection:HistoricalSemanticReplay` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -12573,10 +12694,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...replay.state:CardZone` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...solver.knowledge_plan:CompiledCluePhysicalSemantics` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `...solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `.projection:_pack_public_play_prerequisites` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `.projection:pack_public_play_prerequisites` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/guarded.py` | import | `.state:ObligationKind` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -12626,9 +12749,11 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...replay.preparation:PreparedReplayBoundary` | `191e06f6d9d8` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `...solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `52051a149ec8` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `.connections:current_obligation_candidate_card_ids` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `.projection:HistoricalSemanticReplay` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/historical.py` | import | `.projection:HistoricalSemanticTape` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
@@ -12675,6 +12800,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...replay.limits:MAX_TRANSITIONS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...replay.limits:NUM_IDENTITIES` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...replay.limits:STANDARD_IDENTITY_COPY_COUNTS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...solver.license_opportunities:GUARDED_CLUE_LICENSE_COUNT` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...solver.license_opportunities:ROOT_PHYSICAL_SEMANTIC_SET_COUNT` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -12687,6 +12813,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `...solver.vocabulary:LicenseKind` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `..meaning:Classifier` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `..meaning:NUM_CLASSIFIERS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `__future__:annotations` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `flax:struct` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/license_packing.py` | import | `jax.numpy` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -12747,6 +12874,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `...replay.preparation:PreparedReplayBoundary` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `...replay.projection:HSMEvaluationRequest` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `...replay.state:CardZone` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `..clues.context:ActionLocalClueContext` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `.identity:play_connection_identity` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `.obligations:unresolved_finesse_owner_mask` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/ownership.py` | import | `.schema:CanonicalPlayConnectionProjection` | `1ec261cb3386` | `issue-239` | canonical — sole current owner |
@@ -12903,11 +13031,13 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...replay.limits:STANDARD_IDENTITY_COPY_COUNTS` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `4d09f6fbd1dd` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...replay.state:ActionKind` | `0090bbc0a349` | `4d09f6fbd1dd` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...solver.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...solver.capacities:license_contribution_count` | `c3679766c02a` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...solver.limits:MAX_DECISION_DIAGNOSTIC_ROWS` | `123e2f714f5e` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...solver.program:KnowledgeFrameKind` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `...solver.vocabulary:KnowledgeFrameKind` | `fbf5d773ddf2` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `..evidence:CardNotes` | `0090bbc0a349` | `4d09f6fbd1dd` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `.connections:compile_prompt_connections` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `.connections:finesse_qualifying_owner_mask` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/rules/relationships/projection.py` | import | `.connections:select_finesse_owner` | `0090bbc0a349` | `52051a149ec8` | deleted — physically absent |
@@ -15156,6 +15286,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | function | `knowledge_frame_id` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | function | `representative_identity` | `123e2f714f5e` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.._runtime_shapes:ProgramTable` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.._runtime_shapes:license_contribution_count` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..history.chronology:HistoricalSourceDependencies` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..program:CardinalityTable` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
@@ -15175,8 +15306,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..replay.projection:ObserverReplayProjection` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..replay.state:ActionKind` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..replay.state:CardZone` | `0090bbc0a349` | `9741d55e07f1` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..rules.play_discard.classification:SelectedPlayDiscardState` | `bae9a4e5661e` | `bae9a4e5661e` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..rules.play_discard.current_actions:SelectedActionSemantics` | `0090bbc0a349` | `9741d55e07f1` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..rules.relationships.current:SelectedRelationshipState` | `bae9a4e5661e` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `..rules.relationships.projection:representative_identity` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.capacities:ProgramTable` | `c3679766c02a` | `d03d7b7f5c7b` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.capacities:RuntimeShape` | `c3679766c02a` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.capacities:license_contribution_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.executable:GuardedTemporalConstraintProgram` | `fbf5d773ddf2` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/knowledge_plan.py` | import | `.knowledge_schema:CardinalityTable` | `fbf5d773ddf2` | `d03d7b7f5c7b` | deleted — physically absent |
@@ -15290,9 +15425,11 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | class | `GuardedClueLicenseOpportunities` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | class | `RootActionLicenseOpportunities` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `.._runtime_shapes:correlated_duplicate_predicate_count` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `..physical_semantics:PhysicalPredicateSetOpportunities` | `0090bbc0a349` | `e068dcdb4d8f` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `..replay.limits:MAX_HAND_SIZE` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `..replay.limits:MAX_PLAYERS` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `.capacities:correlated_duplicate_predicate_count` | `c3679766c02a` | `b3dbd1498c1a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `.physical_predicates:PhysicalPredicateSetOpportunities` | `fbf5d773ddf2` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `__future__:annotations` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `flax:struct` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/license_opportunities.py` | import | `jax.numpy` | `0090bbc0a349` | `b3dbd1498c1a` | deleted — physically absent |
@@ -15526,6 +15663,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `..replay.projection:HSMEvaluationRequest` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `..replay.projection:ObserverReplayProjection` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `.capacities:PlanRelation` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `.capacities:RuntimeShape` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `.knowledge_schema:CardinalityTable` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `.knowledge_schema:KnowledgeFrameTable` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/solver/plan_compilation.py` | import | `.plan:ActionLocalPlan` | `594953bd58ac` | `issue-239` | canonical — sole current owner |
@@ -15714,6 +15852,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `..replay.limits:MAX_CARDS` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `..replay.limits:MAX_HAND_SIZE` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `.capacities:ProgramTable` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `.limits:MAX_PHYSICAL_PREDICATE_ATOMS` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `.limits:MAX_PHYSICAL_PREDICATE_CLAUSES` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/program.py` | import | `__future__:annotations` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
@@ -16236,6 +16375,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | class | `_SelectedInterpretationAggregate` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `..replay.limits:NUM_IDENTITIES` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `..replay.limits:STANDARD_IDENTITY_COPY_COUNTS` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `.cache:KnowledgeWorkCache` | `0090bbc0a349` | `c3679766c02a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `__future__:annotations` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `flax:struct` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/results.py` | import | `jax.numpy` | `0090bbc0a349` | `d03d7b7f5c7b` | deleted — physically absent |
@@ -16715,6 +16855,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `..replay.limits:STANDARD_IDENTITY_COPY_COUNTS` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `..replay.projection:HSMEvaluationRequest` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `..rules.relationships.guarded:GuardedResultSemanticReferences` | `0090bbc0a349` | `bae9a4e5661e` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `._runtime_shapes:RuntimeShape` | `0090bbc0a349` | `0090bbc0a349` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `.capacities:RuntimeShape` | `c3679766c02a` | `fcf6f143b0ad` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `.capacities:license_contribution_count` | `c3679766c02a` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `.executable:GuardedTemporalConstraintProgram` | `fbf5d773ddf2` | `bae9a4e5661e` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/source_formulas.py` | import | `.program:GuardedTemporalConstraintProgram` | `c3679766c02a` | `e068dcdb4d8f` | deleted — physically absent |
@@ -16940,6 +17082,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds.continue_training` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds.fold_choice` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds.scan_choice` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds.visit_choice` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_fold_feasible_worlds.visit_choice.solve_branch` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solver/world_fold.py` | function | `_propagate_cardinalities` | `0090bbc0a349` | `f199357aec6b` | deleted — physically absent |
@@ -17051,6 +17194,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds.continue_training` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds.fold_choice` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds.scan_choice` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds.visit_choice` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_fold_feasible_worlds.visit_choice.solve_branch` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | function | `_propagate_cardinalities` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
@@ -17087,12 +17231,15 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | schema-field | `WorldFold.witness_valid` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/solving/world_fold.py` | schema-field | `WorldFold.worlds_visited` | `56b12d921733` | `179d9ae6008a` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/training.py` | class | `HGroupRuntime` | `cb5b710bc2c9` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/training.py` | import | `.config:SemanticProfile` | `cb5b710bc2c9` | `cb5b710bc2c9` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/training.py` | import | `.archive:ArchiveReplaySpine` | `cb5b710bc2c9` | `4b3e24b8297e` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/training.py` | import | `.config:SemanticProfile` | `cb5b710bc2c9` | `542b96416ad6` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `.config:mcvp_enabled_from_config` | `f193e2d15099` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `.config:validate_h_group_training_config` | `f193e2d15099` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/training.py` | import | `.wrapper:HGroupWrapper` | `763d3fe30d58` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `HGroupRuntime.wrap_environment:.wrapper:HGroupWrapper` | `763d3fe30d58` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `__future__:annotations` | `cb5b710bc2c9` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `dataclasses:dataclass` | `cb5b710bc2c9` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/conventions/h_group/training.py` | import | `jaxmarl.environments.multi_agent_env:MultiAgentEnv` | `763d3fe30d58` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `typing:Any` | `f193e2d15099` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | import | `typing:TYPE_CHECKING` | `cb5b710bc2c9` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/training.py` | method | `HGroupRuntime.from_config` | `f193e2d15099` | `issue-239` | canonical — sole current owner |
@@ -17216,12 +17363,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | capacity/constant | `_REPLAY` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | class | `HGroupWrapper` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | class | `HGroupWrapperState` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.evaluate_branch` | `d29dce8062ef` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.evaluate_branch` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.keep_authority` | `4e75e48b392f` | `9741d55e07f1` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.keep_generation` | `29f2e1f9e128` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.reset_authority` | `4e75e48b392f` | `9741d55e07f1` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.reset_generation` | `29f2e1f9e128` | `issue-239` | canonical — sole current owner |
-| `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.skip_branch` | `d29dce8062ef` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `HGroupWrapper.step.skip_branch` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `_constraint_info` | `3842734c94ed` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `_h_group_step_info` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/conventions/h_group/wrapper.py` | function | `_next_generation_id` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17310,6 +17457,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/conventions/utils.py` | schema-field | `FlatVerifierRuntime.labels` | `e70e661147a3` | `381f8a9479cd` | deleted — physically absent |
 | `src/obl/obl_train/conventions/utils.py` | schema-field | `FlatVerifierRuntime.verifier` | `e70e661147a3` | `381f8a9479cd` | deleted — physically absent |
 | `src/obl/obl_train/eval.py` | function | `evaluate` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/eval.py` | function | `evaluate.log_eval_policy_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/eval.py` | function | `main` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/eval.py` | function | `parse_args` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/eval.py` | import | `agent:Agent` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17444,8 +17592,10 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/ippo_hdr.py` | function | `main` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train._get_init_update_state` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train._load_ac_params` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train.linear_schedule` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train.train` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/ippo_hdr.py` | function | `make_train.train.log_eval_policy_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/ippo_hdr.py` | function | `make_train.update_agents._update_step._compute_targets` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17524,6 +17674,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/pipeline_train.py` | function | `build_steps` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `build_steps._make_step` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `compose_config` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/pipeline_train.py` | function | `compose_config._ser` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `find_start_idx` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `freeze_configs` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/pipeline_train.py` | function | `has_checkpoint` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17550,6 +17701,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/production_step.py` | class | `Transition` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/production_step.py` | function | `make_production_step` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/production_step.py` | function | `make_production_step.production_step` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/production_step.py` | function | `make_production_step.production_step.step_batch` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
+| `src/obl/obl_train/production_step.py` | function | `make_production_step.production_step.step_batch.step_lane` | `e70e661147a3` | `3f1f12f549c3` | deleted — physically absent |
 | `src/obl/obl_train/production_step.py` | import | `.rollout:batchify` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/production_step.py` | import | `.rollout:unbatchify` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/production_step.py` | import | `__future__:annotations` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17615,6 +17768,10 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `parse_policy_cfg` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `parse_policy_cfg.resolve_maybe` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game._step_env` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game.body_fn` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game.body_fn.take_from_pol` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game.cond_fn` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game_parameterized` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game_parameterized._step_env` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | function | `play_game_parameterized.body_fn` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17626,6 +17783,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `RLConvPolicy.__init__:agent:Agent` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `RLConvPolicy.__init__:conventions.utils:HGroupRuntime` | `e70e661147a3` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `RLConvPolicy.__init__:conventions.utils:get_convention_runtime` | `e70e661147a3` | `381f8a9479cd` | deleted — physically absent |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `RLConvPolicy.__init__:conventions.utils:get_verifier` | `f193e2d15099` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `RLConvPolicy.__init__:safetensors.flax:load_file` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `argparse` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `distrax` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17633,6 +17791,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `flax.core:unfreeze` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `flax.linen` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `flax.traverse_util:unflatten_dict` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `infer_convention_cfg_from_policy_cfg:conventions.utils:h_group_config` | `e70e661147a3` | `7b17db7229e5` | deleted — physically absent |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `infer_z_required_for_rl_vae:yaml` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `jax` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `jax.numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `jaxmarl.wrappers.baselines:LogWrapper` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17642,6 +17802,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed_key` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `load_flax_safetensors:safetensors.numpy:load_file` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `load_yaml_dict:yaml` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `main:conventions.utils:h_group_config` | `e70e661147a3` | `7b17db7229e5` | deleted — physically absent |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `maybe_wrap_env_with_conventions:conventions.base:BaseConventionRewardWrapper` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `maybe_wrap_env_with_conventions:conventions.utils:FlatVerifierRuntime` | `e70e661147a3` | `381f8a9479cd` | deleted — physically absent |
 | `src/obl/obl_train/proxy_eval/sample_crossplay.py` | import | `maybe_wrap_env_with_conventions:conventions.utils:HGroupRuntime` | `e70e661147a3` | `7b17db7229e5` | deleted — physically absent |
@@ -17691,9 +17852,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/train.py` | function | `main` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train._get_init_update_state` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/train.py` | function | `make_train._load_ac_params` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train._log_legacy_convention_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train.linear_schedule` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train.train` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/train.py` | function | `make_train.train.log_eval_bm_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/train.py` | function | `make_train.train.log_eval_policy_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train.update_agents` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train.update_agents._update_step` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | function | `make_train.update_agents._update_step._compute_targets` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17742,6 +17906,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/train.py` | import | `llm_hanabi.game_seed:key_from_game_seed` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `llm_hanabi.game_seed:keys_from_game_seed_range` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `llm_hanabi.game_seed:runtime_key_from_game_seed_key` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/train.py` | import | `make_train:obl.obl_train.conventions.h_group:HGroupRuntime` | `d9bb41adca43` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `networks:ActorCritic` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `networks:BeliefModel` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/train.py` | import | `networks:LSTMDecoder` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17812,6 +17977,8 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.evaluate_joint_policy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.body_fn` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.body_fn.do_nothing` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.body_fn.record_card_knowledge` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | function | `get_cross_play_scores.play_game.cond_fn` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | function | `log_convention_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | function | `log_convention_metrics._log_convention_metrics` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17857,6 +18024,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/utils.py` | import | `os` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | import | `safetensors.flax:load_file` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | import | `safetensors.flax:save_file` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/utils.py` | import | `save_model_checkpoint:datetime` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | import | `shutil` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | import | `sys` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/utils.py` | import | `time` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -17960,6 +18128,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `jax.numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `jax:lax` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `jaxmarl:make` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
+| `src/obl/obl_train/willflame/validate_dataset.py` | import | `main:collections:Counter` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `numpy` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `os` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
 | `src/obl/obl_train/willflame/validate_dataset.py` | import | `safetensors.numpy:load_file` | `e70e661147a3` | `issue-239` | canonical — sole current owner |
@@ -21204,8 +21373,13 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `PACKAGE` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ROOT` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `SLICE_SUBJECTS` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | class | `_IndependentSurfaceVisitor` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | function | `_git` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_git_blob_text` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | function | `_historical_dependencies` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_independent_surfaces` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_independent_zero_residue_rows` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_independent_zero_residue_rows.short` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | function | `_is_in_scope_path` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions.walk` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
@@ -21219,13 +21393,24 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_239_architecture_record` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | import | `subprocess` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | import | `tomllib` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.__init__` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor._qualified` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor._visit_lexical_body` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_AnnAssign` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_Assign` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_ClassDef` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_FunctionDef` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_Import` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | method | `_IndependentSurfaceVisitor.visit_ImportFrom` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | module | `tests/test_h_group_issue_239_acceptance.py` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | schema-field | `_IndependentSurfaceVisitor.visit_AsyncFunctionDef` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_architecture_record_is_complete_and_current` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_makes_every_required_unqualified_declaration` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_replaces_stale_slice_snapshots_with_exact_integrated_evidence` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_former_owner_inventory_exactly_matches_history_packages_and_dependencies` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_public_export_inventory_exactly_matches_packages_and_entry_points` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_size_report_covers_every_production_file_and_callable_exactly` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_exactly_matches_every_historical_and_current_surface` | `bb9093c2bd3f` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | capacity/constant | `REPO_ROOT` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | function | `_load_reference` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
