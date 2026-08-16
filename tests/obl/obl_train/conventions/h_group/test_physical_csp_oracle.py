@@ -304,10 +304,11 @@ def test_selected_action_training_matches_bounded_physical_oracle(
         num_players=2,
         source_id=f"physical-csp-oracle:{case.physical.name}",
     )
-    # Canonical Action ID 10 is the ordinary red clue. Its public touch geometry
-    # supplies positive restrictions to touched cards and negative restrictions
-    # to untouched cards without any production-only oracle hook.
-    history = _record_action(history, action_id=10)
+    # Canonical Action ID 11 is the ordinary yellow clue. It supplies public
+    # signed restrictions without focusing Stable Card 9, whose red identities
+    # drive the selected Play. The former red clue accidentally licensed that
+    # Play as a convention response and masked the physical-CSP assertion.
+    history = _record_action(history, action_id=11)
     for card_id, domain in case.repairs:
         # Identity values are bit positions in the production Candidate Identity
         # Mask, so summing distinct powers of two encodes the oracle domain.

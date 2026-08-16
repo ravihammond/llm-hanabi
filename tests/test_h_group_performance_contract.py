@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -36,12 +35,8 @@ def test_fixed_performance_corpus_covers_topologies_and_boundary_classes() -> No
         training = case["training"]
         assert profiler["replay_boundary"] == len(profiler["preset_action_ids"])
         assert training["replay_boundary"] == profiler["replay_boundary"]
-        assert training["archive_prefix_action_ids"] == profiler[
-            "preset_action_ids"
-        ]
-        assert training["selected_action_id"] in profiler[
-            "selected_action_ids"
-        ]
+        assert training["archive_prefix_action_ids"] == profiler["preset_action_ids"]
+        assert training["selected_action_id"] in profiler["selected_action_ids"]
 
 
 def test_measurement_contract_fixes_samples_work_and_pre_slice_budgets() -> None:
@@ -73,8 +68,14 @@ def test_measurement_contract_fixes_samples_work_and_pre_slice_budgets() -> None
         "sum_{a in legal actions}(L_a + N_a + W_a * R)"
     )
     assert contract["work_accounting"]["training"] == (
-        "CurrentOrArchivePrepare(T) + SharedPrepare(T) + "
+        "ArchiveUpdate + Shared/CurrentPrepare + "
         "L_selected + N_selected + W_selected * R"
+    )
+    assert contract["work_accounting"]["symbols"]["ArchiveUpdate"] == (
+        "append one accepted Canonical Transition to HSM Archive State"
+    )
+    assert contract["work_accounting"]["symbols"]["Shared/CurrentPrepare"] == (
+        "shared replay and observer preparation for the current Replay Boundary"
     )
     assert contract["work_accounting"]["training_legal_action_multiplier"] == 1
     assert contract["work_accounting"]["profiler_cross_action_product"] is False

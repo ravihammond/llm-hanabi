@@ -17,19 +17,12 @@ class DecisionKind(IntEnum):
 
 
 class KnowledgeFrameKind(IntEnum):
-    """Observer and temporal viewpoints used by exact knowledge queries."""
+    """Observer and temporal viewpoints used by exact knowledge solving."""
 
     ONTIC = 0
     PRE_ACTION = 1
     COUNTERFACTUAL_POST_CLUE = 2
     CURRENT_ACTOR = 3
-
-
-class KnowledgeQueryKind(IntEnum):
-    """Exact assumption/refutation query kinds."""
-
-    POSSIBLE = 0
-    KNOWN = 1
 
 
 class WitnessKind(IntEnum):

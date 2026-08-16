@@ -88,7 +88,7 @@ def _classify_action_plan(
             shape.topology.hand_size,
         ),
         physical_predicate_width=shape.topology.hand_size,
-        knowledge_cache_capacity=shape.caches.knowledge_queries,
+        knowledge_cache_capacity=shape.caches.knowledge,
     )
     return FollowViolation(
         follows=follows,

@@ -55,13 +55,15 @@
   "work_accounting": {
     "symbols": {
       "T": "accepted Canonical Transitions before the inspected Replay Boundary",
+      "ArchiveUpdate": "append one accepted Canonical Transition to HSM Archive State",
+      "Shared/CurrentPrepare": "shared replay and observer preparation for the current Replay Boundary",
       "L_a": "action-local SolverPlan lowering work for action a",
       "N_a": "exact physical-search and propagation work for action a",
       "W_a": "feasible worlds reduced for action a",
       "R": "semantic rule and hierarchy reduction work per feasible world"
     },
     "profiler": "ReplayScan(T) + SharedPrepare(T) + sum_{a in legal actions}(L_a + N_a + W_a * R)",
-    "training": "CurrentOrArchivePrepare(T) + SharedPrepare(T) + L_selected + N_selected + W_selected * R",
+    "training": "ArchiveUpdate + Shared/CurrentPrepare + L_selected + N_selected + W_selected * R",
     "training_legal_action_multiplier": 1,
     "profiler_cross_action_product": false,
     "shared_prepare_excludes": [

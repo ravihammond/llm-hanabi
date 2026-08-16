@@ -35,7 +35,6 @@ class IdentityRestrictionTable:
         frame_id: Owning Knowledge Frame row.
         card_id: Restricted Stable Card ID.
         guard_id: Optional activating Guard row.
-        evidence_id: Optional Evidence Availability row.
         source_id: Optional owning Source row.
         allowed_identity_mask: Allowed Physical Card Identities.
     """
@@ -45,36 +44,8 @@ class IdentityRestrictionTable:
     frame_id: jnp.ndarray
     card_id: jnp.ndarray
     guard_id: jnp.ndarray
-    evidence_id: jnp.ndarray
     source_id: jnp.ndarray
     allowed_identity_mask: jnp.ndarray
-
-
-@struct.dataclass
-class KnowledgeQueryTable:
-    """Exact POSSIBLE and KNOWN query requests.
-
-    Attributes:
-        count: Length of the valid row prefix.
-        valid: Explicit row-validity prefix.
-        kind: Numeric exact-query kind.
-        frame_id: Queried Knowledge Frame row.
-        card_id: Queried Stable Card ID.
-        result_decision_id: Decision row receiving the Boolean result.
-        guard_id: Optional activating Guard row.
-        source_id: Optional owning Source row.
-        identity_mask: Physical Card Identities being queried.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    kind: jnp.ndarray
-    frame_id: jnp.ndarray
-    card_id: jnp.ndarray
-    result_decision_id: jnp.ndarray
-    guard_id: jnp.ndarray
-    source_id: jnp.ndarray
-    identity_mask: jnp.ndarray
 
 
 @struct.dataclass

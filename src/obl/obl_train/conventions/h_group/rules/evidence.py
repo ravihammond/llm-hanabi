@@ -6,7 +6,8 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..replay.limits import MAX_ACTIONS
-from .meaning import NUM_CLASSIFIERS, NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
+from ..solver.vocabulary import NUM_CLASSIFIERS
+from .meaning import NUM_EVIDENCE_FLAGS, NUM_FOCUSED_MEANINGS
 
 
 @struct.dataclass
@@ -82,9 +83,7 @@ def empty_action_classification(action_count: jnp.ndarray) -> ActionClassificati
         final_follow_mask=action_bool,
         final_violation_mask=action_bool,
         rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
-        rule_violation_mask=jnp.zeros(
-            (NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_
-        ),
+        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
         focused_meaning_mask=jnp.zeros(
             (MAX_ACTIONS, NUM_FOCUSED_MEANINGS), dtype=jnp.bool_
         ),

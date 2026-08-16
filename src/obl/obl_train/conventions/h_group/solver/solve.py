@@ -35,10 +35,7 @@ from .decisions import (
     run_selected_decision_search,
     relevant_decisions_for_action,
 )
-from .decision_order import (
-    canonical_decision_keys,
-    derived_knowledge_query_decisions,
-)
+from .decision_order import canonical_decision_keys
 from .fold import (
     ProfiledWorldFold,
     SelectedWorldFold,
@@ -367,11 +364,7 @@ def _enumerate_profiled_action_plan(
     selected_relevant = relevant_decisions_for_action(
         plan, selected_action_id, frame_id
     )
-    search_mask = (
-        plan.decisions.valid
-        & selected_relevant
-        & ~derived_knowledge_query_decisions(plan)
-    )
+    search_mask = plan.decisions.valid & selected_relevant
     domain_width = lax.population_count(plan.decisions.domain_mask).astype(jnp.int32)
     event_key, rule_key, card_key, kind_key, decision_key = canonical_decision_keys(
         plan
@@ -395,9 +388,7 @@ def _enumerate_profiled_action_plan(
     )
     search_decision_count = jnp.sum(search_mask, dtype=jnp.int32)
     root = restore_solver_state(plan, plan.decisions.domain_mask)
-    semantic_partition = compile_profiled_semantic_partition(
-        plan, selected_action_id
-    )
+    semantic_partition = compile_profiled_semantic_partition(plan, selected_action_id)
     output_capacity = plan.output_contributions.valid.size
     empty = empty_profiled_world_fold(output_capacity)
 
@@ -435,9 +426,6 @@ def _enumerate_profiled_action_plan(
         knowledge_frame_cache_hits=completed_index.knowledge_work.frame_cache_hits,
         knowledge_frame_cache_misses=completed_index.knowledge_work.frame_cache_misses,
         knowledge_frame_cache_fallbacks=completed_index.knowledge_work.frame_cache_fallbacks,
-        knowledge_query_cache_hits=completed_index.knowledge_work.query_cache_hits,
-        knowledge_query_cache_misses=completed_index.knowledge_work.query_cache_misses,
-        knowledge_query_cache_fallbacks=completed_index.knowledge_work.query_cache_fallbacks,
         cardinality_passes_avoided=completed_index.knowledge_work.cardinality_passes_avoided,
         cardinality_propagation_passes=completed_index.knowledge_work.cardinality_propagation_passes,
         matching_requests=completed_index.knowledge_work.matching_requests,
@@ -598,11 +586,7 @@ def _enumerate_narrow_action(
     selected_relevant = relevant_decisions_for_action(
         plan, selected_action_id, frame_id
     )
-    search_mask = (
-        plan.decisions.valid
-        & selected_relevant
-        & ~derived_knowledge_query_decisions(plan)
-    )
+    search_mask = plan.decisions.valid & selected_relevant
     domain_width = lax.population_count(plan.decisions.domain_mask).astype(jnp.int32)
     event_key, rule_key, card_key, kind_key, decision_key = canonical_decision_keys(
         plan
@@ -628,9 +612,7 @@ def _enumerate_narrow_action(
     root = restore_solver_state(plan, plan.decisions.domain_mask)
     partition = compile_selected_semantic_partition(plan, selected_action_id)
     empty = empty_selected_world_fold()
-    initial_work = empty_knowledge_work_cache(
-        plan, capacity=knowledge_cache_capacity
-    )
+    initial_work = empty_knowledge_work_cache(plan, capacity=knowledge_cache_capacity)
 
     def retain_leaf(
         state: SolverState,
@@ -714,13 +696,16 @@ def solve_historical_action_plan(
         selected_action_id=selected_action_id,
         knowledge_cache_capacity=knowledge_cache_capacity,
     )
-    return HistoricalActionSolve(
-        satisfiable=aggregate.count > 0,
-        retained_interpretation_count=aggregate.count,
-        universal_rule_violation_mask=aggregate.universal_rule_violation,
-        universal_final_violation=aggregate.universal_final_violation,
-        work=work,
-    ), within_capacity
+    return (
+        HistoricalActionSolve(
+            satisfiable=aggregate.count > 0,
+            retained_interpretation_count=aggregate.count,
+            universal_rule_violation_mask=aggregate.universal_rule_violation,
+            universal_final_violation=aggregate.universal_final_violation,
+            work=work,
+        ),
+        within_capacity,
+    )
 
 
 @partial(

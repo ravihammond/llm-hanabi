@@ -16,11 +16,10 @@ from jax import lax
 from ..replay.limits import MAX_TRANSITIONS
 from ..replay.projection import HSMEvaluationRequest
 from ..rules.clues.licenses import clue_action_license_capacity
-from ..rules.meaning import NUM_CLASSIFIERS
 from ..solver.capacities import RuntimeShape
 from ..solver.work import KnowledgeWorkCounts
 from ..solver.solve import solve_historical_action_plan
-from ..solver.vocabulary import KnowledgeFrameKind, LicenseKind
+from ..solver.vocabulary import KnowledgeFrameKind, LicenseKind, NUM_CLASSIFIERS
 from ..solver.work import (
     add_knowledge_work_counts,
     empty_knowledge_work_counts,
@@ -300,7 +299,7 @@ def _evaluate_historical_roots(
                 disabled_sources=disabled_sources,
                 license_row_capacity=license_capacity,
                 physical_predicate_width=shape.topology.hand_size,
-                knowledge_cache_capacity=shape.caches.knowledge_queries,
+                knowledge_cache_capacity=shape.caches.knowledge,
             )
             root_work = exact.work.replace(
                 historical_roots_evaluated=jnp.asarray(1, dtype=jnp.int32),

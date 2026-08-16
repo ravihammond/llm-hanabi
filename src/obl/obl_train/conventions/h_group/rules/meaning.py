@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from enum import IntEnum
 
-from ..solver.vocabulary import NUM_CLASSIFIERS
-
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 8
 

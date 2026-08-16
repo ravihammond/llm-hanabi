@@ -72,7 +72,7 @@ def test_selected_and_profiler_compile_the_same_width_one_plan(
 def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:
     """The proof inventory remains complete after manifest deletion."""
 
-    assert REVIEWED_EMISSION_SITE_COUNT == 34
+    assert REVIEWED_EMISSION_SITE_COUNT == 32
 
 
 @pytest.mark.parametrize("players", range(2, 6))
@@ -90,7 +90,7 @@ def test_mistaken_action_fixed_point_is_bounded_for_each_topology(
     assert proof.fixed_point_pass_bound == proof.retractable_source_bound + 1
     assert proof.fixed_point_pass_bound <= selected.topology.max_boundaries
     assert proof.fixed_point_pass_bound <= profiler.topology.max_boundaries
-    assert proof.dependency_propagation_bound == 6
+    assert proof.dependency_propagation_bound == 5
     assert (
         selected.compiler.table_rows[PlanRelation.SOURCES]
         >= proof.retractable_source_bound

@@ -5,7 +5,6 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 from ..replay.limits import (
-    MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -20,10 +19,8 @@ from ..rules.relationships.obligations import (
 )
 from .source_types import (
     SourceGraphBoundary,
-    SourceChronology,
     ConventionSourceNodes,
 )
-from ..rules.relationships.schema import ObligationKind
 
 _MAX_PLAY_PREREQUISITES = MAX_HAND_SIZE
 _FOCUS_IDENTITY_LANES = 5
@@ -42,14 +39,10 @@ def successful_play_identity_outcome(
     )
     nonempty = candidate_identity_domain != 0
     proved_match = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & ~expected_bit) == 0)
+        successful_play & nonempty & ((candidate_identity_domain & ~expected_bit) == 0)
     )
     proved_nonmatch = (
-        successful_play
-        & nonempty
-        & ((candidate_identity_domain & expected_bit) == 0)
+        successful_play & nonempty & ((candidate_identity_domain & expected_bit) == 0)
     )
     return proved_match, proved_nonmatch
 
@@ -125,28 +118,6 @@ def successful_play_by_boundary(
             jnp.cumsum(played_at_transition.astype(jnp.int8), axis=0) > 0,
         ),
         axis=0,
-    )
-
-
-def empty_source_chronology(
-    archive: ObserverReplayProjection,
-) -> SourceChronology:
-    """Return the no-history geometry used by the boundary-zero executable."""
-
-    return SourceChronology(
-        focus_card_id=archive.focus_card_id,
-        already_gotten_before=jnp.zeros(
-            (MAX_BOUNDARIES, MAX_CARDS),
-            dtype=jnp.bool_,
-        ),
-        effective_identity_mask_before=jnp.zeros(
-            (MAX_BOUNDARIES, MAX_CARDS),
-            dtype=jnp.uint32,
-        ),
-        blocked_finesse_owner_before=jnp.zeros(
-            (MAX_BOUNDARIES, MAX_PLAYERS),
-            dtype=jnp.bool_,
-        ),
     )
 
 

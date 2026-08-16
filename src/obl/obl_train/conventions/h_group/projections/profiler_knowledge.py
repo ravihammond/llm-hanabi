@@ -157,7 +157,7 @@ def project_profiled_catalogue_knowledge(
                 shape,
                 disabled_sources=fixed_point.disabled_sources,
                 merge_cache_capacity=shape.caches.merges,
-                knowledge_cache_capacity=shape.caches.knowledge_queries,
+                knowledge_cache_capacity=shape.caches.knowledge,
                 within_capacity=candidate.within_capacity,
             )
 

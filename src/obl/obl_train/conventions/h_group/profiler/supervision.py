@@ -27,7 +27,6 @@ from .resources import (
     PhaseObservation,
     ProfilePhaseObservation,
     ProfileSupervisorEvidence,
-    TreeSample,
     process_tree_sample,
     public_phase_observations,
 )

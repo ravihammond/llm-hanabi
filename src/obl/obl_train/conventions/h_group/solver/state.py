@@ -12,18 +12,7 @@ from enum import IntEnum
 import jax.numpy as jnp
 from flax import struct
 
-from ..replay.limits import NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .plan import ActionLocalPlan
-
-_FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_SLOT_IDENTITIES = jnp.asarray(
-    [
-        identity
-        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
-        for _ in range(count)
-    ],
-    dtype=jnp.int8,
-)
 
 
 class GuardStatus(IntEnum):
@@ -105,11 +94,11 @@ def restore_solver_state(
     """Restore a checkpoint and conservatively reschedule dependent work.
 
     Guard status and domain consistency are materialized search state, so they
-    are rebuilt immediately. All remaining propagator families are stateless:
-    Knowledge Queries, identity/cardinality relations, provenance, licenses,
-    verification, and output reducers reread these restored domains when the
-    residual is evaluated. Recomputing from the checkpoint therefore avoids
-    carrying any child-derived state into a sibling.
+    are rebuilt immediately. Identity/cardinality propagation, provenance and
+    license evaluation, and output reduction are stateless with respect to
+    ``SolverState``: they reread the restored domains when evaluating a
+    residual. Recomputing from the checkpoint therefore avoids carrying any
+    child-derived state into a sibling.
     """
 
     return SolverState(

@@ -12,11 +12,7 @@ import jax.numpy as jnp
 from ..replay.limits import MAX_CARDS, MAX_HAND_SIZE
 from .capacities import PlanRelation, RuntimeShape
 from .limits import MAX_PHYSICAL_PREDICATE_ATOMS, MAX_PHYSICAL_PREDICATE_CLAUSES
-from ..history.source_schema import (
-    EvidenceAvailabilityTable,
-    ProvenanceTable,
-    SourceTable,
-)
+from ..history.source_schema import ProvenanceTable, SourceTable
 from .output_schema import OutputContributionTable
 from ..rules.clues.schema import FocusedInterpretationTable
 from ..rules.relationships.schema import (
@@ -31,7 +27,6 @@ from .knowledge_schema import (
     CardinalityTable,
     IdentityRestrictionTable,
     KnowledgeFrameTable,
-    KnowledgeQueryTable,
 )
 from .license_schema import ActionLicenseTable
 from .predicate_schema import (
@@ -92,20 +87,8 @@ def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
         frame_id=_refs(capacity),
         card_id=_refs(capacity),
         guard_id=_refs(capacity),
-        evidence_id=_refs(capacity),
         source_id=_refs(capacity),
         allowed_identity_mask=jnp.zeros(capacity, jnp.uint32),
-    )
-    capacity = capacities[PlanRelation.KNOWLEDGE_QUERIES]
-    queries = KnowledgeQueryTable(
-        **_base(capacity),
-        kind=jnp.zeros(capacity, jnp.uint8),
-        frame_id=_refs(capacity),
-        card_id=_refs(capacity),
-        result_decision_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        source_id=_refs(capacity),
-        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
     capacity = capacities[PlanRelation.CARDINALITIES]
     cardinalities = CardinalityTable(
@@ -183,15 +166,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
         available_from_boundary=jnp.zeros(capacity, jnp.int16),
         provenance_id=_refs(capacity),
     )
-    capacity = capacities[PlanRelation.EVIDENCE_AVAILABILITY]
-    evidence = EvidenceAvailabilityTable(
-        **_base(capacity),
-        available=jnp.zeros(capacity, jnp.bool_),
-        source_id=_refs(capacity),
-        frame_id=_refs(capacity),
-        guard_id=_refs(capacity),
-        provenance_id=_refs(capacity),
-    )
     capacity = capacities[PlanRelation.PROVENANCE]
     provenance = ProvenanceTable(
         **_base(capacity),
@@ -200,7 +174,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
         parent_count=jnp.zeros(capacity, jnp.int32),
         output_row_id=_refs(capacity),
         inherited_decision_id=_refs(capacity),
-        evidence_id=_refs(capacity),
         boundary=jnp.zeros(capacity, jnp.int16),
         parent_ids=_refs(capacity, 4),
     )
@@ -282,7 +255,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
         guards,
         frames,
         restrictions,
-        queries,
         cardinalities,
         focused,
         connections,
@@ -292,7 +264,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> ActionLocalPlan:
         progress,
         licenses,
         sources,
-        evidence,
         provenance,
         outputs,
         physical_predicates,

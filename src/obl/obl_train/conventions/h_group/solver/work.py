@@ -12,9 +12,8 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 from flax import struct
-from jax import lax
-
 from .plan import ActionLocalPlan
+
 
 @struct.dataclass
 class KnowledgeWorkCounts:
@@ -24,9 +23,6 @@ class KnowledgeWorkCounts:
     frame_cache_hits: jnp.ndarray
     frame_cache_misses: jnp.ndarray
     frame_cache_fallbacks: jnp.ndarray
-    query_cache_hits: jnp.ndarray
-    query_cache_misses: jnp.ndarray
-    query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
     matching_requests: jnp.ndarray
@@ -62,9 +58,6 @@ class SchedulerDiagnostics:
     knowledge_frame_cache_hits: jnp.ndarray
     knowledge_frame_cache_misses: jnp.ndarray
     knowledge_frame_cache_fallbacks: jnp.ndarray
-    knowledge_query_cache_hits: jnp.ndarray
-    knowledge_query_cache_misses: jnp.ndarray
-    knowledge_query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
     matching_requests: jnp.ndarray
@@ -94,9 +87,6 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         frame_cache_hits=zero,
         frame_cache_misses=zero,
         frame_cache_fallbacks=zero,
-        query_cache_hits=zero,
-        query_cache_misses=zero,
-        query_cache_fallbacks=zero,
         cardinality_passes_avoided=zero,
         cardinality_propagation_passes=zero,
         matching_requests=zero,
@@ -130,9 +120,6 @@ def scheduler_knowledge_work_counts(
         frame_cache_hits=scheduler.knowledge_frame_cache_hits,
         frame_cache_misses=scheduler.knowledge_frame_cache_misses,
         frame_cache_fallbacks=scheduler.knowledge_frame_cache_fallbacks,
-        query_cache_hits=scheduler.knowledge_query_cache_hits,
-        query_cache_misses=scheduler.knowledge_query_cache_misses,
-        query_cache_fallbacks=scheduler.knowledge_query_cache_fallbacks,
         cardinality_passes_avoided=scheduler.cardinality_passes_avoided,
         cardinality_propagation_passes=scheduler.cardinality_propagation_passes,
         matching_requests=scheduler.matching_requests,
@@ -190,9 +177,6 @@ def empty_scheduler_diagnostics(
         knowledge_frame_cache_hits=zero,
         knowledge_frame_cache_misses=zero,
         knowledge_frame_cache_fallbacks=zero,
-        knowledge_query_cache_hits=zero,
-        knowledge_query_cache_misses=zero,
-        knowledge_query_cache_fallbacks=zero,
         cardinality_passes_avoided=zero,
         cardinality_propagation_passes=zero,
         matching_requests=zero,
@@ -229,96 +213,6 @@ def empty_scheduler_diagnostics(
     )
 
 
-def add_scheduler_diagnostics(
-    left: SchedulerDiagnostics,
-    right: SchedulerDiagnostics,
-) -> SchedulerDiagnostics:
-    """Combine truthful saturating work from independent action-local solves."""
-
-    combined = jax.tree.map(
-        lambda left_value, right_value: (
-            left_value | right_value
-            if left_value.dtype == jnp.dtype(jnp.bool_)
-            else saturating_add_count(left_value, right_value)
-        ),
-        left,
-        right,
-    )
-    scalar_count_fields = (
-        "completed_branch_count",
-        "reused_residual_count",
-        "distinct_guard_reuse_count",
-        "cache_miss_count",
-        "cache_fallback_count",
-        "knowledge_frame_solve_requests",
-        "knowledge_frame_cache_hits",
-        "knowledge_frame_cache_misses",
-        "knowledge_frame_cache_fallbacks",
-        "knowledge_query_cache_hits",
-        "knowledge_query_cache_misses",
-        "knowledge_query_cache_fallbacks",
-        "cardinality_passes_avoided",
-        "cardinality_propagation_passes",
-        "matching_requests",
-        "complete_matching_traversals",
-        "exact_matching_reused_results",
-        "supported_identity_edges",
-        "matching_avoided_duplicate_work",
-        "choice_attempt_count",
-        "immediately_inconsistent_choice_count",
-        "semantic_cell_attempt_count",
-        "semantic_cell_verified_count",
-    )
-    scalar_overflow = jnp.asarray(False, dtype=jnp.bool_)
-    for field_name in scalar_count_fields:
-        _, overflow = saturating_add_with_overflow(
-            getattr(left, field_name),
-            getattr(right, field_name),
-        )
-        scalar_overflow |= overflow
-
-    decision_counts = []
-    decision_overflow = []
-    for field_name in (
-        "decision_choice_attempt_count",
-        "decision_feasible_child_count",
-        "decision_contradictory_child_count",
-        "decision_completed_residual_count",
-    ):
-        values, overflow = saturating_add_with_overflow(
-            getattr(left, field_name),
-            getattr(right, field_name),
-        )
-        decision_counts.append(values)
-        decision_overflow.append(overflow)
-
-    return combined.replace(
-        decision_choice_attempt_count=decision_counts[0],
-        decision_feasible_child_count=decision_counts[1],
-        decision_contradictory_child_count=decision_counts[2],
-        decision_completed_residual_count=decision_counts[3],
-        counter_overflow=(
-            left.counter_overflow | right.counter_overflow | scalar_overflow
-        ),
-        decision_counter_overflow=(
-            left.decision_counter_overflow
-            | right.decision_counter_overflow
-            | jnp.stack(decision_overflow, axis=1)
-        ),
-    )
-
-
-def _saturating_sum_counts(values: jnp.ndarray) -> jnp.ndarray:
-    """Return a saturating sum over one fixed count vector."""
-
-    return lax.fori_loop(
-        0,
-        values.size,
-        lambda index, total: saturating_add_count(total, values[index]),
-        jnp.asarray(0, dtype=jnp.int32),
-    )
-
-
 def knowledge_work_counts(work: Any) -> KnowledgeWorkCounts:
     """Project request-local cache state to compact work measurements."""
 
@@ -327,9 +221,6 @@ def knowledge_work_counts(work: Any) -> KnowledgeWorkCounts:
         frame_cache_hits=work.frame_cache_hits,
         frame_cache_misses=work.frame_cache_misses,
         frame_cache_fallbacks=work.frame_cache_fallbacks,
-        query_cache_hits=work.query_cache_hits,
-        query_cache_misses=work.query_cache_misses,
-        query_cache_fallbacks=work.query_cache_fallbacks,
         cardinality_passes_avoided=work.cardinality_passes_avoided,
         cardinality_propagation_passes=work.cardinality_propagation_passes,
         matching_requests=work.matching_requests,

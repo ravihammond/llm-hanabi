@@ -768,12 +768,18 @@ def _render(
     return "\n".join(lines)
 
 
-def main() -> None:
-    """Validate the final tree and write its architecture evidence."""
+def render() -> str:
+    """Return deterministic issue #237 evidence after validating the final tree."""
 
     files = _production_files()
     line_counts, function_counts, graph = _validate(files)
-    REPORT.write_text(_render(line_counts, function_counts, graph), encoding="utf-8")
+    return _render(line_counts, function_counts, graph)
+
+
+def main() -> None:
+    """Validate the final tree and write its architecture evidence."""
+
+    REPORT.write_text(render(), encoding="utf-8")
 
 
 if __name__ == "__main__":

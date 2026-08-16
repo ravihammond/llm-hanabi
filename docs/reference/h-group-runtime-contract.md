@@ -77,8 +77,10 @@ registry is the physical deck bound; Play Connections and obligations each
 have at most one owner row per Stable Card ID, so each is bounded by 50.
 
 `PreparedReplayBoundary` reuses the archive's fixed five-slot and 25-identity axes.
-Each action slice in `ActionLocalPlan` retains one query, two complementary Convention
-Applications, one exact-one Meaning Constraint, and two justification leaves.
+Each action slice in `ActionLocalPlan` retains only emitted decisions, guards,
+knowledge frames, identity restrictions, cardinalities, relationships, licenses,
+sources, provenance, outputs, and physical/formula predicates. The former exact
+Knowledge Query and Evidence Availability tables had no emitter and are absent.
 Feasible physical worlds are folded exactly into classification and belief
 support; no feasible-world table or diagnosis table is retained.
 
@@ -88,8 +90,7 @@ checkpoints are Decision rows plus one; propagation slots and mutable cells are
 the sums of propagated table rows times each propagator's reviewed incidence;
 GCC storage is 50 cards, 25 identities, and 1,250 card-identity edges. Formula
 edges are twice formula rows, provenance edges are four times provenance rows,
-and continuation frames are DFS frames plus two-sided knowledge queries plus
-Play Connections. Exact action-local search uses one fixed-shape sequential DFS
+and continuation frames are DFS frames plus Play Connections. Exact action-local search uses one fixed-shape sequential DFS
 continuation; zero-capacity caches fall back to exact uncached computation.
 
 The former catalogue-wide profiler compiler allocation and its byte estimates
