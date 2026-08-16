@@ -2080,7 +2080,7 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `_top_level_owners` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `_validate` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | function | `main` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_237_architecture_report.py` | function | `render` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_237_architecture_report.py` | function | `render` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `__future__:annotations` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `ast` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | import | `collections:defaultdict` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
@@ -2093,14 +2093,14 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_237_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_AsyncFunctionDef` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_237_architecture_report.py` | schema-field | `_function_rows.Visitor.visit_FunctionDef` | `7bf3e5a2a449` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `CANONICAL_OWNERS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `COHESION_REVIEWS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `COHESION_REVIEWS` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_DIRECTORIES` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_MODULES` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORBIDDEN_SYMBOLS` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `FORMER_GIANTS` | `336d13c2975d` | `336d13c2975d` | deleted — physically absent |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `HISTORY_BASE` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ISSUE_START` | `336d13c2975d` | `939ca65c7953` | deleted — physically absent |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `ISSUE_START` | `336d13c2975d` | `337bb46d713e` | deleted — physically absent |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `PACKAGE_NAME` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | capacity/constant | `REPORT` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
@@ -2117,20 +2117,20 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_definitions` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_exports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_folder_tree` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_former_owner_rows` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_former_owner_rows` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_functions.walk` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_git` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_history_inventory` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_imports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_is_in_scope_path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_is_in_scope_path` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_module_name` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_public_exports` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_public_exports` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_python_paths` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_relative` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_short` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_surface_rows.walk` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_unused_imports` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `_validate` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | function | `main` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
@@ -2139,12 +2139,12 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `ast` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `collections:defaultdict` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `dataclasses:dataclass` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `functools:lru_cache` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `functools:lru_cache` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `hashlib` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `importlib.util` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `pathlib:Path` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | import | `subprocess` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `tomllib` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `scripts/generate_h_group_issue_239_architecture_record.py` | import | `tomllib` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | module | `scripts/generate_h_group_issue_239_architecture_record.py` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.first` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `scripts/generate_h_group_issue_239_architecture_record.py` | schema-field | `Surface.kind` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
@@ -21194,35 +21194,35 @@ Each row is one production, test, script, documentation, configuration, metadata
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_physical_limits_are_independently_reconciled` | `8e9b1cc28281` | `7281f3af3443` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_replay_compatibility_reexports_are_classified_and_rejected` | `f1d388051bc8` | `336d13c2975d` | deleted — physically absent |
 | `tests/test_h_group_issue_228_evidence.py` | test | `test_zero_residue_inventory_uses_immutable_issue_fixed_point` | `f199357aec6b` | `9741d55e07f1` | deleted — physically absent |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `939ca65c7953` | `939ca65c7953` | deleted — physically absent |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `HISTORY_BASE` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ISSUE_START` | `939ca65c7953` | `939ca65c7953` | deleted — physically absent |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `PACKAGE` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ROOT` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `SLICE_SUBJECTS` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_git` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_historical_dependencies` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_is_in_scope_path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions.walk` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_scope_paths` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | function | `_table_rows` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `EXPLICIT_ADJACENT_PATHS` | `337bb46d713e` | `337bb46d713e` | deleted — physically absent |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `HISTORY_BASE` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ISSUE_START` | `337bb46d713e` | `337bb46d713e` | deleted — physically absent |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `PACKAGE` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `ROOT` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | capacity/constant | `SLICE_SUBJECTS` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_git` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_historical_dependencies` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_is_in_scope_path` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_qualified_functions.walk` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_scope_paths` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | function | `_table_rows` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | import | `__future__:annotations` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `ast` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `ast` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | import | `hashlib` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `pathlib:Path` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_237_architecture_report` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `pathlib:Path` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_237_architecture_report` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | import | `scripts:generate_h_group_issue_239_architecture_record` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `subprocess` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | import | `tomllib` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `subprocess` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | import | `tomllib` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | module | `tests/test_h_group_issue_239_acceptance.py` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_architecture_record_is_complete_and_current` | `336d13c2975d` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_makes_every_required_unqualified_declaration` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_replaces_stale_slice_snapshots_with_exact_integrated_evidence` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_former_owner_inventory_exactly_matches_history_packages_and_dependencies` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_public_export_inventory_exactly_matches_packages_and_entry_points` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_size_report_covers_every_production_file_and_callable_exactly` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
-| `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions` | `939ca65c7953` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_makes_every_required_unqualified_declaration` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_final_record_replaces_stale_slice_snapshots_with_exact_integrated_evidence` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_former_owner_inventory_exactly_matches_history_packages_and_dependencies` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_public_export_inventory_exactly_matches_packages_and_entry_points` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_size_report_covers_every_production_file_and_callable_exactly` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
+| `tests/test_h_group_issue_239_acceptance.py` | test | `test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions` | `337bb46d713e` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | capacity/constant | `REPO_ROOT` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | function | `_load_reference` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
 | `tests/test_h_group_performance_contract.py` | import | `__future__:annotations` | `cea43ac23635` | `issue-239` | canonical — sole current owner |
