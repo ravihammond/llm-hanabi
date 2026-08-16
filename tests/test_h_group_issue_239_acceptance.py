@@ -21,7 +21,7 @@ from scripts import generate_h_group_issue_237_architecture_report as profiler_e
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/obl/obl_train/conventions/h_group"
-HISTORY_BASE = "e0e6613f7f9d752cf97c9e19e586569dd7f1dbba"
+HISTORY_BASE = "e70e661147a348f8e3f167e5b0707e17a11ac71b"
 
 SLICE_SUBJECTS = {
     228: "Canonical replay and observer-relative Replay Boundary preparation",
@@ -310,6 +310,7 @@ def test_public_export_inventory_exactly_matches_packages_and_entry_points() -> 
 def test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions() -> None:
     """Production, adjacent workflows, evidence, docs, and dependencies are covered."""
 
+    assert architecture.HISTORY_BASE == HISTORY_BASE
     rows = _table_rows(architecture.render(), "## Complete zero-residue inventory")
     expected_paths = _scope_paths()
     reported_paths = {row[0] for row in rows}
@@ -333,6 +334,22 @@ def test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions() 
         "tests/test_h_group_issue_239_acceptance.py",
         "tests/test_hsm_free_workflows.py",
     } <= reported_paths
+    assert {
+        (
+            "tests/obl/obl_train/conventions/test_configuration_routes.py",
+            "test",
+            "test_h_group_contract_documents_final_cutover_and_cpu_gate",
+        ),
+        (
+            "tests/obl/obl_train/conventions/test_configuration_routes.py",
+            "test",
+            "test_h_group_contract_documents_unified_profiler_resource_handoff",
+        ),
+    } <= {
+        (row[0], row[1], row[2])
+        for row in rows
+        if row[-1] == "deleted — physically absent"
+    }
     assert any(
         row[:3]
         == [

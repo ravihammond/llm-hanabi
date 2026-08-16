@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("src/obl/obl_train/conventions/h_group")
 TEST_PACKAGE = Path("tests/obl/obl_train/conventions/h_group")
 REPORT = ROOT / "docs/reference/h-group-issue-239-final-architecture-record.md"
-HISTORY_BASE = "e0e6613f7f9d752cf97c9e19e586569dd7f1dbba"
+HISTORY_BASE = "e70e661147a348f8e3f167e5b0707e17a11ac71b"
 PACKAGE_NAME = "obl.obl_train.conventions.h_group"
 
 EXPLICIT_ADJACENT_PATHS = {
     ".gitmodules",
     "CONTEXT.md",
+    "docs/adr/README.md",
     "pyproject.toml",
     "uv.lock",
     "configs/hanabi_live/docker_willflame_debug.yaml",
@@ -1020,7 +1021,7 @@ def render() -> str:
             "",
             "| Surface | Location | Boundary |",
             "| --- | --- | --- |",
-            "| Git history | immutable commits from `e0e6613f7f9` through `HEAD` | Historical implementation inventory only; never imported by runtime |",
+            f"| Git history | immutable commits from `{_short(HISTORY_BASE)}` through `HEAD` | Historical implementation inventory only; never imported by runtime |",
             "| Reproduction-only verifier | `src/obl/obl_train/conventions/utils.py`, route `legacy-h-group-flat` | Explicit non-canonical reproduction support; no canonical HSM import |",
             "| Physical oracle | `tests/obl/obl_train/conventions/h_group/physical_csp_oracle.py` | Independent test-only brute-force truth; no production fallback |",
             "| Capacity oracle | `tests/obl/obl_train/conventions/h_group/capacity_proof_oracle.py` | Independent test-only emission proof; no production fallback |",
