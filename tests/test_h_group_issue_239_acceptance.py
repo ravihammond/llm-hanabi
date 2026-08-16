@@ -189,6 +189,249 @@ def _historical_dependencies() -> set[str]:
     return requirements
 
 
+class _IndependentSurfaceVisitor(ast.NodeVisitor):
+    """Discover Python ownership surfaces independently from the generator."""
+
+    def __init__(self, path: str) -> None:
+        self._is_test = path.startswith("tests/")
+        self._prefix = ""
+        self._in_class = False
+        self.surfaces: set[tuple[str, str]] = {("module", path)}
+
+    def _qualified(self, name: str) -> str:
+        """Qualify a name with its lexical class or callable owner."""
+
+        return f"{self._prefix}.{name}" if self._prefix else name
+
+    def _visit_lexical_body(
+        self,
+        body: list[ast.stmt],
+        *,
+        prefix: str,
+        in_class: bool,
+    ) -> None:
+        """Visit a class or callable body with its lexical ownership context."""
+
+        previous = self._prefix, self._in_class
+        self._prefix, self._in_class = prefix, in_class
+        for statement in body:
+            self.visit(statement)
+        self._prefix, self._in_class = previous
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """Record one import-from statement in its lexical owner."""
+
+        imported = "." * node.level + (node.module or "")
+        prefix = f"{self._prefix}:" if self._prefix else ""
+        self.surfaces.update(
+            ("import", f"{prefix}{imported}:{alias.name}") for alias in node.names
+        )
+
+    def visit_Import(self, node: ast.Import) -> None:
+        """Record one direct import statement in its lexical owner."""
+
+        prefix = f"{self._prefix}:" if self._prefix else ""
+        self.surfaces.update(
+            ("import", f"{prefix}{alias.name}") for alias in node.names
+        )
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        """Record module constants and class schema fields."""
+
+        if not self._prefix or self._in_class:
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                name = self._qualified(target.id)
+                kind = (
+                    "schema-field"
+                    if self._in_class
+                    else "capacity/constant" if target.id.isupper() else "assignment"
+                )
+                self.surfaces.add((kind, name))
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        """Record one annotated module constant or class schema field."""
+
+        if (not self._prefix or self._in_class) and isinstance(node.target, ast.Name):
+            name = self._qualified(node.target.id)
+            kind = (
+                "schema-field"
+                if self._in_class
+                else "capacity/constant" if node.target.id.isupper() else "assignment"
+            )
+            self.surfaces.add((kind, name))
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        """Record a function and visit every statement nested below it."""
+
+        name = self._qualified(node.name)
+        kind = (
+            "test"
+            if self._is_test and node.name.startswith("test_")
+            else "method" if self._in_class else "function"
+        )
+        self.surfaces.add((kind, name))
+        self._visit_lexical_body(node.body, prefix=name, in_class=False)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        """Record a class and visit every statement nested below it."""
+
+        name = self._qualified(node.name)
+        kind = "adapter" if node.name.endswith("Adapter") else "class"
+        self.surfaces.add((kind, name))
+        self._visit_lexical_body(node.body, prefix=name, in_class=True)
+
+
+def _independent_surfaces(path: str, source: str) -> set[tuple[str, str]]:
+    """Return every inventory surface using independent acceptance discovery."""
+
+    if path.endswith(".py"):
+        visitor = _IndependentSurfaceVisitor(path)
+        visitor.visit(ast.parse(source))
+        return visitor.surfaces
+
+    kind = (
+        "documentation"
+        if path.endswith(".md")
+        else (
+            "dependency"
+            if path in {"pyproject.toml", "uv.lock", ".gitmodules"}
+            or path.startswith("third_party/")
+            else (
+                "configuration"
+                if path.endswith((".yaml", ".yml", ".json", ".toml"))
+                else "workflow-file"
+            )
+        )
+    )
+    surfaces = {(kind, path)}
+    if path == "pyproject.toml" and source:
+        project = tomllib.loads(source)
+        surfaces.update(
+            ("dependency", requirement)
+            for requirement in project["project"]["dependencies"]
+        )
+        surfaces.update(
+            ("entry-point", f"{name}={target}")
+            for name, target in project["project"]["scripts"].items()
+        )
+    return surfaces
+
+
+def _git_blob_text(blob_ids: set[str]) -> dict[str, str]:
+    """Read Git blobs in one batch for independent historical discovery."""
+
+    ordered = sorted(blob_ids)
+    process = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=ROOT,
+        check=True,
+        input="".join(f"{blob}\n" for blob in ordered).encode(),
+        capture_output=True,
+    )
+    output = process.stdout
+    offset = 0
+    sources: dict[str, str] = {}
+    for requested in ordered:
+        header_end = output.index(b"\n", offset)
+        object_id, object_type, raw_size = output[offset:header_end].split()
+        assert object_id.decode() == requested
+        assert object_type == b"blob"
+        size = int(raw_size)
+        content_start = header_end + 1
+        content_end = content_start + size
+        sources[requested] = output[content_start:content_end].decode()
+        assert output[content_end : content_end + 1] == b"\n"
+        offset = content_end + 1
+    assert offset == len(output)
+    return sources
+
+
+def _independent_zero_residue_rows() -> set[tuple[str, ...]]:
+    """Build the exact historical/current inventory without generator helpers."""
+
+    scope_paths = _scope_paths()
+    commits = [
+        HISTORY_BASE,
+        *_git(
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            f"{HISTORY_BASE}..HEAD",
+        ).splitlines(),
+    ]
+    trees: list[tuple[str, list[tuple[str, str | None]]]] = []
+    blob_ids: set[str] = set()
+    for commit in commits:
+        raw_tree = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", commit],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+        ).stdout
+        entries: list[tuple[str, str | None]] = []
+        for raw_row in raw_tree.split(b"\0"):
+            if not raw_row:
+                continue
+            metadata, raw_path = raw_row.split(b"\t", 1)
+            path = raw_path.decode()
+            if path not in scope_paths:
+                continue
+            mode, _, raw_blob = metadata.split()
+            blob = None if mode == b"160000" else raw_blob.decode()
+            entries.append((path, blob))
+            if blob is not None:
+                blob_ids.add(blob)
+        trees.append((commit, entries))
+
+    sources = _git_blob_text(blob_ids)
+    parsed: dict[tuple[str, str | None], set[tuple[str, str]]] = {}
+    occurrences: dict[tuple[str, str, str], list[str]] = {}
+    for commit, entries in trees:
+        for path, blob in entries:
+            cache_key = path, blob
+            if cache_key not in parsed:
+                parsed[cache_key] = _independent_surfaces(
+                    path, "" if blob is None else sources[blob]
+                )
+            for kind, name in parsed[cache_key]:
+                occurrences.setdefault((path, kind, name), []).append(commit)
+
+    tracked = set(_git("ls-files").splitlines())
+    current: set[tuple[str, str, str]] = set()
+    for path in sorted(scope_paths & tracked):
+        absolute = ROOT / path
+        if not absolute.exists():
+            continue
+        source = "" if absolute.is_dir() else absolute.read_text(encoding="utf-8")
+        for kind, name in _independent_surfaces(path, source):
+            key = path, kind, name
+            current.add(key)
+            occurrences.setdefault(key, []).append("issue-239")
+
+    def short(commit: str) -> str:
+        return commit if commit == "issue-239" else commit[:12]
+
+    return {
+        (
+            path,
+            kind,
+            name,
+            short(found[0]),
+            short(found[-1]),
+            (
+                "canonical — sole current owner"
+                if (path, kind, name) in current
+                else "deleted — physically absent"
+            ),
+        )
+        for (path, kind, name), found in occurrences.items()
+    }
+
+
 def test_final_architecture_record_is_complete_and_current() -> None:
     """The committed record is a deterministic projection of every hard gate."""
 
@@ -390,6 +633,45 @@ def test_zero_residue_inventory_has_exact_prd_scope_and_resolved_dispositions() 
         and row[-1].startswith("canonical —")
     }
     assert reported_current_callables == expected_current_callables
+
+
+def test_zero_residue_inventory_exactly_matches_every_historical_and_current_surface() -> (
+    None
+):
+    """Every statement container contributes to the exact inventory surface."""
+
+    rows = _table_rows(architecture.render(), "## Complete zero-residue inventory")
+    reported = {tuple(row) for row in rows}
+
+    assert reported == _independent_zero_residue_rows()
+    current_imports = {
+        (path, kind, surface, last, disposition)
+        for path, kind, surface, _, last, disposition in reported
+        if kind == "import"
+    }
+    assert (
+        "src/obl/obl_train/train.py",
+        "import",
+        "make_train:obl.obl_train.conventions.h_group:HGroupRuntime",
+        "issue-239",
+        "canonical — sole current owner",
+    ) in current_imports
+    assert {
+        (
+            "src/obl/obl_train/conventions/h_group/training.py",
+            "import",
+            "jaxmarl.environments.multi_agent_env:MultiAgentEnv",
+            "issue-239",
+            "canonical — sole current owner",
+        ),
+        (
+            "src/obl/obl_train/conventions/h_group/training.py",
+            "import",
+            ".wrapper:HGroupWrapper",
+            "issue-239",
+            "canonical — sole current owner",
+        ),
+    } <= current_imports
 
 
 def test_former_owner_inventory_exactly_matches_history_packages_and_dependencies() -> (

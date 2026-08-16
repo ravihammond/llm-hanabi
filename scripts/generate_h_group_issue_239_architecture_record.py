@@ -289,17 +289,51 @@ def _surface_rows(path: str, source: str) -> dict[tuple[str, str], int]:
     rows: dict[tuple[str, str], int] = {("module", path): 0}
     is_test = path.startswith("tests/")
 
-    def walk(body: list[ast.stmt], prefix: str = "", in_class: bool = False) -> None:
-        """Record nested ownership surfaces under their lexical qualifiers.
+    def walk_nested_statement_containers(
+        node: ast.AST,
+        prefix: str,
+        in_class: bool,
+    ) -> None:
+        """Visit statement blocks nested below a non-lexical AST node.
 
         Args:
-            body: Statements in the current module, class, or callable body.
+            node: Control-flow or handler node whose descendants may own blocks.
+            prefix: Qualified lexical owner accumulated by the traversal.
+            in_class: Whether assignments in nested blocks are schema fields.
+        """
+
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.stmt):
+                walk([child], prefix, in_class)
+            else:
+                walk_nested_statement_containers(child, prefix, in_class)
+
+    def walk(body: list[ast.stmt], prefix: str = "", in_class: bool = False) -> None:
+        """Record surfaces from every statement container under lexical owners.
+
+        Args:
+            body: Statements in the current lexical or control-flow container.
             prefix: Qualified lexical owner accumulated by the traversal.
             in_class: Whether assignments in ``body`` are schema fields.
         """
 
         for node in body:
             qualified_prefix = f"{prefix}:" if prefix else ""
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qualified = f"{prefix}.{node.name}" if prefix else node.name
+                if is_test and node.name.startswith("test_"):
+                    kind = "test"
+                else:
+                    kind = "method" if in_class else "function"
+                rows[(kind, qualified)] = node.lineno
+                walk(node.body, qualified)
+                continue
+            if isinstance(node, ast.ClassDef):
+                qualified = f"{prefix}.{node.name}" if prefix else node.name
+                kind = "adapter" if node.name.endswith("Adapter") else "class"
+                rows[(kind, qualified)] = node.lineno
+                walk(node.body, qualified, in_class=True)
+                continue
             if isinstance(node, ast.ImportFrom):
                 imported = "." * node.level + (node.module or "")
                 for alias in node.names:
@@ -319,19 +353,7 @@ def _surface_rows(path: str, source: str) -> dict[tuple[str, str], int]:
                     else:
                         kind = "capacity/constant" if name.isupper() else "assignment"
                     rows[(kind, qualified)] = node.lineno
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qualified = f"{prefix}.{node.name}" if prefix else node.name
-                if is_test and node.name.startswith("test_"):
-                    kind = "test"
-                else:
-                    kind = "method" if in_class else "function"
-                rows[(kind, qualified)] = node.lineno
-                walk(node.body, qualified)
-            elif isinstance(node, ast.ClassDef):
-                qualified = f"{prefix}.{node.name}" if prefix else node.name
-                kind = "adapter" if node.name.endswith("Adapter") else "class"
-                rows[(kind, qualified)] = node.lineno
-                walk(node.body, qualified, in_class=True)
+            walk_nested_statement_containers(node, prefix, in_class)
 
     walk(tree.body)
     return rows
