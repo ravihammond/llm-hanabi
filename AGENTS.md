@@ -45,6 +45,15 @@
 - Follow Google-style docstrings.
 - Add comments for non-obvious logic.
 
+## Changed-size check
+
+- Run `uv run python scripts/check_changed_size.py <fixed-comparison-revision>`
+  for implementation work. The command checks the complete final changed tree,
+  including untracked files, against the caller-supplied commit.
+- Every added, modified, or renamed final-tree file must contain at most 1,000
+  physical lines. Every added or modified Python callable must contain at most
+  100 physical lines.
+
 ## Scope of this file
 
 - Keep this root file limited to repo-wide rules.
