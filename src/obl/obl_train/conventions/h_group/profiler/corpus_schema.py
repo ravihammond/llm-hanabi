@@ -19,11 +19,11 @@ CORPUS_ID = "willflame_hgroup_level1_5p_v1"
 ACTION_SCHEMA_ID = "jaxmarl_hanabi_5p_natural_actions_v1"
 EXPECTED_PROVENANCE = {
     "schema_version": 1,
-    "source_revision": "d4344eccdb77d6b69640f7aca9bb1ec6152b548d",
+    "source_revision": "586fae6d1bf86356512f3eb5503a6f16176fa4a9",
     "source_worktree_clean": True,
     "generator_id": "llm_hanabi_preset_game_corpus",
     "generator_version": 1,
-    "generated_at_utc": "2026-08-17T23:30:00Z",
+    "generated_at_utc": "2026-08-17T22:53:36Z",
     "willflame_revision": "0e4c0ea8188e3907f408eeb49410e64422141a77",
     "willflame_bot_version": "1.11.3",
     "node_version": "22.23.1",

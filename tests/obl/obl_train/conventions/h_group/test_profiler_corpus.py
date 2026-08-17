@@ -63,7 +63,7 @@ def test_resource_bytes_and_checksum_are_immutable() -> None:
     payload = resource.read_bytes()
 
     assert PRESET_GAME_CORPUS_SHA256 == (
-        "274acf5b8044ef097bdaa4db8eb1f933ef308d19ae4504af450b53a859f33b2f"
+        "637d4f77e1e6591d773514b611e0e4633d4429cda951f7dbfc0976e467818205"
     )
     with pytest.raises(ValueError, match="checksum mismatch"):
         load_preset_game_corpus_bytes(payload + b" ")
