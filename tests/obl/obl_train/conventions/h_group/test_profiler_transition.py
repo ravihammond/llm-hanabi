@@ -52,6 +52,16 @@ def _invalid_play_action(environment, authority_state) -> int:
     raise AssertionError("expected a currently unplayable card")
 
 
+def _assert_same_tree(actual, expected) -> None:
+    """Require two authority/archive/RNG carries to match exactly."""
+
+    actual_leaves = jax.tree_util.tree_leaves(actual)
+    expected_leaves = jax.tree_util.tree_leaves(expected)
+    assert len(actual_leaves) == len(expected_leaves)
+    for actual_leaf, expected_leaf in zip(actual_leaves, expected_leaves, strict=True):
+        np.testing.assert_array_equal(actual_leaf, expected_leaf)
+
+
 def test_legal_action_advances_authority_and_archive_once() -> None:
     """One accepted action retains matching actor, action, and chronology evidence."""
 
@@ -123,6 +133,46 @@ def test_illegal_history_suffix_preserves_first_failure_semantics() -> None:
     assert not bool(next_state.replay_valid)
     assert int(next_state.authority_state.turn) == 1
     assert int(next_state.hsm_lane.archive.transition_count) == 1
+
+
+def test_legal_suffix_after_rejection_or_terminal_keeps_inactive_carry_inert() -> None:
+    """Inactive suffixes preserve authority, archive, and RNG without adoption."""
+
+    environment, replay, initial_state = _initialized_transition()
+    replay_scan = jax.jit(make_replay_scan(environment, replay))
+    rejected_state, _ = replay_scan(
+        initial_state, jnp.asarray([5, 0], dtype=jnp.int32)
+    )
+    rejected_suffix_state, rejected_metrics = replay_scan(
+        initial_state, jnp.asarray([5, 0, 5], dtype=jnp.int32)
+    )
+
+    terminal_actions = []
+    terminal_setup_state = initial_state
+    for _ in range(3):
+        action_id = _invalid_play_action(
+            environment, terminal_setup_state.authority_state
+        )
+        terminal_actions.append(action_id)
+        result = _accept(environment, replay, terminal_setup_state, action_id)
+        terminal_setup_state = terminal_setup_state._replace(
+            authority_state=result.authority_state,
+            hsm_lane=result.hsm_lane,
+            rng=result.rng,
+        )
+    assert bool(result.evidence.returned_episode)
+    terminal_state, _ = replay_scan(
+        initial_state, jnp.asarray(terminal_actions, dtype=jnp.int32)
+    )
+    terminal_suffix_state, terminal_metrics = replay_scan(
+        initial_state, jnp.asarray([*terminal_actions, 5], dtype=jnp.int32)
+    )
+
+    assert rejected_metrics.step_executed.tolist() == [True, False, False]
+    _assert_same_tree(rejected_suffix_state, rejected_state)
+    assert terminal_metrics.step_executed.tolist() == [True, True, True, False]
+    assert terminal_metrics.returned_episode.tolist() == [False, False, True, False]
+    _assert_same_tree(terminal_suffix_state, terminal_state)
 
 
 @pytest.mark.parametrize("action_id", (-1, 20, 21))

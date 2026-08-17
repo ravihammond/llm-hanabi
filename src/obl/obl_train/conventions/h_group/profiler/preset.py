@@ -103,33 +103,55 @@ def make_replay_scan(
     ) -> tuple[ProfileStepState, ReplayMetrics]:
         """Apply one accepted preset action to authority and archive state."""
 
-        result = accept_transition(
-            environment,
-            replay,
-            authority_state=state.authority_state,
-            hsm_lane=state.hsm_lane,
-            rng=state.rng,
-            action_id=action_id,
-        )
-        evidence = result.evidence
-        accepted = state.active & evidence.accepted
-        transition_valid = (
-            (~state.active)
-            | (accepted & evidence.archive_consistent)
-        )
-        next_state = ProfileStepState(
-            authority_state=result.authority_state,
-            hsm_lane=result.hsm_lane,
-            rng=result.rng,
-            active=accepted & ~evidence.returned_episode,
-            replay_valid=state.replay_valid & transition_valid,
-        )
-        return next_state, ReplayMetrics(
-            step_executed=accepted,
-            authority_action_legal=(~state.active)
-            | evidence.authority_action_legal,
-            returned_episode=accepted & evidence.returned_episode,
-            transition_valid=transition_valid,
+        def attempt(
+            accepted_action: jnp.ndarray,
+        ) -> tuple[ProfileStepState, ReplayMetrics]:
+            """Attempt one transition while the preset scan remains active."""
+
+            result = accept_transition(
+                environment,
+                replay,
+                authority_state=state.authority_state,
+                hsm_lane=state.hsm_lane,
+                rng=state.rng,
+                action_id=accepted_action,
+            )
+            evidence = result.evidence
+            transition_valid = evidence.accepted & evidence.archive_consistent
+            next_state = ProfileStepState(
+                authority_state=result.authority_state,
+                hsm_lane=result.hsm_lane,
+                rng=result.rng,
+                active=evidence.accepted & ~evidence.returned_episode,
+                replay_valid=state.replay_valid & transition_valid,
+            )
+            metrics = ReplayMetrics(
+                step_executed=evidence.accepted,
+                authority_action_legal=evidence.authority_action_legal,
+                returned_episode=evidence.accepted & evidence.returned_episode,
+                transition_valid=transition_valid,
+            )
+            return next_state, metrics
+
+        def preserve_inactive(
+            _action: jnp.ndarray,
+        ) -> tuple[ProfileStepState, ReplayMetrics]:
+            """Preserve all state owners after rejection or terminal completion."""
+
+            inert = jnp.asarray(False, dtype=jnp.bool_)
+            metrics = ReplayMetrics(
+                step_executed=inert,
+                authority_action_legal=~inert,
+                returned_episode=inert,
+                transition_valid=~inert,
+            )
+            return state, metrics
+
+        return jax.lax.cond(
+            state.active,
+            attempt,
+            preserve_inactive,
+            action_id,
         )
 
     def replay_scan(
