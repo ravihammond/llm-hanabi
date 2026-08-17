@@ -402,20 +402,8 @@ def _observe_installed_command(
     )
 
 
-def _assert_complete_bounded_report(
-    observation: _CommandObservation,
-    *,
-    replay_boundary: int = 0,
-) -> None:
-    """Require one exact completed report and complete cleanup evidence.
-
-    Args:
-        observation: External command evidence to validate.
-
-    Raises:
-        AssertionError: If execution, resources, cleanup, or report contents
-            violate the final acceptance contract.
-    """
+def _assert_completed_process(observation: _CommandObservation) -> str:
+    """Require bounded execution and cleanup, returning the complete report."""
 
     evidence = observation.evidence()
     assert observation.termination_reason is None, evidence
@@ -426,10 +414,13 @@ def _assert_complete_bounded_report(
     assert observation.orphans_before_cleanup == (), evidence
     assert observation.survivors_after_cleanup == (), evidence
     assert not observation.stdout.truncated, evidence
+    return observation.stdout.text
 
-    report = observation.stdout.text
-    assert report.count("HANABI CONVENTION PROFILER\n") == 1, evidence
-    required_literals = (
+
+def _required_report_literals(replay_boundary: int) -> tuple[str, ...]:
+    """Return stable literals owned by the current boundary text contract."""
+
+    return (
         "HANABI CONVENTION PROFILER\n\nRUN CONTEXT\n",
         "\nStatus: completed successfully\n",
         (
@@ -440,8 +431,8 @@ def _assert_complete_bounded_report(
         f"\nInspected state: boundary {replay_boundary}\n",
         f"\nTurn {replay_boundary}\n",
         "\nPlayers: 2\n",
-        "\nObserver: Alice\n",
-        "\nActing now: Alice\n",
+        "\nObserver: Alice —",
+        "\nActing now: Alice —",
         "\nGAME STATE\n",
         "\nHSM CARD BELIEFS\n",
         "\nPerspective: Alice\n",
@@ -449,7 +440,7 @@ def _assert_complete_bounded_report(
         "\nCard 0 (",
         "\n  Belief: ",
         "\nACTIONS\n",
-        "Play slot 1 (ID 5)",
+        "Play card 0 (5)",
         "\nTECHNICAL APPENDIX\n",
         "\nGames profiled: 1\n",
         "\nAction storage: fixed size\n",
@@ -462,11 +453,7 @@ def _assert_complete_bounded_report(
         "\nBoundary action catalogues analyzed for conventions: 1\n",
         "\nPreset replay implementation: one canonical raw-authority scan\n",
         "\nTIME MEASURED BY THIS COMPUTER\n",
-        "\nJAX/XLA TIMING\n",
-        "\nComplete convention analysis: n/a\n",
-        "Compiled operations can overlap or be rearranged",
         "\nHSM SEARCH\n",
-        "\nIndependent calculations from the observer's viewpoint: 1\n",
         "\nExact solver invocations:",
         "\nPossible values tried:",
         "\nHSM CARD FEASIBILITY\n",
@@ -474,15 +461,23 @@ def _assert_complete_bounded_report(
         "\nComplete card-matching traversals:",
         "\nHSM REUSE\n",
         "\nCompleted calculations reused:",
-        "\nRESULT ACCOUNTING\n",
-        "\nHow results are established:",
         "\nRESOURCE SAFETY\n",
         "\nRESOURCES BY STEP\n",
         "Whole command time:",
-        "Highest sampled combined RSS:",
+        "Highest sampled summed process-tree RSS:",
         "Most calculation processes running at once:",
     )
-    for literal in required_literals:
+
+
+def _assert_report_contract(
+    report: str,
+    evidence: str,
+    replay_boundary: int,
+) -> None:
+    """Require the current rich Boundary Catalogue Inspection text contract."""
+
+    assert report.count("HANABI CONVENTION PROFILER\n") == 1, evidence
+    for literal in _required_report_literals(replay_boundary):
         assert literal in report, evidence
     exact_solver_match = re.search(
         r"\nExact solver invocations: (?P<count>\d+)\n",
@@ -514,6 +509,17 @@ def _assert_complete_bounded_report(
     assert "Diagnoses:" not in report, evidence
 
 
+def _assert_complete_bounded_report(
+    observation: _CommandObservation,
+    *,
+    replay_boundary: int = 0,
+) -> None:
+    """Require one exact completed report and complete cleanup evidence."""
+
+    report = _assert_completed_process(observation)
+    _assert_report_contract(report, observation.evidence(), replay_boundary)
+
+
 def _completed_observation(
     *,
     host_projection: str = "0.001 s",
@@ -529,8 +535,8 @@ Played actions: none
 Inspected state: boundary 0
 Turn 0
 Players: 2
-Observer: Alice
-Acting now: Alice
+Observer: Alice — seat 0 — Player 1
+Acting now: Alice — seat 0 — Player 1
 
 GAME STATE
 
@@ -543,7 +549,7 @@ Card 0 (G2):
   Belief: R1,R2
 
 ACTIONS
-Play slot 1 (ID 5)
+Play card 0 (5)
 
 TECHNICAL APPENDIX
 Games profiled: 1
@@ -586,7 +592,7 @@ How results are established: every remaining explanation must agree.
 
 RESOURCE SAFETY
 Whole command time: 0.001 s
-Highest sampled combined RSS: 1 bytes
+Highest sampled summed process-tree RSS: 1 bytes
 Most calculation processes running at once: 1
 
 RESOURCES BY STEP

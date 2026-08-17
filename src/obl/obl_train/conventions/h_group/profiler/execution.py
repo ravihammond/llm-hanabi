@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .configuration import ProfileConfig
+from .boundary_catalogue import BoundaryCatalogueInspectionConfig
 from .host import (
     HostRun,
     base_timings,
@@ -20,30 +20,30 @@ from .host import (
 )
 from .inspection import make_boundary_inspection
 from .preset import initialize_profile_environment, make_replay_scan
-from .protocol import ProfileWorkerFailureKind, ProfileWorkerPhase
+from .protocol import BoundaryCataloguePhase, ProfileWorkerFailureKind
 
 
 def _compile_operations(
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
     *,
     clock_ns: Callable[[], int],
-    phase_callback: Callable[[ProfileWorkerPhase], None],
+    phase_callback: Callable[[BoundaryCataloguePhase], None],
 ) -> tuple[Any, Any, Any, Any, Any, jnp.ndarray, dict[str, float | None]]:
     """Initialize and compile the canonical preset and inspection operations."""
 
     started = clock_ns()
-    phase_callback(ProfileWorkerPhase.STARTUP)
+    phase_callback(BoundaryCataloguePhase.STARTUP)
     environment, replay, profile_state = initialize_profile_environment(config)
     jax.block_until_ready(profile_state)
     startup_finished = clock_ns()
 
-    phase_callback(ProfileWorkerPhase.PREPARATION)
+    phase_callback(BoundaryCataloguePhase.PREPARATION)
     replay_scan = make_replay_scan(environment, replay)
     inspect_boundary = make_boundary_inspection(
         environment,
         replay,
         num_players=config.num_players,
-        include_decisions=config.hsm_detail == "decisions",
+        include_decisions=config.include_search_choices,
     )
     assert config.preset_action_ids is not None
     preset_actions = jnp.asarray(config.preset_action_ids, dtype=jnp.int32)
@@ -51,12 +51,12 @@ def _compile_operations(
 
     jitted_replay = jax.jit(replay_scan)
     jitted_inspection = jax.jit(inspect_boundary)
-    phase_callback(ProfileWorkerPhase.LOWERING)
+    phase_callback(BoundaryCataloguePhase.LOWERING)
     lowering_started = clock_ns()
     lowered_replay = jitted_replay.lower(profile_state, preset_actions)
     lowered_inspection = jitted_inspection.lower(profile_state)
     lowering_finished = clock_ns()
-    phase_callback(ProfileWorkerPhase.COMPILATION)
+    phase_callback(BoundaryCataloguePhase.COMPILATION)
     compilation_started = clock_ns()
     replay_executable = lowered_replay.compile()
     inspection_executable = lowered_inspection.compile()
@@ -89,11 +89,11 @@ def _execute_operations(
     timings: dict[str, float | None],
     *,
     clock_ns: Callable[[], int],
-    phase_callback: Callable[[ProfileWorkerPhase], None],
+    phase_callback: Callable[[BoundaryCataloguePhase], None],
 ) -> tuple[Any, Any, Any]:
     """Dispatch and synchronize preset replay and one semantic inspection."""
 
-    phase_callback(ProfileWorkerPhase.BOUNDARY_ADVANCEMENT)
+    phase_callback(BoundaryCataloguePhase.BOUNDARY_ADVANCEMENT)
     replay_started = clock_ns()
     profile_state, traversal_metrics = replay_executable(profile_state, preset_actions)
     jax.block_until_ready((profile_state, traversal_metrics))
@@ -101,11 +101,11 @@ def _execute_operations(
     timings["boundary_advancement"] = elapsed_seconds(replay_started, replay_finished)
     timings["replay"] = timings["boundary_advancement"]
 
-    phase_callback(ProfileWorkerPhase.TARGET_DISPATCH)
+    phase_callback(BoundaryCataloguePhase.TARGET_DISPATCH)
     dispatch_started = clock_ns()
     profile_state, target_metrics = inspection_executable(profile_state)
     dispatched = clock_ns()
-    phase_callback(ProfileWorkerPhase.TARGET_SYNCHRONIZATION)
+    phase_callback(BoundaryCataloguePhase.TARGET_SYNCHRONIZATION)
     synchronization_started = clock_ns()
     jax.block_until_ready((profile_state, target_metrics))
     synchronized = clock_ns()
@@ -119,7 +119,7 @@ def _execute_operations(
 
 
 def _replay_failure(
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
     profile_state: Any,
     traversal_metrics: Any,
     target_metrics: Any,
@@ -201,13 +201,13 @@ def _replay_failure(
     return None
 
 
-def run_profile(
-    config: ProfileConfig,
+def run_boundary_catalogue_inspection(
+    config: BoundaryCatalogueInspectionConfig,
     *,
     clock_ns: Callable[[], int] = perf_counter_ns,
-    phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
+    phase_callback: Callable[[BoundaryCataloguePhase], None] = lambda phase: None,
 ) -> HostRun:
-    """Replay the preset and transfer one same-solve catalogue to the host."""
+    """Replay a preset and transfer one same-solve boundary catalogue."""
 
     (
         environment,
@@ -245,7 +245,7 @@ def run_profile(
         target_metrics,
         timings,
     )
-    phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
+    phase_callback(BoundaryCataloguePhase.REPORT_MATERIALIZATION)
     if failure is not None:
         timings["host_projection"] = elapsed_seconds(host_started, clock_ns())
         failure.payload["timings"] = dict(timings)

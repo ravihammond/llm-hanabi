@@ -7,7 +7,8 @@ from typing import Any
 
 from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 
-from .configuration import ProfileConfig
+from .boundary_catalogue import BoundaryCatalogueInspectionConfig
+from .configuration import SharedCommandOptions
 from .host import PLAYER_NAMES
 
 STRUCTURED_RESULT_SCHEMA_VERSION = 5
@@ -23,8 +24,8 @@ REPORT_TIMING_KEYS = (
 
 
 @dataclass(frozen=True)
-class SuccessReport:
-    """All semantic, work, timing, resource, and terminal success facts."""
+class BoundaryCatalogueSuccess:
+    """All rich facts from one successful Boundary Catalogue Inspection."""
 
     coordinates: dict[str, Any]
     played_actions: tuple[int, ...]
@@ -46,8 +47,8 @@ class SuccessReport:
 
 
 @dataclass(frozen=True)
-class FailureReport:
-    """Complete terminal failure evidence with no partial semantic result."""
+class BoundaryCatalogueFailure:
+    """Boundary failure evidence with no partial semantic result."""
 
     code: str
     message: str
@@ -59,20 +60,26 @@ class FailureReport:
 
 
 @dataclass(frozen=True)
-class ProfilerReport:
-    """The sole canonical report projected to text and versioned JSON."""
+class BoundaryCatalogueReport:
+    """The boundary-owned rich result projected to text and versioned JSON."""
 
     schema_version: int
-    outcome: SuccessReport | FailureReport
+    outcome: BoundaryCatalogueSuccess | BoundaryCatalogueFailure
 
     @property
     def success(self) -> bool:
         """Return whether this report contains a complete success outcome."""
 
-        return isinstance(self.outcome, SuccessReport)
+        return isinstance(self.outcome, BoundaryCatalogueSuccess)
 
 
-def _coordinates(config: ProfileConfig) -> dict[str, Any]:
+# Private aliases preserve unchanged helpers while naming canonical owners.
+SuccessReport = BoundaryCatalogueSuccess
+FailureReport = BoundaryCatalogueFailure
+ProfilerReport = BoundaryCatalogueReport
+
+
+def _coordinates(config: BoundaryCatalogueInspectionConfig) -> dict[str, Any]:
     return {
         "run_seed": config.run_seed,
         "game_index": config.game_index,
@@ -83,14 +90,14 @@ def _coordinates(config: ProfileConfig) -> dict[str, Any]:
     }
 
 
-def _process_resources(config: ProfileConfig, result: Any) -> dict[str, Any]:
+def _process_resources(shared: SharedCommandOptions, result: Any) -> dict[str, Any]:
     evidence = getattr(result, "evidence", None)
     observations = getattr(result, "phase_observations", ())
     return {
-        "timeout_seconds": config.timeout_seconds,
-        "heartbeat_interval_seconds": config.heartbeat_interval_seconds,
-        "sample_interval_seconds": config.sample_interval_seconds,
-        "termination_grace_seconds": config.termination_grace_seconds,
+        "timeout_seconds": shared.timeout_seconds,
+        "heartbeat_interval_seconds": shared.heartbeat_interval_seconds,
+        "sample_interval_seconds": shared.sample_interval_seconds,
+        "termination_grace_seconds": shared.termination_grace_seconds,
         "sampled_rss_bytes": int(getattr(result, "peak_memory_bytes", 0)),
         "rss_measurement": "sampled_summed_process_tree",
         "is_hard_peak_ceiling": False,
@@ -268,7 +275,8 @@ def _validated_search_choices(host: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _success_report(
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
+    shared: SharedCommandOptions,
     result: Any,
     host: dict[str, Any],
 ) -> SuccessReport:
@@ -338,14 +346,15 @@ def _success_report(
         catalogue={
             "device_dispatches": int(host.get("catalogue_device_dispatches", 0))
         },
-        resources=_process_resources(config, result),
+        resources=_process_resources(shared, result),
         terminal=_terminal_evidence(result),
         search_choices=search_choices,
     )
 
 
 def _failure_report(
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
+    shared: SharedCommandOptions,
     result: Any,
     *,
     code: str,
@@ -369,7 +378,7 @@ def _failure_report(
             "earlier_hsm_evaluations": int(execution.get("earlier_hsm_evaluations", 0)),
             "target_hsm_evaluations": int(execution.get("target_hsm_evaluations", 0)),
         },
-        resources=_process_resources(config, result),
+        resources=_process_resources(shared, result),
         terminal=_terminal_evidence(result),
     )
 
@@ -394,7 +403,11 @@ def _public_failure_message(code: str, message: str) -> str:
     return "A progress update could not be read safely."
 
 
-def build_report(config: ProfileConfig, result: Any) -> ProfilerReport:
+def build_report(
+    config: BoundaryCatalogueInspectionConfig,
+    shared: SharedCommandOptions,
+    result: Any,
+) -> ProfilerReport:
     """Combine one worker host result with authoritative process evidence."""
 
     if result.success:
@@ -402,11 +415,12 @@ def build_report(config: ProfileConfig, result: Any) -> ProfilerReport:
         if isinstance(host, dict):
             try:
                 outcome: SuccessReport | FailureReport = _success_report(
-                    config, result, host
+                    config, shared, result, host
                 )
             except (KeyError, TypeError, ValueError):
                 outcome = _failure_report(
                     config,
+                    shared,
                     result,
                     code="MALFORMED_HOST_RESULT",
                     message="The calculation result could not be accepted.",
@@ -414,6 +428,7 @@ def build_report(config: ProfileConfig, result: Any) -> ProfilerReport:
         else:
             outcome = _failure_report(
                 config,
+                shared,
                 result,
                 code="MALFORMED_HOST_RESULT",
                 message="The calculation result could not be accepted.",
@@ -433,6 +448,7 @@ def build_report(config: ProfileConfig, result: Any) -> ProfilerReport:
             )
         outcome = _failure_report(
             config,
+            shared,
             result,
             code=code,
             message=message,
@@ -456,3 +472,7 @@ def with_projection_timings(
     timings["rendering"] = max(0.0, rendering_seconds)
     timings["whole_command"] = max(0.0, whole_command_seconds)
     return replace(report, outcome=replace(report.outcome, timings=timings))
+
+
+build_boundary_catalogue_report = build_report
+with_boundary_catalogue_projection_timings = with_projection_timings

@@ -16,7 +16,7 @@ from obl.obl_train.hanabi_render import format_card_identity, format_profiler_ga
 
 from ..projections.profile_result import HSMProfileTelemetry
 from ..rules.meaning import Classifier, EvidenceFlag, FocusedMeaning
-from .configuration import ProfileConfig
+from .boundary_catalogue import BoundaryCatalogueInspectionConfig
 
 PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 CARD_ANNOTATIONS = (
@@ -186,74 +186,89 @@ def _status(label: str, established: Any) -> dict[str, Any]:
     return {"label": label, "established": bool(established)}
 
 
-def _action_explanations(
+def _discard_explanations(
+    telemetry: HSMProfileTelemetry,
+    action_id: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Project same-solve discard evidence into named report facts."""
+
+    classification = telemetry.action_classification
+    explanations = [
+        {
+            "heading": "Target",
+            "facts": [
+                _status(
+                    "Known trash",
+                    classification.semantic_evidence_mask[
+                        action_id, int(EvidenceFlag.KNOWN_TRASH_DISCARD)
+                    ],
+                ),
+                _status(
+                    "Chop",
+                    classification.semantic_evidence_mask[
+                        action_id, int(EvidenceFlag.CHOP_DISCARD)
+                    ],
+                ),
+            ],
+        },
+        {
+            "heading": "Checks",
+            "facts": [
+                _status(
+                    "Trash before chop",
+                    classification.rule_follow_mask[
+                        int(Classifier.TRASH_BEFORE_CHOP), action_id
+                    ],
+                ),
+                _status(
+                    "Early Game",
+                    classification.rule_follow_mask[
+                        int(Classifier.EARLY_GAME), action_id
+                    ],
+                ),
+            ],
+        },
+    ]
+    return explanations, []
+
+
+def _play_explanations(
+    telemetry: HSMProfileTelemetry,
+    action_id: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Project same-solve play-response evidence into named report facts."""
+
+    classification = telemetry.action_classification
+    return [
+        {
+            "heading": "Responses",
+            "facts": [
+                _status(
+                    label,
+                    classification.rule_follow_mask[int(classifier), action_id],
+                )
+                for label, classifier in (
+                    ("Play", Classifier.PLAY_RESPONSE),
+                    ("Prompt", Classifier.PROMPT_RESPONSE),
+                    ("Finesse", Classifier.FINESSE_RESPONSE),
+                )
+            ],
+        }
+    ], []
+
+
+def _clue_explanations(
     telemetry: HSMProfileTelemetry,
     action_id: int,
     *,
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
     acting_seat: int,
     authority_hands: tuple[dict[str, Any], ...],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Project same-solve rule evidence into named report facts."""
+    """Project same-solve clue evidence into named report facts."""
 
     classification = telemetry.action_classification
     hand_size = 5 if config.num_players <= 3 else 4
-    if action_id < hand_size:
-        explanations = [
-            {
-                "heading": "Target",
-                "facts": [
-                    _status(
-                        "Known trash",
-                        classification.semantic_evidence_mask[
-                            action_id, int(EvidenceFlag.KNOWN_TRASH_DISCARD)
-                        ],
-                    ),
-                    _status(
-                        "Chop",
-                        classification.semantic_evidence_mask[
-                            action_id, int(EvidenceFlag.CHOP_DISCARD)
-                        ],
-                    ),
-                ],
-            },
-            {
-                "heading": "Checks",
-                "facts": [
-                    _status(
-                        "Trash before chop",
-                        classification.rule_follow_mask[
-                            int(Classifier.TRASH_BEFORE_CHOP), action_id
-                        ],
-                    ),
-                    _status(
-                        "Early Game",
-                        classification.rule_follow_mask[
-                            int(Classifier.EARLY_GAME), action_id
-                        ],
-                    ),
-                ],
-            },
-        ]
-        return explanations, []
-    if action_id < 2 * hand_size:
-        return [
-            {
-                "heading": "Responses",
-                "facts": [
-                    _status(
-                        label,
-                        classification.rule_follow_mask[int(classifier), action_id],
-                    )
-                    for label, classifier in (
-                        ("Play", Classifier.PLAY_RESPONSE),
-                        ("Prompt", Classifier.PROMPT_RESPONSE),
-                        ("Finesse", Classifier.FINESSE_RESPONSE),
-                    )
-                ],
-            }
-        ], []
-
     color_base = 2 * hand_size
     rank_base = color_base + (config.num_players - 1) * len(_COLOR_NAMES)
     relative_action = action_id - (color_base if action_id < rank_base else rank_base)
@@ -326,6 +341,30 @@ def _action_explanations(
     ], relationships
 
 
+def _action_explanations(
+    telemetry: HSMProfileTelemetry,
+    action_id: int,
+    *,
+    config: BoundaryCatalogueInspectionConfig,
+    acting_seat: int,
+    authority_hands: tuple[dict[str, Any], ...],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Dispatch one action to its cohesive same-solve explanation owner."""
+
+    hand_size = 5 if config.num_players <= 3 else 4
+    if action_id < hand_size:
+        return _discard_explanations(telemetry, action_id)
+    if action_id < 2 * hand_size:
+        return _play_explanations(telemetry, action_id)
+    return _clue_explanations(
+        telemetry,
+        action_id,
+        config=config,
+        acting_seat=acting_seat,
+        authority_hands=authority_hands,
+    )
+
+
 def _rate_record(numerator: int, denominator: int) -> dict[str, int | float | None]:
     return {
         "numerator": int(numerator),
@@ -353,20 +392,13 @@ def _rate_records(telemetry: HSMProfileTelemetry) -> dict[str, dict[str, Any]]:
     }
 
 
-def build_host_success(
+def _host_player_state(
     environment: Any,
     profile_state: Any,
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
     telemetry: HSMProfileTelemetry,
-    *,
-    timings: dict[str, float | None],
-    replay_device_dispatches: int,
-    canonical_transitions: int,
-    catalogue_device_dispatches: int,
-    host_transfer_bytes: int,
-    xla_result_bytes: int,
-) -> HostRun:
-    """Transfer one completed same-solve catalogue into JSON-bounded host facts."""
+) -> tuple[Any, ...]:
+    """Materialize player coordinates and the display-only physical overlay."""
 
     authority_state = profile_state.authority_state
     first_seat = int(telemetry.game_state.first_player)
@@ -396,6 +428,23 @@ def build_host_success(
         }
         for seat in range(config.num_players)
     )
+    return (
+        authority_state,
+        names_by_seat,
+        roster_by_seat,
+        acting_seat,
+        observer_seat,
+        authority_hands,
+    )
+
+
+def _belief_rows(
+    telemetry: HSMProfileTelemetry,
+    acting_seat: int,
+    authority_hands: tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    """Project observer-relative beliefs plus display-only physical truth."""
+
     physical_by_coordinate = {
         (hand["seat"], card["hand_slot"]): card["physical_identity"]
         for hand in authority_hands
@@ -437,6 +486,19 @@ def build_host_success(
                 "physical_truth_overlay": physical_by_coordinate[(acting_seat, slot)],
             }
         )
+    return beliefs
+
+
+def _classification_rows(
+    telemetry: HSMProfileTelemetry,
+    config: BoundaryCatalogueInspectionConfig,
+    *,
+    acting_seat: int,
+    names_by_seat: tuple[str, ...],
+    authority_hands: tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    """Project every legal action from the same completed catalogue solve."""
+
     classification = telemetry.action_classification
     actions = []
     for action_id in canonical_action_ids(config.num_players):
@@ -480,6 +542,40 @@ def build_host_success(
                 "relationships": relationships,
             }
         )
+    return actions
+
+
+def build_host_success(
+    environment: Any,
+    profile_state: Any,
+    config: BoundaryCatalogueInspectionConfig,
+    telemetry: HSMProfileTelemetry,
+    *,
+    timings: dict[str, float | None],
+    replay_device_dispatches: int,
+    canonical_transitions: int,
+    catalogue_device_dispatches: int,
+    host_transfer_bytes: int,
+    xla_result_bytes: int,
+) -> HostRun:
+    """Transfer one completed boundary catalogue into JSON-bounded host facts."""
+
+    (
+        authority_state,
+        names_by_seat,
+        roster_by_seat,
+        acting_seat,
+        observer_seat,
+        authority_hands,
+    ) = _host_player_state(environment, profile_state, config, telemetry)
+    beliefs = _belief_rows(telemetry, acting_seat, authority_hands)
+    actions = _classification_rows(
+        telemetry,
+        config,
+        acting_seat=acting_seat,
+        names_by_seat=names_by_seat,
+        authority_hands=authority_hands,
+    )
     game_rows = format_profiler_game_state(
         environment,
         authority_state,
@@ -504,7 +600,7 @@ def build_host_success(
         "capacity": _json_dataclass_fields(telemetry.capacity_diagnostics),
         "search_choices": (
             None
-            if config.hsm_detail != "decisions" or telemetry.decisions is None
+            if not config.include_search_choices or telemetry.decisions is None
             else _json_dataclass_fields(telemetry.decisions)
         ),
         "timings": dict(timings),

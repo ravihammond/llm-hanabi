@@ -1,4 +1,4 @@
-"""Own installed profiler coordinates and execution limits."""
+"""Parse the installed profiler command into workload and shared ownership."""
 
 from __future__ import annotations
 
@@ -7,26 +7,24 @@ import math
 import sys
 from dataclasses import dataclass
 
-from llm_hanabi.game_seed import game_seed_from_run_coordinates
-
-from ..solver.capacities import standard_topology_shape
+from .boundary_catalogue import BoundaryCatalogueInspectionConfig
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
 DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
 
+_ALIASES = (
+    ("--seed", "--run-seed"),
+    ("--turn", "--replay-boundary"),
+    ("--preset-actions", "--preset-action-ids"),
+)
+
 
 @dataclass(frozen=True)
-class ProfileConfig:
-    """Validated coordinates and operational limits for one command run."""
+class SharedCommandOptions:
+    """Output and supervision controls shared by profiler workloads."""
 
-    run_seed: int = 0
-    game_index: int = 0
-    replay_boundary: int = 0
-    preset_action_ids: tuple[int, ...] | None = None
-    num_players: int = 2
-    hsm_detail: str | None = None
     json_output: str | None = None
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
@@ -34,53 +32,27 @@ class ProfileConfig:
     termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
 
     def __post_init__(self) -> None:
-        """Reject coordinates or limits outside the installed command contract."""
+        """Reject operational limits outside the command contract."""
 
-        topology = standard_topology_shape(self.num_players)
-        if min(self.run_seed, self.game_index, self.replay_boundary) < 0:
-            raise ValueError(
-                "run number, game number, and turn must be zero or greater"
-            )
-        game_seed_from_run_coordinates(self.run_seed, self.game_index)
-        if self.preset_action_ids is None:
-            raise ValueError("preset actions must be supplied")
-        if len(self.preset_action_ids) != self.replay_boundary:
-            raise ValueError(
-                "preset actions must contain exactly one action ID for each "
-                "earlier turn"
-            )
-        if any(
-            action_id < 0 or action_id >= topology.action_count - 1
-            for action_id in self.preset_action_ids
-        ):
-            raise ValueError(
-                "each preset action ID must fit the action range for a "
-                f"{self.num_players}-player game "
-                f"(0 through {topology.action_count - 2})"
-            )
-        if self.replay_boundary > topology.max_transitions:
-            raise ValueError(
-                f"a {self.num_players}-player game can contain at most "
-                f"{topology.max_transitions} actions"
-            )
-        if self.hsm_detail not in (None, "decisions"):
-            raise ValueError(
-                "the only available optional detail is the search-choice list"
-            )
         timing_limits = (
             self.timeout_seconds,
             self.heartbeat_interval_seconds,
             self.sample_interval_seconds,
             self.termination_grace_seconds,
         )
-        if not all(math.isfinite(value) and value > 0 for value in timing_limits):
+        if not all(
+            type(value) in (int, float) and math.isfinite(value) and value > 0
+            for value in timing_limits
+        ):
             raise ValueError("profiler timing limits must be positive and finite")
 
-    @property
-    def game_seed(self) -> int:
-        """Return the reproducible Game Seed selected by this run."""
 
-        return game_seed_from_run_coordinates(self.run_seed, self.game_index)
+@dataclass(frozen=True)
+class ProfilerCommandConfig:
+    """Command-private envelope around one closed workload configuration."""
+
+    workload: BoundaryCatalogueInspectionConfig
+    shared: SharedCommandOptions
 
 
 def _non_negative(value: str) -> int:
@@ -114,78 +86,77 @@ def _preset_actions(value: str) -> tuple[int, ...]:
         ) from error
 
 
-def parse_profile_args(
-    argv: tuple[str, ...] | list[str] | None = None,
-) -> ProfileConfig:
-    """Parse the installed standard-Hanabi profiler command."""
+def _option_was_supplied(arguments: tuple[str, ...], names: tuple[str, ...]) -> bool:
+    """Return whether any spelling of one logical option was supplied."""
 
-    arguments = tuple(sys.argv[1:] if argv is None else argv)
-    # Preserve coordinate spellings that remain part of the command contract.
-    argv = tuple(
-        {
-            "--run-seed": "--seed",
-            "--replay-boundary": "--turn",
-            "--preset-action-ids": "--preset-actions",
-        }.get(argument, argument)
+    return any(
+        argument == name or argument.startswith(f"{name}=")
         for argument in arguments
+        for name in names
     )
 
-    parser = argparse.ArgumentParser(
-        prog="hsm-profiler",
-        description=(
-            "Explain one Hanabi turn: what the observer believes, how every "
-            "action is classified, and how much work the calculation required."
-        ),
+
+def _reject_duplicate_aliases(
+    parser: argparse.ArgumentParser,
+    arguments: tuple[str, ...],
+) -> None:
+    """Reject duplicate logical options instead of applying precedence."""
+
+    for names in _ALIASES:
+        supplied = sum(
+            argument == name or argument.startswith(f"{name}=")
+            for argument in arguments
+            for name in names
+        )
+        if supplied > 1:
+            parser.error(f"{names[0]} was supplied more than once through aliases")
+
+
+def _add_boundary_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the Boundary Catalogue Inspection coordinates to the parser."""
+
+    parser.add_argument(
+        "--inspect-boundary",
+        action="store_true",
+        help="inspect one unchanged Replay Boundary and catalogue legal actions",
     )
     parser.add_argument(
-        "--seed",
-        dest="run_seed",
-        type=_non_negative,
-        default=0,
+        "--seed", "--run-seed", dest="run_seed", type=_non_negative, default=0,
         metavar="NUMBER",
-        help="number used to reproduce a series of games (default: 0)",
     )
     parser.add_argument(
-        "--game-index",
-        type=_non_negative,
-        default=0,
-        metavar="NUMBER",
-        help="game within that reproducible series (default: 0)",
+        "--game-index", type=_non_negative, default=0, metavar="NUMBER"
     )
     parser.add_argument(
-        "--turn",
-        type=_non_negative,
-        default=0,
-        metavar="NUMBER",
-        help="number of earlier actions to replay before the explained turn",
+        "--turn", "--replay-boundary", dest="replay_boundary", type=_non_negative,
+        default=0, metavar="NUMBER",
     )
     parser.add_argument(
         "--preset-actions",
+        "--preset-action-ids",
         dest="preset_action_ids",
         type=_preset_actions,
         required=True,
         metavar="ACTIONS",
         help=(
-            "comma-separated action IDs; only the first --turn IDs are replayed; "
-            "pass an empty value for the first turn"
+            "comma-separated action IDs; only the requested Replay Boundary "
+            "prefix is replayed; pass an empty value for boundary zero"
         ),
     )
     parser.add_argument(
-        "--num-players",
-        type=int,
-        choices=(2, 3, 4, 5),
-        default=2,
+        "--num-players", type=int, choices=(2, 3, 4, 5), default=2,
         metavar="COUNT",
-        help="number of players; this command supports 2 through 5",
     )
     parser.add_argument(
         "--show-search-choices",
-        dest="hsm_detail",
-        action="store_const",
-        const="decisions",
-        default=None,
+        action="store_true",
         help="Show how uncertain choices were explored.",
     )
+
+
+def _add_shared_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add output and supervision controls to the parser."""
+
     parser.add_argument(
         "--json-output",
         default=None,
@@ -193,14 +164,9 @@ def parse_profile_args(
         help="write the versioned report envelope as JSON",
     )
     parser.add_argument(
-        "--timeout-seconds",
-        type=_positive_float,
-        default=DEFAULT_TIMEOUT_SECONDS,
+        "--timeout-seconds", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS,
         metavar="SECONDS",
-        help=(
-            "maximum time allowed for the whole command "
-            f"(default: {DEFAULT_TIMEOUT_SECONDS:g} seconds)"
-        ),
+        help="maximum time allowed for the whole command (default: 120 seconds)",
     )
     parser.add_argument(
         "--heartbeat-interval-seconds",
@@ -223,15 +189,46 @@ def parse_profile_args(
         metavar="SECONDS",
         help="time allowed for a clean stop (default: 2 seconds)",
     )
-    args = parser.parse_args(argv)
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Build the installed Boundary Catalogue Inspection parser."""
+
+    parser = argparse.ArgumentParser(
+        prog="hsm-profiler",
+        description=(
+            "Explain one Hanabi turn by inspecting its Replay Boundary: show "
+            "observer beliefs, catalogue every legal action, and report work."
+        ),
+    )
+    _add_boundary_arguments(parser)
+    _add_shared_arguments(parser)
+    return parser
+
+
+def parse_profile_args(
+    argv: tuple[str, ...] | list[str] | None = None,
+) -> ProfilerCommandConfig:
+    """Parse one explicit or compatibility boundary command invocation."""
+
+    arguments = tuple(sys.argv[1:] if argv is None else argv)
+    parser = _parser()
+    _reject_duplicate_aliases(parser, arguments)
+    args = parser.parse_args(arguments)
+    if not args.inspect_boundary and not _option_was_supplied(
+        arguments, _ALIASES[2]
+    ):
+        parser.error("choose --inspect-boundary and supply --preset-actions")
     try:
-        return ProfileConfig(
+        workload = BoundaryCatalogueInspectionConfig(
             run_seed=args.run_seed,
             game_index=args.game_index,
-            replay_boundary=args.turn,
-            preset_action_ids=args.preset_action_ids[: args.turn],
+            replay_boundary=args.replay_boundary,
+            preset_action_ids=args.preset_action_ids[: args.replay_boundary],
             num_players=args.num_players,
-            hsm_detail=args.hsm_detail,
+            include_search_choices=args.show_search_choices,
+        )
+        shared = SharedCommandOptions(
             json_output=args.json_output,
             timeout_seconds=args.timeout_seconds,
             heartbeat_interval_seconds=args.heartbeat_interval_seconds,
@@ -240,3 +237,4 @@ def parse_profile_args(
         )
     except ValueError as error:
         parser.error(str(error))
+    return ProfilerCommandConfig(workload=workload, shared=shared)

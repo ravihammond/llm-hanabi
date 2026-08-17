@@ -50,3 +50,6 @@ def structured_result(report: ProfilerReport) -> dict[str, Any]:
             "presentations": {"text": render_text(report)},
         }
     return {"schema_version": report.schema_version, "outcome": projected}
+
+
+boundary_catalogue_structured_result = structured_result
