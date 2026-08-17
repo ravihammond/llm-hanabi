@@ -137,13 +137,23 @@ class BotSeatGame {
 	}
 }
 
-async function simulateNativeSelfPlay({ deck, players, convention, level }) {
-	const { HGroup, State, ACTION, END_CONDITION, Utils } = await loadBotModules();
-
+function validateNativeSelfPlayRequest({ deck, players, convention, level, variant }) {
+	if (variant !== NO_VARIANT.name)
+		throw new Error(`WillFlame native parity supports only ${NO_VARIANT.name}, got ${variant}.`);
 	if (convention !== 'HGroup')
 		throw new Error(`WillFlame native parity supports only HGroup, got ${convention}.`);
-	if (!Array.isArray(players) || players.length !== 2)
-		throw new Error('WillFlame native parity supports exactly 2 players.');
+	if (!Number.isInteger(level) || level < 1)
+		throw new Error(`Invalid HGroup level ${level}.`);
+	if (!Array.isArray(players) || players.length < 2 || players.length > 5)
+		throw new Error('WillFlame native parity supports 2 through 5 physical seats.');
+	if (!Array.isArray(deck) || deck.length !== 50)
+		throw new Error(`Expected a supplied 50-card Deck Order, got ${deck?.length}.`);
+}
+
+async function simulateNativeSelfPlay({ deck, players, convention, level, variant = NO_VARIANT.name }) {
+	const { HGroup, State, ACTION, END_CONDITION, Utils } = await loadBotModules();
+
+	validateNativeSelfPlayRequest({ deck, players, convention, level, variant });
 
 	Utils.globalModify({ variant: NO_VARIANT, playerNames: players, cache: new Map() });
 
@@ -208,7 +218,13 @@ async function simulateNativeSelfPlay({ deck, players, convention, level }) {
 		value: games[0].state.endgameTurns === 0 ? END_CONDITION.NORMAL : END_CONDITION.STRIKEOUT
 	});
 
-	return { score: games[0].state.score, actions };
+	return {
+		score: games[0].state.score,
+		actions,
+		deck,
+		players,
+		configuration: { variant, convention, level }
+	};
 }
 
 function normalizePerformAction(action) {

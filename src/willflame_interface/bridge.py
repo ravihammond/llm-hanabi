@@ -106,10 +106,13 @@ class HandOrderTracker:
     next_draw: int = field(init=False)
 
     def __post_init__(self) -> None:
-        if self.num_players != NUM_PLAYERS:
-            raise ValueError("WillFlame eval slice 1 supports exactly 2 players.")
-        if self.hand_size != HAND_SIZE:
-            raise ValueError("WillFlame eval slice 1 supports 2-player hand size 5.")
+        if not 2 <= self.num_players <= 5:
+            raise ValueError("WillFlame hand tracking supports 2 through 5 players.")
+        expected_hand_size = 5 if self.num_players < 4 else 4
+        if self.hand_size != expected_hand_size:
+            raise ValueError(
+                f"Expected hand size {expected_hand_size} for {self.num_players} players."
+            )
         self.hands = [
             [player * self.hand_size + slot for slot in range(self.hand_size)]
             for player in range(self.num_players)
@@ -215,8 +218,21 @@ def bot_action_to_jax(
     *,
     actor: int,
     tracker: HandOrderTracker | None = None,
+    num_players: int = NUM_PLAYERS,
+    hand_size: int = HAND_SIZE,
 ) -> int:
-    """Convert a WillFlame perform action to a 2-player JAXMARL action id."""
+    """Convert a WillFlame perform action to a canonical JAXMARL action ID."""
+
+    if tracker is not None:
+        num_players = tracker.num_players
+        hand_size = tracker.hand_size
+    if not 2 <= num_players <= 5:
+        raise ValueError("WillFlame action conversion supports 2 through 5 players.")
+    expected_hand_size = 5 if num_players < 4 else 4
+    if hand_size != expected_hand_size:
+        raise ValueError(
+            f"Expected hand size {expected_hand_size} for {num_players} players."
+        )
 
     action_type = int(action["type"])
     if action_type == ACTION_DISCARD:
@@ -226,13 +242,16 @@ def bot_action_to_jax(
     if action_type == ACTION_PLAY:
         if tracker is None:
             raise ValueError("A HandOrderTracker is required for play actions.")
-        return HAND_SIZE + tracker.position_for_card_order(actor, int(action["target"]))
+        return hand_size + tracker.position_for_card_order(actor, int(action["target"]))
     if action_type == ACTION_COLOUR:
-        return 2 * HAND_SIZE + int(action["value"])
+        target_offset = _relative_target(actor, int(action["target"]), num_players)
+        return 2 * hand_size + target_offset * NUM_COLORS + int(action["value"])
     if action_type == ACTION_RANK:
-        return 2 * HAND_SIZE + NUM_COLORS + int(action["value"]) - 1
+        target_offset = _relative_target(actor, int(action["target"]), num_players)
+        rank_base = 2 * hand_size + (num_players - 1) * NUM_COLORS
+        return rank_base + target_offset * NUM_RANKS + int(action["value"]) - 1
     if action_type == ACTION_END:
-        return NOOP_ACTION
+        return 2 * hand_size + (num_players - 1) * (NUM_COLORS + NUM_RANKS)
     raise ValueError(f"Unknown bot action type {action_type}.")
 
 
@@ -240,3 +259,13 @@ def _other_player(actor: int) -> int:
     if actor not in (0, 1):
         raise ValueError(f"WillFlame eval slice 1 supports player 0 or 1, got {actor}.")
     return 1 - actor
+
+
+def _relative_target(actor: int, target: int, num_players: int) -> int:
+    """Return JAXMARL's clockwise compact index among the other players."""
+
+    if not 0 <= actor < num_players or not 0 <= target < num_players:
+        raise ValueError(f"Actor and target must be valid {num_players}-player seats.")
+    if actor == target:
+        raise ValueError("A clue cannot target the acting player.")
+    return (target - actor - 1) % num_players
