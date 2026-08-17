@@ -12,6 +12,7 @@ from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_gam
 
 from ..replay import CanonicalReplay, HGroupLaneState
 from .configuration import ProfileConfig
+from .transition import accept_transition
 
 
 class ReplayMetrics(NamedTuple):
@@ -20,6 +21,7 @@ class ReplayMetrics(NamedTuple):
     step_executed: jnp.ndarray
     authority_action_legal: jnp.ndarray
     returned_episode: jnp.ndarray
+    transition_valid: jnp.ndarray
 
 
 class ProfileStepState(NamedTuple):
@@ -101,73 +103,33 @@ def make_replay_scan(
     ) -> tuple[ProfileStepState, ReplayMetrics]:
         """Apply one accepted preset action to authority and archive state."""
 
-        _, acting_legal = acting_legal_actions(
+        result = accept_transition(
             environment,
-            state.authority_state,
+            replay,
+            authority_state=state.authority_state,
+            hsm_lane=state.hsm_lane,
+            rng=state.rng,
+            action_id=action_id,
         )
-        # NOOP is the final authority action and cannot be an accepted Canonical
-        # Transition. Clipping keeps traced indexing in bounds without making an
-        # invalid ID legal.
-        action_in_range = (action_id >= 0) & (action_id < acting_legal.shape[0] - 1)
-        safe_action_id = jnp.clip(action_id, 0, acting_legal.shape[0] - 1)
-        authority_action_legal = action_in_range & acting_legal[safe_action_id]
-        accepted = state.active & authority_action_legal
-
-        def advance(
-            current: ProfileStepState,
-        ) -> tuple[ProfileStepState, ReplayMetrics]:
-            """Advance both state owners after authority accepts the action."""
-
-            actions = {
-                agent_id: action_id.astype(jnp.int32) for agent_id in environment.agents
-            }
-            next_rng, environment_key = jax.random.split(current.rng)
-            _, next_authority_state, _, done, _ = environment.step_env(
-                environment_key,
-                current.authority_state,
-                actions,
-            )
-            next_lane = replay.advance(
-                current.hsm_lane,
-                selected_action_id=action_id,
-            )
-            returned_episode = done["__all__"]
-            next_state = ProfileStepState(
-                authority_state=next_authority_state,
-                hsm_lane=next_lane,
-                rng=next_rng,
-                active=~returned_episode,
-                replay_valid=current.replay_valid,
-            )
-            return next_state, ReplayMetrics(
-                step_executed=jnp.asarray(True, dtype=jnp.bool_),
-                authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
-                returned_episode=returned_episode,
-            )
-
-        def skip(
-            current: ProfileStepState,
-        ) -> tuple[ProfileStepState, ReplayMetrics]:
-            """Reject this action and keep every later scan element inert."""
-
-            # Once inactive, the scan preserves the first rejection while
-            # reporting later padded iterations as inert rather than illegal.
-            next_state = current._replace(
-                active=jnp.asarray(False, dtype=jnp.bool_),
-                replay_valid=jnp.asarray(False, dtype=jnp.bool_),
-            )
-            metrics = ReplayMetrics(
-                step_executed=jnp.asarray(False, dtype=jnp.bool_),
-                authority_action_legal=(~current.active) | authority_action_legal,
-                returned_episode=jnp.asarray(False, dtype=jnp.bool_),
-            )
-            return next_state, metrics
-
-        return jax.lax.cond(
-            accepted,
-            advance,
-            skip,
-            state,
+        evidence = result.evidence
+        accepted = state.active & evidence.accepted
+        transition_valid = (
+            (~state.active)
+            | (accepted & evidence.archive_consistent)
+        )
+        next_state = ProfileStepState(
+            authority_state=result.authority_state,
+            hsm_lane=result.hsm_lane,
+            rng=result.rng,
+            active=accepted & ~evidence.returned_episode,
+            replay_valid=state.replay_valid & transition_valid,
+        )
+        return next_state, ReplayMetrics(
+            step_executed=accepted,
+            authority_action_legal=(~state.active)
+            | evidence.authority_action_legal,
+            returned_episode=accepted & evidence.returned_episode,
+            transition_valid=transition_valid,
         )
 
     def replay_scan(
