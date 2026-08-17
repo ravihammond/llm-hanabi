@@ -31,6 +31,7 @@ MAX_NATURAL_ACTION_ID = 47
 MAX_TRANSITIONS = 72
 DECK_SIZE = 50
 ARTIFACT_KIND = "temporary_generation_candidate"
+CORPUS_GENERATION_TIMEOUT_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ def generate_game_candidate(game_seed: int) -> GeneratedGameCandidate:
         convention="HGroup",
         level=1,
         variant="No Variant",
+        timeout_seconds=CORPUS_GENERATION_TIMEOUT_SECONDS,
     )
     natural_actions = _remove_final_end(native.get("actions"))
     final_state, action_ids = _replay_natural_actions(
