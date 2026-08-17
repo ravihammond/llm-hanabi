@@ -15,7 +15,10 @@ from pathlib import Path
 import psutil
 import pytest
 
-from obl.obl_train.conventions.h_group.profiler.configuration import ProfileConfig
+from obl.obl_train.conventions.h_group.profiler.configuration import (
+    ProfileConfig,
+    parse_profile_args,
+)
 from obl.obl_train.conventions.h_group.profiler.protocol import (
     FRAME_MAGIC,
     MAX_CONFIG_PAYLOAD_BYTES,
@@ -281,6 +284,24 @@ def test_installed_command_help_exposes_only_the_supported_process_seam() -> Non
     ):
         assert private_surface not in completed.stdout.lower()
     assert completed.stderr == ""
+
+
+def test_turn_replays_prefix_of_longer_preset_history() -> None:
+    """A full history can be reused to inspect any earlier turn."""
+
+    config = parse_profile_args(
+        (
+            "--preset-actions",
+            "28,6,9,4",
+            "--turn",
+            "2",
+            "--num-players",
+            "5",
+        )
+    )
+
+    assert config.replay_boundary == 2
+    assert config.preset_action_ids == (28, 6)
 
 
 def _run_command(

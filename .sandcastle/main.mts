@@ -33,9 +33,9 @@ import {
   integrateSubmoduleHandoffs,
   verifyIntegratedGitlinks,
 } from './submodule-integration.mts';
-import {gitOutput} from './git-process.mts';
-import {publishAndVerifyParent} from './parent-publication.mts';
-import {acquireFilesystemLockSync} from './filesystem-lock.mts';
+import { gitOutput } from './git-process.mts';
+import { publishAndVerifyParent } from './parent-publication.mts';
+import { acquireFilesystemLockSync } from './filesystem-lock.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
@@ -379,7 +379,7 @@ async function implementAndReviewIssue(
 
     const implement = await issueSandbox.run({
       name: 'implement',
-      agent: codexAgent('xhigh'),
+      agent: codexAgent(),
       promptArgs: {
         ISSUE_NUMBER: String(issue.number),
         ISSUE_TITLE: issue.title,
@@ -427,7 +427,7 @@ async function implementAndReviewIssue(
     while (true) {
       const review = await issueSandbox.run({
         name: 'review',
-        agent: codexAgent('xhigh'),
+        agent: codexAgent(),
         promptArgs: {
           ISSUE_NUMBER: String(issue.number),
           BRANCH: issue.branch,
@@ -462,7 +462,7 @@ async function implementAndReviewIssue(
         review.completionSignal === COMPLETE &&
         reviewOutput === '<promise>COMPLETE</promise>';
       if (reviewPassed) {
-        const completed = {issue, commits};
+        const completed = { issue, commits };
         const closeResult = await issueSandbox.close();
         if (closeResult.preservedWorktreePath !== undefined) {
           throw new Error(
@@ -474,14 +474,14 @@ async function implementAndReviewIssue(
 
       const hasSingleFindingsPair =
         reviewOutput.indexOf('<findings>') ===
-          reviewOutput.lastIndexOf('<findings>') &&
+        reviewOutput.lastIndexOf('<findings>') &&
         reviewOutput.indexOf('</findings>') ===
-          reviewOutput.lastIndexOf('</findings>');
+        reviewOutput.lastIndexOf('</findings>');
       const findingsMatch =
         hasSingleFindingsPair && !reviewOutput.includes('<promise>')
           ? reviewOutput.match(
-              /^<findings>\s*(\S[\s\S]*?)\s*<\/findings>$/,
-            )
+            /^<findings>\s*(\S[\s\S]*?)\s*<\/findings>$/,
+          )
           : null;
       if (findingsMatch === null) {
         throw new Error(
@@ -496,7 +496,7 @@ async function implementAndReviewIssue(
 
       const repair = await issueSandbox.run({
         name: 'repair',
-        agent: codexAgent('xhigh'),
+        agent: codexAgent(),
         promptArgs: {
           ISSUE_NUMBER: String(issue.number),
           ISSUE_TITLE: issue.title,
@@ -604,7 +604,7 @@ async function mergeIssues(
   ]);
   const releaseTransaction = acquireFilesystemLockSync(
     resolvePath(repositoryRoot, gitCommonDir, 'sandcastle-parent-transaction'),
-    {label: 'Sandcastle parent publication transaction'},
+    { label: 'Sandcastle parent publication transaction' },
   );
   try {
     await mergeIssuesUnderLock(completed, options, repositoryRoot);
@@ -628,7 +628,7 @@ async function mergeIssuesUnderLock(
   const integrations = plan.instructions;
   const mergeWorktree = await createWorktree({
     cwd: repositoryRoot,
-    branchStrategy: {type: 'merge-to-head'},
+    branchStrategy: { type: 'merge-to-head' },
     hooks: installHooks(),
   });
   let mergeSandbox: Sandbox | undefined;
@@ -650,13 +650,13 @@ async function mergeIssuesUnderLock(
           integrations.length === 0
             ? '(none)'
             : integrations
-                .map(
-                  (entry) =>
-                    entry.deleted
-                      ? `- ${entry.path}: DELETE (base ${entry.baseSha})`
-                      : `- ${entry.path}: ${entry.resultSha} (${entry.remoteRef})`,
-                )
-                .join('\n'),
+              .map(
+                (entry) =>
+                  entry.deleted
+                    ? `- ${entry.path}: DELETE (base ${entry.baseSha})`
+                    : `- ${entry.path}: ${entry.resultSha} (${entry.remoteRef})`,
+              )
+              .join('\n'),
       },
       promptFile: promptPath('merge-prompt.md'),
       maxIterations: 5,
@@ -725,7 +725,7 @@ async function mergeIssuesUnderLock(
     const body = execFileSync(
       'gh',
       ['issue', 'view', String(entry.issue.number), '--json', 'body', '--jq', '.body'],
-      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
     );
     const parent = parentIssue(body);
     if (parent !== undefined) {
@@ -741,12 +741,12 @@ async function mergeIssuesUnderLock(
       execFileSync(
         'gh',
         ['issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,body'],
-        {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
       ),
     ) as { readonly body: string }[];
     for (const parent of parentIssues) {
       if (!openIssues.some((issue) => parentIssue(issue.body) === parent)) {
-        execFileSync('gh', ['issue', 'close', String(parent)], {stdio: 'inherit'});
+        execFileSync('gh', ['issue', 'close', String(parent)], { stdio: 'inherit' });
       }
     }
   }

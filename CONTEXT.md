@@ -225,7 +225,7 @@ Literal or grounded physical evidence available by an evidence Replay Boundary t
 _Avoid_: Archive truth, hindsight omniscience, inferred compliance
 
 **HSM Result**:
-The workflow-owned projection of the shared HSM engine: Follow and Violation for one already authority-legal selected training action, or the installed profiler command's legal-action catalogue and detail. There is no generic public HSM Result object or diagnostic result shared across workflows.
+The workflow-owned projection of the shared HSM engine: Follow and Violation for one already authority-legal selected action in training or a Selected Rollout Timing Run, or the installed profiler command's legal-action catalogue and detail in a Boundary Catalogue Inspection. There is no generic public HSM Result object or diagnostic result shared across workflows.
 _Avoid_: HSMTurnResult, shared diagnostic DTO, generic evaluator result
 
 **HSM Debug Perspective**:
@@ -273,12 +273,28 @@ The historical rich payload for a structural HSM defect. The current training pa
 _Avoid_: Convention violation, HSM Unsatisfiable Core, training result variant
 
 **HSM Profiler Run**:
-A one-game installed-command run that replays exactly its explicit preset history without convention evaluation, stops at the resulting Replay Boundary, and performs one read-only catalogue inspection there. It independently solves every authority-legal action and owns beliefs, explanations, search detail, timings, sampled resources, and optimization telemetry from those same solves.
-_Avoid_: Selected-action profile, training run, live HSM debugging, policy proposal
+One isolated invocation of the installed profiler command performing either a Boundary Catalogue Inspection or a Selected Rollout Timing Run. It never asks a trained model to select an action.
+_Avoid_: Training run, live HSM debugging, policy evaluation
+
+**Boundary Catalogue Inspection**:
+The profiler workload that replays one explicit preset history without convention evaluation, stops at the resulting Replay Boundary, and independently classifies every authority-legal action there. It owns the resulting beliefs, explanations, search detail, timings, sampled resources, and optimization telemetry.
+_Avoid_: Selected Rollout Timing Run, selected-action training, policy proposal
+
+**Selected Rollout Timing Run**:
+The profiler workload that completes one or more finite seeded games from a Preset Game Corpus, classifies only each recorded selected action through the same selected-action projection as training, and reports the elapsed HSM time for every concurrent Turn. It owns no policy or model inference and no boundary catalogue, beliefs, or explanations.
+_Avoid_: Boundary Catalogue Inspection, model evaluation, host-stepped replay
+
+**Preset Game Corpus**:
+A versioned mapping from Game Seeds to complete authority-legal Canonical Action histories and terminal validation facts, used to reproduce finite games without loading a policy.
+_Avoid_: Model checkpoint, raw bot seed, partial preset prefix
+
+**Timed Turn**:
+One zero-based progress position in a Selected Rollout Timing Run. Its duration is the wall-clock time of the selected-action HSM operation across the run's configured game lanes at that position, while games already complete remain semantically finished.
+_Avoid_: Per-game latency, Replay Boundary, training update
 
 **HSM Profile Telemetry**:
-Command-owned, fixed-shape and bounded same-run measurements derived from the profiler's authoritative action-local solves, including exact work counters, derived rates, synchronized phase timings, sampled process-tree resources, and explicitly bounded search-choice or witness detail. Its internal tensors and transport are private, and it is never a training or evaluation sidecar.
-_Avoid_: Selected-action telemetry, public engine DTO, second diagnostic evaluation
+Command-owned, fixed-shape and bounded same-run measurements derived from the profiler's authoritative action-local solves. Boundary Catalogue Inspection telemetry includes exact work counters, derived rates, synchronized phase timings, sampled process-tree resources, and explicitly bounded search-choice or witness detail; Selected Rollout Timing telemetry includes authoritative Timed Turn durations. Internal tensors and transport remain private, and this telemetry is never a training or evaluation sidecar.
+_Avoid_: Training telemetry, public engine DTO, second diagnostic evaluation
 
 **HSM Card Beliefs**:
 The profiler's compact observer-relative presentation of exact Candidate Identity Masks and surviving convention reasons for current cards. They are derived from the same solves as action classifications, preserve cross-card uncertainty without claiming independent probabilities, and exclude Physical Truth Overlay data.

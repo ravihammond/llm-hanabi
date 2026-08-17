@@ -166,8 +166,8 @@ def parse_profile_args(
         required=True,
         metavar="ACTIONS",
         help=(
-            "comma-separated action IDs for earlier turns; pass an empty value "
-            "for the first turn"
+            "comma-separated action IDs; only the first --turn IDs are replayed; "
+            "pass an empty value for the first turn"
         ),
     )
     parser.add_argument(
@@ -229,7 +229,7 @@ def parse_profile_args(
             run_seed=args.run_seed,
             game_index=args.game_index,
             replay_boundary=args.turn,
-            preset_action_ids=args.preset_action_ids,
+            preset_action_ids=args.preset_action_ids[: args.turn],
             num_players=args.num_players,
             hsm_detail=args.hsm_detail,
             json_output=args.json_output,
