@@ -7,7 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from obl.obl_train.conventions.h_group.profiler.configuration import ProfileConfig
+from obl.obl_train.conventions.h_group.profiler.boundary_catalogue import (
+    BoundaryCatalogueInspectionConfig,
+)
 from obl.obl_train.conventions.h_group.profiler.preset import (
     initialize_profile_environment,
     make_replay_scan,
@@ -22,7 +24,9 @@ def _initialized_transition():
     """Return one real two-player authority and matching archive boundary."""
 
     return initialize_profile_environment(
-        ProfileConfig(replay_boundary=0, preset_action_ids=(), num_players=2)
+        BoundaryCatalogueInspectionConfig(
+            replay_boundary=0, preset_action_ids=(), num_players=2
+        )
     )
 
 

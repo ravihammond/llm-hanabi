@@ -11,7 +11,7 @@ import jaxmarl
 from llm_hanabi.game_seed import keys_from_game_seed_range, runtime_key_from_game_seed
 
 from ..replay import CanonicalReplay, HGroupLaneState
-from .configuration import ProfileConfig
+from .boundary_catalogue import BoundaryCatalogueInspectionConfig
 from .transition import accept_transition
 
 
@@ -43,7 +43,7 @@ class ProfileStepState(NamedTuple):
 
 
 def initialize_profile_environment(
-    config: ProfileConfig,
+    config: BoundaryCatalogueInspectionConfig,
 ) -> tuple[Any, CanonicalReplay, ProfileStepState]:
     """Initialize one raw Hanabi authority and canonical archive lane."""
 

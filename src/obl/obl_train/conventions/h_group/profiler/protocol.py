@@ -31,8 +31,8 @@ class ProtocolFrameKind(IntEnum):
     TERMINAL = 2
 
 
-class ProfileWorkerPhase(Enum):
-    """A machine-readable phase emitted by the profiler worker."""
+class BoundaryCataloguePhase(Enum):
+    """A machine-readable Boundary Catalogue Inspection progress phase."""
 
     STARTUP = "startup"
     PREPARATION = "preparation"
@@ -42,6 +42,10 @@ class ProfileWorkerPhase(Enum):
     TARGET_DISPATCH = "target_dispatch"
     TARGET_SYNCHRONIZATION = "target_synchronization"
     REPORT_MATERIALIZATION = "report_materialization"
+
+
+# Existing supervision remains boundary-agnostic until the second workload lands.
+ProfileWorkerPhase = BoundaryCataloguePhase
 
 
 class ProfileWorkerFailureKind(Enum):
@@ -159,7 +163,7 @@ class ProtocolWriter:
         self._stream.write(encode_frame(kind, payload))
         self._stream.flush()
 
-    def phase(self, phase: ProfileWorkerPhase) -> None:
+    def phase(self, phase: BoundaryCataloguePhase) -> None:
         """Publish one monotonic worker phase."""
 
         self._write(ProtocolFrameKind.PHASE, {"phase": phase.value})

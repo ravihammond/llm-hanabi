@@ -6,17 +6,17 @@ import os
 from dataclasses import dataclass
 from typing import Any, TextIO
 
-from .protocol import ProfileWorkerPhase
+from .protocol import BoundaryCataloguePhase
 
 _PHASE_DISPLAY_NAMES = {
-    ProfileWorkerPhase.STARTUP: "Starting the game",
-    ProfileWorkerPhase.PREPARATION: "Preparing the game state",
-    ProfileWorkerPhase.LOWERING: "Preparing executable game logic",
-    ProfileWorkerPhase.COMPILATION: "Compiling the game logic",
-    ProfileWorkerPhase.BOUNDARY_ADVANCEMENT: "Replaying earlier actions",
-    ProfileWorkerPhase.TARGET_DISPATCH: "Starting inspection",
-    ProfileWorkerPhase.TARGET_SYNCHRONIZATION: "Inspecting boundary",
-    ProfileWorkerPhase.REPORT_MATERIALIZATION: "Building the explanation",
+    BoundaryCataloguePhase.STARTUP: "Starting the game",
+    BoundaryCataloguePhase.PREPARATION: "Preparing the game state",
+    BoundaryCataloguePhase.LOWERING: "Preparing executable game logic",
+    BoundaryCataloguePhase.COMPILATION: "Compiling the game logic",
+    BoundaryCataloguePhase.BOUNDARY_ADVANCEMENT: "Replaying earlier actions",
+    BoundaryCataloguePhase.TARGET_DISPATCH: "Starting inspection",
+    BoundaryCataloguePhase.TARGET_SYNCHRONIZATION: "Inspecting boundary",
+    BoundaryCataloguePhase.REPORT_MATERIALIZATION: "Building the explanation",
 }
 
 _HSM_SEARCH_COUNTER_KEYS = (
@@ -32,14 +32,14 @@ _LIVE_ELLIPSIS = "…"
 _LIVE_PHASE_LABELS = {
     (
         "materialization"
-        if phase is ProfileWorkerPhase.REPORT_MATERIALIZATION
+        if phase is BoundaryCataloguePhase.REPORT_MATERIALIZATION
         else phase.value
     ): label
     for phase, label in _PHASE_DISPLAY_NAMES.items()
 }
 
 
-def phase_display_name(phase: ProfileWorkerPhase) -> str:
+def phase_display_name(phase: BoundaryCataloguePhase) -> str:
     """Return the reader-facing name for one validated worker phase."""
 
     return _PHASE_DISPLAY_NAMES[phase]
@@ -107,13 +107,13 @@ class LivePipeline:
             return
         kind = message.get("kind")
         if kind == "phase":
-            phase = ProfileWorkerPhase(message["phase"])
-            if phase is ProfileWorkerPhase.STARTUP:
+            phase = BoundaryCataloguePhase(message["phase"])
+            if phase is BoundaryCataloguePhase.STARTUP:
                 if self._active_key is None:
                     self._activate("startup", elapsed_seconds)
-            elif phase is ProfileWorkerPhase.REPORT_MATERIALIZATION:
+            elif phase is BoundaryCataloguePhase.REPORT_MATERIALIZATION:
                 self._transition("materialization", elapsed_seconds)
-            elif phase is ProfileWorkerPhase.TARGET_SYNCHRONIZATION:
+            elif phase is BoundaryCataloguePhase.TARGET_SYNCHRONIZATION:
                 self._pause(elapsed_seconds, completed=True)
                 self._activate(
                     phase.value,

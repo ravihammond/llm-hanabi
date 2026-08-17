@@ -1,8 +1,7 @@
-"""Public command behavior and narrow profiler process fault injection."""
+"""Shared profiler supervision and process-fault behavior."""
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import signal
@@ -13,181 +12,17 @@ import time
 from pathlib import Path
 
 import psutil
-import pytest
-
-from obl.obl_train.conventions.h_group.profiler.configuration import (
-    ProfileConfig,
-    parse_profile_args,
-)
 from obl.obl_train.conventions.h_group.profiler.protocol import (
     FRAME_MAGIC,
-    MAX_CONFIG_PAYLOAD_BYTES,
     MAX_DECODED_PAYLOAD_BYTES,
     PROTOCOL_VERSION,
     ProfileWorkerPhase,
 )
-from obl.obl_train.conventions.h_group.profiler.worker import (
-    decode_profile_config,
-    encode_profile_config,
+from tests.obl.obl_train.conventions.h_group.profiler_command_test_support import (
+    host_result as _host_result,
+    protocol_worker_source as _protocol_worker_source,
+    run_command as _run_command,
 )
-
-_FRAME_PACK_FORMAT = "!4sBBI"
-
-
-def _protocol_worker_source(*statements: str) -> str:
-    """Return a test worker with one bounded private frame sender."""
-
-    return "\n".join(
-        (
-            "import json",
-            "import os",
-            "import struct",
-            "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
-            "stream = os.fdopen(fd, 'wb', buffering=0)",
-            "def send(kind, payload):",
-            "    encoded = json.dumps(payload, separators=(',', ':')).encode()",
-            (
-                f"    stream.write(struct.pack({_FRAME_PACK_FORMAT!r}, "
-                f"{FRAME_MAGIC!r}, {PROTOCOL_VERSION}, kind, len(encoded)) + encoded)"
-            ),
-            *statements,
-        )
-    )
-
-
-def _host_result() -> dict[str, object]:
-    """Return one independently specified complete host success."""
-
-    return {
-        "observer_seat": 0,
-        "acting_seat": 0,
-        "names_by_seat": ["Alice", "Bob"],
-        "roster_player_by_seat": [0, 1],
-        "game_rows": ["Turn 0", "Board: score 0/25"],
-        "authority": {
-            "game_state": {"current_player": 0},
-            "hands": [
-                {
-                    "player_name": "Alice",
-                    "seat": 0,
-                    "cards": [{"hand_slot": 0, "physical_identity": "R1"}],
-                }
-            ],
-        },
-        "beliefs": [
-            {
-                "seat": 0,
-                "hand_slot": 0,
-                "candidate_identity_mask": 1,
-                "possibilities": "R1",
-                "physical_truth_overlay": "R1",
-                "semantic_evidence": {},
-                "explanations": [{"label": "Ready to play", "possibilities": "R1"}],
-            }
-        ],
-        "classifications": [
-            {
-                "action_id": 0,
-                "description": "Discard card 0",
-                "follows": True,
-                "violates": False,
-                "rule_candidates": [],
-                "rule_follows": [],
-                "rule_violations": [],
-                "semantic_evidence": [],
-                "focused_meanings": [],
-                "focus_slot": -1,
-                "explanations": [
-                    {
-                        "heading": "Target",
-                        "facts": [{"label": "Known trash", "established": True}],
-                    }
-                ],
-                "relationships": [],
-            }
-        ],
-        "plan": {"represented_decisions": 0},
-        "search": {
-            "exact_solver_invocations": 1,
-            "decision_choice_attempts": 0,
-            "semantic_cells_verified": 1,
-        },
-        "rates": {},
-        "capacity": {},
-        "search_choices": None,
-        "timings": {"initialization": 0.1, "host_projection": 0.01},
-        "replay_device_dispatches": 1,
-        "canonical_transitions": 0,
-        "catalogue_device_dispatches": 1,
-        "host_transfer_bytes": 128,
-        "xla_result_bytes": 64,
-    }
-
-
-def test_installed_command_projects_one_report_to_text_and_json(
-    tmp_path: Path,
-) -> None:
-    """Both public projections agree on semantic, timing, work, and resources."""
-
-    host_result = _host_result()
-    worker = tmp_path / "successful_worker.py"
-    worker.write_text(
-        _protocol_worker_source(
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in ProfileWorkerPhase),
-            f"send(2, {{'outcome': 'success', 'host_result': {host_result!r}}})",
-        ),
-        encoding="utf-8",
-    )
-
-    completed, report = _run_command(tmp_path, (sys.executable, str(worker)))
-
-    outcome = report["outcome"]
-    action = outcome["classifications"][0]
-    assert completed.returncode == 0, completed.stderr
-    assert report["schema_version"] == 5
-    assert outcome["kind"] == "success"
-    assert outcome["played_actions"] == []
-    assert outcome["game_rows"] == host_result["game_rows"]
-    assert action["action_id"] == 0
-    assert action["follows"] is True
-    assert action["violates"] is False
-    assert action["explanations"] == host_result["classifications"][0]["explanations"]
-    assert "Discard card 0 (0)  ✓ FOLLOWS" in completed.stdout
-    assert "Target: Known trash ✓" in completed.stdout
-    assert "Exact solver invocations: 1" in completed.stdout
-    assert f"Rendering: {outcome['timings']['rendering']:.3f} s" in completed.stdout
-    assert (
-        f"Highest sampled summed process-tree RSS: "
-        f"{outcome['resources']['sampled_rss_bytes']} bytes"
-    ) in completed.stdout
-    assert "Time limit: 120.000 s" in completed.stdout
-    assert "Progress update interval: 5.000 s" in completed.stdout
-    assert "Resource check interval: 0.250 s" in completed.stdout
-    assert "Time allowed for a clean shutdown: 2.000 s" in completed.stdout
-    assert outcome["resources"]["timeout_seconds"] == 120.0
-    assert outcome["resources"]["heartbeat_interval_seconds"] == 5.0
-    assert outcome["resources"]["sample_interval_seconds"] == 0.25
-    assert outcome["resources"]["termination_grace_seconds"] == 2.0
-    assert outcome["presentations"]["text"] in completed.stdout
-    assert completed.stderr == ""
-
-
-def test_worker_request_is_bounded_and_revalidated() -> None:
-    """The largest topology history fits the fixed request bound."""
-
-    config = ProfileConfig(
-        replay_boundary=89,
-        preset_action_ids=(5,) * 89,
-        num_players=2,
-        hsm_detail="decisions",
-    )
-
-    encoded = encode_profile_config(config)
-
-    assert len(base64.urlsafe_b64decode(encoded)) <= MAX_CONFIG_PAYLOAD_BYTES
-    assert decode_profile_config(encoded) == config
-    with pytest.raises(ValueError, match="size bound"):
-        decode_profile_config("A" * (MAX_CONFIG_PAYLOAD_BYTES * 2))
 
 
 def test_success_retains_bounded_worker_stream_evidence(tmp_path: Path) -> None:
@@ -253,100 +88,6 @@ def test_normal_success_still_cleans_a_detached_descendant(tmp_path: Path) -> No
     assert report["outcome"]["kind"] == "success"
     assert report["outcome"]["terminal"]["cleanup_succeeded"] is True
     assert not psutil.pid_exists(child_pid)
-
-
-def test_installed_command_help_exposes_only_the_supported_process_seam() -> None:
-    """The installed executable publishes coordinates, output, and safety only."""
-
-    completed = subprocess.run(
-        ("uv", "run", "hsm-profiler", "--help"),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=5.0,
-        check=False,
-    )
-
-    assert completed.returncode == 0
-    assert "Explain one Hanabi turn" in completed.stdout
-    assert "--preset-actions ACTIONS" in completed.stdout
-    assert "--json-output PATH" in completed.stdout
-    assert "--timeout-seconds SECONDS" in completed.stdout
-    assert "--show-search-choices" in completed.stdout
-    for private_surface in (
-        "worker",
-        "tensor",
-        "collector",
-        "protocol",
-        "telemetry transport",
-        "policy-checkpoint",
-        "selected-action",
-    ):
-        assert private_surface not in completed.stdout.lower()
-    assert completed.stderr == ""
-
-
-def test_turn_replays_prefix_of_longer_preset_history() -> None:
-    """A full history can be reused to inspect any earlier turn."""
-
-    config = parse_profile_args(
-        (
-            "--preset-actions",
-            "28,6,9,4",
-            "--turn",
-            "2",
-            "--num-players",
-            "5",
-        )
-    )
-
-    assert config.replay_boundary == 2
-    assert config.preset_action_ids == (28, 6)
-
-
-def _run_command(
-    tmp_path: Path,
-    worker_command: tuple[str, ...],
-    *arguments: str,
-    timeout: float = 5.0,
-) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-    """Run the installed command composition around a test-owned worker."""
-
-    harness = tmp_path / "command_harness.py"
-    report_path = tmp_path / "report.json"
-    harness.write_text(
-        "\n".join(
-            (
-                "import json",
-                "import sys",
-                "from unittest import mock",
-                "from obl.obl_train.conventions.h_group.profiler import command",
-                "worker = tuple(json.loads(sys.argv[1]))",
-                "with mock.patch.object(command, 'profile_worker_command', return_value=worker):",
-                "    raise SystemExit(command.main(tuple(sys.argv[2:])))",
-            )
-        ),
-        encoding="utf-8",
-    )
-    completed = subprocess.run(
-        (
-            sys.executable,
-            str(harness),
-            json.dumps(worker_command),
-            "--preset-actions",
-            "",
-            "--json-output",
-            str(report_path),
-            *arguments,
-        ),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    return completed, report
 
 
 def test_malformed_protocol_cannot_publish_partial_success(tmp_path: Path) -> None:

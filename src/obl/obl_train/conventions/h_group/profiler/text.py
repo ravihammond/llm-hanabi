@@ -365,3 +365,6 @@ def render_text(report: ProfilerReport) -> str:
     if isinstance(report.outcome, SuccessReport):
         return _success_text(report.outcome)
     return _failure_text(report.outcome)
+
+
+render_boundary_catalogue_text = render_text
