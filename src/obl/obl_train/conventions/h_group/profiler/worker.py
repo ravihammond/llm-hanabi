@@ -8,7 +8,7 @@ import binascii
 import json
 import os
 import sys
-from typing import Any
+from typing import Any, TypeAlias
 
 from .boundary_catalogue import (
     BOUNDARY_CATALOGUE_INSPECTION,
@@ -17,9 +17,14 @@ from .boundary_catalogue import (
 from .host import failed_host_run
 from .protocol import (
     MAX_CONFIG_PAYLOAD_BYTES,
+    BoundaryCataloguePhase,
     PROTOCOL_FD_ENV,
     ProfileWorkerFailureKind,
     ProtocolWriter,
+)
+from .timing_configuration import (
+    SELECTED_ROLLOUT_TIMING,
+    SelectedRolloutTimingConfig,
 )
 
 
@@ -32,20 +37,50 @@ _BOUNDARY_REQUEST_FIELDS = {
     "num_players",
     "include_search_choices",
 }
+_TIMING_REQUEST_FIELDS = {
+    "workload",
+    "num_games",
+    "hsm_enabled",
+    "run_seed",
+    "first_game_index",
+    "num_players",
+    "corpus_id",
+}
+WorkloadConfig: TypeAlias = (
+    BoundaryCatalogueInspectionConfig | SelectedRolloutTimingConfig
+)
 
 
-def encode_profile_config(config: BoundaryCatalogueInspectionConfig) -> str:
-    """Encode one closed Boundary Catalogue Inspection worker request."""
+def _config_payload(config: WorkloadConfig) -> dict[str, Any]:
+    """Project exactly one recognized workload field set."""
 
-    payload = {
-        "workload": config.workload,
-        "run_seed": config.run_seed,
-        "game_index": config.game_index,
-        "replay_boundary": config.replay_boundary,
-        "preset_action_ids": config.preset_action_ids,
-        "num_players": config.num_players,
-        "include_search_choices": config.include_search_choices,
-    }
+    if isinstance(config, BoundaryCatalogueInspectionConfig):
+        return {
+            "workload": config.workload,
+            "run_seed": config.run_seed,
+            "game_index": config.game_index,
+            "replay_boundary": config.replay_boundary,
+            "preset_action_ids": config.preset_action_ids,
+            "num_players": config.num_players,
+            "include_search_choices": config.include_search_choices,
+        }
+    if isinstance(config, SelectedRolloutTimingConfig):
+        return {
+            "workload": config.workload,
+            "num_games": config.num_games,
+            "hsm_enabled": config.hsm_enabled,
+            "run_seed": config.run_seed,
+            "first_game_index": config.first_game_index,
+            "num_players": config.num_players,
+            "corpus_id": config.corpus_id,
+        }
+    raise TypeError("profiler worker configuration is not recognized")
+
+
+def encode_profile_config(config: WorkloadConfig) -> str:
+    """Encode one member of the closed profiler workload union."""
+
+    payload = _config_payload(config)
     encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     if len(encoded) > MAX_CONFIG_PAYLOAD_BYTES:
         raise ValueError("profiler worker request exceeds its size bound")
@@ -80,24 +115,11 @@ def _decode_request_json(decoded: bytes) -> dict[str, Any]:
     return raw
 
 
-def decode_profile_config(encoded: str) -> BoundaryCatalogueInspectionConfig:
-    """Decode and strictly revalidate one closed boundary worker request."""
+def _decode_boundary_config(raw: dict[str, Any]) -> BoundaryCatalogueInspectionConfig:
+    """Strictly reconstruct the boundary member of the request union."""
 
-    if len(encoded) > ((MAX_CONFIG_PAYLOAD_BYTES + 2) // 3) * 4:
-        raise ValueError("profiler worker request exceeds its size bound")
-    try:
-        decoded = base64.b64decode(
-            encoded.encode("ascii"), altchars=b"-_", validate=True
-        )
-    except (UnicodeEncodeError, binascii.Error) as error:
-        raise ValueError("profiler worker request is malformed") from error
-    if len(decoded) > MAX_CONFIG_PAYLOAD_BYTES:
-        raise ValueError("profiler worker request exceeds its size bound")
-    raw = _decode_request_json(decoded)
     if set(raw) != _BOUNDARY_REQUEST_FIELDS:
         raise ValueError("profiler worker request fields are malformed")
-    if raw["workload"] != BOUNDARY_CATALOGUE_INSPECTION:
-        raise ValueError("profiler worker request workload is invalid")
     integer_fields = ("run_seed", "game_index", "replay_boundary", "num_players")
     if any(type(raw[field]) is not int for field in integer_fields):
         raise ValueError("profiler worker request coordinate types are malformed")
@@ -118,8 +140,50 @@ def decode_profile_config(encoded: str) -> BoundaryCatalogueInspectionConfig:
     )
 
 
+def _decode_timing_config(raw: dict[str, Any]) -> SelectedRolloutTimingConfig:
+    """Strictly reconstruct the timing member of the request union."""
+
+    if set(raw) != _TIMING_REQUEST_FIELDS:
+        raise ValueError("profiler worker request fields are malformed")
+    integer_fields = ("num_games", "run_seed", "first_game_index", "num_players")
+    if any(type(raw[field]) is not int for field in integer_fields):
+        raise ValueError("profiler worker request coordinate types are malformed")
+    if type(raw["hsm_enabled"]) is not bool or type(raw["corpus_id"]) is not str:
+        raise ValueError("profiler worker request timing types are malformed")
+    return SelectedRolloutTimingConfig(
+        num_games=raw["num_games"],
+        hsm_enabled=raw["hsm_enabled"],
+        run_seed=raw["run_seed"],
+        first_game_index=raw["first_game_index"],
+        num_players=raw["num_players"],
+        corpus_id=raw["corpus_id"],
+    )
+
+
+def decode_profile_config(encoded: str) -> WorkloadConfig:
+    """Decode and strictly revalidate one closed workload request."""
+
+    if len(encoded) > ((MAX_CONFIG_PAYLOAD_BYTES + 2) // 3) * 4:
+        raise ValueError("profiler worker request exceeds its size bound")
+    try:
+        decoded = base64.b64decode(
+            encoded.encode("ascii"), altchars=b"-_", validate=True
+        )
+    except (UnicodeEncodeError, binascii.Error) as error:
+        raise ValueError("profiler worker request is malformed") from error
+    if len(decoded) > MAX_CONFIG_PAYLOAD_BYTES:
+        raise ValueError("profiler worker request exceeds its size bound")
+    raw = _decode_request_json(decoded)
+    workload = raw.get("workload")
+    if workload == BOUNDARY_CATALOGUE_INSPECTION:
+        return _decode_boundary_config(raw)
+    if workload == SELECTED_ROLLOUT_TIMING:
+        return _decode_timing_config(raw)
+    raise ValueError("profiler worker request workload is invalid")
+
+
 def worker_command(
-    config: BoundaryCatalogueInspectionConfig,
+    config: WorkloadConfig,
 ) -> tuple[str, ...]:
     """Return the sole isolated worker invocation used by command composition."""
 
@@ -142,6 +206,95 @@ def _unexpected_failure(error: BaseException) -> dict[str, Any]:
     }
 
 
+def _run_boundary_worker(
+    config: BoundaryCatalogueInspectionConfig,
+    writer: ProtocolWriter,
+) -> int:
+    """Execute and publish the unchanged boundary worker outcome."""
+
+    from .execution import run_boundary_catalogue_inspection
+
+    try:
+        result = run_boundary_catalogue_inspection(config, phase_callback=writer.phase)
+    except (OSError, RuntimeError, ValueError) as error:
+        result = failed_host_run(
+            code="INITIALIZATION",
+            message=f"profiling initialization failed ({type(error).__name__})",
+            timings={},
+            failure_type=ProfileWorkerFailureKind.RUN_FAILURE.value,
+        )
+    if result.success:
+        writer.success(host_result=result.payload)
+        return 0
+    assert result.failure_type is not None
+    writer.failure(failure_type=result.failure_type, host_failure=result.payload)
+    return 1
+
+
+def _timing_failure_payload(error: BaseException) -> dict[str, Any]:
+    """Project a bounded timing-owned worker failure without partial facts."""
+
+    from .timing_failure import SelectedRolloutTimingError, TimingFailureCode
+
+    if isinstance(error, SelectedRolloutTimingError):
+        payload: dict[str, Any] = {
+            "code": error.code.value,
+            "message": error.message,
+        }
+        if error.diagnostic is not None:
+            payload["diagnostic"] = error.diagnostic.structured()
+        return payload
+    return {
+        "code": TimingFailureCode.ROLLOUT_RUNTIME.value,
+        "message": "Selected Rollout Timing failed during worker execution.",
+    }
+
+
+def _run_timing_worker(
+    config: SelectedRolloutTimingConfig,
+    writer: ProtocolWriter,
+) -> int:
+    """Execute and publish one complete Selected Rollout Timing outcome."""
+
+    from .corpus import load_preset_game_corpus
+    from .selected_rollout import execute_corpus_prefix
+    from .timing_failure import SelectedRolloutTimingError, TimingFailureCode
+    from .timing_report import build_selected_rollout_success
+    from .timing_structured import selected_rollout_timing_structured_result
+
+    try:
+        writer.phase(BoundaryCataloguePhase.STARTUP)
+        corpus = load_preset_game_corpus()
+        writer.phase(BoundaryCataloguePhase.PREPARATION)
+        writer.phase(BoundaryCataloguePhase.LOWERING)
+        writer.phase(BoundaryCataloguePhase.COMPILATION)
+        result = execute_corpus_prefix(
+            config.num_games,
+            hsm_enabled=config.hsm_enabled,
+            corpus=corpus,
+            event_sink=writer,
+        )
+        report = build_selected_rollout_success(
+            result,
+            corpus=corpus,
+            hsm_enabled=config.hsm_enabled,
+        )
+        outcome = selected_rollout_timing_structured_result(report)["outcome"]
+        if outcome.pop("kind", None) != "success":
+            raise ValueError("timing worker built an invalid success outcome")
+        writer.success(host_result=outcome)
+        return 0
+    except (OSError, RuntimeError, ValueError, SelectedRolloutTimingError) as error:
+        payload = _timing_failure_payload(error)
+        kind = (
+            ProfileWorkerFailureKind.HSM_EVALUATION
+            if payload["code"] == TimingFailureCode.HSM_RUNTIME.value
+            else ProfileWorkerFailureKind.RUN_FAILURE
+        )
+        writer.failure(failure_type=kind.value, host_failure=payload)
+        return 1
+
+
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     """Run once and publish exactly one host-result or host-failure frame."""
 
@@ -150,32 +303,13 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     protocol_fd = int(os.environ[PROTOCOL_FD_ENV])
     os.set_inheritable(protocol_fd, False)
-    from .execution import run_boundary_catalogue_inspection
-
     with os.fdopen(protocol_fd, mode="wb", buffering=0) as stream:
         writer = ProtocolWriter(stream)
         try:
             config = decode_profile_config(args.config)
-            try:
-                result = run_boundary_catalogue_inspection(
-                    config, phase_callback=writer.phase
-                )
-            except (OSError, RuntimeError, ValueError) as error:
-                result = failed_host_run(
-                    code="INITIALIZATION",
-                    message=f"profiling initialization failed ({type(error).__name__})",
-                    timings={},
-                    failure_type=ProfileWorkerFailureKind.RUN_FAILURE.value,
-                )
-            if result.success:
-                writer.success(host_result=result.payload)
-                return 0
-            assert result.failure_type is not None
-            writer.failure(
-                failure_type=result.failure_type,
-                host_failure=result.payload,
-            )
-            return 1
+            if isinstance(config, SelectedRolloutTimingConfig):
+                return _run_timing_worker(config, writer)
+            return _run_boundary_worker(config, writer)
         except BaseException as error:
             try:
                 writer.failure(

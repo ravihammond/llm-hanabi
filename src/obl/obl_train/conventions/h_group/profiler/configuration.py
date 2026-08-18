@@ -6,8 +6,10 @@ import argparse
 import math
 import sys
 from dataclasses import dataclass
+from typing import TypeAlias
 
 from .boundary_catalogue import BoundaryCatalogueInspectionConfig
+from .timing_configuration import SelectedRolloutTimingConfig
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
@@ -19,6 +21,18 @@ _ALIASES = (
     ("--turn", "--replay-boundary"),
     ("--preset-actions", "--preset-action-ids"),
 )
+_BOUNDARY_OPTIONS = (
+    "--seed",
+    "--run-seed",
+    "--game-index",
+    "--turn",
+    "--replay-boundary",
+    "--preset-actions",
+    "--preset-action-ids",
+    "--num-players",
+    "--show-search-choices",
+)
+_TIMING_OPTIONS = ("--num-games", "--disable-hsm")
 
 
 @dataclass(frozen=True)
@@ -51,8 +65,13 @@ class SharedCommandOptions:
 class ProfilerCommandConfig:
     """Command-private envelope around one closed workload configuration."""
 
-    workload: BoundaryCatalogueInspectionConfig
+    workload: WorkloadConfig
     shared: SharedCommandOptions
+
+
+WorkloadConfig: TypeAlias = (
+    SelectedRolloutTimingConfig | BoundaryCatalogueInspectionConfig
+)
 
 
 def _non_negative(value: str) -> int:
@@ -112,14 +131,34 @@ def _reject_duplicate_aliases(
             parser.error(f"{names[0]} was supplied more than once through aliases")
 
 
+def _reject_workload_mixture(
+    parser: argparse.ArgumentParser,
+    arguments: tuple[str, ...],
+    args: argparse.Namespace,
+) -> None:
+    """Reject cross-workload options before configuration construction."""
+
+    supplied_boundary = _option_was_supplied(arguments, _BOUNDARY_OPTIONS)
+    supplied_timing = _option_was_supplied(arguments, _TIMING_OPTIONS)
+    if args.time_rollout and supplied_boundary:
+        parser.error("boundary options can be used only with --inspect-boundary")
+    if args.inspect_boundary and supplied_timing:
+        parser.error("timing options can be used only with --time-rollout")
+    if (
+        not args.time_rollout
+        and not args.inspect_boundary
+        and supplied_boundary
+        and supplied_timing
+    ):
+        parser.error(
+            "timing and boundary options cannot be mixed; choose "
+            "--time-rollout or --inspect-boundary"
+        )
+
+
 def _add_boundary_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the Boundary Catalogue Inspection coordinates to the parser."""
 
-    parser.add_argument(
-        "--inspect-boundary",
-        action="store_true",
-        help="inspect one unchanged Replay Boundary and catalogue legal actions",
-    )
     parser.add_argument(
         "--seed", "--run-seed", dest="run_seed", type=_non_negative, default=0,
         metavar="NUMBER",
@@ -136,7 +175,7 @@ def _add_boundary_arguments(parser: argparse.ArgumentParser) -> None:
         "--preset-action-ids",
         dest="preset_action_ids",
         type=_preset_actions,
-        required=True,
+        required=False,
         metavar="ACTIONS",
         help=(
             "comma-separated action IDs; only the requested Replay Boundary "
@@ -151,6 +190,17 @@ def _add_boundary_arguments(parser: argparse.ArgumentParser) -> None:
         "--show-search-choices",
         action="store_true",
         help="Show how uncertain choices were explored.",
+    )
+
+
+def _add_timing_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the Selected Rollout Timing controls to the parser."""
+
+    parser.add_argument("--num-games", type=int, default=1, metavar="COUNT")
+    parser.add_argument(
+        "--disable-hsm",
+        action="store_true",
+        help="measure the instrumentation floor with the static HSM-off executable",
     )
 
 
@@ -197,10 +247,37 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hsm-profiler",
         description=(
-            "Explain one Hanabi turn by inspecting its Replay Boundary: show "
-            "observer beliefs, catalogue every legal action, and report work."
+            "Time complete selected-action rollouts by default, or inspect one "
+            "unchanged Replay Boundary explicitly."
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  # Default: Game Index/Game Seed 0, HSM enabled
+  uv run hsm-profiler
+  # Entire corpus: Game Indexes/Game Seeds 0..9
+  uv run hsm-profiler --time-rollout --num-games 10
+  # Instrumentation floor over the first three games
+  uv run hsm-profiler --num-games 3 --disable-hsm
+  # Explicit Boundary Catalogue Inspection
+  uv run hsm-profiler --inspect-boundary --preset-actions ''
+  # Exact legacy compatibility invocation
+  uv run hsm-profiler --preset-actions ''
+  # Reuse a longer history at Replay Boundary 2
+  uv run hsm-profiler --inspect-boundary --turn 2 --preset-actions 28,6,9,4 --num-players 5
+""",
     )
+    selectors = parser.add_mutually_exclusive_group()
+    selectors.add_argument(
+        "--time-rollout",
+        action="store_true",
+        help="time complete preset games (the default workload)",
+    )
+    selectors.add_argument(
+        "--inspect-boundary",
+        action="store_true",
+        help="inspect one unchanged Replay Boundary and catalogue legal actions",
+    )
+    _add_timing_arguments(parser)
     _add_boundary_arguments(parser)
     _add_shared_arguments(parser)
     return parser
@@ -215,19 +292,28 @@ def parse_profile_args(
     parser = _parser()
     _reject_duplicate_aliases(parser, arguments)
     args = parser.parse_args(arguments)
-    if not args.inspect_boundary and not _option_was_supplied(
-        arguments, _ALIASES[2]
-    ):
-        parser.error("choose --inspect-boundary and supply --preset-actions")
+    _reject_workload_mixture(parser, arguments, args)
     try:
-        workload = BoundaryCatalogueInspectionConfig(
-            run_seed=args.run_seed,
-            game_index=args.game_index,
-            replay_boundary=args.replay_boundary,
-            preset_action_ids=args.preset_action_ids[: args.replay_boundary],
-            num_players=args.num_players,
-            include_search_choices=args.show_search_choices,
+        use_boundary = args.inspect_boundary or (
+            not args.time_rollout
+            and _option_was_supplied(arguments, _BOUNDARY_OPTIONS)
         )
+        if use_boundary:
+            if args.preset_action_ids is None:
+                parser.error("Boundary Catalogue Inspection requires --preset-actions")
+            workload: WorkloadConfig = BoundaryCatalogueInspectionConfig(
+                run_seed=args.run_seed,
+                game_index=args.game_index,
+                replay_boundary=args.replay_boundary,
+                preset_action_ids=args.preset_action_ids[: args.replay_boundary],
+                num_players=args.num_players,
+                include_search_choices=args.show_search_choices,
+            )
+        else:
+            workload = SelectedRolloutTimingConfig(
+                num_games=args.num_games,
+                hsm_enabled=not args.disable_hsm,
+            )
         shared = SharedCommandOptions(
             json_output=args.json_output,
             timeout_seconds=args.timeout_seconds,
