@@ -531,6 +531,16 @@ def _validate_timed_turns(result: SelectedRolloutResult) -> None:
             )
 
 
+def validate_selected_rollout_result(
+    result: SelectedRolloutResult,
+    games: tuple[PresetGame, ...],
+) -> None:
+    """Revalidate all collector, chronology, replay, layout, and terminal facts."""
+
+    _validate_timed_turns(result)
+    _validate_result(result, games)
+
+
 def execute_corpus_prefix(
     num_games: int,
     *,
@@ -585,6 +595,5 @@ def execute_corpus_prefix(
     if not bool(jnp.all(final.valid & ~final.active)):
         raise ValueError("Selected Rollout corpus history diverged.")
     result = _project_result(final, games, action_counts, timed_turns)
-    _validate_timed_turns(result)
-    _validate_result(result, games)
+    validate_selected_rollout_result(result, games)
     return result
