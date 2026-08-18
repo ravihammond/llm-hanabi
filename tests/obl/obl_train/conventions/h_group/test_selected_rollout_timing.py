@@ -3,15 +3,25 @@
 from dataclasses import replace
 
 import jax
+import jaxmarl
 import numpy as np
 import pytest
 
+from obl.obl_train.conventions.h_group.profiler import selected_rollout
+from obl.obl_train.conventions.h_group.profiler.rollout_execution import (
+    execute_compiled_rollout,
+)
 from obl.obl_train.conventions.h_group.profiler.corpus import (
     load_preset_game_corpus,
 )
 from obl.obl_train.conventions.h_group.profiler.selected_rollout import (
     execute_corpus_prefix,
 )
+from obl.obl_train.conventions.h_group.profiler.timing_collector import (
+    TimedTurnCollector,
+    TimedTurnMeasurement,
+)
+from obl.obl_train.conventions.h_group.replay import CanonicalReplay
 
 
 @pytest.fixture(scope="module")
@@ -25,7 +35,254 @@ def corpus():
 def two_game_result(corpus):
     """Execute the smallest real heterogeneous corpus prefix once."""
 
-    return execute_corpus_prefix(2, hsm_enabled=False, corpus=corpus)
+    timestamps = iter(range(106))
+    result = execute_corpus_prefix(
+        2,
+        hsm_enabled=False,
+        corpus=corpus,
+        clock_ns=lambda: next(timestamps),
+    )
+    with pytest.raises(StopIteration):
+        next(timestamps)
+    return result
+
+
+@pytest.fixture(scope="module")
+def rollout_jaxprs(corpus):
+    """Trace both static timing specializations at the heterogeneous width."""
+
+    actions, counts = selected_rollout._rectangular_actions(corpus, 2)
+    environment = jaxmarl.make("hanabi", num_agents=5)
+    replay = CanonicalReplay()
+    initial = selected_rollout._initialize_carry(environment, replay, 2)
+
+    def trace(hsm_enabled):
+        rollout = selected_rollout._make_rollout(
+            environment,
+            replay,
+            actions,
+            counts,
+            TimedTurnCollector(capacity=72),
+            hsm_enabled=hsm_enabled,
+        )
+        return jax.make_jaxpr(rollout)(initial)
+
+    return initial, trace(False), trace(True)
+
+
+def _callback_context(closed):
+    """Find the one parent equation whose branch directly owns both callbacks."""
+
+    for equation in closed.jaxpr.eqns:
+        children = []
+        for value in equation.params.values():
+            children.extend(value if isinstance(value, (tuple, list)) else (value,))
+        for child in children:
+            if not isinstance(child, jax.core.ClosedJaxpr):
+                continue
+            callbacks = [
+                candidate
+                for candidate in child.jaxpr.eqns
+                if candidate.primitive.name == "io_callback"
+            ]
+            if len(callbacks) == 2:
+                return closed, equation, child, callbacks
+            found = _callback_context(child)
+            if found is not None:
+                return found
+    return None
+
+
+def _descendant_output_paths(closed, source, initial):
+    """Return carry output paths with data ancestry from one local variable."""
+
+    descendants = {id(source)}
+    for equation in closed.jaxpr.eqns:
+        if any(id(value) in descendants for value in equation.invars):
+            descendants.update(id(value) for value in equation.outvars)
+    paths = [
+        jax.tree_util.keystr(path)
+        for path, _ in jax.tree_util.tree_flatten_with_path(initial)[0]
+    ]
+    return {
+        paths[index]
+        for index, value in enumerate(closed.jaxpr.outvars)
+        if id(value) in descendants
+    }
+
+
+def test_collector_records_one_exact_concurrent_timed_turn() -> None:
+    """One callback pair measures the batch once with its active lanes."""
+
+    timestamps = iter((1_000, 1_037))
+    collector = TimedTurnCollector(capacity=72, clock_ns=lambda: next(timestamps))
+
+    collector.start(0, np.asarray([True, False, True]))
+    collector.stop(0)
+
+    assert collector.snapshot() == (
+        TimedTurnMeasurement(
+            turn=0,
+            duration_ns=37,
+            active_lanes=(0, 2),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    (
+        "skipped_start",
+        "stop_without_start",
+        "overlapping_start",
+        "mismatched_stop",
+        "duplicate_start",
+        "open_snapshot",
+        "reversed_clock",
+        "overflow",
+    ),
+)
+def test_collector_rejects_malformed_pairs_and_overflow(scenario: str) -> None:
+    """Malformed callback histories cannot become timing evidence."""
+
+    timestamps = iter((10, 20, 30, 40))
+    if scenario == "reversed_clock":
+        timestamps = iter((20, 10))
+    collector = TimedTurnCollector(capacity=1, clock_ns=lambda: next(timestamps))
+    mask = np.asarray([True, False])
+
+    with pytest.raises(ValueError, match="Timed Turn"):
+        if scenario == "skipped_start":
+            collector.start(1, mask)
+        elif scenario == "stop_without_start":
+            collector.stop(0)
+        elif scenario == "overlapping_start":
+            collector.start(0, mask)
+            collector.start(0, mask)
+        elif scenario == "mismatched_stop":
+            collector.start(0, mask)
+            collector.stop(1)
+        elif scenario == "duplicate_start":
+            collector.start(0, mask)
+            collector.stop(0)
+            collector.start(0, mask)
+        elif scenario == "open_snapshot":
+            collector.start(0, mask)
+            collector.snapshot()
+        elif scenario == "reversed_clock":
+            collector.start(0, mask)
+            collector.stop(0)
+        else:
+            collector.start(0, mask)
+            collector.stop(0)
+            collector.start(1, mask)
+
+
+def test_complete_rollout_compiles_and_synchronizes_before_snapshot() -> None:
+    """The one invocation and its effects complete before timing materialization."""
+
+    events = []
+
+    class Executable:
+        def __call__(self, value):
+            events.append(("invoke", value))
+            return "result-tree"
+
+    class Lowered:
+        def compile(self):
+            events.append("compile")
+            return Executable()
+
+    class JittedRollout:
+        def lower(self, value):
+            events.append(("lower", value))
+            return Lowered()
+
+    class Collector:
+        def snapshot(self):
+            events.append("snapshot")
+            return ("timing",)
+
+    final, timings = execute_compiled_rollout(
+        JittedRollout(),
+        "initial-tree",
+        Collector(),
+        block_until_ready=lambda tree: events.append(("block", tree)) or tree,
+        effects_barrier=lambda: events.append("barrier"),
+    )
+
+    assert final == "result-tree"
+    assert timings == ("timing",)
+    assert events == [
+        ("lower", "initial-tree"),
+        "compile",
+        ("invoke", "initial-tree"),
+        ("block", "result-tree"),
+        "barrier",
+        "snapshot",
+    ]
+
+
+def test_callbacks_are_ordered_batch_operations_around_exact_hsm(
+    rollout_jaxprs,
+) -> None:
+    """Closed Jaxpr contains one ordered pair outside the selected-action vmap."""
+
+    _initial, _disabled, enabled = rollout_jaxprs
+    _parent, _conditional, branch, callbacks = _callback_context(enabled)
+    start, stop = callbacks
+    selected_equations = [
+        equation
+        for equation in branch.jaxpr.eqns
+        if "vmap(selected_action_hsm)" in str(equation.source_info.name_stack)
+    ]
+
+    assert len(callbacks) == 2
+    assert all(callback.params["ordered"] for callback in callbacks)
+    assert all(
+        "vmap" not in str(callback.source_info.name_stack) for callback in callbacks
+    )
+    assert [value.aval.shape for value in start.outvars] == [(2,)]
+    assert [value.aval.shape for value in stop.outvars] == [(2,), (2,), (2,)]
+    assert selected_equations
+
+
+def test_closed_jaxpr_proves_callback_value_ancestry(rollout_jaxprs) -> None:
+    """Selected evaluation feeds stop values that continue into both state owners."""
+
+    initial, _disabled, enabled = rollout_jaxprs
+    parent, conditional, branch, (start, stop) = _callback_context(enabled)
+    descendants = {id(start.outvars[0])}
+    for equation in branch.jaxpr.eqns:
+        if any(id(value) in descendants for value in equation.invars):
+            descendants.update(id(value) for value in equation.outvars)
+
+    assert all(id(value) in descendants for value in stop.invars[1:])
+    assert tuple(stop.outvars) == tuple(branch.jaxpr.outvars)
+    paths = _descendant_output_paths(parent, conditional.outvars[0], initial)
+    assert ".authority_state.turn" in paths
+    assert ".hsm_lane.archive.transition_action_id" in paths
+    assert ".follows" in _descendant_output_paths(
+        parent, conditional.outvars[1], initial
+    )
+    assert ".violates" in _descendant_output_paths(
+        parent, conditional.outvars[2], initial
+    )
+
+
+def test_hsm_off_jaxpr_has_callbacks_but_no_traced_hsm_engine(rollout_jaxprs) -> None:
+    """The instrumentation floor is a separate static compiled specialization."""
+
+    _initial, disabled, _enabled = rollout_jaxprs
+    _parent, _conditional, branch, callbacks = _callback_context(disabled)
+
+    assert len(callbacks) == 2
+    assert all(callback.params["ordered"] for callback in callbacks)
+    assert not any(
+        "selected_action_hsm" in str(equation.source_info.name_stack)
+        for equation in branch.jaxpr.eqns
+    )
+    assert not any(equation.primitive.name == "cond" for equation in branch.jaxpr.eqns)
 
 
 def test_two_game_prefix_direct_resets_at_requested_width(two_game_result) -> None:
@@ -49,6 +306,19 @@ def test_two_game_prefix_direct_resets_at_requested_width(two_game_result) -> No
     )
     assert result.authority_terminal.tolist() == [True, True]
     assert result.archive_terminal.tolist() == [True, True]
+
+
+def test_callbacks_measure_each_concurrent_timed_turn_once(two_game_result) -> None:
+    """Timing belongs to each concurrent Turn and never to individual games."""
+
+    timed_turns = two_game_result.timed_turns
+
+    assert [measurement.turn for measurement in timed_turns] == list(range(53))
+    assert [measurement.duration_ns for measurement in timed_turns] == [1] * 53
+    assert [measurement.active_lanes for measurement in timed_turns[:51]] == [
+        (0, 1)
+    ] * 51
+    assert [measurement.active_lanes for measurement in timed_turns[51:]] == [(0,)] * 2
 
 
 def test_heterogeneous_prefix_retains_terminal_actions_and_facts(
