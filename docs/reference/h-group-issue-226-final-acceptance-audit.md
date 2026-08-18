@@ -2,7 +2,8 @@
 
 This audit records the architecture accepted at issue #226. ADR 0024
 supersedes its workflow-count claims while preserving the two external
-interfaces and the accepted regression behavior recorded here.
+interfaces and the accepted regression behavior recorded here. This is
+historical acceptance evidence, not current architecture authority.
 
 Issue #226 is the audit-only acceptance ticket for PRD #185. This record does
 not add a semantic implementation, compatibility path, private test seam, or

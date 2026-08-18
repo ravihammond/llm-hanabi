@@ -1,5 +1,12 @@
 # H-Group issue #210 public API audit
 
+ADR 0024 now governs one engine, two semantic operations, three workflows, and
+two external interfaces. It preserves the package-root contraction recorded
+here, shares `evaluate_selected_action` between selected-action training and
+Selected Rollout Timing, and reserves `evaluate_profiled_catalogue` for
+Boundary Catalogue Inspection. This is historical migration evidence, not
+current architecture authority.
+
 Issue #210 implements the public-surface contraction in PRD #185. The package
 root exports only `HGroupRuntime` and `FollowViolation`. `HGroupRuntime` owns
 selected-action training configuration and environment wrapping; it exposes
