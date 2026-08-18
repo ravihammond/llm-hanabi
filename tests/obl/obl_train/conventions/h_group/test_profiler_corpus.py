@@ -1,6 +1,8 @@
 """Preset Game Corpus v1 production loader and validator behavior."""
 
 import json
+import subprocess
+import sys
 from copy import deepcopy
 from importlib.resources import files
 
@@ -17,6 +19,56 @@ from obl.obl_train.conventions.h_group.profiler.corpus import (
 from obl.obl_train.conventions.h_group.profiler.corpus_publish import (
     publish_corpus_bytes,
 )
+from obl.obl_train.conventions.h_group.profiler.trusted_preset_games import (
+    load_trusted_preset_games,
+)
+
+
+def test_trusted_loader_materializes_only_requested_ordered_prefix() -> None:
+    """Runtime loading derives one requested game's deterministic coordinates."""
+
+    games = load_trusted_preset_games(1)
+
+    assert len(games) == 1
+    assert games[0].case_id == "willflame_hgroup_level1_5p_v1_game_0"
+    assert games[0].game_index == 0
+    assert games[0].game_seed == 0
+    assert len(games[0].canonical_action_ids) == 53
+
+
+def test_trusted_loader_derives_requested_seed_contract_prefix() -> None:
+    """Run Seed zero plus each ordered Game Index determines its Game Seed."""
+
+    games = load_trusted_preset_games(3)
+
+    assert len(games) == 3
+    assert [game.game_index for game in games] == [0, 1, 2]
+    assert [game.game_seed for game in games] == [0, 1, 2]
+
+
+def test_timing_runtime_import_graph_excludes_corpus_validators() -> None:
+    """Installed timing modules do not import either assurance subsystem."""
+
+    script = """
+import sys
+from obl.obl_train.conventions.h_group.profiler import selected_rollout
+from obl.obl_train.conventions.h_group.profiler import timing_configuration
+from obl.obl_train.conventions.h_group.profiler import timing_report
+from obl.obl_train.conventions.h_group.profiler import timing_structured
+from obl.obl_train.conventions.h_group.profiler import trusted_preset_games
+from obl.obl_train.conventions.h_group.profiler import worker
+blocked = {'corpus_schema', 'corpus_validation'}
+loaded = {name.rsplit('.', 1)[-1] for name in sys.modules}
+raise SystemExit(1 if blocked & loaded else 0)
+"""
+    completed = subprocess.run(
+        (sys.executable, "-c", script),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_packaged_v1_has_fixed_identity_coordinates_and_natural_histories() -> None:

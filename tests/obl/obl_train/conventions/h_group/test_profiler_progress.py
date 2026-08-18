@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from obl.obl_train.conventions.h_group.profiler.protocol import (
+    SELECTED_ROLLOUT_TIMING_PHASES,
     FRAME_HEADER_BYTES,
     BoundaryCataloguePhase,
     ProfilerWorkload,
@@ -152,7 +153,7 @@ def test_transport_accepts_only_contiguous_bounded_timed_turn_pairs() -> None:
     """A timing success requires exact zero-based pairs and no open Turn."""
 
     state = _selected_state()
-    for phase in tuple(BoundaryCataloguePhase)[:4]:
+    for phase in SELECTED_ROLLOUT_TIMING_PHASES:
         apply_message(ProtocolFrameKind.PHASE, {"phase": phase.value}, state)
     apply_message(
         ProtocolFrameKind.TIMED_TURN,
@@ -338,7 +339,7 @@ def _selected_progress(stream: io.StringIO) -> ProfilerProgress:
         stream,
     )
     progress.start(0.0)
-    for index, phase in enumerate(tuple(BoundaryCataloguePhase)[:4]):
+    for index, phase in enumerate(SELECTED_ROLLOUT_TIMING_PHASES):
         progress.observe(LifecycleProgress(phase, float(index)))
     return progress
 
@@ -494,7 +495,7 @@ def test_injected_process_preserves_every_exact_completion_line(tmp_path: Path) 
         protocol_worker_source(
             *(
                 f"send(1, {{'phase': '{phase.value}'}})"
-                for phase in tuple(BoundaryCataloguePhase)[:4]
+                for phase in SELECTED_ROLLOUT_TIMING_PHASES
             ),
             "send(3, {'event': 'start', 'turn': 0})",
             "send(3, {'event': 'complete', 'turn': 0, 'duration_ns': 125000000})",
@@ -523,7 +524,7 @@ def test_supervised_redirected_turn_heartbeat_uses_only_turn_vocabulary(
             "import time",
             *(
                 f"send(1, {{'phase': '{phase.value}'}})"
-                for phase in tuple(BoundaryCataloguePhase)[:4]
+                for phase in SELECTED_ROLLOUT_TIMING_PHASES
             ),
             "send(3, {'event': 'start', 'turn': 0})",
             "time.sleep(0.15)",

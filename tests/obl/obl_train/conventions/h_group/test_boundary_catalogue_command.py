@@ -18,6 +18,7 @@ from obl.obl_train.conventions.h_group.profiler.configuration import (
     parse_profile_args,
 )
 from obl.obl_train.conventions.h_group.profiler.protocol import (
+    BOUNDARY_CATALOGUE_PHASES,
     MAX_CONFIG_PAYLOAD_BYTES,
     BoundaryCataloguePhase,
 )
@@ -299,7 +300,7 @@ def test_boundary_process_retains_rich_text_and_structured_ownership(
         protocol_worker_source(
             *(
                 f"send(1, {{'phase': '{phase.value}'}})"
-                for phase in BoundaryCataloguePhase
+                for phase in BOUNDARY_CATALOGUE_PHASES
             ),
             (
                 "send(2, {'outcome': 'success', 'host_result': "

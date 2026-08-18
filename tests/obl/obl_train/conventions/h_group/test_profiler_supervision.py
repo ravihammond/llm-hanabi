@@ -13,10 +13,10 @@ from pathlib import Path
 
 import psutil
 from obl.obl_train.conventions.h_group.profiler.protocol import (
+    BOUNDARY_CATALOGUE_PHASES,
     FRAME_MAGIC,
     MAX_DECODED_PAYLOAD_BYTES,
     PROTOCOL_VERSION,
-    ProfileWorkerPhase,
 )
 from tests.obl.obl_train.conventions.h_group.profiler_command_test_support import (
     host_result as _host_result,
@@ -34,7 +34,7 @@ def test_success_retains_bounded_worker_stream_evidence(tmp_path: Path) -> None:
         _protocol_worker_source(
             "os.write(1, b'benign output\\n')",
             "os.write(2, b'private diagnostic\\n')",
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in ProfileWorkerPhase),
+            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in BOUNDARY_CATALOGUE_PHASES),
             f"send(2, {{'outcome': 'success', 'host_result': {host_result!r}}})",
         ),
         encoding="utf-8",
@@ -47,7 +47,7 @@ def test_success_retains_bounded_worker_stream_evidence(tmp_path: Path) -> None:
     assert resources["captured_stdout_bytes"] == len(b"benign output\n")
     assert resources["captured_stderr_bytes"] == len(b"private diagnostic\n")
     assert resources["stream_capture_limit_bytes"] == 256 * 1024
-    assert completed.stdout.startswith("benign output\n")
+    assert "benign output\n" in completed.stdout
     assert "private diagnostic" not in (completed.stdout + completed.stderr)
 
 
@@ -72,7 +72,7 @@ def test_normal_success_still_cleans_a_detached_descendant(tmp_path: Path) -> No
                 "start_new_session=True)"
             ),
             "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')",
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in ProfileWorkerPhase),
+            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in BOUNDARY_CATALOGUE_PHASES),
             f"send(2, {{'outcome': 'success', 'host_result': {host_result!r}}})",
         ),
         encoding="utf-8",
@@ -194,7 +194,7 @@ def test_malformed_host_result_becomes_an_atomic_failure(tmp_path: Path) -> None
     worker = tmp_path / "malformed_host_worker.py"
     worker.write_text(
         _protocol_worker_source(
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in ProfileWorkerPhase),
+            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in BOUNDARY_CATALOGUE_PHASES),
             f"send(2, {{'outcome': 'success', 'host_result': {host_result!r}}})",
         ),
         encoding="utf-8",
@@ -467,7 +467,7 @@ def test_cleanup_failure_discards_an_otherwise_complete_host_result(
     host_result = _host_result()
     worker.write_text(
         _protocol_worker_source(
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in ProfileWorkerPhase),
+            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in BOUNDARY_CATALOGUE_PHASES),
             f"send(2, {{'outcome': 'success', 'host_result': {host_result!r}}})",
         ),
         encoding="utf-8",

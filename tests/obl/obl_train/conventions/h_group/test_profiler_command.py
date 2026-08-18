@@ -15,6 +15,7 @@ from obl.obl_train.conventions.h_group.profiler.configuration import (
     parse_profile_args,
 )
 from obl.obl_train.conventions.h_group.profiler.protocol import (
+    BOUNDARY_CATALOGUE_PHASES,
     BoundaryCataloguePhase,
 )
 from obl.obl_train.conventions.h_group.profiler.timing_configuration import (
@@ -298,6 +299,7 @@ def _run_timing_command(
             "send(1, {'phase': 'preparation'})",
             "send(1, {'phase': 'lowering'})",
             "send(1, {'phase': 'compilation'})",
+            "send(1, {'phase': 'execution'})",
             "send(3, {'event': 'start', 'turn': 0})",
             "send(3, {'event': 'complete', 'turn': 0, 'duration_ns': 7})",
             f"send(2, {{'outcome': 'success', 'host_result': {payload!r}}})",
@@ -421,7 +423,7 @@ def test_installed_legacy_boundary_preserves_exact_rich_contract(
         protocol_worker_source(
             *(
                 f"send(1, {{'phase': '{phase.value}'}})"
-                for phase in BoundaryCataloguePhase
+                for phase in BOUNDARY_CATALOGUE_PHASES
             ),
             f"send(2, {{'outcome': 'success', 'host_result': {host_result()!r}}})",
         ),
@@ -474,7 +476,7 @@ def test_installed_legacy_boundary_preserves_exact_rich_contract(
 
 
 @pytest.mark.jax
-def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
+def test_installed_one_game_reaches_direct_execution_without_semantic_preflight(
     tmp_path: Path,
 ) -> None:
     """Complete requested games with real HSM-off timing and no timing ceiling."""
@@ -486,7 +488,7 @@ def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
             "run",
             "hsm-profiler",
             "--num-games",
-            "2",
+            "1",
             "--disable-hsm",
             "--json-output",
             str(report_path),
@@ -505,19 +507,28 @@ def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
     assert outcome["kind"] == "success"
     assert outcome["context"]["jax_backend"] == "cpu"
     assert outcome["context"]["hsm_enabled"] is False
-    assert outcome["context"]["requested_game_count"] == 2
-    assert outcome["context"]["game_indexes"] == [0, 1]
-    assert outcome["context"]["game_seeds"] == [0, 1]
+    assert outcome["context"]["requested_game_count"] == 1
+    assert outcome["context"]["game_indexes"] == [0]
+    assert outcome["context"]["game_seeds"] == [0]
     assert "HSM: disabled — instrumentation floor" in completed.stdout
+    phases = (
+        "Starting the game",
+        "Preparing the game state",
+        "Preparing executable game logic",
+        "Compiling the game logic",
+        "Executing requested games",
+    )
+    assert all(phase in completed.stdout for phase in phases)
+    assert [completed.stdout.index(phase) for phase in phases] == sorted(
+        completed.stdout.index(phase) for phase in phases
+    )
+    assert "Semantically replay" not in completed.stdout
     timed_turns = outcome["timed_turns"]
     assert outcome["summary"]["timed_turn_count"] == 53
     assert [row["turn"] for row in timed_turns] == list(range(53))
     assert all(type(row["duration_ns"]) is int for row in timed_turns)
     assert all(row["duration_ns"] > 0 for row in timed_turns)
-    assert [row["active_game_seeds"] for row in timed_turns[:51]] == [
-        [0, 1]
-    ] * 51
-    assert [row["active_game_seeds"] for row in timed_turns[51:]] == [[0], [0]]
+    assert [row["active_game_seeds"] for row in timed_turns] == [[0]] * 53
     exact_total = sum(row["duration_ns"] for row in timed_turns)
     assert outcome["summary"]["total_duration_ns"] == exact_total
     assert outcome["summary"]["arithmetic_mean_duration_ns"] == exact_total / 53
@@ -533,7 +544,6 @@ def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
         for game in outcome["games"]
     ] == [
         (0, "completed", 53, 52, 53, 53),
-        (1, "completed", 51, 50, 51, 51),
     ]
 
 

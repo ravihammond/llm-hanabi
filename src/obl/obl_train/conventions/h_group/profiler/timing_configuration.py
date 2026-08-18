@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .corpus import PRESET_GAME_CORPUS_ID
+from .trusted_preset_games import PRESET_GAME_CORPUS_ID
 
 SELECTED_ROLLOUT_TIMING = "selected_rollout_timing"
 

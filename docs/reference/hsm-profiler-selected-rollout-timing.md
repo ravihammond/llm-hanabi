@@ -14,9 +14,11 @@ duration for an individual game.
 
 ## Complete finite compiled lifecycle
 
-One request selects the corpus prefix `0..N-1`, direct-resets those Game Seeds,
-and creates a compilation width of exactly `N`. Preparation validates the
-corpus and initializes raw Game Authority plus `CanonicalReplay`. The workload
+One request decodes only the trusted corpus prefix `0..N-1`, direct-resets those
+Game Seeds, and creates a compilation width of exactly `N`. Preparation
+initializes raw Game Authority plus `CanonicalReplay` without checksum, strict
+schema, provenance, Seeded Initial Layout, stored-terminal-fact, or whole-corpus
+semantic preflight. The workload
 then lowers and compiles a fixed-width batch-level scalar loop before starting
 one complete finite compiled invocation. Compilation is never part of a Timed
 Turn.
@@ -45,8 +47,10 @@ mask, synchronization, history, or terminal mismatch fails the workload.
 ## Progress and terminal presentation
 
 The preamble states game count, Game Seeds, CPU backend, and whether HSM is
-enabled. Progress keeps retained startup, preparation, lowering, and
-compilation rows, followed by one retained `Turn X` row per Timed Turn. The
+enabled. Progress keeps retained startup/import, requested-game preparation,
+JAX lowering, JAX compilation, and execution rows, followed by one retained
+`Turn X` row per Timed Turn. Each phase begins at its real operation boundary.
+The
 active interactive row may animate from supervisor receipt time, but completion
 replaces that estimate with the worker's exact duration. Redirected and CI
 output uses stable lines without cursor movement and emits every completed
@@ -68,7 +72,7 @@ outcome contains exactly these groups:
 | `context` | corpus ID/version, Run Seed, player count, requested count, ordered Game Indexes and Game Seeds, JAX backend/device, static HSM state, and measurement name |
 | `timed_turns` | ordered `turn`, `active_game_seeds`, and exact non-negative integer `duration_ns` for each contiguous Timed Turn |
 | `summary` | `timed_turn_count`, exact integer `total_duration_ns`, and `arithmetic_mean_duration_ns` equal to total divided by count |
-| `games` | one ordered, fully validated terminal record for every selected Game Seed |
+| `games` | one ordered execution-derived terminal record for every selected Game Seed |
 
 Each game record contains corpus case ID, Game Index, Game Seed, completion
 status, action count, terminal Timed Turn, authority turn count, Canonical
@@ -79,7 +83,7 @@ fireworks, and deck exhaustion. Coincident causes remain independently true.
 
 ## Atomic failure result
 
-Any invalid corpus or history, illegal action, chronology divergence, HSM or
+Any packaged-data decoding failure or invalid executed history, illegal action, chronology divergence, HSM or
 rollout failure, callback or mask defect, synchronization failure, malformed
 protocol, timeout, bounded-stream failure, worker crash, unexpected exit, or
 cleanup failure aborts the whole invocation. Cleanup failure overrides an
@@ -94,8 +98,8 @@ Partial progress is operational evidence, never successful timing data.
 
 HSM is statically enabled by default. `--disable-hsm` compiles a separate
 executable that replaces only the HSM body with same-shape false/false results;
-the same corpus, finite rollout, ordered callbacks, synchronization, and
-validation remain. Its raw durations are an **instrumentation floor** for that
+the same direct trusted-data path, finite rollout, ordered callbacks,
+synchronization, and execution validation remain. Its raw durations are an **instrumentation floor** for that
 invocation.
 
 The instrumentation floor has no numerical threshold, must not be subtracted

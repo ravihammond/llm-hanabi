@@ -6,6 +6,16 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class TrustedPresetGame:
+    """One packaged action sequence with deterministic runtime coordinates."""
+
+    case_id: str
+    game_index: int
+    game_seed: int
+    canonical_action_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class CorpusTerminalFacts:
     """Expected terminal truth for one complete corpus game."""
 

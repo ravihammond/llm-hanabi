@@ -369,7 +369,7 @@ def test_timing_reference_publishes_lifecycle_measurement_and_result_contracts()
         "outside the selected-action `vmap`",
         "`jax.block_until_ready`",
         "`jax.effects_barrier`",
-        "retained startup, preparation, lowering, and compilation rows",
+        "retained startup/import, requested-game preparation, JAX lowering, JAX compilation, and execution rows",
         "exact integer nanoseconds",
         "`schema_version: 1`",
         "`workload: selected_rollout_timing`",
@@ -403,8 +403,8 @@ def test_timing_reference_limits_hsm_off_to_an_instrumentation_floor() -> None:
         assert snippet in normalized
 
 
-def test_corpus_reference_publishes_schema_provenance_and_immutability() -> None:
-    """Require the complete operator contract for Preset Game Corpus v1."""
+def test_corpus_reference_separates_trusted_runtime_from_authoring_assurance() -> None:
+    """Require direct installed loading and separate offline authoring assurance."""
 
     reference = _read(REFERENCE_ROOT / "hsm-profiler-preset-game-corpus.md")
     normalized = " ".join(reference.split())
@@ -419,7 +419,9 @@ def test_corpus_reference_publishes_schema_provenance_and_immutability() -> None
         "atomic promotion",
         "SHA-256",
         "generation and dependency provenance",
-        "published v1 bytes are immutable",
+        "The installed path does not compute a SHA-256 digest",
+        "invoke strict schema or provenance validation",
+        "semantically replay any game before preparation",
         "requires a new corpus version",
     ):
         assert snippet in normalized

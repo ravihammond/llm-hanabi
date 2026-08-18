@@ -8,8 +8,7 @@ from typing import Any, ClassVar
 import jax
 import numpy as np
 
-from .corpus import PRESET_GAME_CORPUS_ID, PRESET_GAME_CORPUS_VERSION
-from .corpus_types import PresetGameCorpus
+from .corpus_types import TrustedPresetGame
 from .selected_rollout import (
     SelectedRolloutResult,
     validate_selected_rollout_result,
@@ -19,6 +18,12 @@ from .timing_failure import (
     SelectedRolloutTimingError,
     TimingDiagnostic,
     TimingFailureCode,
+)
+from .trusted_preset_games import (
+    PRESET_GAME_CORPUS_ID,
+    PRESET_GAME_CORPUS_VERSION,
+    PRESET_GAME_NUM_PLAYERS,
+    PRESET_GAME_RUN_SEED,
 )
 
 TIMING_SCHEMA_VERSION = 1
@@ -213,12 +218,12 @@ def _timed_turn_rows(
 
 def _game_rows(
     result: SelectedRolloutResult,
-    corpus: PresetGameCorpus,
+    games: tuple[TrustedPresetGame, ...],
 ) -> tuple[dict[str, Any], ...]:
     """Project ordered corpus-attributed completion facts for every lane."""
 
     rows: list[dict[str, Any]] = []
-    for lane, game in enumerate(corpus.games[: result.batch_width]):
+    for lane, game in enumerate(games):
         rows.append(
             {
                 "corpus_case_id": game.case_id,
@@ -249,40 +254,20 @@ def _game_rows(
 def build_selected_rollout_success(
     result: SelectedRolloutResult,
     *,
-    corpus: PresetGameCorpus,
+    games: tuple[TrustedPresetGame, ...],
     hsm_enabled: bool,
 ) -> SelectedRolloutTimingReport:
     """Build timing-owned context after a synchronized rollout succeeds."""
 
     if type(hsm_enabled) is not bool:
         raise ValueError("Selected Rollout HSM state must be Boolean.")
-    if (
-        corpus.corpus_id != PRESET_GAME_CORPUS_ID
-        or corpus.run_seed != 0
-        or corpus.game_count != 10
-        or corpus.num_players != 5
-        or len(corpus.games) != corpus.game_count
-    ):
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.CORPUS_INVALID,
-            "Selected Rollout corpus coordinates are invalid.",
-            diagnostic=TimingDiagnostic.from_facts(
-                fact="corpus identity",
-                expected={"corpus_id": PRESET_GAME_CORPUS_ID, "game_count": 10},
-                observed={
-                    "corpus_id": corpus.corpus_id,
-                    "game_count": corpus.game_count,
-                },
-            ),
-        )
-    selected_games = corpus.games[: result.batch_width]
-    validate_selected_rollout_result(result, selected_games)
+    validate_selected_rollout_result(result, games)
     game_indexes = tuple(int(value) for value in result.game_indexes)
     game_seeds = tuple(int(value) for value in result.game_seeds)
-    expected_indexes = tuple(game.game_index for game in selected_games)
-    expected_seeds = tuple(game.game_seed for game in selected_games)
+    expected_indexes = tuple(game.game_index for game in games)
+    expected_seeds = tuple(game.game_seed for game in games)
     if (
-        len(selected_games) != result.batch_width
+        len(games) != result.batch_width
         or game_indexes != expected_indexes
         or game_seeds != expected_seeds
     ):
@@ -290,9 +275,9 @@ def build_selected_rollout_success(
             (
                 index
                 for index, values in enumerate(zip(game_indexes, game_seeds))
-                if index >= len(selected_games)
+                if index >= len(games)
                 or values
-                != (selected_games[index].game_index, selected_games[index].game_seed)
+                != (games[index].game_index, games[index].game_seed)
             ),
             0,
         )
@@ -318,10 +303,10 @@ def build_selected_rollout_success(
         "arithmetic_mean_duration_ns": total_duration_ns / len(timed_turns),
     }
     context = {
-        "corpus_id": corpus.corpus_id,
+        "corpus_id": PRESET_GAME_CORPUS_ID,
         "corpus_version": PRESET_GAME_CORPUS_VERSION,
-        "run_seed": corpus.run_seed,
-        "num_players": corpus.num_players,
+        "run_seed": PRESET_GAME_RUN_SEED,
+        "num_players": PRESET_GAME_NUM_PLAYERS,
         "requested_game_count": result.batch_width,
         "game_indexes": list(game_indexes),
         "game_seeds": list(game_seeds),
@@ -335,6 +320,6 @@ def build_selected_rollout_success(
             context,
             timed_turns,
             summary,
-            _game_rows(result, corpus),
+            _game_rows(result, games),
         )
     )

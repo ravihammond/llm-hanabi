@@ -10,7 +10,7 @@ from .timing_report import (
     SelectedRolloutTimingReport,
     SelectedRolloutTimingSuccess,
 )
-from .corpus import PRESET_GAME_CORPUS_ID, PRESET_GAME_CORPUS_VERSION
+from .trusted_preset_games import PRESET_GAME_CORPUS_ID, PRESET_GAME_CORPUS_VERSION
 from .timing_configuration import SelectedRolloutTimingConfig
 
 _SUCCESS_FIELDS = {"context", "timed_turns", "summary", "games"}
