@@ -94,6 +94,39 @@ def test_current_guidance_distinguishes_workflows_operations_and_results() -> No
     assert not re.search(r"\bsupported(?: H-Group)? pathways?\b", context, re.IGNORECASE)
 
 
+def test_cli_union_research_distinguishes_workflows_from_interfaces() -> None:
+    """Require the CLI research to apply ADR 0024's distinct boundaries."""
+
+    research = _read(
+        REFERENCE_ROOT / "hsm-profiler-cli-union-ticket-244-research.md"
+    )
+    normalized = " ".join(research.split())
+    assert (
+        "The three workflows are selected-action training, Boundary Catalogue "
+        "Inspection, and Selected Rollout Timing."
+    ) in normalized
+    assert (
+        "Selected-action training alone uses the training package interface; "
+        "Boundary Catalogue Inspection and Selected Rollout Timing share the "
+        "installed `hsm-profiler` process interface"
+    ) in normalized
+    assert "rich profiler and selected-action training pathways" not in research
+
+
+def test_live_debug_history_distinguishes_interfaces_from_workflows() -> None:
+    """Require migration evidence to identify its two retained interfaces."""
+
+    evidence = _read(
+        REFERENCE_ROOT / "h-group-issue-213-live-debug-contraction.md"
+    )
+    normalized = " ".join(evidence.split())
+    assert (
+        "ADR 0024 now governs three workflows through those two external "
+        "interfaces."
+    ) in normalized
+    assert "two retained pathways" not in evidence
+
+
 def test_rich_contracts_are_boundary_catalogue_inspection_only() -> None:
     """Require catalogue, belief, explanation, and search details only in inspection."""
 

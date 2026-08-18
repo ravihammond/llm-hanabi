@@ -278,11 +278,16 @@ choices below:
    user-owned test promise. Keeping only `--turn` would also strand existing
    installed tests that use `--replay-boundary`.
 5. **The union should not become a generic HSM evaluator mode.** ADR 0024
-   forbids a generic mode-driven evaluator and preserves exactly the installed
-   rich profiler and selected-action training pathways
+   forbids a generic mode-driven evaluator and distinguishes workflows from
+   external interfaces. The three workflows are selected-action training,
+   Boundary Catalogue Inspection, and Selected Rollout Timing. Selected-action
+   training alone uses the training package interface; Boundary Catalogue
+   Inspection and Selected Rollout Timing share the installed `hsm-profiler`
+   process interface
    ([ADR 0024](../adr/0024-h-group-supports-three-workflows-through-two-semantic-operations.md)).
-   The CLI selector can choose command workflows without merging their semantic
-   result types into a generic evaluator DTO.
+   The CLI selector can choose the two profiler workflows without merging their
+   semantic result types into a generic evaluator DTO or creating another
+   external interface.
 
 ## Likely validation boundary for a later implementation
 
