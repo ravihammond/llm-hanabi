@@ -1,22 +1,104 @@
 # Selected Rollout Timing
 
-Selected Rollout Timing measures the real selected-action HSM integration over
-one through ten complete five-player games. It uses the same
-`evaluate_selected_action` operation as selected-action training and never
-loads a policy or attributes concurrent duration to an individual game.
+Selected Rollout Timing measures the selected-action HSM integration while
+completing one through ten five-player games from the immutable [Preset Game
+Corpus](hsm-profiler-preset-game-corpus.md). It calls the exact
+`evaluate_selected_action` operation used by selected-action training and does
+not load a policy or include action selection.
 
-Each zero-based Timed Turn brackets the vmapped selected-action HSM with one
-ordered start/stop callback pair. Compilation and Game Authority advancement
-are outside the measured interval. Active Game Seeds and exact integer
-nanosecond duration make each concurrent measurement auditable.
+The measurement is an **instrumented host-observed concurrent selected-action
+HSM makespan**. It is one wall-clock makespan for all active lanes at one
+compiled loop position: not per-game latency and not pure-kernel latency. An
+active Game Seed list makes lane participation auditable without inventing a
+duration for an individual game.
 
-HSM is enabled by default. The static HSM-off setting retains callbacks and the
-finite compiled lifecycle and labels its measurements as an instrumentation
-floor. Both settings validate the same Preset Game Corpus histories and
-terminal facts.
+## Complete finite compiled lifecycle
 
-Success reports every Timed Turn, exact total and arithmetic mean, and one
-completion record per Game Seed. Failure is atomic: partial timings,
-aggregates, and completion arrays are not published as a successful result.
-The measurement is an instrumented host-observed concurrent selected-action
-HSM makespan, not invisible device-kernel time.
+One request selects the corpus prefix `0..N-1`, direct-resets those Game Seeds,
+and creates a compilation width of exactly `N`. Preparation validates the
+corpus and initializes raw Game Authority plus `CanonicalReplay`. The workload
+then lowers and compiles a fixed-width batch-level scalar loop before starting
+one complete finite compiled invocation. Compilation is never part of a Timed
+Turn.
+
+At each loop position, every lane that has not completed contributes its next
+recorded authority-legal Canonical Action ID. This position is one concurrent
+Timed Turn, numbered contiguously from zero. Completed lanes remain terminal
+and frozen while longer histories continue; padding work cannot become a
+Canonical Transition. The last accepted action is classified and advanced
+before its lane freezes, so terminal actions are included.
+
+One ordered start callback and one ordered stop callback sit outside the
+selected-action `vmap`. The pair brackets only the concurrent
+`evaluate_selected_action` operation (or its static HSM-off replacement).
+Game Authority and `CanonicalReplay` advancement consume the stop-returned
+values and remain outside the authoritative interval. The worker's
+fixed-capacity collector requires exactly one contiguous start/stop pair and
+records exact integer nanoseconds plus the active-lane mask.
+
+After the single executable invocation, the complete result tree is passed to
+`jax.block_until_ready`; `jax.effects_barrier` then completes ordered callback
+effects. Collector snapshot, device-mask comparison, terminal validation, and
+report construction happen only after both synchronization steps. A callback,
+mask, synchronization, history, or terminal mismatch fails the workload.
+
+## Progress and terminal presentation
+
+The preamble states game count, Game Seeds, CPU backend, and whether HSM is
+enabled. Progress keeps retained startup, preparation, lowering, and
+compilation rows, followed by one retained `Turn X` row per Timed Turn. The
+active interactive row may animate from supervisor receipt time, but completion
+replaces that estimate with the worker's exact duration. Redirected and CI
+output uses stable lines without cursor movement and emits every completed
+Turn even when running heartbeats are rate-limited. A failed open Turn is shown
+as failed without fabricating a duration.
+
+The final human report repeats every exact Timed Turn, then prints the exact
+total and arithmetic mean, followed by one completion line for every Game
+Seed. That line distinguishes raw JAXMARL score from physical fireworks score.
+
+## Versioned success result
+
+Structured output is a timing-owned document with `schema_version: 1`,
+`workload: selected_rollout_timing`, and a closed outcome. A `kind: success`
+outcome contains exactly these groups:
+
+| Group | Contract |
+| --- | --- |
+| `context` | corpus ID/version, Run Seed, player count, requested count, ordered Game Indexes and Game Seeds, JAX backend/device, static HSM state, and measurement name |
+| `timed_turns` | ordered `turn`, `active_game_seeds`, and exact non-negative integer `duration_ns` for each contiguous Timed Turn |
+| `summary` | `timed_turn_count`, exact integer `total_duration_ns`, and `arithmetic_mean_duration_ns` equal to total divided by count |
+| `games` | one ordered, fully validated terminal record for every selected Game Seed |
+
+Each game record contains corpus case ID, Game Index, Game Seed, completion
+status, action count, terminal Timed Turn, authority turn count, Canonical
+Transition count, raw JAXMARL score, physical fireworks score, firework
+heights, information and life tokens, remaining deck count, raw last-round
+count, and independent terminal-cause Booleans for life exhaustion, completed
+fireworks, and deck exhaustion. Coincident causes remain independently true.
+
+## Atomic failure result
+
+Any invalid corpus or history, illegal action, chronology divergence, HSM or
+rollout failure, callback or mask defect, synchronization failure, malformed
+protocol, timeout, bounded-stream failure, worker crash, unexpected exit, or
+cleanup failure aborts the whole invocation. Cleanup failure overrides an
+otherwise complete worker result.
+
+When structured output was requested, a `kind: failure` outcome contains only
+the stable failure group, code, message, and an optional bounded diagnostic.
+It contains no partial Timed Turns, aggregates, or game-completion array.
+Partial progress is operational evidence, never successful timing data.
+
+## HSM-off interpretation
+
+HSM is statically enabled by default. `--disable-hsm` compiles a separate
+executable that replaces only the HSM body with same-shape false/false results;
+the same corpus, finite rollout, ordered callbacks, synchronization, and
+validation remain. Its raw durations are an **instrumentation floor** for that
+invocation.
+
+The instrumentation floor has no numerical threshold, must not be subtracted
+from HSM-on timings as an exact uninstrumented HSM cost, does not prove
+correctness, and does not prove benchmark acceptance. HSM-on and HSM-off values
+are reported as separate, host-observed instrumented measurements.
