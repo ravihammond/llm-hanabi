@@ -9,6 +9,38 @@ from typing import Callable, Protocol
 
 import numpy as np
 
+from .timing_failure import (
+    SelectedRolloutTimingError,
+    TimingDiagnostic,
+    TimingFailureCode,
+)
+
+
+def _callback_failure(
+    code: TimingFailureCode,
+    message: str,
+    turn: int | None,
+    *,
+    expected: object,
+    observed: object,
+) -> SelectedRolloutTimingError:
+    """Build one bounded worker-local callback protocol failure."""
+
+    return SelectedRolloutTimingError(
+        code,
+        message,
+        diagnostic=TimingDiagnostic.from_facts(
+            timed_turn=turn if type(turn) is int and turn >= 0 else None,
+            fact=(
+                "callback protocol"
+                if code is TimingFailureCode.CALLBACK_PROTOCOL
+                else "callback active mask"
+            ),
+            expected=expected,
+            observed=observed,
+        ),
+    )
+
 
 @dataclass(frozen=True)
 class TimedTurnMeasurement:
@@ -56,13 +88,41 @@ class TimedTurnCollector:
         mask = np.asarray(active_mask)
         with self._lock:
             if type(turn) is not int or turn != len(self._measurements):
-                raise ValueError("Timed Turn start is not zero-based and contiguous.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn start is not zero-based and contiguous.",
+                    turn,
+                    expected=len(self._measurements),
+                    observed=turn,
+                )
             if self._open is not None:
-                raise ValueError("Timed Turn start overlaps an open callback pair.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn start overlaps an open callback pair.",
+                    turn,
+                    expected="no open Timed Turn",
+                    observed=self._open[0],
+                )
             if len(self._measurements) >= self._capacity:
-                raise ValueError("Timed Turn collector capacity was exceeded.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn collector capacity was exceeded.",
+                    turn,
+                    expected=self._capacity,
+                    observed=len(self._measurements) + 1,
+                )
             if mask.ndim != 1 or mask.dtype != np.bool_ or not bool(mask.any()):
-                raise ValueError("Timed Turn active mask must contain active lanes.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_MASK,
+                    "Timed Turn active mask must contain active lanes.",
+                    turn,
+                    expected="one-dimensional Boolean mask with active lanes",
+                    observed={
+                        "shape": mask.shape,
+                        "dtype": str(mask.dtype),
+                        "active": bool(mask.any()),
+                    },
+                )
             active_lanes = tuple(int(index) for index in np.flatnonzero(mask))
             if self._event_sink is not None:
                 self._event_sink.timed_turn_start(turn)
@@ -85,10 +145,22 @@ class TimedTurnCollector:
         stopped = int(self._clock_ns())
         with self._lock:
             if self._open is None or type(turn) is not int or turn != self._open[0]:
-                raise ValueError("Timed Turn stop does not match an open start.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn stop does not match an open start.",
+                    turn,
+                    expected=None if self._open is None else self._open[0],
+                    observed=turn,
+                )
             open_turn, started, active_lanes = self._open
             if stopped < started:
-                raise ValueError("Timed Turn stop precedes its start timestamp.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn stop precedes its start timestamp.",
+                    turn,
+                    expected={"minimum_stop_ns": started},
+                    observed={"stop_ns": stopped},
+                )
             duration_ns = stopped - started
             self._measurements.append(
                 TimedTurnMeasurement(open_turn, duration_ns, active_lanes)
@@ -114,5 +186,11 @@ class TimedTurnCollector:
 
         with self._lock:
             if self._open is not None:
-                raise ValueError("Timed Turn collector has an unmatched start.")
+                raise _callback_failure(
+                    TimingFailureCode.CALLBACK_PROTOCOL,
+                    "Timed Turn collector has an unmatched start.",
+                    self._open[0],
+                    expected="matching stop callback",
+                    observed="open start callback",
+                )
             return tuple(self._measurements)

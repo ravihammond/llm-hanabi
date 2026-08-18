@@ -26,6 +26,11 @@ from .timing_collector import (
     TimedTurnEventSink,
     TimedTurnMeasurement,
 )
+from .timing_failure import (
+    SelectedRolloutTimingError,
+    TimingDiagnostic,
+    TimingFailureCode,
+)
 from .transition import accept_transition, validate_transition
 
 MAX_TRANSITIONS = 72
@@ -98,18 +103,61 @@ def _select_corpus_prefix(
         or corpus.num_players != 5
         or len(corpus.games) != 10
     ):
-        raise ValueError("Selected Rollout corpus coordinates are invalid.")
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.CORPUS_INVALID,
+            "Selected Rollout corpus coordinates are invalid.",
+            diagnostic=TimingDiagnostic.from_facts(
+                fact="corpus identity",
+                expected={"corpus_id": PRESET_GAME_CORPUS_ID, "game_count": 10},
+                observed={
+                    "corpus_id": corpus.corpus_id,
+                    "game_count": corpus.game_count,
+                },
+            ),
+        )
     games = corpus.games[:num_games]
     if len(games) != num_games:
-        raise ValueError("Selected Rollout corpus prefix is incomplete.")
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.CORPUS_INVALID,
+            "Selected Rollout corpus prefix is incomplete.",
+            diagnostic=TimingDiagnostic.from_facts(
+                fact="selected game count", expected=num_games, observed=len(games)
+            ),
+        )
     for expected_index, game in enumerate(games):
         actions = game.canonical_action_ids
         if game.game_index != expected_index or game.game_seed != expected_index:
-            raise ValueError("Selected Rollout Game Index or Game Seed diverged.")
+            raise SelectedRolloutTimingError(
+                TimingFailureCode.CORPUS_INVALID,
+                "Selected Rollout Game Index or Game Seed diverged.",
+                diagnostic=TimingDiagnostic.from_facts(
+                    game_index=game.game_index,
+                    game_seed=game.game_seed,
+                    fact="corpus coordinates",
+                    expected={
+                        "game_index": expected_index,
+                        "game_seed": expected_index,
+                    },
+                    observed={
+                        "game_index": game.game_index,
+                        "game_seed": game.game_seed,
+                    },
+                ),
+            )
         if not 1 <= len(actions) <= MAX_TRANSITIONS or any(
             type(action) is not int or not 0 <= action <= 47 for action in actions
         ):
-            raise ValueError(f"Game Index {game.game_index} history is invalid.")
+            raise SelectedRolloutTimingError(
+                TimingFailureCode.HISTORY_INVALID,
+                f"Game Index {game.game_index} history is invalid.",
+                diagnostic=TimingDiagnostic.from_facts(
+                    game_index=game.game_index,
+                    game_seed=game.game_seed,
+                    fact="natural action history",
+                    expected="1..72 actions with IDs 0..47",
+                    observed={"action_count": len(actions)},
+                ),
+            )
     return games
 
 
@@ -467,51 +515,144 @@ def _validate_result(
     """Reject any chronology, layout, archive, or terminal-fact divergence."""
 
     if not bool(jnp.all(result.inactive_carry_unchanged)):
-        raise ValueError("Selected Rollout terminal carry changed after completion.")
+        lane = int(np.flatnonzero(~np.asarray(result.inactive_carry_unchanged))[0])
+        game = games[lane]
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.HISTORY_DIVERGENCE,
+            "Selected Rollout terminal carry changed after completion.",
+            diagnostic=TimingDiagnostic.from_facts(
+                game_index=game.game_index,
+                game_seed=game.game_seed,
+                fact="terminal carry",
+                expected="frozen",
+                observed="changed",
+            ),
+        )
     for lane, game in enumerate(games):
-        expected = game.terminal_facts
-        count = len(game.canonical_action_ids)
-        observed = (
-            int(result.authority_turn_counts[lane]),
-            int(result.transition_counts[lane]),
-            int(result.raw_jaxmarl_score[lane]),
-            int(result.physical_fireworks_score[lane]),
-            tuple(int(value) for value in result.firework_heights[lane]),
-            int(result.information_tokens[lane]),
-            int(result.life_tokens[lane]),
-            int(result.remaining_deck_count[lane]),
-            int(result.raw_last_round_count[lane]),
-            bool(result.life_exhausted[lane]),
-            bool(result.fireworks_complete[lane]),
-            bool(result.deck_exhausted[lane]),
-            bool(result.authority_terminal[lane]),
-            bool(result.archive_terminal[lane]),
+        _validate_game_result(result, game, lane)
+
+
+def _validate_game_result(
+    result: SelectedRolloutResult,
+    game: PresetGame,
+    lane: int,
+) -> None:
+    """Validate one synchronized lane against its complete corpus record."""
+
+    expected = game.terminal_facts
+    count = len(game.canonical_action_ids)
+    observed = (
+        int(result.authority_turn_counts[lane]),
+        int(result.transition_counts[lane]),
+        int(result.raw_jaxmarl_score[lane]),
+        int(result.physical_fireworks_score[lane]),
+        tuple(int(value) for value in result.firework_heights[lane]),
+        int(result.information_tokens[lane]),
+        int(result.life_tokens[lane]),
+        int(result.remaining_deck_count[lane]),
+        int(result.raw_last_round_count[lane]),
+        bool(result.life_exhausted[lane]),
+        bool(result.fireworks_complete[lane]),
+        bool(result.deck_exhausted[lane]),
+        bool(result.authority_terminal[lane]),
+        bool(result.archive_terminal[lane]),
+    )
+    expected_values = tuple(vars(expected).values())
+    archived = np.asarray(
+        result.hsm_lane.archive.transition_action_id[lane, :count]
+    ).tolist()
+    if observed != expected_values or archived != list(game.canonical_action_ids):
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.HISTORY_DIVERGENCE,
+            f"Game Index {game.game_index} terminal facts diverged.",
+            diagnostic=TimingDiagnostic.from_facts(
+                game_index=game.game_index,
+                game_seed=game.game_seed,
+                timed_turn=int(result.terminal_turns[lane]),
+                action=game.canonical_action_ids[-1],
+                fact="terminal facts and replay",
+                expected={
+                    "terminal": expected_values,
+                    "actions": list(game.canonical_action_ids),
+                },
+                observed={"terminal": observed, "actions": archived},
+            ),
         )
-        expected_values = tuple(vars(expected).values())
-        archived = np.asarray(
-            result.hsm_lane.archive.transition_action_id[lane, :count]
-        ).tolist()
-        if observed != expected_values or archived != list(game.canonical_action_ids):
-            raise ValueError(f"Game Index {game.game_index} terminal facts diverged.")
-        if np.asarray(result.authority_state.seat_order[lane]).tolist() != list(
-            game.seat_order
-        ):
-            raise ValueError(f"Game Index {game.game_index} Seat Order diverged.")
-        expected_deck = [color * 5 + rank for color, rank in game.deck_order]
-        observed_deck = np.asarray(
-            result.hsm_lane.archive.card_identity[lane, :50]
-        ).tolist()
-        if observed_deck != expected_deck:
-            raise ValueError(f"Game Index {game.game_index} Deck Order diverged.")
-        archive_causes = (
-            bool(result.archive_life_exhausted[lane]),
-            bool(result.archive_fireworks_complete[lane]),
-            bool(result.archive_deck_exhausted[lane]),
+    observed_seats = np.asarray(result.authority_state.seat_order[lane]).tolist()
+    if observed_seats != list(game.seat_order):
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.HISTORY_DIVERGENCE,
+            f"Game Index {game.game_index} Seat Order diverged.",
+            diagnostic=TimingDiagnostic.from_facts(
+                game_index=game.game_index,
+                game_seed=game.game_seed,
+                fact="Seat Order",
+                expected=game.seat_order,
+                observed=observed_seats,
+            ),
         )
-        if archive_causes != expected_values[9:12]:
-            raise ValueError(
-                f"Game Index {game.game_index} archive terminal facts diverged."
-            )
+    expected_deck = [color * 5 + rank for color, rank in game.deck_order]
+    observed_deck = np.asarray(
+        result.hsm_lane.archive.card_identity[lane, :50]
+    ).tolist()
+    if observed_deck != expected_deck:
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.HISTORY_DIVERGENCE,
+            f"Game Index {game.game_index} Deck Order diverged.",
+            diagnostic=TimingDiagnostic.from_facts(
+                game_index=game.game_index,
+                game_seed=game.game_seed,
+                fact="Deck Order",
+                expected=expected_deck,
+                observed=observed_deck,
+            ),
+        )
+    archive_causes = (
+        bool(result.archive_life_exhausted[lane]),
+        bool(result.archive_fireworks_complete[lane]),
+        bool(result.archive_deck_exhausted[lane]),
+    )
+    if archive_causes != expected_values[9:12]:
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.HISTORY_DIVERGENCE,
+            f"Game Index {game.game_index} archive terminal facts diverged.",
+            diagnostic=TimingDiagnostic.from_facts(
+                game_index=game.game_index,
+                game_seed=game.game_seed,
+                timed_turn=int(result.terminal_turns[lane]),
+                action=game.canonical_action_ids[-1],
+                fact="archive terminal causes",
+                expected=expected_values[9:12],
+                observed=archive_causes,
+            ),
+        )
+
+
+def _timed_turn_diagnostic(
+    result: SelectedRolloutResult,
+    turn: int,
+    expected_lanes: tuple[int, ...],
+    observed_lanes: tuple[int, ...],
+    *,
+    fact: str,
+) -> TimingDiagnostic:
+    """Retain available game and action coordinates for a callback defect."""
+
+    changed = sorted(set(expected_lanes) ^ set(observed_lanes))
+    lane = changed[0] if changed else (expected_lanes[0] if expected_lanes else None)
+    action = None
+    if lane is not None and 0 <= turn < result.retained_action_ids.shape[1]:
+        observed_action = int(result.retained_action_ids[lane, turn])
+        action = observed_action if observed_action >= 0 else None
+    return TimingDiagnostic.from_facts(
+        game_index=None if lane is None else int(result.game_indexes[lane]),
+        game_seed=None if lane is None else int(result.game_seeds[lane]),
+        timed_turn=turn,
+        action=action,
+        fact=fact,
+        expected=expected_lanes,
+        observed=observed_lanes,
+    )
 
 
 def _validate_timed_turns(result: SelectedRolloutResult) -> None:
@@ -519,15 +660,50 @@ def _validate_timed_turns(result: SelectedRolloutResult) -> None:
 
     expected_count = int(jnp.max(result.action_counts))
     if len(result.timed_turns) != expected_count:
-        raise ValueError("Selected Rollout Timed Turn count diverged.")
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.CALLBACK_PROTOCOL,
+            "Selected Rollout Timed Turn count diverged.",
+            diagnostic=TimingDiagnostic.from_facts(
+                fact="Timed Turn count",
+                expected=expected_count,
+                observed=len(result.timed_turns),
+            ),
+        )
     masks = np.asarray(result.active_masks)
-    for measurement in result.timed_turns:
+    for expected_turn, measurement in enumerate(result.timed_turns):
+        if (
+            type(measurement.turn) is not int
+            or measurement.turn != expected_turn
+            or type(measurement.duration_ns) is not int
+            or measurement.duration_ns < 0
+        ):
+            raise SelectedRolloutTimingError(
+                TimingFailureCode.CALLBACK_PROTOCOL,
+                f"Selected Rollout Timed Turn {expected_turn} diverged.",
+                diagnostic=TimingDiagnostic.from_facts(
+                    timed_turn=expected_turn,
+                    fact="Timed Turn record",
+                    expected={"turn": expected_turn, "duration": "nonnegative integer"},
+                    observed={
+                        "turn": measurement.turn,
+                        "duration_ns": measurement.duration_ns,
+                    },
+                ),
+            )
         expected_lanes = tuple(
             int(index) for index in np.flatnonzero(masks[measurement.turn])
         )
         if measurement.active_lanes != expected_lanes:
-            raise ValueError(
-                f"Selected Rollout Timed Turn {measurement.turn} mask diverged."
+            raise SelectedRolloutTimingError(
+                TimingFailureCode.CALLBACK_MASK,
+                f"Selected Rollout Timed Turn {measurement.turn} mask diverged.",
+                diagnostic=_timed_turn_diagnostic(
+                    result,
+                    measurement.turn,
+                    expected_lanes,
+                    measurement.active_lanes,
+                    fact="callback active mask",
+                ),
             )
 
 
@@ -539,6 +715,49 @@ def validate_selected_rollout_result(
 
     _validate_timed_turns(result)
     _validate_result(result, games)
+
+
+def _invalid_history_error(
+    final: _RolloutCarry,
+    games: tuple[PresetGame, ...],
+) -> SelectedRolloutTimingError:
+    """Describe the first failed lane without publishing its completed peers."""
+
+    invalid_lanes = np.flatnonzero(~np.asarray(final.valid))
+    lane = int(invalid_lanes[0])
+    game = games[lane]
+    action_count = len(game.canonical_action_ids)
+    transition_count = int(final.hsm_lane.archive.transition_count[lane])
+    terminal_turn = int(final.terminal_turns[lane])
+    if 0 <= terminal_turn < action_count - 1:
+        code = TimingFailureCode.TERMINAL_CHRONOLOGY
+        timed_turn = terminal_turn
+        expected, observed = action_count - 1, terminal_turn
+        fact = "terminal Timed Turn"
+    elif transition_count >= action_count:
+        code = TimingFailureCode.TERMINAL_CHRONOLOGY
+        timed_turn = max(0, action_count - 1)
+        expected, observed = True, False
+        fact = "final action terminal"
+    else:
+        code = TimingFailureCode.ILLEGAL_ACTION
+        timed_turn = transition_count
+        expected, observed = "authority-legal action", "rejected action"
+        fact = "pre-action legality"
+    action = game.canonical_action_ids[timed_turn]
+    return SelectedRolloutTimingError(
+        code,
+        f"Game Index {game.game_index} history failed at Timed Turn {timed_turn}.",
+        diagnostic=TimingDiagnostic.from_facts(
+            game_index=game.game_index,
+            game_seed=game.game_seed,
+            timed_turn=timed_turn,
+            action=action,
+            fact=fact,
+            expected=expected,
+            observed=observed,
+        ),
+    )
 
 
 def execute_corpus_prefix(
@@ -570,7 +789,18 @@ def execute_corpus_prefix(
         raise ValueError("Selected Rollout HSM state must be Boolean.")
     if jax.default_backend() != "cpu":
         raise ValueError("Selected Rollout Timing supports only the CPU backend.")
-    selected_corpus = load_preset_game_corpus() if corpus is None else corpus
+    try:
+        selected_corpus = load_preset_game_corpus() if corpus is None else corpus
+    except (OSError, ValueError) as error:
+        raise SelectedRolloutTimingError(
+            TimingFailureCode.CORPUS_INVALID,
+            "Selected Rollout Preset Game Corpus could not be validated.",
+            diagnostic=TimingDiagnostic.from_facts(
+                fact="corpus validation",
+                expected="complete checksum-pinned corpus v1",
+                observed=type(error).__name__,
+            ),
+        ) from error
     games = _select_corpus_prefix(selected_corpus, num_games)
     actions, action_counts = _rectangular_actions(selected_corpus, num_games)
     environment = jaxmarl.make("hanabi", num_agents=5)
@@ -593,7 +823,7 @@ def execute_corpus_prefix(
     )
     final, timed_turns = execute_compiled_rollout(rollout, initial, collector)
     if not bool(jnp.all(final.valid & ~final.active)):
-        raise ValueError("Selected Rollout corpus history diverged.")
+        raise _invalid_history_error(final, games)
     result = _project_result(final, games, action_counts, timed_turns)
     validate_selected_rollout_result(result, games)
     return result

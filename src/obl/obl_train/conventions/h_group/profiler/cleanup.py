@@ -50,51 +50,53 @@ def _discover_owned_processes(
     return tuple(owned)
 
 
-def terminate_process_group(
-    process: subprocess.Popen[bytes],
-    observed_processes: tuple[psutil.Process, ...],
+def _wait_for_descendants(
+    tracked: tuple[psutil.Process, ...] | list[psutil.Process],
     *,
-    grace_seconds: float,
+    direct_worker_pid: int,
+    timeout: float,
+) -> tuple[list[psutil.Process], list[psutil.Process]]:
+    """Wait without letting psutil reap the direct subprocess child."""
+
+    descendants = [member for member in tracked if member.pid != direct_worker_pid]
+    return psutil.wait_procs(descendants, timeout=timeout)
+
+
+def _kill_late_owned_processes(
     ownership_token: str,
-) -> ProcessCleanup:
-    """Request graceful group shutdown, then kill and reap every survivor.
+    *,
+    direct_worker_pid: int,
+    deadline: float,
+) -> list[psutil.Process]:
+    """Kill owned processes discovered after the main cleanup pass."""
 
-    Args:
-        process: Direct worker process created by the supervisor.
-        observed_processes: Descendants retained from scheduled RSS samples.
-        grace_seconds: Time allowed for each graceful or forced cleanup stage.
-        ownership_token: Per-run marker inherited by detached descendants.
+    remaining: list[psutil.Process] = []
+    while late_owned := _discover_owned_processes(ownership_token):
+        for owned in late_owned:
+            try:
+                owned.kill()
+            except psutil.Error:
+                pass
+        _, remaining = _wait_for_descendants(
+            list(late_owned),
+            direct_worker_pid=direct_worker_pid,
+            timeout=max(0.0, deadline - time.monotonic()),
+        )
+        if time.monotonic() >= deadline:
+            break
+    return remaining
 
-    Returns:
-        Typed cleanup success and privacy-safe actions for failure reporting.
-    """
 
-    actions: list[str] = []
-    graceful_deadline = time.monotonic() + grace_seconds
-    tracked = {member.pid: member for member in observed_processes}
-    try:
-        root = psutil.Process(process.pid)
-        tracked[root.pid] = root
-    except psutil.Error:
-        root = None
-    for owned in _discover_owned_processes(ownership_token):
-        tracked[owned.pid] = owned
-    _, initial_survivors = psutil.wait_procs(list(tracked.values()), timeout=0)
-    if process.poll() is None or initial_survivors or process_group_exists(process.pid):
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-            actions.append("sent SIGTERM to worker process group")
-        except (OSError, ProcessLookupError):
-            for member in tracked.values():
-                try:
-                    member.terminate()
-                except psutil.Error:
-                    pass
-            actions.append("requested graceful termination for observed process tree")
+def _discover_during_grace(
+    process: subprocess.Popen[bytes],
+    root: psutil.Process | None,
+    tracked: dict[int, psutil.Process],
+    *,
+    deadline: float,
+) -> None:
+    """Discover and terminate descendants during the graceful shutdown window."""
 
-    # Keep discovering descendants while the direct worker handles SIGTERM.
-    # The ownership-token scan below also finds children reparented after exit.
-    while time.monotonic() < graceful_deadline and process.poll() is None:
+    while time.monotonic() < deadline and process.poll() is None:
         if root is not None:
             try:
                 descendants = root.children(recursive=True)
@@ -108,7 +110,46 @@ def terminate_process_group(
                     descendant.terminate()
                 except psutil.Error:
                     pass
-        time.sleep(min(0.01, max(0.0, graceful_deadline - time.monotonic())))
+        time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+
+
+def terminate_process_group(
+    process: subprocess.Popen[bytes],
+    observed_processes: tuple[psutil.Process, ...],
+    *,
+    grace_seconds: float,
+    ownership_token: str,
+) -> ProcessCleanup:
+    """Request graceful group shutdown, then kill and reap every survivor."""
+
+    actions: list[str] = []
+    graceful_deadline = time.monotonic() + grace_seconds
+    tracked = {member.pid: member for member in observed_processes}
+    try:
+        root = psutil.Process(process.pid)
+        tracked[root.pid] = root
+    except psutil.Error:
+        root = None
+    for owned in _discover_owned_processes(ownership_token):
+        tracked[owned.pid] = owned
+    _, initial_survivors = _wait_for_descendants(
+        list(tracked.values()),
+        direct_worker_pid=process.pid,
+        timeout=0,
+    )
+    if process.poll() is None or initial_survivors or process_group_exists(process.pid):
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            actions.append("sent SIGTERM to worker process group")
+        except (OSError, ProcessLookupError):
+            for member in tracked.values():
+                try:
+                    member.terminate()
+                except psutil.Error:
+                    pass
+            actions.append("requested graceful termination for observed process tree")
+
+    _discover_during_grace(process, root, tracked, deadline=graceful_deadline)
     for owned in _discover_owned_processes(ownership_token):
         tracked[owned.pid] = owned
         try:
@@ -116,7 +157,11 @@ def terminate_process_group(
         except psutil.Error:
             pass
     remaining_grace = max(0.0, graceful_deadline - time.monotonic())
-    _, survivors = psutil.wait_procs(list(tracked.values()), timeout=remaining_grace)
+    _, survivors = _wait_for_descendants(
+        list(tracked.values()),
+        direct_worker_pid=process.pid,
+        timeout=remaining_grace,
+    )
     if process.poll() is None or survivors or process_group_exists(process.pid):
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -138,19 +183,12 @@ def terminate_process_group(
     remaining: list[psutil.Process] = []
     if survivors:
         _, remaining = psutil.wait_procs(survivors, timeout=grace_seconds)
-    late_cleanup_deadline = time.monotonic() + grace_seconds
-    while late_owned := _discover_owned_processes(ownership_token):
-        for owned in late_owned:
-            try:
-                owned.kill()
-            except psutil.Error:
-                pass
-        _, remaining = psutil.wait_procs(
-            list(late_owned),
-            timeout=max(0.0, late_cleanup_deadline - time.monotonic()),
-        )
-        if time.monotonic() >= late_cleanup_deadline:
-            break
+    late_remaining = _kill_late_owned_processes(
+        ownership_token,
+        direct_worker_pid=process.pid,
+        deadline=time.monotonic() + grace_seconds,
+    )
+    remaining = late_remaining or remaining
     cleanup_failed = (
         process.poll() is None
         or bool(remaining)
