@@ -254,30 +254,31 @@ def _timing_success() -> dict[str, object]:
 def _complete_corpus_timing_success() -> dict[str, object]:
     """Return a complete ten-game timing success from an external worker."""
 
-    seeds = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    game_indexes = list(range(10))
+    game_seeds = list(range(10))
     success = _timing_success()
     context = dict(success["context"])
     context.update(
         {
             "requested_game_count": 10,
-            "game_indexes": seeds,
-            "game_seeds": seeds,
+            "game_indexes": game_indexes,
+            "game_seeds": game_seeds,
             "hsm_enabled": False,
         }
     )
     game_template = dict(success["games"][0])
     success["context"] = context
     success["timed_turns"] = [
-        {"turn": 0, "active_game_seeds": seeds, "duration_ns": 7}
+        {"turn": 0, "active_game_seeds": game_seeds, "duration_ns": 7}
     ]
     success["games"] = [
         {
             **game_template,
-            "corpus_case_id": f"willflame_hgroup_level1_5p_v1_game_{seed}",
-            "game_index": seed,
-            "game_seed": seed,
+            "corpus_case_id": f"willflame_hgroup_level1_5p_v1_game_{game_seed}",
+            "game_index": game_index,
+            "game_seed": game_seed,
         }
-        for seed in seeds
+        for game_index, game_seed in zip(game_indexes, game_seeds, strict=True)
     ]
     return success
 
@@ -379,7 +380,7 @@ def test_installed_timing_rejects_internally_inconsistent_success_atomically(
 
 
 def test_installed_hsm_off_accepts_complete_corpus_result(tmp_path: Path) -> None:
-    """The installed process validates all ten selected HSM-off games."""
+    """Validate all ten selected HSM-off games through the installed process."""
 
     completed, report = _run_timing_command(
         tmp_path,
@@ -391,20 +392,21 @@ def test_installed_hsm_off_accepts_complete_corpus_result(tmp_path: Path) -> Non
 
     assert completed.returncode == 0, completed.stderr
     outcome = report["outcome"]
-    expected_seeds = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expected_game_indexes = list(range(10))
+    expected_game_seeds = list(range(10))
     assert outcome["kind"] == "success"
-    assert outcome["context"]["game_indexes"] == expected_seeds
-    assert outcome["context"]["game_seeds"] == expected_seeds
+    assert outcome["context"]["game_indexes"] == expected_game_indexes
+    assert outcome["context"]["game_seeds"] == expected_game_seeds
     assert outcome["context"]["hsm_enabled"] is False
     assert outcome["timed_turns"] == [
-        {"turn": 0, "active_game_seeds": expected_seeds, "duration_ns": 7}
+        {"turn": 0, "active_game_seeds": expected_game_seeds, "duration_ns": 7}
     ]
     assert outcome["summary"] == {
         "timed_turn_count": 1,
         "total_duration_ns": 7,
         "arithmetic_mean_duration_ns": 7.0,
     }
-    assert [game["game_seed"] for game in outcome["games"]] == expected_seeds
+    assert [game["game_seed"] for game in outcome["games"]] == expected_game_seeds
     assert all(game["status"] == "completed" for game in outcome["games"])
     assert "HSM: disabled — instrumentation floor" in completed.stdout
 
@@ -412,7 +414,7 @@ def test_installed_hsm_off_accepts_complete_corpus_result(tmp_path: Path) -> Non
 def test_installed_legacy_boundary_preserves_exact_rich_contract(
     tmp_path: Path,
 ) -> None:
-    """The exact legacy invocation retains only the rich boundary contract."""
+    """Retain only the rich boundary contract for the exact legacy invocation."""
 
     worker = tmp_path / "boundary_worker.py"
     worker.write_text(
@@ -475,7 +477,7 @@ def test_installed_legacy_boundary_preserves_exact_rich_contract(
 def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
     tmp_path: Path,
 ) -> None:
-    """Real HSM-off timing completes requested games without a timing ceiling."""
+    """Complete requested games with real HSM-off timing and no timing ceiling."""
 
     report_path = tmp_path / "real-timing.json"
     completed = subprocess.run(

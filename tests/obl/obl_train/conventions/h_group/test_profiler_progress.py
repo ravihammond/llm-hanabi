@@ -462,12 +462,14 @@ def test_injected_process_rejects_post_terminal_timed_turn(tmp_path: Path) -> No
 
 
 def test_injected_process_marks_interrupted_open_turn_failed(tmp_path: Path) -> None:
-    """A genuine worker failure retains an honest duration-free open row."""
+    """Retain an honest duration-free open row after a genuine worker failure."""
 
     worker = tmp_path / "interrupted_turn_worker.py"
     worker.write_text(
         protocol_worker_source(
+            "import time",
             "send(3, {'event': 'start', 'turn': 0})",
+            "time.sleep(0.15)",
             (
                 "send(2, {'outcome': 'failure', 'failure_type': 'run_failure', "
                 "'host_failure': {'code': 'ROLLOUT_RUNTIME', 'message': 'failed'}})"
