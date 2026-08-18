@@ -1,6 +1,6 @@
 # HSM profiler Preset Game Corpus
 
-Preset Game Corpus v1 is the package-owned immutable input to Selected Rollout
+Preset Game Corpus v1 is trusted package-owned input to Selected Rollout
 Timing. Its corpus ID is `willflame_hgroup_level1_5p_v1`. It contains exactly
 ten complete five-player Willflame H-Group Level-1 games at Run Seed 0, Game
 Indexes `0..9`, and Game Seeds `0..9`, with at least two distinct natural
@@ -62,31 +62,32 @@ publication. A complete canonical candidate is validated again, flushed, and
 published by atomic promotion, so a skipped, partial, or invalid generation
 cannot replace the package artifact.
 
-## Validation and checksum
+## Installed runtime loading
 
-The package loader first verifies the exact resource bytes against the pinned
-SHA-256 checksum. It then decodes the closed schema and exact provenance before
-performing semantic validation of the entire corpus.
+The installed process treats the committed action sequences as trusted project
+data. Its narrow loader accepts the requested game count, JSON-decodes the
+packaged document, and materializes only that ordered prefix. Case ID, Run Seed,
+Game Index, and Game Seed are derived from corpus identity, ordering, and the
+JAXMARL Seed Contract.
 
-For every game, validation re-derives the Seeded Initial Layout from the direct
-Game Seed reset and compares Deck Order and Seat Order exactly. Before each
-stored action it checks raw Game Authority legality. It advances Game Authority
-and `CanonicalReplay` exactly once per accepted action and requires their turn,
-Replay Boundary, action, and terminal chronology to agree. Every nonfinal
-action must remain nonterminal; the final action must terminate both owners.
-All re-derived counts, scores, fireworks, tokens, deck/round state, independent
-terminal causes, and archive terminal facts must match the stored values.
+The installed path does not compute a SHA-256 digest, invoke strict schema or
+provenance validation, reconstruct Seeded Initial Layouts, compare stored
+terminal facts, or semantically replay any game before preparation. Both
+HSM-enabled and HSM-disabled timing use this same loader.
 
-A checksum, schema, provenance, coordinate, layout, action, chronology, or
-terminal-fact defect rejects the corpus and therefore the whole timing
-workload. Games are never skipped.
+Execution remains fail-closed where production truth is established. Each
+requested Canonical Action ID passes through Game Authority and
+`CanonicalReplay`; legality, Replay Boundary chronology, owner consistency,
+terminal-action recording, terminal completion, and inactive-lane freezing are
+checked from the actual run.
 
 ## Immutability and regeneration
 
-The published v1 bytes are immutable. Editing corpus membership, Run Seed,
+The committed v1 bytes remain authoring input. Editing corpus membership, Run Seed,
 Game Indexes or Game Seeds, histories, layouts, provenance, expected terminal
 facts, or their canonical encoding requires a new corpus version with a new
 resource name, corpus identity/version contract, and pinned SHA-256. Maintainers
 must regenerate all games through the offline workflow, validate the complete
 candidate before publication, and update consumers explicitly; an in-place v1
-checksum update is not a regeneration strategy.
+checksum update is not a regeneration strategy. These authoring assurances are
+not installed-command startup work.

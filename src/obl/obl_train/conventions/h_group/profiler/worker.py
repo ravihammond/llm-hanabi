@@ -256,27 +256,23 @@ def _run_timing_worker(
 ) -> int:
     """Execute and publish one complete Selected Rollout Timing outcome."""
 
-    from .corpus import load_preset_game_corpus
-    from .selected_rollout import execute_corpus_prefix
-    from .timing_failure import SelectedRolloutTimingError, TimingFailureCode
-    from .timing_report import build_selected_rollout_success
-    from .timing_structured import selected_rollout_timing_structured_result
-
     try:
         writer.phase(BoundaryCataloguePhase.STARTUP)
-        corpus = load_preset_game_corpus()
-        writer.phase(BoundaryCataloguePhase.PREPARATION)
-        writer.phase(BoundaryCataloguePhase.LOWERING)
-        writer.phase(BoundaryCataloguePhase.COMPILATION)
-        result = execute_corpus_prefix(
-            config.num_games,
+        from .selected_rollout import execute_selected_rollout
+        from .timing_report import build_selected_rollout_success
+        from .timing_structured import selected_rollout_timing_structured_result
+        from .trusted_preset_games import load_trusted_preset_games
+
+        games = load_trusted_preset_games(config.num_games)
+        result = execute_selected_rollout(
+            games,
             hsm_enabled=config.hsm_enabled,
-            corpus=corpus,
             event_sink=writer,
+            phase_callback=writer.phase,
         )
         report = build_selected_rollout_success(
             result,
-            corpus=corpus,
+            games=games,
             hsm_enabled=config.hsm_enabled,
         )
         outcome = selected_rollout_timing_structured_result(report)["outcome"]
@@ -284,11 +280,11 @@ def _run_timing_worker(
             raise ValueError("timing worker built an invalid success outcome")
         writer.success(host_result=outcome)
         return 0
-    except (OSError, RuntimeError, ValueError, SelectedRolloutTimingError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         payload = _timing_failure_payload(error)
         kind = (
             ProfileWorkerFailureKind.HSM_EVALUATION
-            if payload["code"] == TimingFailureCode.HSM_RUNTIME.value
+            if payload["code"] == "HSM_RUNTIME"
             else ProfileWorkerFailureKind.RUN_FAILURE
         )
         writer.failure(failure_type=kind.value, host_failure=payload)

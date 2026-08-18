@@ -40,6 +40,7 @@ class BoundaryCataloguePhase(Enum):
     PREPARATION = "preparation"
     LOWERING = "lowering"
     COMPILATION = "compilation"
+    EXECUTION = "execution"
     BOUNDARY_ADVANCEMENT = "boundary_advancement"
     TARGET_DISPATCH = "target_dispatch"
     TARGET_SYNCHRONIZATION = "target_synchronization"
@@ -54,6 +55,10 @@ class ProfilerWorkload(Enum):
 
 
 ProfileWorkerPhase = BoundaryCataloguePhase
+BOUNDARY_CATALOGUE_PHASES = tuple(
+    phase for phase in BoundaryCataloguePhase if phase is not BoundaryCataloguePhase.EXECUTION
+)
+SELECTED_ROLLOUT_TIMING_PHASES = tuple(BoundaryCataloguePhase)[:5]
 
 
 class ProfileWorkerFailureKind(Enum):

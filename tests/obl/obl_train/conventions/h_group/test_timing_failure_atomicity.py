@@ -39,6 +39,7 @@ from obl.obl_train.conventions.h_group.profiler.progress import (
 )
 from obl.obl_train.conventions.h_group.profiler.protocol import (
     BoundaryCataloguePhase,
+    SELECTED_ROLLOUT_TIMING_PHASES,
 )
 from obl.obl_train.conventions.h_group.profiler.resources import ProcessCleanup
 from obl.obl_train.conventions.h_group.profiler.supervision import (
@@ -321,7 +322,7 @@ def test_cleanup_failure_overrides_injected_worker_success(tmp_path: Path) -> No
         protocol_worker_source(
             *(
                 f"send(1, {{'phase': '{phase.value}'}})"
-                for phase in tuple(BoundaryCataloguePhase)[:4]
+                for phase in SELECTED_ROLLOUT_TIMING_PHASES
             ),
             "send(2, {'outcome': 'success', 'host_result': {'partial': 'forbidden'}})",
         ),

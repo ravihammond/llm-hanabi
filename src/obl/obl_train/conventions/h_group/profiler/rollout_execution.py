@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 import jax
 
+from .protocol import BoundaryCataloguePhase
 from .timing_collector import TimedTurnCollector, TimedTurnMeasurement
 from .timing_failure import (
     SelectedRolloutTimingError,
@@ -39,6 +40,7 @@ def execute_compiled_rollout(
     initial_tree: Any,
     collector: TimedTurnCollector,
     *,
+    phase_callback: Callable[[BoundaryCataloguePhase], None] = lambda phase: None,
     block_until_ready: Callable[[Any], Any] = jax.block_until_ready,
     effects_barrier: Callable[[], None] = jax.effects_barrier,
 ) -> tuple[Any, tuple[TimedTurnMeasurement, ...]]:
@@ -74,8 +76,11 @@ def execute_compiled_rollout(
     """
 
     try:
+        phase_callback(BoundaryCataloguePhase.LOWERING)
         lowered = jitted_rollout.lower(initial_tree)
+        phase_callback(BoundaryCataloguePhase.COMPILATION)
         executable = lowered.compile()
+        phase_callback(BoundaryCataloguePhase.EXECUTION)
         final_tree = executable(initial_tree)
     except Exception as error:
         raise _stage_failure(

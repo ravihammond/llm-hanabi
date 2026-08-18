@@ -10,11 +10,13 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Callable
 
 from .protocol import (
+    BOUNDARY_CATALOGUE_PHASES,
     FRAME_HEADER_BYTES,
     ProfilerWorkload,
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
     ProtocolFrameKind,
+    SELECTED_ROLLOUT_TIMING_PHASES,
     decode_header,
     decode_payload,
 )
@@ -146,12 +148,13 @@ def _apply_phase(message: dict[str, Any], state: ProtocolState) -> None:
         phase = ProfileWorkerPhase(message.get("phase"))
     except (TypeError, ValueError) as error:
         raise ProtocolError("worker emitted an unknown phase") from error
-    phase_order = tuple(ProfileWorkerPhase)
-    if (
-        state.workload is ProfilerWorkload.SELECTED_ROLLOUT_TIMING
-        and phase not in phase_order[:4]
-    ):
-        raise ProtocolError("worker phase is not legal for Selected Rollout Timing")
+    phase_order = (
+        SELECTED_ROLLOUT_TIMING_PHASES
+        if state.workload is ProfilerWorkload.SELECTED_ROLLOUT_TIMING
+        else BOUNDARY_CATALOGUE_PHASES
+    )
+    if phase not in phase_order:
+        raise ProtocolError("worker phase is not legal for this profiler workload")
     if state.phases and phase_order.index(phase) <= phase_order.index(state.phases[-1]):
         raise ProtocolError("worker phases are out of order")
     state.phases.append(phase)
@@ -216,9 +219,9 @@ def _apply_terminal(message: dict[str, Any], state: ProtocolState) -> None:
             raise ProtocolError("worker host result is malformed")
         if state.open_timed_turn is not None:
             raise ProtocolError("worker succeeded with an open Timed Turn")
-        expected_phases = tuple(ProfileWorkerPhase)
+        expected_phases = BOUNDARY_CATALOGUE_PHASES
         if state.workload is ProfilerWorkload.SELECTED_ROLLOUT_TIMING:
-            expected_phases = expected_phases[:4]
+            expected_phases = SELECTED_ROLLOUT_TIMING_PHASES
         if tuple(state.phases) != expected_phases:
             raise ProtocolError("worker result omitted the complete phase sequence")
         state.host_result = host_result

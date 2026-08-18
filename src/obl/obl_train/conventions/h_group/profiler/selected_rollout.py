@@ -17,8 +17,8 @@ from llm_hanabi.game_seed import (
 
 from ..projections.selected import FollowViolation, evaluate_selected_action
 from ..replay import CanonicalReplay, HGroupLaneState
-from .corpus import PRESET_GAME_CORPUS_ID, load_preset_game_corpus
-from .corpus_types import PresetGame, PresetGameCorpus
+from .corpus_types import TrustedPresetGame
+from .protocol import BoundaryCataloguePhase
 from .rollout_callbacks import bracket_selected_action
 from .rollout_execution import execute_compiled_rollout
 from .timing_collector import (
@@ -91,84 +91,14 @@ class SelectedRolloutResult(NamedTuple):
     violates: jnp.ndarray
 
 
-def _select_corpus_prefix(
-    corpus: PresetGameCorpus, num_games: int
-) -> tuple[PresetGame, ...]:
-    """Validate fixed corpus ownership and select exact consecutive coordinates."""
-
-    if (
-        corpus.corpus_id != PRESET_GAME_CORPUS_ID
-        or corpus.run_seed != 0
-        or corpus.game_count != 10
-        or corpus.num_players != 5
-        or len(corpus.games) != 10
-    ):
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.CORPUS_INVALID,
-            "Selected Rollout corpus coordinates are invalid.",
-            diagnostic=TimingDiagnostic.from_facts(
-                fact="corpus identity",
-                expected={"corpus_id": PRESET_GAME_CORPUS_ID, "game_count": 10},
-                observed={
-                    "corpus_id": corpus.corpus_id,
-                    "game_count": corpus.game_count,
-                },
-            ),
-        )
-    games = corpus.games[:num_games]
-    if len(games) != num_games:
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.CORPUS_INVALID,
-            "Selected Rollout corpus prefix is incomplete.",
-            diagnostic=TimingDiagnostic.from_facts(
-                fact="selected game count", expected=num_games, observed=len(games)
-            ),
-        )
-    for expected_index, game in enumerate(games):
-        actions = game.canonical_action_ids
-        if game.game_index != expected_index or game.game_seed != expected_index:
-            raise SelectedRolloutTimingError(
-                TimingFailureCode.CORPUS_INVALID,
-                "Selected Rollout Game Index or Game Seed diverged.",
-                diagnostic=TimingDiagnostic.from_facts(
-                    game_index=game.game_index,
-                    game_seed=game.game_seed,
-                    fact="corpus coordinates",
-                    expected={
-                        "game_index": expected_index,
-                        "game_seed": expected_index,
-                    },
-                    observed={
-                        "game_index": game.game_index,
-                        "game_seed": game.game_seed,
-                    },
-                ),
-            )
-        if not 1 <= len(actions) <= MAX_TRANSITIONS or any(
-            type(action) is not int or not 0 <= action <= 47 for action in actions
-        ):
-            raise SelectedRolloutTimingError(
-                TimingFailureCode.HISTORY_INVALID,
-                f"Game Index {game.game_index} history is invalid.",
-                diagnostic=TimingDiagnostic.from_facts(
-                    game_index=game.game_index,
-                    game_seed=game.game_seed,
-                    fact="natural action history",
-                    expected="1..72 actions with IDs 0..47",
-                    observed={"action_count": len(actions)},
-                ),
-            )
-    return games
-
-
 def _rectangular_actions(
-    corpus: PresetGameCorpus, num_games: int
+    games: tuple[TrustedPresetGame, ...],
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Build the private selected-prefix action array and exact counts."""
 
-    actions = jnp.full((num_games, MAX_TRANSITIONS), -1, dtype=jnp.int32)
+    actions = jnp.full((len(games), MAX_TRANSITIONS), -1, dtype=jnp.int32)
     counts = []
-    for lane, game in enumerate(corpus.games[:num_games]):
+    for lane, game in enumerate(games):
         count = len(game.canonical_action_ids)
         actions = actions.at[lane, :count].set(
             jnp.asarray(game.canonical_action_ids, dtype=jnp.int32)
@@ -463,7 +393,7 @@ def _terminal_archive_facts(
 
 def _project_result(
     final: _RolloutCarry,
-    games: tuple[PresetGame, ...],
+    games: tuple[TrustedPresetGame, ...],
     action_counts: jnp.ndarray,
     timed_turns: tuple[TimedTurnMeasurement, ...],
 ) -> SelectedRolloutResult:
@@ -510,9 +440,9 @@ def _project_result(
 
 
 def _validate_result(
-    result: SelectedRolloutResult, games: tuple[PresetGame, ...]
+    result: SelectedRolloutResult, games: tuple[TrustedPresetGame, ...]
 ) -> None:
-    """Reject any chronology, layout, archive, or terminal-fact divergence."""
+    """Reject chronology, replay, active-lane, or terminal divergence."""
 
     if not bool(jnp.all(result.inactive_carry_unchanged)):
         lane = int(np.flatnonzero(~np.asarray(result.inactive_carry_unchanged))[0])
@@ -534,77 +464,46 @@ def _validate_result(
 
 def _validate_game_result(
     result: SelectedRolloutResult,
-    game: PresetGame,
+    game: TrustedPresetGame,
     lane: int,
 ) -> None:
-    """Validate one synchronized lane against its complete corpus record."""
+    """Validate execution-owned chronology, replay, and terminal facts."""
 
-    expected = game.terminal_facts
     count = len(game.canonical_action_ids)
-    observed = (
-        int(result.authority_turn_counts[lane]),
-        int(result.transition_counts[lane]),
-        int(result.raw_jaxmarl_score[lane]),
-        int(result.physical_fireworks_score[lane]),
-        tuple(int(value) for value in result.firework_heights[lane]),
-        int(result.information_tokens[lane]),
-        int(result.life_tokens[lane]),
-        int(result.remaining_deck_count[lane]),
-        int(result.raw_last_round_count[lane]),
-        bool(result.life_exhausted[lane]),
-        bool(result.fireworks_complete[lane]),
-        bool(result.deck_exhausted[lane]),
-        bool(result.authority_terminal[lane]),
-        bool(result.archive_terminal[lane]),
-    )
-    expected_values = tuple(vars(expected).values())
     archived = np.asarray(
         result.hsm_lane.archive.transition_action_id[lane, :count]
     ).tolist()
-    if observed != expected_values or archived != list(game.canonical_action_ids):
+    authority_count = int(result.authority_turn_counts[lane])
+    transition_count = int(result.transition_counts[lane])
+    terminals = (
+        bool(result.authority_terminal[lane]),
+        bool(result.archive_terminal[lane]),
+    )
+    if (
+        authority_count != count
+        or transition_count != count
+        or terminals != (True, True)
+        or archived != list(game.canonical_action_ids)
+    ):
         raise SelectedRolloutTimingError(
             TimingFailureCode.HISTORY_DIVERGENCE,
-            f"Game Index {game.game_index} terminal facts diverged.",
+            f"Game Index {game.game_index} execution facts diverged.",
             diagnostic=TimingDiagnostic.from_facts(
                 game_index=game.game_index,
                 game_seed=game.game_seed,
                 timed_turn=int(result.terminal_turns[lane]),
                 action=game.canonical_action_ids[-1],
-                fact="terminal facts and replay",
+                fact="execution chronology, terminal state, and replay",
                 expected={
-                    "terminal": expected_values,
+                    "turn_counts": (count, count),
+                    "terminal": (True, True),
                     "actions": list(game.canonical_action_ids),
                 },
-                observed={"terminal": observed, "actions": archived},
-            ),
-        )
-    observed_seats = np.asarray(result.authority_state.seat_order[lane]).tolist()
-    if observed_seats != list(game.seat_order):
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.HISTORY_DIVERGENCE,
-            f"Game Index {game.game_index} Seat Order diverged.",
-            diagnostic=TimingDiagnostic.from_facts(
-                game_index=game.game_index,
-                game_seed=game.game_seed,
-                fact="Seat Order",
-                expected=game.seat_order,
-                observed=observed_seats,
-            ),
-        )
-    expected_deck = [color * 5 + rank for color, rank in game.deck_order]
-    observed_deck = np.asarray(
-        result.hsm_lane.archive.card_identity[lane, :50]
-    ).tolist()
-    if observed_deck != expected_deck:
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.HISTORY_DIVERGENCE,
-            f"Game Index {game.game_index} Deck Order diverged.",
-            diagnostic=TimingDiagnostic.from_facts(
-                game_index=game.game_index,
-                game_seed=game.game_seed,
-                fact="Deck Order",
-                expected=expected_deck,
-                observed=observed_deck,
+                observed={
+                    "turn_counts": (authority_count, transition_count),
+                    "terminal": terminals,
+                    "actions": archived,
+                },
             ),
         )
     archive_causes = (
@@ -612,7 +511,12 @@ def _validate_game_result(
         bool(result.archive_fireworks_complete[lane]),
         bool(result.archive_deck_exhausted[lane]),
     )
-    if archive_causes != expected_values[9:12]:
+    authority_causes = (
+        bool(result.life_exhausted[lane]),
+        bool(result.fireworks_complete[lane]),
+        bool(result.deck_exhausted[lane]),
+    )
+    if archive_causes != authority_causes:
         raise SelectedRolloutTimingError(
             TimingFailureCode.HISTORY_DIVERGENCE,
             f"Game Index {game.game_index} archive terminal facts diverged.",
@@ -622,7 +526,7 @@ def _validate_game_result(
                 timed_turn=int(result.terminal_turns[lane]),
                 action=game.canonical_action_ids[-1],
                 fact="archive terminal causes",
-                expected=expected_values[9:12],
+                expected=authority_causes,
                 observed=archive_causes,
             ),
         )
@@ -709,9 +613,9 @@ def _validate_timed_turns(result: SelectedRolloutResult) -> None:
 
 def validate_selected_rollout_result(
     result: SelectedRolloutResult,
-    games: tuple[PresetGame, ...],
+    games: tuple[TrustedPresetGame, ...],
 ) -> None:
-    """Revalidate all collector, chronology, replay, layout, and terminal facts."""
+    """Revalidate collector, chronology, replay, and execution terminal facts."""
 
     _validate_timed_turns(result)
     _validate_result(result, games)
@@ -719,7 +623,7 @@ def validate_selected_rollout_result(
 
 def _invalid_history_error(
     final: _RolloutCarry,
-    games: tuple[PresetGame, ...],
+    games: tuple[TrustedPresetGame, ...],
 ) -> SelectedRolloutTimingError:
     """Describe the first failed lane without publishing its completed peers."""
 
@@ -760,20 +664,19 @@ def _invalid_history_error(
     )
 
 
-def execute_corpus_prefix(
-    num_games: int,
+def execute_selected_rollout(
+    games: tuple[TrustedPresetGame, ...],
     *,
     hsm_enabled: bool = True,
-    corpus: PresetGameCorpus | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
     event_sink: TimedTurnEventSink | None = None,
+    phase_callback: Callable[[BoundaryCataloguePhase], None] = lambda phase: None,
 ) -> SelectedRolloutResult:
-    """Compile and execute one complete consecutive corpus prefix.
+    """Prepare and execute already-selected trusted Preset Games.
 
     Args:
-        num_games: Number of consecutive corpus games selected from Game Seed zero.
+        games: Requested ordered trusted Preset Games.
         hsm_enabled: Whether each Timed Turn evaluates the selected-action HSM.
-        corpus: Validated corpus override; the package-owned corpus is the default.
         clock_ns: Authoritative worker clock sampled around each concurrent HSM
             makespan after the start event and before the completion event.
         event_sink: Optional receiver for transport copies emitted outside the
@@ -783,26 +686,15 @@ def execute_corpus_prefix(
         The validated finite-rollout result and complete authoritative timings.
     """
 
-    if type(num_games) is not int or not 1 <= num_games <= 10:
-        raise ValueError("Selected Rollout game count must be an integer from 1 to 10.")
+    if type(games) is not tuple or not 1 <= len(games) <= 10:
+        raise ValueError("Selected Rollout requires one through ten trusted games.")
     if type(hsm_enabled) is not bool:
         raise ValueError("Selected Rollout HSM state must be Boolean.")
     if jax.default_backend() != "cpu":
         raise ValueError("Selected Rollout Timing supports only the CPU backend.")
-    try:
-        selected_corpus = load_preset_game_corpus() if corpus is None else corpus
-    except (OSError, ValueError) as error:
-        raise SelectedRolloutTimingError(
-            TimingFailureCode.CORPUS_INVALID,
-            "Selected Rollout Preset Game Corpus could not be validated.",
-            diagnostic=TimingDiagnostic.from_facts(
-                fact="corpus validation",
-                expected="complete checksum-pinned corpus v1",
-                observed=type(error).__name__,
-            ),
-        ) from error
-    games = _select_corpus_prefix(selected_corpus, num_games)
-    actions, action_counts = _rectangular_actions(selected_corpus, num_games)
+    phase_callback(BoundaryCataloguePhase.PREPARATION)
+    actions, action_counts = _rectangular_actions(games)
+    num_games = len(games)
     environment = jaxmarl.make("hanabi", num_agents=5)
     replay = CanonicalReplay()
     initial = _initialize_carry(environment, replay, num_games)
@@ -821,7 +713,9 @@ def execute_corpus_prefix(
             hsm_enabled=hsm_enabled,
         )
     )
-    final, timed_turns = execute_compiled_rollout(rollout, initial, collector)
+    final, timed_turns = execute_compiled_rollout(
+        rollout, initial, collector, phase_callback=phase_callback
+    )
     if not bool(jnp.all(final.valid & ~final.active)):
         raise _invalid_history_error(final, games)
     result = _project_result(final, games, action_counts, timed_turns)

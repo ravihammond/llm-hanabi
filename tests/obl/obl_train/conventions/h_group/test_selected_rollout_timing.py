@@ -14,18 +14,25 @@ from obl.obl_train.conventions.h_group.profiler import selected_rollout
 from obl.obl_train.conventions.h_group.profiler.rollout_callbacks import (
     bracket_selected_action,
 )
-from obl.obl_train.conventions.h_group.profiler.corpus_types import PresetGameCorpus
+from obl.obl_train.conventions.h_group.profiler.corpus_types import (
+    PresetGameCorpus,
+    TrustedPresetGame,
+)
 from obl.obl_train.conventions.h_group.profiler.rollout_execution import (
     execute_compiled_rollout,
 )
 from obl.obl_train.conventions.h_group.profiler.progress import (
     SelectedRolloutTimingProgressPlan,
 )
+from obl.obl_train.conventions.h_group.profiler.protocol import BoundaryCataloguePhase
 from obl.obl_train.conventions.h_group.profiler.corpus import (
     load_preset_game_corpus,
 )
 from obl.obl_train.conventions.h_group.profiler.selected_rollout import (
-    execute_corpus_prefix,
+    execute_selected_rollout,
+)
+from obl.obl_train.conventions.h_group.profiler.trusted_preset_games import (
+    load_trusted_preset_games,
 )
 from obl.obl_train.conventions.h_group.profiler.timing_collector import (
     TimedTurnCollector,
@@ -63,15 +70,28 @@ def corpus():
     return load_preset_game_corpus()
 
 
+def _trusted_games(corpus: PresetGameCorpus, count: int) -> tuple[TrustedPresetGame, ...]:
+    """Project legacy assurance records onto the direct runtime contract."""
+
+    return tuple(
+        TrustedPresetGame(
+            game.case_id,
+            game.game_index,
+            game.game_seed,
+            game.canonical_action_ids,
+        )
+        for game in corpus.games[:count]
+    )
+
+
 @pytest.fixture(scope="module")
 def two_game_result(corpus):
     """Execute the smallest real heterogeneous corpus prefix once."""
 
     timestamps = iter(range(106))
-    result = execute_corpus_prefix(
-        2,
+    result = execute_selected_rollout(
+        load_trusted_preset_games(2),
         hsm_enabled=False,
-        corpus=corpus,
         clock_ns=lambda: next(timestamps),
     )
     with pytest.raises(StopIteration):
@@ -83,7 +103,7 @@ def two_game_result(corpus):
 def rollout_jaxprs(corpus):
     """Trace both static timing specializations at the heterogeneous width."""
 
-    actions, counts = selected_rollout._rectangular_actions(corpus, 2)
+    actions, counts = selected_rollout._rectangular_actions(_trusted_games(corpus, 2))
     environment = jaxmarl.make("hanabi", num_agents=5)
     replay = CanonicalReplay()
     initial = selected_rollout._initialize_carry(environment, replay, 2)
@@ -263,6 +283,7 @@ def test_complete_rollout_compiles_and_synchronizes_before_snapshot() -> None:
         JittedRollout(),
         "initial-tree",
         Collector(),
+        phase_callback=lambda phase: events.append(("phase", phase.value)),
         block_until_ready=lambda tree: events.append(("block", tree)) or tree,
         effects_barrier=lambda: events.append("barrier"),
     )
@@ -270,8 +291,11 @@ def test_complete_rollout_compiles_and_synchronizes_before_snapshot() -> None:
     assert final == "result-tree"
     assert timings == ("timing",)
     assert events == [
+        ("phase", "lowering"),
         ("lower", "initial-tree"),
+        ("phase", "compilation"),
         "compile",
+        ("phase", "execution"),
         ("invoke", "initial-tree"),
         ("block", "result-tree"),
         "barrier",
@@ -479,7 +503,7 @@ def test_timing_success_has_a_separate_versioned_structured_identity(
 
     report = build_selected_rollout_success(
         two_game_result,
-        corpus=corpus,
+        games=_trusted_games(corpus, 2),
         hsm_enabled=False,
     )
 
@@ -519,7 +543,7 @@ def test_timing_success_projects_exact_turn_records_and_aggregates(
 
     outcome = build_selected_rollout_success(
         two_game_result,
-        corpus=corpus,
+        games=_trusted_games(corpus, 2),
         hsm_enabled=False,
     ).outcome
 
@@ -539,7 +563,7 @@ def test_timing_success_projects_exact_turn_records_and_aggregates(
     }
 
 
-def test_timing_success_projects_ordered_validated_game_completions(
+def test_timing_success_projects_ordered_execution_derived_game_completions(
     two_game_result,
     corpus,
 ) -> None:
@@ -547,7 +571,7 @@ def test_timing_success_projects_ordered_validated_game_completions(
 
     outcome = build_selected_rollout_success(
         two_game_result,
-        corpus=corpus,
+        games=_trusted_games(corpus, 2),
         hsm_enabled=False,
     ).outcome
 
@@ -594,7 +618,7 @@ def test_timing_human_output_prioritizes_measurements_and_completion(
     )
     report = build_selected_rollout_success(
         two_game_result,
-        corpus=corpus,
+        games=_trusted_games(corpus, 2),
         hsm_enabled=False,
     )
     rendered = render_selected_rollout_timing_text(report)
@@ -651,7 +675,7 @@ def test_timing_result_union_is_closed_and_omits_other_workflow_facts(
 
     success = build_selected_rollout_success(
         two_game_result,
-        corpus=corpus,
+        games=_trusted_games(corpus, 2),
         hsm_enabled=True,
     )
     encoded = json.dumps(selected_rollout_timing_structured_result(success)).lower()
@@ -671,9 +695,8 @@ def test_timing_result_union_is_closed_and_omits_other_workflow_facts(
 @pytest.mark.parametrize(
     ("defect", "expected_code"),
     (
-        ("corpus_identity", TimingFailureCode.CORPUS_INVALID),
         ("collector_mask", TimingFailureCode.CALLBACK_MASK),
-        ("terminal_fact", TimingFailureCode.HISTORY_DIVERGENCE),
+        ("replay_count", TimingFailureCode.HISTORY_DIVERGENCE),
     ),
 )
 def test_timing_success_revalidates_every_authoritative_owner(
@@ -685,20 +708,17 @@ def test_timing_success_revalidates_every_authoritative_owner(
     """No report exists when corpus, callback, authority, or replay facts drift."""
 
     result = two_game_result
-    selected_corpus = corpus
-    if defect == "corpus_identity":
-        selected_corpus = replace(corpus, corpus_id="drifted_corpus")
-    elif defect == "collector_mask":
+    if defect == "collector_mask":
         masks = result.active_masks.at[0, 0].set(False)
         result = result._replace(active_masks=masks)
     else:
-        scores = result.raw_jaxmarl_score.at[0].add(1)
-        result = result._replace(raw_jaxmarl_score=scores)
+        counts = result.transition_counts.at[0].add(1)
+        result = result._replace(transition_counts=counts)
 
     with pytest.raises(SelectedRolloutTimingError) as failure:
         build_selected_rollout_success(
             result,
-            corpus=selected_corpus,
+            games=_trusted_games(corpus, 2),
             hsm_enabled=False,
         )
     assert failure.value.code is expected_code
@@ -747,15 +767,9 @@ def test_heterogeneous_prefix_retains_terminal_actions_and_facts(
 @pytest.mark.parametrize(
     ("mutation", "expected_code"),
     (
-        ("missing", TimingFailureCode.HISTORY_INVALID),
         ("illegal", TimingFailureCode.ILLEGAL_ACTION),
         ("nonterminal_final", TimingFailureCode.TERMINAL_CHRONOLOGY),
         ("early_terminal_with_trailing", TimingFailureCode.TERMINAL_CHRONOLOGY),
-        ("coordinate", TimingFailureCode.CORPUS_INVALID),
-        ("deck_layout", TimingFailureCode.HISTORY_DIVERGENCE),
-        ("actor_layout", TimingFailureCode.HISTORY_DIVERGENCE),
-        ("replay_count", TimingFailureCode.HISTORY_DIVERGENCE),
-        ("terminal_fact", TimingFailureCode.HISTORY_DIVERGENCE),
     ),
 )
 def test_divergent_history_rejects_complete_invocation(
@@ -765,53 +779,26 @@ def test_divergent_history_rejects_complete_invocation(
 ) -> None:
     """No invalid lane can produce a partial successful rollout result."""
 
-    game = corpus.games[0]
+    game = _trusted_games(corpus, 1)[0]
     actions = game.canonical_action_ids
-    facts = game.terminal_facts
-    if mutation == "missing":
-        game = replace(game, canonical_action_ids=())
-    elif mutation == "illegal":
+    if mutation == "illegal":
         game = replace(game, canonical_action_ids=(0, *actions[1:]))
     elif mutation == "nonterminal_final":
         game = replace(game, canonical_action_ids=actions[:-1])
     elif mutation == "early_terminal_with_trailing":
         game = replace(game, canonical_action_ids=(*actions, 0))
-    elif mutation == "coordinate":
-        game = replace(game, game_seed=9)
-    elif mutation == "deck_layout":
-        game = replace(
-            game,
-            deck_order=(game.deck_order[1], game.deck_order[0], *game.deck_order[2:]),
-        )
-    elif mutation == "actor_layout":
-        game = replace(game, seat_order=tuple(reversed(game.seat_order)))
-    elif mutation == "replay_count":
-        game = replace(
-            game,
-            terminal_facts=replace(
-                facts, canonical_transition_count=facts.canonical_transition_count + 1
-            ),
-        )
-    else:
-        game = replace(
-            game,
-            terminal_facts=replace(
-                facts, physical_fireworks_score=facts.physical_fireworks_score + 1
-            ),
-        )
-    divergent = replace(corpus, games=(game, *corpus.games[1:]))
 
     with pytest.raises(SelectedRolloutTimingError) as failure:
-        execute_corpus_prefix(1, hsm_enabled=False, corpus=divergent)
+        execute_selected_rollout((game,), hsm_enabled=False)
     assert failure.value.code is expected_code
     assert failure.value.group is TimingFailureGroup.CORPUS_HISTORY
     assert failure.value.diagnostic is not None
     assert failure.value.diagnostic.game_index == 0
 
 
-@pytest.mark.parametrize("num_games", (False, 0, 11))
-def test_invalid_prefix_count_rejects_before_execution(corpus, num_games) -> None:
-    """Only integer corpus-prefix counts one through ten enter compilation."""
+@pytest.mark.parametrize("games", (False, (), (None,) * 11))
+def test_invalid_selected_games_reject_before_execution(games) -> None:
+    """Only tuples containing one through ten trusted games enter preparation."""
 
-    with pytest.raises(ValueError, match="integer from 1 to 10"):
-        execute_corpus_prefix(num_games, hsm_enabled=False, corpus=corpus)
+    with pytest.raises(ValueError, match="one through ten"):
+        execute_selected_rollout(games, hsm_enabled=False)

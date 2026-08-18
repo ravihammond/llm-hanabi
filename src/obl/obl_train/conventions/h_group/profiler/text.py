@@ -162,6 +162,7 @@ def _resource_rows(outcome: SuccessReport | FailureReport) -> tuple[str, ...]:
         "preparation": "Preparing the game state",
         "lowering": "Preparing executable game logic",
         "compilation": "Compiling the game logic",
+        "execution": "Executing requested games",
         "boundary_advancement": "Replaying earlier actions",
         "target_dispatch": "Starting boundary inspection",
         "target_synchronization": "Waiting for boundary inspection",

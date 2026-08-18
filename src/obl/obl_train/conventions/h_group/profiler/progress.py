@@ -6,7 +6,11 @@ import os
 from dataclasses import dataclass
 from typing import Literal, Mapping, TextIO, TypeAlias
 
-from .protocol import BoundaryCataloguePhase
+from .protocol import (
+    BOUNDARY_CATALOGUE_PHASES,
+    SELECTED_ROLLOUT_TIMING_PHASES,
+    BoundaryCataloguePhase,
+)
 
 LIVE_ANIMATION_INTERVAL_SECONDS = 0.16
 _FALLBACK_TERMINAL_COLUMNS = 80
@@ -17,6 +21,7 @@ _PHASE_DISPLAY_NAMES = {
     BoundaryCataloguePhase.PREPARATION: "Preparing the game state",
     BoundaryCataloguePhase.LOWERING: "Preparing executable game logic",
     BoundaryCataloguePhase.COMPILATION: "Compiling the game logic",
+    BoundaryCataloguePhase.EXECUTION: "Executing requested games",
     BoundaryCataloguePhase.BOUNDARY_ADVANCEMENT: "Replaying earlier actions",
     BoundaryCataloguePhase.TARGET_DISPATCH: "Starting inspection",
     BoundaryCataloguePhase.TARGET_SYNCHRONIZATION: "Inspecting boundary",
@@ -46,7 +51,7 @@ class BoundaryCatalogueProgressPlan:
     def phases(self) -> tuple[BoundaryCataloguePhase, ...]:
         """The established complete boundary lifecycle."""
 
-        return tuple(BoundaryCataloguePhase)
+        return BOUNDARY_CATALOGUE_PHASES
 
     @property
     def setup_lines(self) -> tuple[str, ...]:
@@ -90,7 +95,7 @@ class SelectedRolloutTimingProgressPlan:
     def phases(self) -> tuple[BoundaryCataloguePhase, ...]:
         """The fixed pre-execution timing lifecycle."""
 
-        return tuple(BoundaryCataloguePhase)[:4]
+        return SELECTED_ROLLOUT_TIMING_PHASES
 
     @property
     def setup_lines(self) -> tuple[str, ...]:
@@ -337,6 +342,13 @@ class _LineAdapter:
     def completed(self, row: _ProgressRow) -> None:
         """Emit every exact authoritative Timed Turn completion."""
 
+        if row.kind == "phase" and self._plan.accepts_timed_turns:
+            print(
+                f"Progress — {row.label} — {row.duration_text(0.0)}",
+                file=self._stream,
+                flush=True,
+            )
+            return
         if row.kind == "turn":
             if self._pending_turn_heartbeat is not None:
                 print(
@@ -415,7 +427,10 @@ class ProfilerProgress:
         if not self.plan.accepts_timed_turns:
             raise ValueError("Boundary Catalogue Inspection cannot observe Timed Turns")
         if isinstance(event, TimedTurnStarted):
+            completed_row = self._active
             self._settle_active(event.observed_at_seconds, completed=True)
+            if self._line is not None and completed_row is not None:
+                self._line.completed(completed_row)
             row = _ProgressRow(f"turn:{event.turn}", f"Turn {event.turn}", "turn")
             self._activate(row, event.received_at_seconds)
             return
@@ -473,7 +488,10 @@ class ProfilerProgress:
         if self._active is row:
             return
         observed_seconds = event.observed_at_seconds
+        completed_row = self._active
         self._settle_active(observed_seconds, completed=True)
+        if self._line is not None and completed_row is not None:
+            self._line.completed(completed_row)
         self._activate(row, observed_seconds)
 
     def _activate(self, row: _ProgressRow, elapsed_seconds: float) -> None:
