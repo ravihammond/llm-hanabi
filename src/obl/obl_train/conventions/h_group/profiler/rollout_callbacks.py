@@ -1,4 +1,4 @@
-"""Bracket one concurrent selected-action evaluation with ordered callbacks."""
+"""Fence and time one concurrent selected-action evaluation."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def bracket_selected_action(
     classify: Classification,
     collector: TimedTurnCollector,
 ) -> tuple[jnp.ndarray, FollowViolation]:
-    """Bracket one batched selected-action projection with ordered callbacks.
+    """Fence one batched selected-action projection between ordered callbacks.
 
     Args:
         turn: Scalar zero-based Timed Turn index passed to both host callbacks.
@@ -34,15 +34,15 @@ def bracket_selected_action(
         active: Boolean execution mask with shape ``[num_lanes]``. At least one
             lane must be active when the compiled branch invokes this function.
         classify: Static HSM-on or instrumentation-floor projection. It consumes
-            the batched lane, callback-returned actions, and active mask, and
-            returns Follow and Violation arrays with shape ``[num_lanes]``.
+            only the fenced batched lane, actions, and active mask, and returns
+            Follow and Violation arrays with shape ``[num_lanes]``.
         collector: Worker-local timing owner whose start and stop callbacks run
             on the host exactly once for this concurrent Timed Turn.
 
     Returns:
         The stop-callback-returned action array and Follow/Violation result. All
-        three arrays have shape ``[num_lanes]`` and preserve value ancestry from
-        start through classification and stop for the downstream transition.
+        three arrays have shape ``[num_lanes]`` and gate the downstream
+        transition and result carry.
 
     Raises:
         Exception: Propagates callback protocol failures and JAX callback,
@@ -65,12 +65,17 @@ def bracket_selected_action(
         active,
         ordered=True,
     )
-    classification = classify(lane, started_action, active)
+    # Ordered effects do not fence pure work, so every dynamic classifier input
+    # must cross this single boundary after the start callback completes.
+    fenced_lane, fenced_action, fenced_active = jax.lax.optimization_barrier(
+        (lane, started_action, active)
+    )
+    classification = classify(fenced_lane, fenced_action, fenced_active)
     stopped_action, follows, violates = io_callback(
         collector.stop_callback,
         (action_shape, bool_shape, bool_shape),
         turn,
-        started_action,
+        fenced_action,
         classification.follows,
         classification.violates,
         ordered=True,

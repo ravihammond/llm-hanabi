@@ -111,7 +111,7 @@ def rollout_jaxprs(corpus):
 
 
 def _callback_context(closed):
-    """Find the one parent equation whose branch directly owns both callbacks."""
+    """Find the parent equation whose branch directly owns timing callbacks."""
 
     for equation in closed.jaxpr.eqns:
         children = []
@@ -125,7 +125,7 @@ def _callback_context(closed):
                 for candidate in child.jaxpr.eqns
                 if candidate.primitive.name == "io_callback"
             ]
-            if len(callbacks) == 2:
+            if callbacks:
                 return closed, equation, child, callbacks
             found = _callback_context(child)
             if found is not None:
@@ -149,6 +149,18 @@ def _descendant_output_paths(closed, source, initial):
         for index, value in enumerate(closed.jaxpr.outvars)
         if id(value) in descendants
     }
+
+
+def _descendants_without_crossing(equations, sources, barrier):
+    """Trace data descendants while treating one barrier as a hard boundary."""
+
+    descendants = {id(source) for source in sources}
+    for equation in equations:
+        if equation is barrier:
+            continue
+        if any(id(value) in descendants for value in equation.invars):
+            descendants.update(id(value) for value in equation.outvars)
+    return descendants
 
 
 def _replay_lanes_to_boundary(
@@ -291,41 +303,52 @@ def test_complete_rollout_compiles_and_synchronizes_before_snapshot() -> None:
     ]
 
 
-def test_callbacks_are_ordered_batch_operations_around_exact_hsm(
+def test_closed_jaxpr_fences_dynamic_hsm_inputs_between_callbacks(
     rollout_jaxprs,
 ) -> None:
-    """Closed Jaxpr contains one ordered pair outside the selected-action vmap."""
+    """The compiled bracket fences HSM inputs and gates downstream owners."""
 
-    _initial, _disabled, enabled = rollout_jaxprs
-    _parent, _conditional, branch, callbacks = _callback_context(enabled)
-    start, stop = callbacks
-    selected_equations = [
+    initial, _disabled, enabled = rollout_jaxprs
+    parent, conditional, branch, callbacks = _callback_context(enabled)
+    equations = branch.jaxpr.eqns
+    barriers = [
         equation
-        for equation in branch.jaxpr.eqns
+        for equation in equations
+        if equation.primitive.name == "optimization_barrier"
+    ]
+    selected_equations = [
+        (index, equation)
+        for index, equation in enumerate(equations)
         if "vmap(selected_action_hsm)" in str(equation.source_info.name_stack)
     ]
+    lane_leaf_count = len(jax.tree_util.tree_leaves(initial.hsm_lane))
+    lane_inputs = branch.jaxpr.invars[3 : 3 + lane_leaf_count]
 
     assert len(callbacks) == 2
+    start, stop = callbacks
     assert all(callback.params["ordered"] for callback in callbacks)
     assert all(
         "vmap" not in str(callback.source_info.name_stack) for callback in callbacks
     )
     assert [value.aval.shape for value in start.outvars] == [(2,)]
     assert [value.aval.shape for value in stop.outvars] == [(2,), (2,), (2,)]
+    assert len(barriers) == 1
+    barrier = barriers[0]
+    barrier_index = equations.index(barrier)
+    assert equations.index(start) < barrier_index < equations.index(stop)
+    expected_inputs = (*lane_inputs, start.outvars[0], start.invars[2])
+    assert tuple(barrier.invars) == expected_inputs
     assert selected_equations
-
-
-def test_closed_jaxpr_proves_callback_value_ancestry(rollout_jaxprs) -> None:
-    """Selected evaluation feeds stop values that continue into both state owners."""
-
-    initial, _disabled, enabled = rollout_jaxprs
-    parent, conditional, branch, (start, stop) = _callback_context(enabled)
-    descendants = {id(start.outvars[0])}
-    for equation in branch.jaxpr.eqns:
-        if any(id(value) in descendants for value in equation.invars):
-            descendants.update(id(value) for value in equation.outvars)
-
-    assert all(id(value) in descendants for value in stop.invars[1:])
+    assert all(barrier_index < index for index, _equation in selected_equations)
+    unfenced_descendants = _descendants_without_crossing(
+        equations,
+        (*lane_inputs, *start.invars[1:]),
+        barrier,
+    )
+    assert all(
+        not any(id(value) in unfenced_descendants for value in equation.invars)
+        for _index, equation in selected_equations
+    )
     assert tuple(stop.outvars) == tuple(branch.jaxpr.outvars)
     paths = _descendant_output_paths(parent, conditional.outvars[0], initial)
     assert ".authority_state.turn" in paths
@@ -339,13 +362,24 @@ def test_closed_jaxpr_proves_callback_value_ancestry(rollout_jaxprs) -> None:
 
 
 def test_hsm_off_jaxpr_has_callbacks_but_no_traced_hsm_engine(rollout_jaxprs) -> None:
-    """The instrumentation floor is a separate static compiled specialization."""
+    """The instrumentation floor keeps the bracket without tracing the HSM."""
 
-    _initial, disabled, _enabled = rollout_jaxprs
+    initial, disabled, _enabled = rollout_jaxprs
     _parent, _conditional, branch, callbacks = _callback_context(disabled)
+    barriers = [
+        equation
+        for equation in branch.jaxpr.eqns
+        if equation.primitive.name == "optimization_barrier"
+    ]
+    lane_leaf_count = len(jax.tree_util.tree_leaves(initial.hsm_lane))
+    lane_inputs = branch.jaxpr.invars[3 : 3 + lane_leaf_count]
 
     assert len(callbacks) == 2
+    start, _stop = callbacks
     assert all(callback.params["ordered"] for callback in callbacks)
+    assert len(barriers) == 1
+    expected_inputs = (*lane_inputs, start.outvars[0], start.invars[2])
+    assert tuple(barriers[0].invars) == expected_inputs
     assert not any(
         "selected_action_hsm" in str(equation.source_info.name_stack)
         for equation in branch.jaxpr.eqns

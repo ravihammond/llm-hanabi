@@ -29,13 +29,23 @@ and frozen while longer histories continue; padding work cannot become a
 Canonical Transition. The last accepted action is classified and advanced
 before its lane freezes, so terminal actions are included.
 
-One ordered start callback and one ordered stop callback sit outside the
-selected-action `vmap`. The pair brackets only the concurrent
-`evaluate_selected_action` operation (or its static HSM-off replacement).
-Game Authority and `CanonicalReplay` advancement consume the stop-returned
-values and remain outside the authoritative interval. The worker's
-fixed-capacity collector requires exactly one contiguous start/stop pair and
-records exact integer nanoseconds plus the active-lane mask.
+One ordered start callback and one ordered stop callback provide the host
+timing effects outside the selected-action `vmap`. Ordered effects alone do not
+constrain ordinary pure calculations. The start-returned action, fixed-width
+HSM lane, and active-lane mask therefore cross one
+[`jax.lax.optimization_barrier`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.optimization_barrier.html)
+together, and the selected-action classifier consumes only those fenced
+values. This full-input fence prevents dynamic HSM work from moving before the
+start callback; selected-action ancestry alone would not fence work derived
+from the lane or mask. JAX's
+[effect-sequencing design](https://docs.jax.dev/en/latest/jep/10657-sequencing-effects.html)
+explains the separate role of ordered callback effects.
+
+The stop callback receives the fenced action and the classifier's Follow and
+Violation. Game Authority and `CanonicalReplay` advancement consume the
+stop-returned values and remain outside the authoritative interval. The
+worker's fixed-capacity collector requires exactly one contiguous start/stop
+pair and records exact integer nanoseconds plus the active-lane mask.
 
 After the single executable invocation, the complete result tree is passed to
 `jax.block_until_ready`; `jax.effects_barrier` then completes ordered callback
@@ -98,8 +108,8 @@ Partial progress is operational evidence, never successful timing data.
 HSM is statically enabled by default. `--disable-hsm` compiles a separate
 executable that replaces only the HSM body with same-shape false/false results;
 the same direct trusted-data path, finite rollout, ordered callbacks,
-synchronization, and execution validation remain. Its raw durations are an **instrumentation floor** for that
-invocation.
+full-input optimization barrier, synchronization, and execution validation
+remain. Its raw durations are an **instrumentation floor** for that invocation.
 
 The instrumentation floor has no numerical threshold, must not be subtracted
 from HSM-on timings as an exact uninstrumented HSM cost, does not prove
