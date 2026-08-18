@@ -177,6 +177,93 @@ def test_cli_reference_uses_the_installed_workload_union_options() -> None:
     assert "--workload" not in reference
 
 
+def test_cli_reference_publishes_compatibility_and_validation_contracts() -> None:
+    """Require every supported CLI route and fail-closed usage rule."""
+
+    reference = _read(REFERENCE_ROOT / "hsm-profiler-cli.md")
+    normalized = " ".join(reference.split())
+    for snippet in (
+        "--seed` / `--run-seed",
+        "--turn` / `--replay-boundary",
+        "--preset-actions` / `--preset-action-ids",
+        "only the prefix ending at the requested Replay Boundary is replayed",
+        "`--num-games` must be an integer from 1 through 10",
+        "Timing-only options are rejected with Boundary Catalogue Inspection",
+        "Boundary-only options are rejected with Selected Rollout Timing",
+        "Supplying both spellings of one logical alias is an error",
+    ):
+        assert snippet in normalized
+
+
+def test_timing_reference_publishes_lifecycle_measurement_and_result_contracts() -> None:
+    """Require lifecycle, progress, synchronization, schema, and atomicity guidance."""
+
+    reference = _read(
+        REFERENCE_ROOT / "hsm-profiler-selected-rollout-timing.md"
+    )
+    normalized = " ".join(reference.split())
+    for snippet in (
+        "one complete finite compiled invocation",
+        "one concurrent Timed Turn",
+        "outside the selected-action `vmap`",
+        "`jax.block_until_ready`",
+        "`jax.effects_barrier`",
+        "retained startup, preparation, lowering, and compilation rows",
+        "exact integer nanoseconds",
+        "`schema_version: 1`",
+        "`workload: selected_rollout_timing`",
+        "`kind: success`",
+        "`kind: failure`",
+        "raw JAXMARL score",
+        "physical fireworks score",
+        "independent terminal-cause Booleans",
+        "instrumented host-observed concurrent selected-action HSM makespan",
+        "not per-game latency",
+        "not pure-kernel latency",
+        "no partial Timed Turns, aggregates, or game-completion array",
+    ):
+        assert snippet in normalized
+
+
+def test_timing_reference_limits_hsm_off_to_an_instrumentation_floor() -> None:
+    """Require the HSM-off interpretation and all prohibited claims."""
+
+    reference = _read(
+        REFERENCE_ROOT / "hsm-profiler-selected-rollout-timing.md"
+    )
+    normalized = " ".join(reference.split())
+    for snippet in (
+        "instrumentation floor",
+        "no numerical threshold",
+        "must not be subtracted",
+        "does not prove correctness",
+        "does not prove benchmark acceptance",
+    ):
+        assert snippet in normalized
+
+
+def test_corpus_reference_publishes_schema_provenance_and_immutability() -> None:
+    """Require the complete operator contract for Preset Game Corpus v1."""
+
+    reference = _read(REFERENCE_ROOT / "hsm-profiler-preset-game-corpus.md")
+    normalized = " ".join(reference.split())
+    for snippet in (
+        "`document_schema_version: 1`",
+        "`corpus_schema_version: 1`",
+        "`willflame_hgroup_level1_5p_v1`",
+        "`direct env.reset(key_from_game_seed(game_seed))`",
+        "offline five-player native self-play",
+        "exactly one final Willflame END marker",
+        "all ten games validate before publication",
+        "atomic promotion",
+        "SHA-256",
+        "generation and dependency provenance",
+        "published v1 bytes are immutable",
+        "requires a new corpus version",
+    ):
+        assert snippet in normalized
+
+
 def test_current_architecture_record_matches_its_issue_neutral_generator() -> None:
     """Verify that the current record is reproducible from live ownership surfaces."""
 
