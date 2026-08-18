@@ -490,7 +490,10 @@ def test_injected_process_preserves_every_exact_completion_line(tmp_path: Path) 
     worker = tmp_path / "completed_turns_worker.py"
     worker.write_text(
         protocol_worker_source(
-            *(f"send(1, {{'phase': '{phase.value}'}})" for phase in tuple(BoundaryCataloguePhase)[:4]),
+            *(
+                f"send(1, {{'phase': '{phase.value}'}})"
+                for phase in tuple(BoundaryCataloguePhase)[:4]
+            ),
             "send(3, {'event': 'start', 'turn': 0})",
             "send(3, {'event': 'complete', 'turn': 0, 'duration_ns': 125000000})",
             "send(3, {'event': 'start', 'turn': 1})",
@@ -505,3 +508,35 @@ def test_injected_process_preserves_every_exact_completion_line(tmp_path: Path) 
     assert result.success is True
     assert output.count("Progress — Turn 0 — 0.125 s") == 1
     assert output.count("Progress — Turn 1 — 0.250 s") == 1
+
+
+def test_supervised_redirected_turn_heartbeat_uses_only_turn_vocabulary(
+    tmp_path: Path,
+) -> None:
+    """Supervised timing heartbeats omit boundary-specific resource details."""
+
+    worker = tmp_path / "heartbeat_timing_worker.py"
+    worker.write_text(
+        protocol_worker_source(
+            "import time",
+            *(
+                f"send(1, {{'phase': '{phase.value}'}})"
+                for phase in tuple(BoundaryCataloguePhase)[:4]
+            ),
+            "send(3, {'event': 'start', 'turn': 0})",
+            "time.sleep(0.15)",
+            "send(3, {'event': 'complete', 'turn': 0, 'duration_ns': 125000000})",
+            "send(2, {'outcome': 'success', 'host_result': {}})",
+        ),
+        encoding="utf-8",
+    )
+
+    result, output = _run_timing_worker(worker)
+
+    turn_lines = [line for line in output.splitlines() if " — Turn " in line]
+    assert result.success is True
+    assert len(turn_lines) >= 2
+    assert all(
+        re.fullmatch(r"Progress — Turn 0 — \d+\.\d{3} s", line)
+        for line in turn_lines
+    )

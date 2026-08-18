@@ -593,10 +593,15 @@ def supervise_profile_worker(
     progress_stream: TextIO | None = None,
     progress_plan: ProgressPlan | None = None,
 ) -> SupervisedRun:
-    """Own timeout, sampling, protocol ordering, and unconditional cleanup."""
+    """Own timeout, sampling, protocol ordering, and unconditional cleanup.
+
+    Args:
+        progress_plan: Closed workload plan. Defaults to Boundary Catalogue Inspection.
+    """
 
     supervisor_cpu_started = time.process_time()
     started = time.monotonic() if command_started is None else command_started
+    startup_observation = PhaseObservation(started_elapsed_seconds=0.0)
     progress_stream = sys.stdout if progress_stream is None else progress_stream
     selected_plan = progress_plan or BoundaryCatalogueProgressPlan()
     progress = ProfilerProgress(selected_plan, progress_stream)
@@ -612,9 +617,7 @@ def supervise_profile_worker(
         state=ProtocolState(workload=_progress_workload(selected_plan)),
         stdout_capture=BoundedStreamCapture(),
         stderr_capture=BoundedStreamCapture(),
-        observations={
-            ProfileWorkerPhase.STARTUP: PhaseObservation(started_elapsed_seconds=0.0)
-        },
+        observations={ProfileWorkerPhase.STARTUP: startup_observation},
         observed={},
         ownership_token=ownership_token,
     )
@@ -633,9 +636,8 @@ def supervise_profile_worker(
             )
         except OSError:
             close_descriptors(read_fd, write_fd)
-            progress.terminate(
-                ProgressTermination(success=False), time.monotonic() - started
-            )
+            failure = ProgressTermination(success=False)
+            progress.terminate(failure, time.monotonic() - started)
             return SupervisedRun(
                 success=False,
                 phases=(),
@@ -656,10 +658,9 @@ def supervise_profile_worker(
             termination_grace_seconds=termination_grace_seconds,
         )
 
+    maximum_lateness = completed.monitor.maximum_sample_lateness_seconds
     evidence = ProfileSupervisorEvidence(
-        maximum_sample_lateness_seconds=(
-            completed.monitor.maximum_sample_lateness_seconds
-        ),
+        maximum_sample_lateness_seconds=maximum_lateness,
         supervisor_cpu_seconds=max(0.0, time.process_time() - supervisor_cpu_started),
         cleanup_elapsed_seconds=completed.cleanup_elapsed_seconds,
         captured_stdout_bytes=len(runtime.stdout_capture.retained),

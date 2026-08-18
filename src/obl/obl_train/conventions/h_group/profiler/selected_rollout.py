@@ -539,7 +539,20 @@ def execute_corpus_prefix(
     clock_ns: Callable[[], int] = perf_counter_ns,
     event_sink: TimedTurnEventSink | None = None,
 ) -> SelectedRolloutResult:
-    """Compile and execute one complete consecutive corpus prefix."""
+    """Compile and execute one complete consecutive corpus prefix.
+
+    Args:
+        num_games: Number of consecutive corpus games selected from Game Seed zero.
+        hsm_enabled: Whether each Timed Turn evaluates the selected-action HSM.
+        corpus: Validated corpus override; the package-owned corpus is the default.
+        clock_ns: Authoritative worker clock sampled around each concurrent HSM
+            makespan after the start event and before the completion event.
+        event_sink: Optional receiver for transport copies emitted outside the
+            authoritative Timed Turn timestamps.
+
+    Returns:
+        The validated finite-rollout result and complete authoritative timings.
+    """
 
     if type(num_games) is not int or not 1 <= num_games <= 10:
         raise ValueError("Selected Rollout game count must be an integer from 1 to 10.")

@@ -26,7 +26,18 @@ class ProtocolError(ValueError):
 
 @dataclass
 class ProtocolState:
-    """Failure-atomic reduction of one bounded worker message stream."""
+    """Failure-atomic reduction of one bounded worker message stream.
+
+    Attributes:
+        workload: Closed workload whose protocol vocabulary is accepted.
+        phases: Validated lifecycle phases in receipt order.
+        timed_turns: Completed ``(turn, duration_ns)`` pairs in receipt order.
+        open_timed_turn: Started Timed Turn awaiting its matching completion.
+        terminal_received: Whether the one terminal frame has been received.
+        failure_kind: Validated worker failure category, if reported.
+        host_result: Complete successful worker payload, if reported.
+        host_failure: Complete failed worker payload, if reported.
+    """
 
     workload: ProfilerWorkload
     phases: list[ProfileWorkerPhase] = field(default_factory=list)
@@ -87,7 +98,16 @@ def read_protocol(
     *,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """Incrementally decode bounded frames outside the sampling loop."""
+    """Incrementally decode bounded frames outside the sampling loop.
+
+    Args:
+        stream: Worker protocol stream read through complete bounded frames.
+        messages: Bounded supervisor queue receiving decoded frame envelopes.
+        stop: Signal that abandons queue delivery during supervisor shutdown.
+        clock: Monotonic supervisor clock sampled immediately after each complete
+            frame read. Its receipt time is presentation-only and never replaces
+            authoritative worker timing.
+    """
 
     try:
         while True:

@@ -44,26 +44,31 @@ class BoundaryCatalogueProgressPlan:
 
     @property
     def phases(self) -> tuple[BoundaryCataloguePhase, ...]:
-        """Return the established complete boundary lifecycle."""
+        """The established complete boundary lifecycle."""
 
         return tuple(BoundaryCataloguePhase)
 
     @property
     def setup_lines(self) -> tuple[str, ...]:
-        """Preserve the boundary presenter's existing header vocabulary."""
+        """The boundary presenter's existing header vocabulary."""
 
         return ()
 
     @property
     def accepts_timed_turns(self) -> bool:
-        """Reject dynamic Timed Turn rows for boundary inspection."""
+        """Whether the plan accepts dynamic Timed Turn rows."""
 
         return False
 
 
 @dataclass(frozen=True)
 class SelectedRolloutTimingProgressPlan:
-    """Closed progress plan for one finite Selected Rollout Timing workload."""
+    """Closed progress plan for one finite Selected Rollout Timing workload.
+
+    Attributes:
+        game_seeds: Consecutive selected corpus Game Seeds starting at zero.
+        hsm_enabled: Whether the timed selected-action HSM is enabled.
+    """
 
     game_seeds: tuple[int, ...]
     hsm_enabled: bool
@@ -83,13 +88,13 @@ class SelectedRolloutTimingProgressPlan:
 
     @property
     def phases(self) -> tuple[BoundaryCataloguePhase, ...]:
-        """Return the fixed pre-execution timing lifecycle."""
+        """The fixed pre-execution timing lifecycle."""
 
         return tuple(BoundaryCataloguePhase)[:4]
 
     @property
     def setup_lines(self) -> tuple[str, ...]:
-        """Return timing coordinates kept out of compact Turn rows."""
+        """The timing coordinates kept out of compact Turn rows."""
 
         return (
             f"Games: {len(self.game_seeds)}",
@@ -99,7 +104,7 @@ class SelectedRolloutTimingProgressPlan:
 
     @property
     def accepts_timed_turns(self) -> bool:
-        """Permit dynamic Timed Turn rows after the fixed lifecycle."""
+        """Whether the plan accepts dynamic Timed Turn rows."""
 
         return True
 
@@ -111,7 +116,12 @@ ProgressPlan: TypeAlias = (
 
 @dataclass(frozen=True)
 class LifecycleProgress:
-    """One validated workload lifecycle observation."""
+    """One validated workload lifecycle observation.
+
+    Attributes:
+        phase: The observed phase in the shared profiler lifecycle.
+        observed_at_seconds: Supervisor elapsed time when the event was applied.
+    """
 
     phase: BoundaryCataloguePhase
     observed_at_seconds: float
@@ -119,7 +129,13 @@ class LifecycleProgress:
 
 @dataclass(frozen=True)
 class TimedTurnStarted:
-    """One validated Timed Turn start with a supervisor-only receipt time."""
+    """One validated Timed Turn start with a supervisor-only receipt time.
+
+    Attributes:
+        turn: Zero-based contiguous Timed Turn coordinate.
+        received_at_seconds: Supervisor receipt time used only for animation.
+        observed_at_seconds: Supervisor elapsed time when the event was applied.
+    """
 
     turn: int
     received_at_seconds: float
@@ -128,7 +144,12 @@ class TimedTurnStarted:
 
 @dataclass(frozen=True)
 class TimedTurnCompleted:
-    """One validated Timed Turn completion with its worker duration."""
+    """One validated Timed Turn completion with its worker duration.
+
+    Attributes:
+        turn: Zero-based contiguous Timed Turn coordinate.
+        duration_ns: Authoritative worker-observed duration in nanoseconds.
+    """
 
     turn: int
     duration_ns: int
@@ -139,7 +160,13 @@ ProgressEvent: TypeAlias = LifecycleProgress | TimedTurnStarted | TimedTurnCompl
 
 @dataclass(frozen=True)
 class ProgressTermination:
-    """Final presentation facts that do not alter transport or report truth."""
+    """Final presentation facts that do not alter transport or report truth.
+
+    Attributes:
+        success: Whether the supervised workload completed successfully.
+        phase_durations: Authoritative Boundary phase durations when available.
+        boundary_search: Boundary search counts used in phase detail output.
+    """
 
     success: bool
     phase_durations: Mapping[str, float | None] | None = None
@@ -287,7 +314,11 @@ class _LineAdapter:
     ) -> None:
         """Emit one caller-rate-limited stable running heartbeat."""
 
-        suffix = f" — {resource_detail}" if resource_detail else ""
+        suffix = (
+            f" — {resource_detail}"
+            if resource_detail and row.kind == "phase"
+            else ""
+        )
         duration = row.duration_text(now_seconds)
         if not self._plan.accepts_timed_turns:
             duration = f"{now_seconds:.3f} s"
