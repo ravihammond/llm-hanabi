@@ -1,11 +1,12 @@
 ---
 status: superseded
-superseded_by: "0023"
+superseded_by: "0024"
 ---
 
 # HSM Profiler Explains the Complete Action Space
 
-ADR 0023 supersedes this record. The installed profiler still explains every
+ADR 0024 supersedes this record. ADR 0023 first removed its shared-result and
+policy-proposal design. Boundary Catalogue Inspection still explains every
 authority-legal action from the same action-local solves, but policy proposals,
 selected-action projection, public result/telemetry schemas, and fixed report
 layout are no longer supported contracts.

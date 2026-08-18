@@ -1,22 +1,29 @@
 # H-Group runtime contract
 
-This phase of the canonical H-Group Semantic Model (HSM) has exactly two
-supported runtime pathways:
+The canonical H-Group Semantic Model (HSM) has one engine, two semantic
+operations, three workflows, and two external interfaces.
 
-1. selected-action training; and
-2. the installed `hsm-profiler` command.
+The semantic operations are:
 
-No generic evaluation mode, result union, or diagnostic API is a third
-pathway. `legacy-h-group-flat` is a separate reproduction-only verifier, not a
-canonical HSM execution pathway and never a fallback for HSM failure.
+1. `evaluate_selected_action`, shared by selected-action training and Selected
+   Rollout Timing; and
+2. `evaluate_profiled_catalogue`, used only by Boundary Catalogue Inspection.
 
-ADR [0023](../adr/0023-h-group-has-two-supported-runtime-pathways.md) governs
-this contract.
+The workflows are selected-action training, Boundary Catalogue Inspection, and
+Selected Rollout Timing. The external interfaces are the training package and
+the installed `hsm-profiler` process. No generic evaluation mode, shared rich
+result union, or diagnostic API adds an operation, workflow, or interface.
+`legacy-h-group-flat` is a separate reproduction-only verifier and never a
+fallback for HSM failure.
+
+ADR
+[0024](../adr/0024-h-group-supports-three-workflows-through-two-semantic-operations.md)
+governs this contract.
 
 ## Shared semantic engine
 
-The two pathways are thin consumers of one private in-process engine. They use
-the same implementation of:
+The three workflows are thin consumers of one private in-process engine. They
+use the same implementation of:
 
 - Canonical Transition normalization and HSM Archive State reduction;
 - observer-relative replay and boundary preparation;
@@ -29,8 +36,8 @@ the same implementation of:
 Historical accepted actions and current candidate actions lower through the
 same canonical rule and condition representation. There is one compiler, one
 physical solver, one feasible-world enumerator, one semantic rule
-implementation, one license reducer, and one archive reducer. Neither pathway
-may carry a parallel implementation or rerun semantics to produce detail.
+implementation, one license reducer, and one archive reducer. No workflow may
+carry a parallel implementation or rerun semantics to produce detail.
 
 `ActionLocalPlan`, boundary preparations, worker messages, internal tensors, collectors,
 rule tables, solver modules, report-model types, and telemetry transport are
@@ -55,6 +62,20 @@ valid:
 
 Both true is impossible. Empty feasibility is handled before universal or
 existential reduction and cannot become Follow by vacuous truth.
+
+## Semantic operations
+
+`evaluate_selected_action` accepts one authority-legal selected action at its
+pre-transition Replay Boundary and returns only `FollowViolation`. It owns no
+catalogue, beliefs, explanation, search, resource, timing, or report contract.
+Training and Selected Rollout Timing call this exact operation; neither wraps a
+second semantic implementation.
+
+`evaluate_profiled_catalogue` evaluates every authority-legal action at one
+unchanged Replay Boundary. It returns the command-private evidence from which
+Boundary Catalogue Inspection builds its legal-action catalogue, HSM Card
+Beliefs, explanations, search detail, and rich report. No other workflow calls
+or publishes this operation.
 
 ## Private capacity and schema proofs
 
@@ -133,11 +154,18 @@ Reward shaping, constraint cost, and learning remain caller-owned. Game lanes
 have independent archive and classification state; no batch-wide validity gate
 may suppress a contract-valid lane.
 
-## Installed profiler command
+## Profiler process ownership
 
-`uv run hsm-profiler` is the only rich HSM inspection interface. The supported
-caller seam is the installed process command plus its versioned structured
-output, not an in-process profiler library result.
+`uv run hsm-profiler` is the profiler process interface. The supported caller
+seam is the installed command plus its workload-specific versioned structured
+output, not an in-process profiler library result. The process owns both
+profiler workflows, their closed configuration union, workers, supervision,
+progress, output, resource sampling, and cleanup.
+
+## Boundary Catalogue Inspection
+
+Catalogue, HSM Card Belief, explanation, search, and rich report contracts in
+this document belong only to Boundary Catalogue Inspection.
 
 ### Replay and read-only boundary inspection
 
@@ -210,7 +238,7 @@ classification.
 
 ### Telemetry and supervision
 
-The profiler exclusively owns all HSM Profile Telemetry: exact calculation-work
+Boundary Catalogue Inspection owns its HSM Profile Telemetry: exact calculation-work
 counters, derived rates, synchronized phase timings, search detail, resource
 measurements, and optimization diagnostics. Device-side collection is
 fixed-shape and bounded for its compiled topology. The public contract is the
@@ -241,8 +269,35 @@ The command runs under a parent-owned subprocess supervisor with:
 Terminal animation and resource sampling have independent schedules. Worker
 framing, progress messages, envelopes, report classes, and cleanup mechanics
 remain private. Malformed input, worker failure, timeout, or malformed terminal
-framing produces a nonzero process exit. A failed run publishes no partial HSM
+framing produces a nonzero process exit. A failed inspection publishes no partial HSM
 Card Beliefs or action classifications as valid output.
+
+## Selected Rollout Timing
+
+Selected Rollout Timing is the profiler workload for complete finite games
+from the versioned Preset Game Corpus. It direct-resets consecutive Game Seeds,
+executes the requested fixed-width batch to each lane's terminal state, and
+uses `evaluate_selected_action` once for every active lane at each Timed Turn.
+The accepted terminal action is classified and appended to Game Authority and
+`CanonicalReplay` before its lane freezes; lanes do not reset.
+
+Ordered callbacks bracket the concurrent selected-action semantic operation.
+Their fixed-capacity collector records one exact host-observed duration per
+Timed Turn, not per-game attribution. Compilation is excluded, authority
+advancement remains outside the interval, completed lanes remain frozen, and
+the full result plus ordered effects synchronize before validation or report
+construction.
+
+The workload owns timing progress, timing-specific HSM Profile Telemetry,
+terminal validation, a separate versioned success/failure result, and compact
+human output. It owns no catalogue, HSM Card Beliefs, explanations, or search detail.
+It does not load a model or select an action. Failures are atomic and publish no
+partial Timed Turns, aggregates, or game-completion array as successful data.
+
+The installed profiler process retains deadline, bounded transport and output,
+process-tree resource sampling, process isolation, failure precedence, and
+unconditional cleanup for this workload. These responsibilities do not enter
+the canonical engine or the training package interface.
 
 ## Removed and unsupported pathways
 

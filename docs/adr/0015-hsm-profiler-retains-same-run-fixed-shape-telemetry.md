@@ -1,13 +1,14 @@
 ---
 status: superseded
-superseded_by: "0023"
+superseded_by: "0024"
 ---
 
 # HSM Profiler Retains Same-Run Fixed-Shape Telemetry
 
-ADR 0023 supersedes the selected-action sidecar and the public telemetry shape
-described here. Same-solve, bounded profiler telemetry remains authoritative
-only through the installed profiler command under ADR 0023.
+ADR 0024 supersedes the selected-action sidecar and the public telemetry shape
+described here. ADR 0023 first removed that design during the two-workflow
+migration. Current workload-specific HSM Profile Telemetry is authoritative
+only through the installed profiler process interface under ADR 0024.
 
 The selected-action HSM profiler retains a fixed-shape telemetry sidecar from
 the same exact evaluation that produces the compact selected-action outcome. It

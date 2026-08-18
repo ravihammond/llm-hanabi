@@ -1,13 +1,14 @@
 ---
 status: superseded
-superseded_by: "0023"
+superseded_by: "0024"
 ---
 
 # HSM Profiler Inspects Read-Only Boundaries
 
-ADR 0023 supersedes this record while retaining read-only Replay Boundary
-inspection. Optional policy proposals, selected-action evaluation sidecars,
-and the old public catalogue-result contract are removed.
+ADR 0024 supersedes this record while retaining read-only Replay Boundary
+inspection as Boundary Catalogue Inspection. ADR 0023 first removed optional
+policy proposals, selected-action evaluation sidecars, and the old public
+catalogue-result contract.
 
 ADR 0018 preserves this record's read-only boundary contract while
 parameterizing it for two through five players and factoring the internal
