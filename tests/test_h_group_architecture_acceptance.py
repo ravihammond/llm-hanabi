@@ -409,22 +409,24 @@ def test_corpus_reference_separates_trusted_runtime_from_authoring_assurance() -
     reference = _read(REFERENCE_ROOT / "hsm-profiler-preset-game-corpus.md")
     normalized = " ".join(reference.split())
     for snippet in (
-        "`document_schema_version: 1`",
-        "`corpus_schema_version: 1`",
         "`willflame_hgroup_level1_5p_v1`",
-        "`direct env.reset(key_from_game_seed(game_seed))`",
+        "trusted committed input",
+        "ordered Canonical Action ID sequences",
+        "load → prepare → lower → compile → execute",
+        "actual Game Authority and `CanonicalReplay` execution",
         "offline five-player native self-play",
         "exactly one final Willflame END marker",
-        "all ten games validate before publication",
-        "atomic promotion",
-        "SHA-256",
-        "generation and dependency provenance",
-        "The installed path does not compute a SHA-256 digest",
-        "invoke strict schema or provenance validation",
-        "semantically replay any game before preparation",
-        "requires a new corpus version",
+        "atomic replacement",
     ):
         assert snippet in normalized
+    for retired in (
+        "checksum",
+        "provenance",
+        "immutable bytes",
+        "all ten games validate",
+        "malformed-corpus rejection",
+    ):
+        assert retired not in normalized.lower()
 
 
 def test_current_architecture_record_matches_its_issue_neutral_generator() -> None:

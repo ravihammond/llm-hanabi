@@ -82,8 +82,8 @@ READER_REQUIREMENTS = {
         "It is one wall-clock makespan for all active lanes at one compiled loop position",
     ),
     "docs/reference/hsm-profiler-preset-game-corpus.md": (
-        "Preset Game Corpus v1 is trusted package-owned input to Selected Rollout Timing",
-        "The installed path does not compute a SHA-256 digest",
+        "Preset Game data is trusted committed input to Selected Rollout Timing",
+        "load → prepare → lower → compile → execute",
     ),
 }
 PROHIBITED_CURRENT_CLAIMS = (

@@ -14,10 +14,6 @@ from obl.obl_train.conventions.h_group.profiler import selected_rollout
 from obl.obl_train.conventions.h_group.profiler.rollout_callbacks import (
     bracket_selected_action,
 )
-from obl.obl_train.conventions.h_group.profiler.corpus_types import (
-    PresetGameCorpus,
-    TrustedPresetGame,
-)
 from obl.obl_train.conventions.h_group.profiler.rollout_execution import (
     execute_compiled_rollout,
 )
@@ -25,13 +21,11 @@ from obl.obl_train.conventions.h_group.profiler.progress import (
     SelectedRolloutTimingProgressPlan,
 )
 from obl.obl_train.conventions.h_group.profiler.protocol import BoundaryCataloguePhase
-from obl.obl_train.conventions.h_group.profiler.corpus import (
-    load_preset_game_corpus,
-)
 from obl.obl_train.conventions.h_group.profiler.selected_rollout import (
     execute_selected_rollout,
 )
 from obl.obl_train.conventions.h_group.profiler.trusted_preset_games import (
+    TrustedPresetGame,
     load_trusted_preset_games,
 )
 from obl.obl_train.conventions.h_group.profiler.timing_collector import (
@@ -65,23 +59,17 @@ from obl.obl_train.conventions.h_group.replay import CanonicalReplay
 
 @pytest.fixture(scope="module")
 def corpus():
-    """Load the validated immutable corpus once for complete-call tests."""
+    """Load trusted action sequences once for complete-call tests."""
 
-    return load_preset_game_corpus()
+    return load_trusted_preset_games(10)
 
 
-def _trusted_games(corpus: PresetGameCorpus, count: int) -> tuple[TrustedPresetGame, ...]:
-    """Project legacy assurance records onto the direct runtime contract."""
+def _trusted_games(
+    corpus: tuple[TrustedPresetGame, ...], count: int
+) -> tuple[TrustedPresetGame, ...]:
+    """Select a requested trusted action-sequence prefix."""
 
-    return tuple(
-        TrustedPresetGame(
-            game.case_id,
-            game.game_index,
-            game.game_seed,
-            game.canonical_action_ids,
-        )
-        for game in corpus.games[:count]
-    )
+    return corpus[:count]
 
 
 @pytest.fixture(scope="module")
@@ -164,14 +152,14 @@ def _descendant_output_paths(closed, source, initial):
 
 
 def _replay_lanes_to_boundary(
-    corpus: PresetGameCorpus, boundary: int
+    corpus: tuple[TrustedPresetGame, ...], boundary: int
 ) -> tuple[CanonicalReplay, list]:
     """Build independent lane archives immediately before one corpus action."""
 
     environment = jaxmarl.make("hanabi", num_agents=5)
     replay = CanonicalReplay()
     lanes = []
-    for game in corpus.games[:2]:
+    for game in corpus[:2]:
         reset_key = key_from_game_seed(game.game_seed)
         _, authority_state = environment.reset(reset_key)
         lane = replay.initialize_from_authority(
@@ -427,7 +415,7 @@ def test_hsm_on_matches_direct_selected_action_for_every_active_lane(
         actions = jnp.asarray(
             [
                 (
-                    corpus.games[lane_index].canonical_action_ids[boundary]
+                    corpus[lane_index].canonical_action_ids[boundary]
                     if is_active
                     else -1
                 )
@@ -743,7 +731,7 @@ def test_heterogeneous_prefix_retains_terminal_actions_and_facts(
     for lane, count in enumerate((53, 51)):
         np.testing.assert_array_equal(
             result.hsm_lane.archive.transition_action_id[lane, :count],
-            corpus.games[lane].canonical_action_ids,
+            corpus[lane].canonical_action_ids,
         )
     assert result.transition_counts.tolist() == [53, 51]
     assert result.authority_turn_counts.tolist() == [53, 51]
@@ -791,7 +779,7 @@ def test_divergent_history_rejects_complete_invocation(
     with pytest.raises(SelectedRolloutTimingError) as failure:
         execute_selected_rollout((game,), hsm_enabled=False)
     assert failure.value.code is expected_code
-    assert failure.value.group is TimingFailureGroup.CORPUS_HISTORY
+    assert failure.value.group is TimingFailureGroup.EXECUTION_INTEGRITY
     assert failure.value.diagnostic is not None
     assert failure.value.diagnostic.game_index == 0
 

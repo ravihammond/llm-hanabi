@@ -1,7 +1,7 @@
 # Selected Rollout Timing
 
 Selected Rollout Timing measures the selected-action HSM integration while
-completing one through ten five-player games from the immutable [Preset Game
+completing one through ten five-player games from the trusted [Preset Game
 Corpus](hsm-profiler-preset-game-corpus.md). It calls the exact
 `evaluate_selected_action` operation used by selected-action training and does
 not load a policy or include action selection.
@@ -16,9 +16,8 @@ duration for an individual game.
 
 One request decodes only the trusted corpus prefix `0..N-1`, direct-resets those
 Game Seeds, and creates a compilation width of exactly `N`. Preparation
-initializes raw Game Authority plus `CanonicalReplay` without checksum, strict
-schema, provenance, Seeded Initial Layout, stored-terminal-fact, or whole-corpus
-semantic preflight. The workload
+initializes raw Game Authority plus `CanonicalReplay` directly from the
+requested committed action sequences. The workload
 then lowers and compiles a fixed-width batch-level scalar loop before starting
 one complete finite compiled invocation. Compilation is never part of a Timed
 Turn.
@@ -83,7 +82,7 @@ fireworks, and deck exhaustion. Coincident causes remain independently true.
 
 ## Atomic failure result
 
-Any packaged-data decoding failure or invalid executed history, illegal action, chronology divergence, HSM or
+Any invalid executed history, illegal action, chronology divergence, HSM or
 rollout failure, callback or mask defect, synchronization failure, malformed
 protocol, timeout, bounded-stream failure, worker crash, unexpected exit, or
 cleanup failure aborts the whole invocation. Cleanup failure overrides an

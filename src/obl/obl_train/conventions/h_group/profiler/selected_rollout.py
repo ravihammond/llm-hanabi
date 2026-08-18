@@ -17,7 +17,6 @@ from llm_hanabi.game_seed import (
 
 from ..projections.selected import FollowViolation, evaluate_selected_action
 from ..replay import CanonicalReplay, HGroupLaneState
-from .corpus_types import TrustedPresetGame
 from .protocol import BoundaryCataloguePhase
 from .rollout_callbacks import bracket_selected_action
 from .rollout_execution import execute_compiled_rollout
@@ -32,6 +31,7 @@ from .timing_failure import (
     TimingFailureCode,
 )
 from .transition import accept_transition, validate_transition
+from .trusted_preset_games import TrustedPresetGame
 
 MAX_TRANSITIONS = 72
 

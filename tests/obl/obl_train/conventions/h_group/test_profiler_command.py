@@ -476,7 +476,7 @@ def test_installed_legacy_boundary_preserves_exact_rich_contract(
 
 
 @pytest.mark.jax
-def test_installed_one_game_reaches_direct_execution_without_semantic_preflight(
+def test_installed_one_game_uses_direct_preparation_and_execution(
     tmp_path: Path,
 ) -> None:
     """Complete requested games with real HSM-off timing and no timing ceiling."""
@@ -522,7 +522,6 @@ def test_installed_one_game_reaches_direct_execution_without_semantic_preflight(
     assert [completed.stdout.index(phase) for phase in phases] == sorted(
         completed.stdout.index(phase) for phase in phases
     )
-    assert "Semantically replay" not in completed.stdout
     timed_turns = outcome["timed_turns"]
     assert outcome["summary"]["timed_turn_count"] == 53
     assert [row["turn"] for row in timed_turns] == list(range(53))
