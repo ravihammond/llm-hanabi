@@ -8,7 +8,6 @@ from typing import Any, ClassVar
 import jax
 import numpy as np
 
-from .corpus_types import TrustedPresetGame
 from .selected_rollout import (
     SelectedRolloutResult,
     validate_selected_rollout_result,
@@ -24,6 +23,7 @@ from .trusted_preset_games import (
     PRESET_GAME_CORPUS_VERSION,
     PRESET_GAME_NUM_PLAYERS,
     PRESET_GAME_RUN_SEED,
+    TrustedPresetGame,
 )
 
 TIMING_SCHEMA_VERSION = 1

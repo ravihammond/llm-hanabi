@@ -71,7 +71,7 @@ def test_timing_failure_groups_own_bounded_coordinate_diagnostics() -> None:
     structured = selected_rollout_timing_structured_result(report)
     outcome = structured["outcome"]
     assert outcome["kind"] == "failure"
-    assert outcome["group"] == TimingFailureGroup.CORPUS_HISTORY.value
+    assert outcome["group"] == TimingFailureGroup.EXECUTION_INTEGRITY.value
     assert outcome["code"] == TimingFailureCode.HISTORY_DIVERGENCE.value
     diagnostic_outcome = outcome["diagnostic"]
     observed = diagnostic_outcome["observed"]
@@ -101,9 +101,15 @@ def test_timing_failure_groups_own_bounded_coordinate_diagnostics() -> None:
 
 
 def test_stable_codes_cover_all_three_timing_owned_failure_groups() -> None:
-    """Corpus, runtime, and supervision defects cannot share a vague category."""
+    """Execution, runtime, and supervision defects have stable categories."""
 
-    assert TimingFailureCode.CORPUS_INVALID.group is TimingFailureGroup.CORPUS_HISTORY
+    assert (
+        TimingFailureCode.ILLEGAL_ACTION.group
+        is TimingFailureGroup.EXECUTION_INTEGRITY
+    )
+    assert "CORPUS_INVALID" not in TimingFailureCode.__members__
+    assert "HISTORY_INVALID" not in TimingFailureCode.__members__
+    assert "CORPUS_HISTORY" not in TimingFailureGroup.__members__
     assert (
         TimingFailureCode.CALLBACK_PROTOCOL.group is TimingFailureGroup.ROLLOUT_RUNTIME
     )

@@ -35,8 +35,7 @@ HSM is enabled unless `--disable-hsm` is present.
 Selected Rollout Timing treats the packaged action sequences as trusted project
 data. It decodes only the requested ordered prefix, then reports real runtime
 boundaries for startup/import, requested-game preparation, JAX lowering, JAX
-compilation, and execution. It does not checksum, schema-validate, or
-semantically replay the corpus during an installed invocation.
+compilation, and execution.
 
 `--inspect-boundary` selects Boundary Catalogue Inspection. For compatibility,
 supplying any boundary-only coordinate without a selector also selects that

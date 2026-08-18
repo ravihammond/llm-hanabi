@@ -1,4 +1,13 @@
-"""Offline Willflame corpus-candidate generation behavior."""
+"""Offline Preset Game authoring behavior."""
+
+import json
+from types import SimpleNamespace
+
+from scripts.preset_game_corpus_authoring import (
+    build_trusted_action_sequences,
+    canonical_asset_bytes,
+    publish_asset_bytes,
+)
 
 from willflame_interface.bridge import (
     ACTION_COLOUR,
@@ -66,9 +75,7 @@ def test_native_self_play_uses_supplied_five_player_layout() -> None:
 def test_game_seed_zero_generates_one_terminal_dual_authority_candidate() -> None:
     """One public seed yields a natural, terminal, authority-valid candidate."""
 
-    from obl.obl_train.conventions.h_group.profiler.corpus_generation import (
-        generate_game_candidate,
-    )
+    from scripts.preset_game_corpus_authoring import generate_game_candidate
 
     candidate = generate_game_candidate(0)
 
@@ -102,3 +109,22 @@ def test_game_seed_zero_generates_one_terminal_dual_authority_candidate() -> Non
             terminal.deck_exhausted,
         )
     ) >= 1
+
+
+def test_offline_authoring_publishes_ordered_sequences_atomically(tmp_path) -> None:
+    """Reviewed generation output replaces the trusted asset in one operation."""
+
+    candidates = [
+        SimpleNamespace(game_seed=index, canonical_action_ids=(index, index + 1))
+        for index in range(10)
+    ]
+    document = build_trusted_action_sequences(candidates)
+    payload = canonical_asset_bytes(document)
+    destination = tmp_path / "preset_game_corpus_v1.json"
+    destination.write_bytes(b"previous asset\n")
+
+    publish_asset_bytes(payload, destination)
+
+    assert document == [[index, index + 1] for index in range(10)]
+    assert json.loads(destination.read_bytes()) == document
+    assert destination.read_bytes() == payload

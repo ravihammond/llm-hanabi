@@ -14,7 +14,7 @@ MAX_DIAGNOSTIC_FACT_CHARACTERS = 256
 class TimingFailureGroup(str, Enum):
     """Closed timing-owned failure categories."""
 
-    CORPUS_HISTORY = "corpus_history"
+    EXECUTION_INTEGRITY = "execution_integrity"
     ROLLOUT_RUNTIME = "rollout_runtime"
     SHARED_SUPERVISION = "shared_supervision"
 
@@ -22,8 +22,6 @@ class TimingFailureGroup(str, Enum):
 class TimingFailureCode(str, Enum):
     """Stable failure codes for every fatal timing owner."""
 
-    CORPUS_INVALID = "CORPUS_INVALID"
-    HISTORY_INVALID = "HISTORY_INVALID"
     ILLEGAL_ACTION = "ILLEGAL_ACTION"
     TERMINAL_CHRONOLOGY = "TERMINAL_CHRONOLOGY"
     HISTORY_DIVERGENCE = "HISTORY_DIVERGENCE"
@@ -45,13 +43,11 @@ class TimingFailureCode(str, Enum):
         """Return the one timing-owned category for this stable code."""
 
         if self in {
-            self.CORPUS_INVALID,
-            self.HISTORY_INVALID,
             self.ILLEGAL_ACTION,
             self.TERMINAL_CHRONOLOGY,
             self.HISTORY_DIVERGENCE,
         }:
-            return TimingFailureGroup.CORPUS_HISTORY
+            return TimingFailureGroup.EXECUTION_INTEGRITY
         if self in {
             self.CALLBACK_PROTOCOL,
             self.CALLBACK_MASK,

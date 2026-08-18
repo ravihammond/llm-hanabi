@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from dataclasses import dataclass
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Iterable, Mapping
 
 import jax.numpy as jnp
 import jaxmarl
@@ -21,9 +25,9 @@ from willflame_interface.bridge import (
 )
 from willflame_interface.native_self_play import run_native_self_play
 
-from ..replay import CanonicalReplay
-from .preset import ProfileStepState
-from .transition import accept_transition
+from obl.obl_train.conventions.h_group.replay import CanonicalReplay
+from obl.obl_train.conventions.h_group.profiler.preset import ProfileStepState
+from obl.obl_train.conventions.h_group.profiler.transition import accept_transition
 
 NUM_PLAYERS = 5
 HAND_SIZE = 4
@@ -230,3 +234,41 @@ def _non_boolean_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise RuntimeError(f"Willflame {name} must be an integer.")
     return value
+
+
+def build_trusted_action_sequences(
+    candidates: Iterable[GeneratedGameCandidate],
+) -> list[list[int]]:
+    """Project ten ordered generated games into the trusted runtime asset."""
+
+    ordered = list(candidates)
+    if len(ordered) != 10:
+        raise ValueError("Preset Game authoring requires exactly ten candidates.")
+    if any(candidate.game_seed != index for index, candidate in enumerate(ordered)):
+        raise ValueError("Generated candidates must be ordered by Game Seed.")
+    return [list(candidate.canonical_action_ids) for candidate in ordered]
+
+
+def canonical_asset_bytes(action_sequences: list[list[int]]) -> bytes:
+    """Encode reviewed trusted action sequences as compact deterministic JSON."""
+
+    return (json.dumps(action_sequences, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def publish_asset_bytes(payload: bytes, destination: Path) -> None:
+    """Atomically replace the reviewed trusted asset without runtime validation."""
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=destination.parent,
+        prefix=f".{destination.name}.",
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_name, destination)
+    except BaseException:
+        Path(temporary_name).unlink(missing_ok=True)
+        raise
