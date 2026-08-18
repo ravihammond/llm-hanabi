@@ -14,6 +14,9 @@ import pytest
 from obl.obl_train.conventions.h_group.profiler.configuration import (
     parse_profile_args,
 )
+from obl.obl_train.conventions.h_group.profiler.protocol import (
+    BoundaryCataloguePhase,
+)
 from obl.obl_train.conventions.h_group.profiler.timing_configuration import (
     SelectedRolloutTimingConfig,
 )
@@ -22,7 +25,9 @@ from obl.obl_train.conventions.h_group.profiler.worker import (
     encode_profile_config,
 )
 from tests.obl.obl_train.conventions.h_group.profiler_command_test_support import (
+    host_result,
     protocol_worker_source,
+    run_command,
 )
 
 
@@ -134,6 +139,16 @@ def _encoded_payload(payload: object) -> str:
     return base64.urlsafe_b64encode(encoded).decode("ascii")
 
 
+def _mapping_keys(value: object) -> set[str]:
+    """Collect exact JSON object keys without conflating key substrings."""
+
+    if isinstance(value, dict):
+        return set(value).union(*(_mapping_keys(item) for item in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_mapping_keys(item) for item in value))
+    return set()
+
+
 def _timing_payload() -> dict[str, object]:
     """Return the exact closed timing worker request field set."""
 
@@ -236,6 +251,37 @@ def _timing_success() -> dict[str, object]:
     }
 
 
+def _complete_corpus_timing_success() -> dict[str, object]:
+    """Return a complete ten-game timing success from an external worker."""
+
+    seeds = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    success = _timing_success()
+    context = dict(success["context"])
+    context.update(
+        {
+            "requested_game_count": 10,
+            "game_indexes": seeds,
+            "game_seeds": seeds,
+            "hsm_enabled": False,
+        }
+    )
+    game_template = dict(success["games"][0])
+    success["context"] = context
+    success["timed_turns"] = [
+        {"turn": 0, "active_game_seeds": seeds, "duration_ns": 7}
+    ]
+    success["games"] = [
+        {
+            **game_template,
+            "corpus_case_id": f"willflame_hgroup_level1_5p_v1_game_{seed}",
+            "game_index": seed,
+            "game_seed": seed,
+        }
+        for seed in seeds
+    ]
+    return success
+
+
 def _run_timing_command(
     tmp_path: Path,
     *arguments: str,
@@ -332,9 +378,104 @@ def test_installed_timing_rejects_internally_inconsistent_success_atomically(
         assert forbidden not in encoded
 
 
+def test_installed_hsm_off_accepts_complete_corpus_result(tmp_path: Path) -> None:
+    """The installed process validates all ten selected HSM-off games."""
+
+    completed, report = _run_timing_command(
+        tmp_path,
+        "--num-games",
+        "10",
+        "--disable-hsm",
+        success_payload=_complete_corpus_timing_success(),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    outcome = report["outcome"]
+    expected_seeds = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert outcome["kind"] == "success"
+    assert outcome["context"]["game_indexes"] == expected_seeds
+    assert outcome["context"]["game_seeds"] == expected_seeds
+    assert outcome["context"]["hsm_enabled"] is False
+    assert outcome["timed_turns"] == [
+        {"turn": 0, "active_game_seeds": expected_seeds, "duration_ns": 7}
+    ]
+    assert outcome["summary"] == {
+        "timed_turn_count": 1,
+        "total_duration_ns": 7,
+        "arithmetic_mean_duration_ns": 7.0,
+    }
+    assert [game["game_seed"] for game in outcome["games"]] == expected_seeds
+    assert all(game["status"] == "completed" for game in outcome["games"])
+    assert "HSM: disabled — instrumentation floor" in completed.stdout
+
+
+def test_installed_legacy_boundary_preserves_exact_rich_contract(
+    tmp_path: Path,
+) -> None:
+    """The exact legacy invocation retains only the rich boundary contract."""
+
+    worker = tmp_path / "boundary_worker.py"
+    worker.write_text(
+        protocol_worker_source(
+            *(
+                f"send(1, {{'phase': '{phase.value}'}})"
+                for phase in BoundaryCataloguePhase
+            ),
+            f"send(2, {{'outcome': 'success', 'host_result': {host_result()!r}}})",
+        ),
+        encoding="utf-8",
+    )
+
+    completed, report = run_command(tmp_path, (sys.executable, str(worker)))
+
+    assert completed.returncode == 0, completed.stderr
+    assert set(report) == {"schema_version", "outcome"}
+    assert report["schema_version"] == 5
+    outcome = report["outcome"]
+    assert set(outcome) == {
+        "kind",
+        "coordinates",
+        "played_actions",
+        "turn_order",
+        "players",
+        "game_rows",
+        "authority",
+        "beliefs",
+        "classifications",
+        "summary",
+        "calculation",
+        "timings",
+        "transfer",
+        "replay",
+        "catalogue",
+        "resources",
+        "terminal",
+        "presentations",
+    }
+    assert outcome["kind"] == "success"
+    assert outcome["played_actions"] == []
+    assert "Discard card 0 (0)  ✓ FOLLOWS" in completed.stdout
+    assert "Target: Known trash ✓" in completed.stdout
+    assert "Exact solver invocations: 1" in completed.stdout
+    keys = _mapping_keys(report)
+    for timing_field in (
+        "timed_turns",
+        "games",
+        "measurement",
+        "hsm_enabled",
+        "active_game_seeds",
+        "duration_ns",
+    ):
+        assert timing_field not in keys
+    for timing_heading in ("TIMED TURNS", "TIMING SUMMARY", "GAME COMPLETION"):
+        assert timing_heading not in completed.stdout
+
+
 @pytest.mark.jax
-def test_installed_hsm_off_times_one_complete_corpus_game(tmp_path: Path) -> None:
-    """The real static HSM-off worker retains finite rollout and validation."""
+def test_installed_hsm_off_times_requested_cpu_games_without_ceiling(
+    tmp_path: Path,
+) -> None:
+    """Real HSM-off timing completes requested games without a timing ceiling."""
 
     report_path = tmp_path / "real-timing.json"
     completed = subprocess.run(
@@ -342,6 +483,8 @@ def test_installed_hsm_off_times_one_complete_corpus_game(tmp_path: Path) -> Non
             "uv",
             "run",
             "hsm-profiler",
+            "--num-games",
+            "2",
             "--disable-hsm",
             "--json-output",
             str(report_path),
@@ -358,12 +501,38 @@ def test_installed_hsm_off_times_one_complete_corpus_game(tmp_path: Path) -> Non
     outcome = report["outcome"]
     assert completed.returncode == 0, completed.stderr
     assert outcome["kind"] == "success"
+    assert outcome["context"]["jax_backend"] == "cpu"
     assert outcome["context"]["hsm_enabled"] is False
-    assert outcome["context"]["game_indexes"] == [0]
-    assert outcome["context"]["game_seeds"] == [0]
+    assert outcome["context"]["requested_game_count"] == 2
+    assert outcome["context"]["game_indexes"] == [0, 1]
+    assert outcome["context"]["game_seeds"] == [0, 1]
+    assert "HSM: disabled — instrumentation floor" in completed.stdout
+    timed_turns = outcome["timed_turns"]
     assert outcome["summary"]["timed_turn_count"] == 53
-    assert len(outcome["timed_turns"]) == 53
-    assert outcome["games"][0]["status"] == "completed"
+    assert [row["turn"] for row in timed_turns] == list(range(53))
+    assert all(type(row["duration_ns"]) is int for row in timed_turns)
+    assert all(row["duration_ns"] > 0 for row in timed_turns)
+    assert [row["active_game_seeds"] for row in timed_turns[:51]] == [
+        [0, 1]
+    ] * 51
+    assert [row["active_game_seeds"] for row in timed_turns[51:]] == [[0], [0]]
+    exact_total = sum(row["duration_ns"] for row in timed_turns)
+    assert outcome["summary"]["total_duration_ns"] == exact_total
+    assert outcome["summary"]["arithmetic_mean_duration_ns"] == exact_total / 53
+    assert [
+        (
+            game["game_seed"],
+            game["status"],
+            game["action_count"],
+            game["terminal_timed_turn"],
+            game["authority_turn_count"],
+            game["canonical_transition_count"],
+        )
+        for game in outcome["games"]
+    ] == [
+        (0, "completed", 53, 52, 53, 53),
+        (1, "completed", 51, 50, 51, 51),
+    ]
 
 
 def test_installed_help_shows_every_canonical_and_compatibility_example() -> None:
