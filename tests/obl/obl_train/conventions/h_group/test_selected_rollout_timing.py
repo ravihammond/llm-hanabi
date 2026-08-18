@@ -31,6 +31,11 @@ from obl.obl_train.conventions.h_group.profiler.timing_collector import (
     TimedTurnCollector,
     TimedTurnMeasurement,
 )
+from obl.obl_train.conventions.h_group.profiler.timing_failure import (
+    SelectedRolloutTimingError,
+    TimingFailureCode,
+    TimingFailureGroup,
+)
 from obl.obl_train.conventions.h_group.profiler.timing_report import (
     SelectedRolloutTimingFailure,
     SelectedRolloutTimingReport,
@@ -636,6 +641,7 @@ def test_timing_result_union_is_closed_and_omits_other_workflow_facts(
         "workload": "selected_rollout_timing",
         "outcome": {
             "kind": "failure",
+            "group": "rollout_runtime",
             "code": "ROLLOUT_RUNTIME",
             "message": "The finite rollout failed.",
         },
@@ -663,13 +669,18 @@ def test_timing_result_union_is_closed_and_omits_other_workflow_facts(
 
 
 @pytest.mark.parametrize(
-    "defect",
-    ("corpus_identity", "collector_mask", "terminal_fact"),
+    ("defect", "expected_code"),
+    (
+        ("corpus_identity", TimingFailureCode.CORPUS_INVALID),
+        ("collector_mask", TimingFailureCode.CALLBACK_MASK),
+        ("terminal_fact", TimingFailureCode.HISTORY_DIVERGENCE),
+    ),
 )
 def test_timing_success_revalidates_every_authoritative_owner(
     two_game_result,
     corpus,
     defect: str,
+    expected_code: TimingFailureCode,
 ) -> None:
     """No report exists when corpus, callback, authority, or replay facts drift."""
 
@@ -684,12 +695,13 @@ def test_timing_success_revalidates_every_authoritative_owner(
         scores = result.raw_jaxmarl_score.at[0].add(1)
         result = result._replace(raw_jaxmarl_score=scores)
 
-    with pytest.raises(ValueError, match="Selected Rollout|Game Index"):
+    with pytest.raises(SelectedRolloutTimingError) as failure:
         build_selected_rollout_success(
             result,
             corpus=selected_corpus,
             hsm_enabled=False,
         )
+    assert failure.value.code is expected_code
 
 
 def test_heterogeneous_prefix_retains_terminal_actions_and_facts(
@@ -733,20 +745,24 @@ def test_heterogeneous_prefix_retains_terminal_actions_and_facts(
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "expected_code"),
     (
-        "missing",
-        "illegal",
-        "nonterminal_final",
-        "early_terminal_with_trailing",
-        "coordinate",
-        "deck_layout",
-        "actor_layout",
-        "replay_count",
-        "terminal_fact",
+        ("missing", TimingFailureCode.HISTORY_INVALID),
+        ("illegal", TimingFailureCode.ILLEGAL_ACTION),
+        ("nonterminal_final", TimingFailureCode.TERMINAL_CHRONOLOGY),
+        ("early_terminal_with_trailing", TimingFailureCode.TERMINAL_CHRONOLOGY),
+        ("coordinate", TimingFailureCode.CORPUS_INVALID),
+        ("deck_layout", TimingFailureCode.HISTORY_DIVERGENCE),
+        ("actor_layout", TimingFailureCode.HISTORY_DIVERGENCE),
+        ("replay_count", TimingFailureCode.HISTORY_DIVERGENCE),
+        ("terminal_fact", TimingFailureCode.HISTORY_DIVERGENCE),
     ),
 )
-def test_divergent_history_rejects_complete_invocation(corpus, mutation: str) -> None:
+def test_divergent_history_rejects_complete_invocation(
+    corpus,
+    mutation: str,
+    expected_code: TimingFailureCode,
+) -> None:
     """No invalid lane can produce a partial successful rollout result."""
 
     game = corpus.games[0]
@@ -785,8 +801,12 @@ def test_divergent_history_rejects_complete_invocation(corpus, mutation: str) ->
         )
     divergent = replace(corpus, games=(game, *corpus.games[1:]))
 
-    with pytest.raises(ValueError, match="Selected Rollout|Game Index"):
+    with pytest.raises(SelectedRolloutTimingError) as failure:
         execute_corpus_prefix(1, hsm_enabled=False, corpus=divergent)
+    assert failure.value.code is expected_code
+    assert failure.value.group is TimingFailureGroup.CORPUS_HISTORY
+    assert failure.value.diagnostic is not None
+    assert failure.value.diagnostic.game_index == 0
 
 
 @pytest.mark.parametrize("num_games", (False, 0, 11))

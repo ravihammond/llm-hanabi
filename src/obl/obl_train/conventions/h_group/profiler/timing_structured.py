@@ -29,9 +29,12 @@ def selected_rollout_timing_structured_result(
         assert isinstance(outcome, SelectedRolloutTimingFailure)
         projected = {
             "kind": "failure",
+            "group": outcome.group,
             "code": outcome.code,
             "message": outcome.message,
         }
+        if outcome.diagnostic is not None:
+            projected["diagnostic"] = outcome.diagnostic.structured()
     return {
         "schema_version": report.schema_version,
         "workload": report.workload,

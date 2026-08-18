@@ -7,6 +7,31 @@ from typing import Any, Callable
 import jax
 
 from .timing_collector import TimedTurnCollector, TimedTurnMeasurement
+from .timing_failure import (
+    SelectedRolloutTimingError,
+    TimingDiagnostic,
+    TimingFailureCode,
+)
+
+
+def _stage_failure(
+    code: TimingFailureCode,
+    stage: str,
+    error: Exception,
+) -> SelectedRolloutTimingError:
+    """Hide private exception text while retaining a useful failed stage."""
+
+    if isinstance(error, SelectedRolloutTimingError):
+        return error
+    return SelectedRolloutTimingError(
+        code,
+        f"Selected Rollout Timing failed during {stage}.",
+        diagnostic=TimingDiagnostic.from_facts(
+            fact="execution stage",
+            expected="completed",
+            observed={"stage": stage, "error_type": type(error).__name__},
+        ),
+    )
 
 
 def execute_compiled_rollout(
@@ -48,9 +73,25 @@ def execute_compiled_rollout(
         function performs no result materialization or semantic validation.
     """
 
-    lowered = jitted_rollout.lower(initial_tree)
-    executable = lowered.compile()
-    final_tree = executable(initial_tree)
-    final_tree = block_until_ready(final_tree)
-    effects_barrier()
-    return final_tree, collector.snapshot()
+    try:
+        lowered = jitted_rollout.lower(initial_tree)
+        executable = lowered.compile()
+        final_tree = executable(initial_tree)
+    except Exception as error:
+        raise _stage_failure(
+            TimingFailureCode.ROLLOUT_RUNTIME, "compiled rollout", error
+        ) from error
+    try:
+        final_tree = block_until_ready(final_tree)
+        effects_barrier()
+    except Exception as error:
+        raise _stage_failure(
+            TimingFailureCode.SYNCHRONIZATION, "synchronization", error
+        ) from error
+    try:
+        timings = collector.snapshot()
+    except Exception as error:
+        raise _stage_failure(
+            TimingFailureCode.CALLBACK_PROTOCOL, "callback collection", error
+        ) from error
+    return final_tree, timings
