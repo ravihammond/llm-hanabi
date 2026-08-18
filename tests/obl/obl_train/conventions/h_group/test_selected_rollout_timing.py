@@ -3,11 +3,17 @@
 from dataclasses import replace
 
 import jax
+import jax.numpy as jnp
 import jaxmarl
 import numpy as np
 import pytest
 
+from llm_hanabi.game_seed import key_from_game_seed
 from obl.obl_train.conventions.h_group.profiler import selected_rollout
+from obl.obl_train.conventions.h_group.profiler.rollout_callbacks import (
+    bracket_selected_action,
+)
+from obl.obl_train.conventions.h_group.profiler.corpus_types import PresetGameCorpus
 from obl.obl_train.conventions.h_group.profiler.rollout_execution import (
     execute_compiled_rollout,
 )
@@ -20,6 +26,12 @@ from obl.obl_train.conventions.h_group.profiler.selected_rollout import (
 from obl.obl_train.conventions.h_group.profiler.timing_collector import (
     TimedTurnCollector,
     TimedTurnMeasurement,
+)
+from obl.obl_train.conventions.h_group.projections import (
+    selected as selected_projection,
+)
+from obl.obl_train.conventions.h_group.projections.selected import (
+    evaluate_selected_action,
 )
 from obl.obl_train.conventions.h_group.replay import CanonicalReplay
 
@@ -109,6 +121,30 @@ def _descendant_output_paths(closed, source, initial):
         for index, value in enumerate(closed.jaxpr.outvars)
         if id(value) in descendants
     }
+
+
+def _replay_lanes_to_boundary(
+    corpus: PresetGameCorpus, boundary: int
+) -> tuple[CanonicalReplay, list]:
+    """Build independent lane archives immediately before one corpus action."""
+
+    environment = jaxmarl.make("hanabi", num_agents=5)
+    replay = CanonicalReplay()
+    lanes = []
+    for game in corpus.games[:2]:
+        reset_key = key_from_game_seed(game.game_seed)
+        _, authority_state = environment.reset(reset_key)
+        lane = replay.initialize_from_authority(
+            generation_id=replay.generation_id(reset_key),
+            authority_state=authority_state,
+        )
+        for action_id in game.canonical_action_ids[:boundary]:
+            lane = replay.advance(
+                lane,
+                selected_action_id=jnp.asarray(action_id, dtype=jnp.int32),
+            )
+        lanes.append(lane)
+    return replay, lanes
 
 
 def test_collector_records_one_exact_concurrent_timed_turn() -> None:
@@ -283,6 +319,100 @@ def test_hsm_off_jaxpr_has_callbacks_but_no_traced_hsm_engine(rollout_jaxprs) ->
         for equation in branch.jaxpr.eqns
     )
     assert not any(equation.primitive.name == "cond" for equation in branch.jaxpr.eqns)
+
+
+def test_hsm_on_matches_direct_selected_action_for_every_active_lane(
+    corpus, monkeypatch
+) -> None:
+    """HSM-on preserves direct results and pre-transition lane chronology."""
+
+    assert selected_rollout.evaluate_selected_action is evaluate_selected_action
+
+    def selected_engine_spy(
+        boundary,
+        request,
+        selected_action_id,
+        *,
+        runtime_shape,
+    ):
+        assert runtime_shape.topology.num_players == 5
+        chronology_matches = boundary.replay.target_boundary == request.target_boundary
+        follows = chronology_matches & (
+            (selected_action_id + request.target_boundary) % 2 == 0
+        )
+        return selected_projection.FollowViolation(
+            follows=follows,
+            violates=~follows,
+        )
+
+    monkeypatch.setattr(
+        selected_projection,
+        "_evaluate_selected_action",
+        selected_engine_spy,
+    )
+    replay, lanes = _replay_lanes_to_boundary(corpus, 50)
+    timestamps = iter(range(6))
+    collector = TimedTurnCollector(
+        capacity=3,
+        clock_ns=lambda: next(timestamps),
+    )
+
+    def direct(lane, action):
+        return evaluate_selected_action(
+            lane,
+            selected_action_id=action,
+            num_players=5,
+            mcvp_enabled=False,
+        )
+
+    def timed(timed_turn, lane, action, active):
+        return bracket_selected_action(
+            timed_turn,
+            lane,
+            action,
+            active,
+            classify=selected_rollout._classify_hsm_on,
+            collector=collector,
+        )
+
+    active_masks = ((True, True), (True, False), (True, False))
+    for timed_turn, (boundary, active_values) in enumerate(
+        zip(range(50, 53), active_masks, strict=True)
+    ):
+        active = jnp.asarray(active_values, dtype=jnp.bool_)
+        actions = jnp.asarray(
+            [
+                (
+                    corpus.games[lane_index].canonical_action_ids[boundary]
+                    if is_active
+                    else -1
+                )
+                for lane_index, is_active in enumerate(active_values)
+            ],
+            dtype=jnp.int32,
+        )
+        batched_lane = jax.tree_util.tree_map(lambda *leaves: jnp.stack(leaves), *lanes)
+        timed_action, actual = jax.block_until_ready(
+            timed(jnp.asarray(timed_turn), batched_lane, actions, active)
+        )
+        jax.effects_barrier()
+
+        for lane_index in np.flatnonzero(active_values):
+            assert int(lanes[lane_index].archive.transition_count) == boundary
+            expected = direct(lanes[lane_index], actions[lane_index])
+            assert bool(actual.follows[lane_index]) == bool(expected.follows)
+            assert bool(actual.violates[lane_index]) == bool(expected.violates)
+            lanes[lane_index] = replay.advance(
+                lanes[lane_index],
+                selected_action_id=timed_action[lane_index],
+            )
+
+    assert [measurement.active_lanes for measurement in collector.snapshot()] == [
+        (0, 1),
+        (0,),
+        (0,),
+    ]
+    assert [int(lane.archive.transition_count) for lane in lanes] == [53, 51]
 
 
 def test_two_game_prefix_direct_resets_at_requested_width(two_game_result) -> None:
