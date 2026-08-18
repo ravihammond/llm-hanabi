@@ -11,6 +11,7 @@ from .corpus_types import PresetGameCorpus
 from .corpus_validation import validate_corpus_semantics
 
 PRESET_GAME_CORPUS_ID = CORPUS_ID
+PRESET_GAME_CORPUS_VERSION = 1
 PRESET_GAME_CORPUS_RESOURCE = "preset_game_corpus_v1.json"
 # Updated only by publishing a new corpus version; v1 bytes are immutable.
 PRESET_GAME_CORPUS_SHA256 = (

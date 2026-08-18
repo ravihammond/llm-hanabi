@@ -1,5 +1,6 @@
 """Complete compiled Selected Rollout Timing behavior."""
 
+import json
 from dataclasses import replace
 
 import jax
@@ -17,6 +18,9 @@ from obl.obl_train.conventions.h_group.profiler.corpus_types import PresetGameCo
 from obl.obl_train.conventions.h_group.profiler.rollout_execution import (
     execute_compiled_rollout,
 )
+from obl.obl_train.conventions.h_group.profiler.progress import (
+    SelectedRolloutTimingProgressPlan,
+)
 from obl.obl_train.conventions.h_group.profiler.corpus import (
     load_preset_game_corpus,
 )
@@ -26,6 +30,17 @@ from obl.obl_train.conventions.h_group.profiler.selected_rollout import (
 from obl.obl_train.conventions.h_group.profiler.timing_collector import (
     TimedTurnCollector,
     TimedTurnMeasurement,
+)
+from obl.obl_train.conventions.h_group.profiler.timing_report import (
+    SelectedRolloutTimingFailure,
+    SelectedRolloutTimingReport,
+    build_selected_rollout_success,
+)
+from obl.obl_train.conventions.h_group.profiler.timing_structured import (
+    selected_rollout_timing_structured_result,
+)
+from obl.obl_train.conventions.h_group.profiler.timing_text import (
+    render_selected_rollout_timing_text,
 )
 from obl.obl_train.conventions.h_group.projections import (
     selected as selected_projection,
@@ -449,6 +464,232 @@ def test_callbacks_measure_each_concurrent_timed_turn_once(two_game_result) -> N
         (0, 1)
     ] * 51
     assert [measurement.active_lanes for measurement in timed_turns[51:]] == [(0,)] * 2
+
+
+def test_timing_success_has_a_separate_versioned_structured_identity(
+    two_game_result,
+    corpus,
+) -> None:
+    """Timing publishes its own closed success envelope and complete context."""
+
+    report = build_selected_rollout_success(
+        two_game_result,
+        corpus=corpus,
+        hsm_enabled=False,
+    )
+
+    assert selected_rollout_timing_structured_result(report) == {
+        "schema_version": 1,
+        "workload": "selected_rollout_timing",
+        "outcome": {
+            "kind": "success",
+            "context": {
+                "corpus_id": "willflame_hgroup_level1_5p_v1",
+                "corpus_version": 1,
+                "run_seed": 0,
+                "num_players": 5,
+                "requested_game_count": 2,
+                "game_indexes": [0, 1],
+                "game_seeds": [0, 1],
+                "jax_backend": "cpu",
+                "jax_device": jax.devices()[0].device_kind,
+                "hsm_enabled": False,
+                "measurement": (
+                    "instrumented_host_observed_concurrent_selected_action_"
+                    "hsm_makespan"
+                ),
+            },
+            "timed_turns": list(report.outcome.timed_turns),
+            "summary": report.outcome.summary,
+            "games": list(report.outcome.games),
+        },
+    }
+
+
+def test_timing_success_projects_exact_turn_records_and_aggregates(
+    two_game_result,
+    corpus,
+) -> None:
+    """Every concurrent Turn contributes one exact record to exact aggregates."""
+
+    outcome = build_selected_rollout_success(
+        two_game_result,
+        corpus=corpus,
+        hsm_enabled=False,
+    ).outcome
+
+    assert outcome.timed_turns[:2] == (
+        {"turn": 0, "active_game_seeds": [0, 1], "duration_ns": 1},
+        {"turn": 1, "active_game_seeds": [0, 1], "duration_ns": 1},
+    )
+    assert outcome.timed_turns[50:] == (
+        {"turn": 50, "active_game_seeds": [0, 1], "duration_ns": 1},
+        {"turn": 51, "active_game_seeds": [0], "duration_ns": 1},
+        {"turn": 52, "active_game_seeds": [0], "duration_ns": 1},
+    )
+    assert outcome.summary == {
+        "timed_turn_count": 53,
+        "total_duration_ns": 53,
+        "arithmetic_mean_duration_ns": 1.0,
+    }
+
+
+def test_timing_success_projects_ordered_validated_game_completions(
+    two_game_result,
+    corpus,
+) -> None:
+    """Each selected seed publishes distinct authority and terminal facts."""
+
+    outcome = build_selected_rollout_success(
+        two_game_result,
+        corpus=corpus,
+        hsm_enabled=False,
+    ).outcome
+
+    assert outcome.games[0] == {
+        "corpus_case_id": "willflame_hgroup_level1_5p_v1_game_0",
+        "game_index": 0,
+        "game_seed": 0,
+        "status": "completed",
+        "action_count": 53,
+        "terminal_timed_turn": 52,
+        "authority_turn_count": 53,
+        "canonical_transition_count": 53,
+        "raw_jaxmarl_score": 23,
+        "physical_fireworks_score": 23,
+        "firework_heights": [5, 5, 3, 5, 5],
+        "information_tokens": 4,
+        "life_tokens": 3,
+        "remaining_deck_count": 0,
+        "raw_last_round_count": 6,
+        "life_exhausted": False,
+        "fireworks_complete": False,
+        "deck_exhausted": True,
+    }
+    assert outcome.games[1]["corpus_case_id"] == (
+        "willflame_hgroup_level1_5p_v1_game_1"
+    )
+    assert outcome.games[1]["game_seed"] == 1
+    assert outcome.games[1]["action_count"] == 51
+    assert outcome.games[1]["terminal_timed_turn"] == 50
+    assert outcome.games[1]["raw_jaxmarl_score"] == 22
+    assert outcome.games[1]["physical_fireworks_score"] == 22
+    assert len(outcome.games) == 2
+
+
+def test_timing_human_output_prioritizes_measurements_and_completion(
+    two_game_result,
+    corpus,
+) -> None:
+    """The preamble and terminal report use reader-focused timing vocabulary."""
+
+    plan = SelectedRolloutTimingProgressPlan(
+        game_seeds=(0, 1),
+        hsm_enabled=False,
+    )
+    report = build_selected_rollout_success(
+        two_game_result,
+        corpus=corpus,
+        hsm_enabled=False,
+    )
+    rendered = render_selected_rollout_timing_text(report)
+
+    assert plan.setup_lines == (
+        "Games: 2",
+        "Game Seeds: 0, 1",
+        "Backend: CPU",
+        "HSM: disabled — instrumentation floor",
+    )
+    assert rendered.index("TIMED TURNS") < rendered.index("TIMING SUMMARY")
+    assert rendered.index("TIMING SUMMARY") < rendered.index("GAME COMPLETION")
+    assert "Turn 0: 0.000000001 s" in rendered
+    assert "Timed Turns: 53" in rendered
+    assert "Total: 0.000000053 s" in rendered
+    assert (
+        "Game Seed 0 — 53 actions | raw score 23 | fireworks 23 | lives 3 | "
+        "clues 4 | deck 0 | terminal: deck exhausted"
+    ) in rendered
+    assert rendered.endswith(
+        "Values are instrumented, host-observed concurrent selected-action HSM "
+        "makespans.\n"
+    )
+    lowered = rendered.lower()
+    assert "zero hsm time" not in lowered
+    assert "subtract" not in lowered
+    assert "exact hsm cost" not in lowered
+
+
+def test_timing_result_union_is_closed_and_omits_other_workflow_facts(
+    two_game_result,
+    corpus,
+) -> None:
+    """Only timing success/failure outcomes enter the timing-owned projection."""
+
+    failure = SelectedRolloutTimingReport(
+        SelectedRolloutTimingFailure(
+            code="ROLLOUT_RUNTIME",
+            message="The finite rollout failed.",
+        )
+    )
+    assert selected_rollout_timing_structured_result(failure) == {
+        "schema_version": 1,
+        "workload": "selected_rollout_timing",
+        "outcome": {
+            "kind": "failure",
+            "code": "ROLLOUT_RUNTIME",
+            "message": "The finite rollout failed.",
+        },
+    }
+    with pytest.raises(TypeError, match="outcome"):
+        SelectedRolloutTimingReport(object())
+
+    success = build_selected_rollout_success(
+        two_game_result,
+        corpus=corpus,
+        hsm_enabled=True,
+    )
+    encoded = json.dumps(selected_rollout_timing_structured_result(success)).lower()
+    for forbidden in (
+        "catalogue",
+        "belief",
+        "explanation",
+        "search",
+        "optimization",
+        "training",
+        "follows",
+        "violates",
+    ):
+        assert forbidden not in encoded
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ("corpus_identity", "collector_mask", "terminal_fact"),
+)
+def test_timing_success_revalidates_every_authoritative_owner(
+    two_game_result,
+    corpus,
+    defect: str,
+) -> None:
+    """No report exists when corpus, callback, authority, or replay facts drift."""
+
+    result = two_game_result
+    selected_corpus = corpus
+    if defect == "corpus_identity":
+        selected_corpus = replace(corpus, corpus_id="drifted_corpus")
+    elif defect == "collector_mask":
+        masks = result.active_masks.at[0, 0].set(False)
+        result = result._replace(active_masks=masks)
+    else:
+        scores = result.raw_jaxmarl_score.at[0].add(1)
+        result = result._replace(raw_jaxmarl_score=scores)
+
+    with pytest.raises(ValueError, match="Selected Rollout|Game Index"):
+        build_selected_rollout_success(
+            result,
+            corpus=selected_corpus,
+            hsm_enabled=False,
+        )
 
 
 def test_heterogeneous_prefix_retains_terminal_actions_and_facts(

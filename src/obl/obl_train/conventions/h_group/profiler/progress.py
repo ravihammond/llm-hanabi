@@ -99,7 +99,12 @@ class SelectedRolloutTimingProgressPlan:
         return (
             f"Games: {len(self.game_seeds)}",
             f"Game Seeds: {', '.join(map(str, self.game_seeds))}",
-            f"HSM: {'enabled' if self.hsm_enabled else 'disabled'}",
+            "Backend: CPU",
+            (
+                "HSM: enabled"
+                if self.hsm_enabled
+                else "HSM: disabled — instrumentation floor"
+            ),
         )
 
     @property
