@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import perf_counter_ns
 from typing import Any, Callable, NamedTuple
 
 import jax
@@ -18,6 +19,9 @@ from ..projections.selected import FollowViolation, evaluate_selected_action
 from ..replay import CanonicalReplay, HGroupLaneState
 from .corpus import PRESET_GAME_CORPUS_ID, load_preset_game_corpus
 from .corpus_types import PresetGame, PresetGameCorpus
+from .rollout_callbacks import bracket_selected_action
+from .rollout_execution import execute_compiled_rollout
+from .timing_collector import TimedTurnCollector, TimedTurnMeasurement
 from .transition import accept_transition, validate_transition
 
 MAX_TRANSITIONS = 72
@@ -45,6 +49,7 @@ class SelectedRolloutResult(NamedTuple):
     """Synchronized final authority, archive, and prefix coordinates."""
 
     batch_width: int
+    timed_turns: tuple[TimedTurnMeasurement, ...]
     game_indexes: jnp.ndarray
     game_seeds: jnp.ndarray
     action_counts: jnp.ndarray
@@ -166,18 +171,13 @@ def _representative_tree(tree: Any, active: jnp.ndarray) -> Any:
     return jax.tree_util.tree_map(select, tree)
 
 
-def _classify(
+def _classify_hsm_on(
     lane: HGroupLaneState,
     action: jnp.ndarray,
     active: jnp.ndarray,
-    *,
-    hsm_enabled: bool,
 ) -> FollowViolation:
-    """Classify fixed-width safe inputs and discard inactive semantics later."""
+    """Invoke the exact selected-action projection for fixed-width safe inputs."""
 
-    if not hsm_enabled:
-        inert = jnp.zeros_like(active)
-        return FollowViolation(follows=inert, violates=inert)
     safe_lane = _representative_tree(lane, active)
     representative = jnp.argmax(active.astype(jnp.int32))
     safe_action = jnp.where(active, action, action[representative])
@@ -189,6 +189,18 @@ def _classify(
             mcvp_enabled=False,
         )
     )(safe_lane, safe_action)
+
+
+def _classify_hsm_off(
+    lane: HGroupLaneState,
+    action: jnp.ndarray,
+    active: jnp.ndarray,
+) -> FollowViolation:
+    """Return the static instrumentation-floor projection without HSM tracing."""
+
+    del lane
+    inert = active & (action < -1)
+    return FollowViolation(follows=inert, violates=inert)
 
 
 def _prevalidate_actions(
@@ -294,10 +306,13 @@ def _make_rollout(
     replay: CanonicalReplay,
     action_array: jnp.ndarray,
     action_counts: jnp.ndarray,
+    collector: TimedTurnCollector,
     *,
     hsm_enabled: bool,
 ) -> Callable[[_RolloutCarry], _RolloutCarry]:
     """Build one requested-width scalar-loop finite rollout."""
+
+    classify = _classify_hsm_on if hsm_enabled else _classify_hsm_off
 
     def condition(carry: _RolloutCarry) -> jnp.ndarray:
         return (carry.turn < MAX_TRANSITIONS) & jnp.any(carry.active)
@@ -314,21 +329,26 @@ def _make_rollout(
             carry.active,
         )
         execution_active = carry.active & prevalid
-        classification = jax.lax.cond(
+        timed_action, classification = jax.lax.cond(
             jnp.any(execution_active),
-            lambda: _classify(
+            lambda: bracket_selected_action(
+                carry.turn,
                 carry.hsm_lane,
                 action,
                 execution_active,
-                hsm_enabled=hsm_enabled,
+                classify=classify,
+                collector=collector,
             ),
-            lambda: FollowViolation(
-                follows=jnp.zeros_like(carry.active),
-                violates=jnp.zeros_like(carry.active),
+            lambda: (
+                action,
+                FollowViolation(
+                    follows=jnp.zeros_like(carry.active),
+                    violates=jnp.zeros_like(carry.active),
+                ),
             ),
         )
         state, lane, rng, accepted, consistent, terminal = _advance_lanes(
-            environment, replay, carry, action, execution_active
+            environment, replay, carry, timed_action, execution_active
         )
         unchanged = _tree_equal_per_lane(
             (carry.authority_state, carry.hsm_lane, carry.rng),
@@ -345,13 +365,13 @@ def _make_rollout(
             authority_state=state,
             hsm_lane=lane,
             rng=rng,
-            active=carry.active & ~terminal & (next_turn < action_counts),
+            active=execution_active & ~terminal & (next_turn < action_counts),
             valid=carry.valid & step_valid,
             terminal_turns=jnp.where(completed, carry.turn, carry.terminal_turns),
             active_masks=carry.active_masks.at[:, carry.turn].set(carry.active),
             classified=carry.classified.at[:, carry.turn].set(carry.active),
             retained_action_ids=carry.retained_action_ids.at[:, carry.turn].set(
-                jnp.where(carry.active, action, -1)
+                jnp.where(carry.active, timed_action, -1)
             ),
             inactive_carry_unchanged=carry.inactive_carry_unchanged
             & (carry.active | unchanged),
@@ -393,6 +413,7 @@ def _project_result(
     final: _RolloutCarry,
     games: tuple[PresetGame, ...],
     action_counts: jnp.ndarray,
+    timed_turns: tuple[TimedTurnMeasurement, ...],
 ) -> SelectedRolloutResult:
     """Project synchronized carry owners and complete terminal facts."""
 
@@ -402,6 +423,7 @@ def _project_result(
     physical_score = jnp.sum(firework_heights, axis=1)
     return SelectedRolloutResult(
         batch_width=len(games),
+        timed_turns=timed_turns,
         game_indexes=jnp.asarray([game.game_index for game in games]),
         game_seeds=jnp.asarray([game.game_seed for game in games]),
         action_counts=action_counts,
@@ -488,11 +510,29 @@ def _validate_result(
             )
 
 
+def _validate_timed_turns(result: SelectedRolloutResult) -> None:
+    """Match every single batch timing to the synchronized device active mask."""
+
+    expected_count = int(jnp.max(result.action_counts))
+    if len(result.timed_turns) != expected_count:
+        raise ValueError("Selected Rollout Timed Turn count diverged.")
+    masks = np.asarray(result.active_masks)
+    for measurement in result.timed_turns:
+        expected_lanes = tuple(
+            int(index) for index in np.flatnonzero(masks[measurement.turn])
+        )
+        if measurement.active_lanes != expected_lanes:
+            raise ValueError(
+                f"Selected Rollout Timed Turn {measurement.turn} mask diverged."
+            )
+
+
 def execute_corpus_prefix(
     num_games: int,
     *,
     hsm_enabled: bool = True,
     corpus: PresetGameCorpus | None = None,
+    clock_ns: Callable[[], int] = perf_counter_ns,
 ) -> SelectedRolloutResult:
     """Compile and execute one complete consecutive corpus prefix."""
 
@@ -508,19 +548,21 @@ def execute_corpus_prefix(
     environment = jaxmarl.make("hanabi", num_agents=5)
     replay = CanonicalReplay()
     initial = _initialize_carry(environment, replay, num_games)
+    collector = TimedTurnCollector(capacity=MAX_TRANSITIONS, clock_ns=clock_ns)
     rollout = jax.jit(
         _make_rollout(
             environment,
             replay,
             actions,
             action_counts,
+            collector,
             hsm_enabled=hsm_enabled,
         )
     )
-    final = jax.block_until_ready(rollout(initial))
-    jax.effects_barrier()
+    final, timed_turns = execute_compiled_rollout(rollout, initial, collector)
     if not bool(jnp.all(final.valid & ~final.active)):
         raise ValueError("Selected Rollout corpus history diverged.")
-    result = _project_result(final, games, action_counts)
+    result = _project_result(final, games, action_counts, timed_turns)
+    _validate_timed_turns(result)
     _validate_result(result, games)
     return result
