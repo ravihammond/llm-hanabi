@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 from .protocol import (
     FRAME_HEADER_BYTES,
+    ProfilerWorkload,
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
     ProtocolFrameKind,
@@ -26,7 +28,10 @@ class ProtocolError(ValueError):
 class ProtocolState:
     """Failure-atomic reduction of one bounded worker message stream."""
 
+    workload: ProfilerWorkload
     phases: list[ProfileWorkerPhase] = field(default_factory=list)
+    timed_turns: list[tuple[int, int]] = field(default_factory=list)
+    open_timed_turn: int | None = None
     terminal_received: bool = False
     failure_kind: ProfileWorkerFailureKind | None = None
     host_result: dict[str, Any] | None = None
@@ -79,6 +84,8 @@ def read_protocol(
     stream: BinaryIO,
     messages: queue.Queue[tuple[str, Any]],
     stop: threading.Event,
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Incrementally decode bounded frames outside the sampling loop."""
 
@@ -90,7 +97,12 @@ def read_protocol(
             header = first + bytes(_read_exact(stream, FRAME_HEADER_BYTES - 1))
             kind, payload_bytes = decode_header(header)
             payload = _read_exact(stream, payload_bytes)
-            if not _queue_event(messages, stop, ("frame", (kind, payload))):
+            received_at = clock()
+            if not _queue_event(
+                messages,
+                stop,
+                ("frame", (kind, payload, received_at)),
+            ):
                 return
     except (OSError, ValueError) as error:
         _queue_event(messages, stop, ("error", str(error)))
@@ -115,9 +127,61 @@ def _apply_phase(message: dict[str, Any], state: ProtocolState) -> None:
     except (TypeError, ValueError) as error:
         raise ProtocolError("worker emitted an unknown phase") from error
     phase_order = tuple(ProfileWorkerPhase)
+    if (
+        state.workload is ProfilerWorkload.SELECTED_ROLLOUT_TIMING
+        and phase not in phase_order[:4]
+    ):
+        raise ProtocolError("worker phase is not legal for Selected Rollout Timing")
     if state.phases and phase_order.index(phase) <= phase_order.index(state.phases[-1]):
         raise ProtocolError("worker phases are out of order")
     state.phases.append(phase)
+
+
+def _timed_turn_value(message: dict[str, Any]) -> int:
+    """Return one bounded non-Boolean Timed Turn coordinate."""
+
+    turn = message.get("turn")
+    if type(turn) is not int:
+        raise ProtocolError("Timed Turn must be a non-Boolean integer")
+    if not 0 <= turn <= 71:
+        raise ProtocolError("Timed Turn must be in the range 0 through 71")
+    return turn
+
+
+def _apply_timed_turn(message: dict[str, Any], state: ProtocolState) -> None:
+    """Validate one exact start or completion in the paired timing stream."""
+
+    if state.terminal_received:
+        raise ProtocolError("worker emitted a Timed Turn after completion")
+    if state.workload is ProfilerWorkload.BOUNDARY_CATALOGUE_INSPECTION:
+        raise ProtocolError("Boundary Catalogue Inspection emitted a Timed Turn")
+    event = message.get("event")
+    turn = _timed_turn_value(message)
+    if event == "start":
+        if set(message) != {"event", "turn"}:
+            raise ProtocolError("Timed Turn start payload is malformed")
+        if state.open_timed_turn is not None:
+            raise ProtocolError("Timed Turn start overlaps an open Turn")
+        if turn != len(state.timed_turns):
+            raise ProtocolError("Timed Turn start is not zero-based and contiguous")
+        state.open_timed_turn = turn
+        return
+    if event == "complete":
+        if set(message) != {"event", "turn", "duration_ns"}:
+            raise ProtocolError("Timed Turn completion payload is malformed")
+        if state.open_timed_turn is None:
+            raise ProtocolError("Timed Turn completion has no open Turn")
+        if turn != state.open_timed_turn:
+            raise ProtocolError("Timed Turn completion does not match the open Turn")
+        duration_ns = message.get("duration_ns")
+        if type(duration_ns) is not int:
+            raise ProtocolError("Timed Turn duration must be a non-Boolean integer")
+        if duration_ns < 0:
+            raise ProtocolError("Timed Turn duration must be nonnegative")
+        state.timed_turns.append((turn, duration_ns))
+        state.open_timed_turn = None
+        return
+    raise ProtocolError("Timed Turn event is not recognized")
 
 
 def _apply_terminal(message: dict[str, Any], state: ProtocolState) -> None:
@@ -130,7 +194,12 @@ def _apply_terminal(message: dict[str, Any], state: ProtocolState) -> None:
         host_result = message.get("host_result")
         if not isinstance(host_result, dict):
             raise ProtocolError("worker host result is malformed")
-        if tuple(state.phases) != tuple(ProfileWorkerPhase):
+        if state.open_timed_turn is not None:
+            raise ProtocolError("worker succeeded with an open Timed Turn")
+        expected_phases = tuple(ProfileWorkerPhase)
+        if state.workload is ProfilerWorkload.SELECTED_ROLLOUT_TIMING:
+            expected_phases = expected_phases[:4]
+        if tuple(state.phases) != expected_phases:
             raise ProtocolError("worker result omitted the complete phase sequence")
         state.host_result = host_result
     elif outcome == "failure":
@@ -159,6 +228,9 @@ def apply_message(
 
     if frame_kind is ProtocolFrameKind.PHASE:
         _apply_phase(message, state)
+        return
+    if frame_kind is ProtocolFrameKind.TIMED_TURN:
+        _apply_timed_turn(message, state)
         return
     if frame_kind is ProtocolFrameKind.TERMINAL:
         _apply_terminal(message, state)

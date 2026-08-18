@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import struct
+import threading
 from enum import Enum, IntEnum
 from typing import Any, BinaryIO
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 PROTOCOL_FD_ENV = "HSM_PROFILER_PROTOCOL_FD"
 FRAME_MAGIC = b"HSMW"
 MAX_CONFIG_PAYLOAD_BYTES = 64 * 1024
@@ -29,6 +30,7 @@ class ProtocolFrameKind(IntEnum):
 
     PHASE = 1
     TERMINAL = 2
+    TIMED_TURN = 3
 
 
 class BoundaryCataloguePhase(Enum):
@@ -44,7 +46,13 @@ class BoundaryCataloguePhase(Enum):
     REPORT_MATERIALIZATION = "report_materialization"
 
 
-# Existing supervision remains boundary-agnostic until the second workload lands.
+class ProfilerWorkload(Enum):
+    """Closed workload discriminator for private protocol validation."""
+
+    BOUNDARY_CATALOGUE_INSPECTION = "boundary_catalogue_inspection"
+    SELECTED_ROLLOUT_TIMING = "selected_rollout_timing"
+
+
 ProfileWorkerPhase = BoundaryCataloguePhase
 
 
@@ -152,6 +160,7 @@ class ProtocolWriter:
         """Bind the writer to a caller-owned binary stream without closing it."""
 
         self._stream = stream
+        self._lock = threading.Lock()
 
     def _write(
         self,
@@ -160,13 +169,31 @@ class ProtocolWriter:
     ) -> None:
         """Write and flush one complete bounded frame."""
 
-        self._stream.write(encode_frame(kind, payload))
-        self._stream.flush()
+        with self._lock:
+            encoded = encode_frame(kind, payload)
+            self._stream.write(encoded)
+            self._stream.flush()
 
     def phase(self, phase: BoundaryCataloguePhase) -> None:
         """Publish one monotonic worker phase."""
 
         self._write(ProtocolFrameKind.PHASE, {"phase": phase.value})
+
+    def timed_turn_start(self, turn: int) -> None:
+        """Publish the bounded start of one zero-based Timed Turn."""
+
+        self._write(
+            ProtocolFrameKind.TIMED_TURN,
+            {"event": "start", "turn": turn},
+        )
+
+    def timed_turn_complete(self, turn: int, duration_ns: int) -> None:
+        """Publish the exact completion of one zero-based Timed Turn."""
+
+        self._write(
+            ProtocolFrameKind.TIMED_TURN,
+            {"event": "complete", "turn": turn, "duration_ns": duration_ns},
+        )
 
     def success(self, **payload: Any) -> None:
         """Publish the worker's sole successful terminal envelope."""

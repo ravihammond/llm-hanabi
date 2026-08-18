@@ -7,6 +7,7 @@ from pathlib import Path
 from time import monotonic
 
 from .configuration import parse_profile_args
+from .progress import BoundaryCatalogueProgressPlan
 from .report import (
     build_boundary_catalogue_report,
     with_boundary_catalogue_projection_timings,
@@ -32,6 +33,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         sample_interval_seconds=shared.sample_interval_seconds,
         termination_grace_seconds=shared.termination_grace_seconds,
         command_started=command_started,
+        progress_plan=BoundaryCatalogueProgressPlan(),
     )
     report = build_boundary_catalogue_report(workload, shared, supervised)
     rendering_started = monotonic()
