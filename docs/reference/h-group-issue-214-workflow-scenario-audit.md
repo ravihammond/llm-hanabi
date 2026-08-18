@@ -1,7 +1,8 @@
 # H-Group issue #214 workflow-scenario audit
 
-Issue #214 moves the retained semantic scenarios to the two runtime pathways
-accepted by PRD #185. The selected-action cases now call
+At the time of issue #214, the retained semantic scenarios moved to the two
+runtime pathways accepted by PRD #185. ADR 0024 now governs three workflows
+through two semantic operations. The selected-action cases now call
 `evaluate_h_group_selected_action`; profiler cases continue to invoke the
 installed `hsm-profiler` command and compare its structured output with the
 same selected-action workflow. Test-owned Deck Orders, preset actions,
@@ -14,8 +15,9 @@ semantics because it imported the already-removed package-root adapter facade.
 The migrated corpus constructs authority histories through
 `JAXMARLHSMAdapter`, replays accepted actions, and classifies only through the
 width-one training adapter. The obsolete hindsight assertion was deleted: it
-requested a historical target with later evidence, which is not one of the two
-supported pathways under ADR 0023.
+requested a historical target with later evidence, which was not one of the
+then-supported pathways under ADR 0023. This is historical migration evidence,
+not current architecture authority.
 
 ## Production contraction
 

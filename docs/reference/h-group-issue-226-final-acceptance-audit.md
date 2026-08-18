@@ -1,4 +1,8 @@
-# H-Group issue #226 final two-path acceptance audit
+# H-Group issue #226 historical two-path acceptance audit
+
+This audit records the architecture accepted at issue #226. ADR 0024
+supersedes its workflow-count claims while preserving the two external
+interfaces and the accepted regression behavior recorded here.
 
 Issue #226 is the audit-only acceptance ticket for PRD #185. This record does
 not add a semantic implementation, compatibility path, private test seam, or
@@ -8,7 +12,7 @@ that the durable host must still capture.
 
 ## Audit verdict
 
-The inspected source has the intended two workflow entry points: selected-
+At issue #226, the inspected source had the intended two workflow entry points: selected-
 action training and the installed `hsm-profiler` command. Fast public-seam
 checks for command configuration and supervision, archive adapters, independent
 physical-oracle literals, capacity proofs, raw proxy evaluation, normal no-HSM
@@ -62,7 +66,7 @@ to the implementation issue named there; issue #226 must not absorb its fix.
   HSM modules are made unavailable. The retained Willflame configuration is
   `kind: willflame`, `convention: h-group`, Level 1 and produces the external
   Compose-managed client.
-- ADR 0023, `CONTEXT.md`, and `h-group-runtime-contract.md` agree that the two
+- At issue #226, ADR 0023, `CONTEXT.md`, and `h-group-runtime-contract.md` agreed that the two
   workflow results are selected Follow/Violation and the command-owned
   legal-action catalogue. They retain exact exponential CSP complexity and do
   not describe a supported full-diagnostic, sidecar, policy-proposal, synthetic

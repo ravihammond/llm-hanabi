@@ -54,7 +54,7 @@ corpus.
   ([`h_group/__init__.py`](../../src/obl/obl_train/conventions/h_group/__init__.py#L1-L10)).
 - The accepted architecture likewise says the command and structured output are
   public while config/report/worker/transport types remain private
-  ([ADR 0023](../adr/0023-h-group-has-two-supported-runtime-pathways.md#L49-L56)).
+  ([ADR 0024](../adr/0024-h-group-supports-three-workflows-through-two-semantic-operations.md)).
 
 Therefore a discriminated configuration union can remain a private command
 implementation detail. It does not require a second console script or a new
@@ -277,13 +277,17 @@ choices below:
    `--turn` while changing longer-history prefix behavior would break the
    user-owned test promise. Keeping only `--turn` would also strand existing
    installed tests that use `--replay-boundary`.
-5. **The union should not become a generic HSM evaluator mode.** ADR 0023
-   forbids a generic mode-driven evaluator and preserves exactly the installed
-   rich profiler and selected-action training pathways
-   ([ADR 0023](../adr/0023-h-group-has-two-supported-runtime-pathways.md#L18-L34),
-   [ADR 0023](../adr/0023-h-group-has-two-supported-runtime-pathways.md#L58-L64)).
-   The CLI selector can choose command workflows without merging their semantic
-   result types into a generic evaluator DTO.
+5. **The union should not become a generic HSM evaluator mode.** ADR 0024
+   forbids a generic mode-driven evaluator and distinguishes workflows from
+   external interfaces. The three workflows are selected-action training,
+   Boundary Catalogue Inspection, and Selected Rollout Timing. Selected-action
+   training alone uses the training package interface; Boundary Catalogue
+   Inspection and Selected Rollout Timing share the installed `hsm-profiler`
+   process interface
+   ([ADR 0024](../adr/0024-h-group-supports-three-workflows-through-two-semantic-operations.md)).
+   The CLI selector can choose the two profiler workflows without merging their
+   semantic result types into a generic evaluator DTO or creating another
+   external interface.
 
 ## Likely validation boundary for a later implementation
 

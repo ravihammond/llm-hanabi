@@ -3,7 +3,8 @@
 Issue #219 compares packed physical Candidate Identity Masks and predicates
 with a direct Boolean identity-membership representation. The choice is private
 to the shared physical CSP; selected-action training and the installed
-`hsm-profiler` remain the only supported workflow seams.
+`hsm-profiler` remain the two external interface seams. ADR 0024 assigns three
+workflows across those interfaces.
 
 ## Decision
 

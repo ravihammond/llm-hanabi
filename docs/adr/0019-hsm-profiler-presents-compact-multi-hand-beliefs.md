@@ -1,14 +1,16 @@
 ---
 status: accepted
 amends: 0016
-amended_by: 0023
+amended_by:
+  - 0023
+  - 0024
 ---
 
 # HSM Profiler Presents Compact Multi-Hand Beliefs
 
-ADR 0023 retains compact observer-relative HSM Card Beliefs, zero-based HSM
-Hand Slots, exact Candidate Identity Masks, and display-only Physical Truth
-Overlay.
+ADR 0024 scopes compact observer-relative HSM Card Beliefs, zero-based HSM Hand
+Slots, exact Candidate Identity Masks, and display-only Physical Truth Overlay
+to Boundary Catalogue Inspection.
 
 The installed profiler may present each modeled player's knowledge of their own
 current hand under the selected outer observer perspective. Every valid card
@@ -25,3 +27,9 @@ Beliefs are collected from the same completed solves as action classification.
 The profiler does not materialize HSM Diagnosis worlds or run another semantic
 calculation. Tensor shapes, work accounting, report rows, and renderer layout
 remain private implementation details.
+
+## Amendment history
+
+- ADR 0023 removed tensor and renderer internals from the durable contract.
+- ADR 0024 makes HSM Card Beliefs a Boundary Catalogue Inspection-only rich
+  result and excludes them from both selected-action workflows.

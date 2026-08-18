@@ -1,9 +1,10 @@
 # H-Group issue #213 live-debug contraction
 
-Issue #213 deletes the disconnected Hanabi.live HSM inspector, worker/session
-transport, fixtures, and the runtime/generated capacity-manifest machinery. The
-two retained pathways from PRD #185 remain the selected-action training adapter
-and the installed `hsm-profiler` command.
+Issue #213 deleted the disconnected Hanabi.live HSM inspector, worker/session
+transport, fixtures, and the runtime/generated capacity-manifest machinery. At
+that migration point, PRD #185 retained two external interfaces: the training
+package interface and the installed `hsm-profiler` process interface. ADR 0024
+now governs three workflows through those two external interfaces.
 
 ## Deletion evidence
 
