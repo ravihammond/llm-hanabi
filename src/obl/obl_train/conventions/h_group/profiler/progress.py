@@ -300,6 +300,7 @@ class _LineAdapter:
     def __init__(self, stream: TextIO, plan: ProgressPlan) -> None:
         self._stream = stream
         self._plan = plan
+        self._pending_turn_heartbeat: str | None = None
 
     def start(self) -> None:
         """Print timing setup while preserving boundary redirected behavior."""
@@ -327,16 +328,23 @@ class _LineAdapter:
         duration = row.duration_text(now_seconds)
         if not self._plan.accepts_timed_turns:
             duration = f"{now_seconds:.3f} s"
-        print(
-            f"Progress — {row.label} — {duration}{suffix}",
-            file=self._stream,
-            flush=True,
-        )
+        line = f"Progress — {row.label} — {duration}{suffix}"
+        if row.kind == "turn":
+            self._pending_turn_heartbeat = line
+            return
+        print(line, file=self._stream, flush=True)
 
     def completed(self, row: _ProgressRow) -> None:
         """Emit every exact authoritative Timed Turn completion."""
 
         if row.kind == "turn":
+            if self._pending_turn_heartbeat is not None:
+                print(
+                    self._pending_turn_heartbeat,
+                    file=self._stream,
+                    flush=True,
+                )
+                self._pending_turn_heartbeat = None
             print(
                 f"Progress — {row.label} — {row.duration_text(0.0)}",
                 file=self._stream,
@@ -347,6 +355,7 @@ class _LineAdapter:
         """Emit an interrupted Turn without fabricating an exact duration."""
 
         if row.kind == "turn":
+            self._pending_turn_heartbeat = None
             print(f"Progress — {row.label} — failed", file=self._stream, flush=True)
 
     def finish(self) -> None:
