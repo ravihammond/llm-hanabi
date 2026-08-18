@@ -237,7 +237,7 @@ Profiler display data containing authority-known card identities, added only aft
 _Avoid_: Solver input, revealed perspective, corrected HSM, omniscient classification
 
 **HSM Historical Viewpoint**:
-The historical name for a removed diagnostic view using evidence available at its target Replay Boundary. Neither supported pathway publishes this view as a result object.
+The historical name for a removed diagnostic view using evidence available at its target Replay Boundary. None of the three supported workflows publishes this view as a result object.
 _Avoid_: Action-Time Classification Record, profiler observer, supported result
 
 **HSM Hindsight Viewpoint**:
@@ -249,11 +249,11 @@ The immutable Follow and Violation pair captured by selected-action training bef
 _Avoid_: Recomputed classification, profiler result, Diagnostic Snapshot
 
 **Diagnostic Snapshot**:
-The historical name for the removed cached full-diagnostic HSM payload. A Diagnostic Snapshot is not produced by either supported H-Group pathway.
+The historical name for the removed cached full-diagnostic HSM payload. A Diagnostic Snapshot is not produced by any of the three supported H-Group workflows.
 _Avoid_: Profiler report, Action-Time Classification Record, supported runtime result
 
 **HSM Diagnosis**:
-The historical name for one materialized correlated semantic world in the removed full-diagnostic pathway. The shared engine may enumerate feasible worlds privately, but neither supported pathway publishes or retains HSM Diagnosis objects.
+The historical name for one materialized correlated semantic world in the removed full-diagnostic pathway. The shared engine may enumerate feasible worlds privately, but none of the three supported workflows publishes or retains HSM Diagnosis objects.
 _Avoid_: Feasible-world iterator, HSM Card Beliefs, profiler explanation
 
 **HSM Consensus Projection**:

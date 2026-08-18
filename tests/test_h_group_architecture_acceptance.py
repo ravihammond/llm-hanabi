@@ -1,9 +1,14 @@
-"""Acceptance coverage for the current H-Group architectural authority."""
+"""Verify and regenerate the current H-Group architecture documentation.
+
+These acceptance tests keep the issue-neutral generated architecture record and
+its hand-maintained domain guidance aligned with ADR 0024.
+"""
 
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 
 
@@ -19,7 +24,7 @@ def _read(path: Path) -> str:
 
 
 def test_adr_0024_owns_the_current_architecture_topology() -> None:
-    """The accepted ADR names the exact engine, operations, workflows, and seams."""
+    """Verify that ADR 0024 names the engine, operations, workflows, and seams."""
 
     adr = _read(
         ADR_ROOT / "0024-h-group-supports-three-workflows-through-two-semantic-operations.md"
@@ -39,7 +44,7 @@ def test_adr_0024_owns_the_current_architecture_topology() -> None:
 
 
 def test_adr_0024_supersession_and_amendment_graph_is_live() -> None:
-    """Every affected ADR and the index point at the accepted current decision."""
+    """Require every affected ADR and the index to point at the current decision."""
 
     superseded = ("0013", "0015", "0016", "0017", "0023")
     amended = ("0018", "0019", "0020", "0021", "0022")
@@ -59,12 +64,12 @@ def test_adr_0024_supersession_and_amendment_graph_is_live() -> None:
 
 
 def test_current_guidance_distinguishes_workflows_operations_and_results() -> None:
-    """Current reference docs retain the three-workflow/two-operation boundaries."""
+    """Verify that current guidance retains three workflows and two operations."""
 
+    context = _read(ROOT / "CONTEXT.md")
     current = "\n".join(
         _read(path)
         for path in (
-            ROOT / "CONTEXT.md",
             REFERENCE_ROOT / "h-group-runtime-contract.md",
             REFERENCE_ROOT / "h-group-architecture.md",
             REFERENCE_ROOT / "hsm-profiler-cli.md",
@@ -72,6 +77,7 @@ def test_current_guidance_distinguishes_workflows_operations_and_results() -> No
             REFERENCE_ROOT / "hsm-profiler-preset-game-corpus.md",
         )
     )
+    current = f"{context}\n{current}"
     for term in (
         "Boundary Catalogue Inspection",
         "Selected Rollout Timing",
@@ -85,10 +91,11 @@ def test_current_guidance_distinguishes_workflows_operations_and_results() -> No
     assert "Selected Rollout Timing Run" not in current
     assert "exactly two supported runtime pathways" not in current
     assert "two pathways are" not in current
+    assert not re.search(r"\bsupported(?: H-Group)? pathways?\b", context, re.IGNORECASE)
 
 
 def test_rich_contracts_are_boundary_catalogue_inspection_only() -> None:
-    """Catalogue, beliefs, explanations, search, and rich reports stay inspection-only."""
+    """Require catalogue, belief, explanation, and search details only in inspection."""
 
     contract = _read(REFERENCE_ROOT / "h-group-runtime-contract.md")
     section = contract.split("## Boundary Catalogue Inspection", 1)[1].split("\n## ", 1)[0]
@@ -99,7 +106,7 @@ def test_rich_contracts_are_boundary_catalogue_inspection_only() -> None:
 
 
 def test_existing_external_seam_contract_artifacts_are_unchanged() -> None:
-    """The semantic anchor and performance contract retain their accepted bytes."""
+    """Verify that the semantic anchor and performance contract retain their bytes."""
 
     expected = {
         "h-group-semantic-anchor-corpus.json": (
@@ -114,7 +121,7 @@ def test_existing_external_seam_contract_artifacts_are_unchanged() -> None:
 
 
 def test_readme_links_current_h_group_operational_authority() -> None:
-    """The repository wayfinder links architecture, runtime, CLI, timing, and corpus."""
+    """Require the repository wayfinder to link every current H-Group authority."""
 
     readme = _read(ROOT / "README.md")
     for target in (
@@ -129,7 +136,7 @@ def test_readme_links_current_h_group_operational_authority() -> None:
 
 
 def test_cli_reference_uses_the_installed_workload_union_options() -> None:
-    """Operational examples use the selectors exposed by the installed process."""
+    """Verify that CLI examples use selectors exposed by the installed process."""
 
     reference = _read(REFERENCE_ROOT / "hsm-profiler-cli.md")
     for option in ("--time-rollout", "--inspect-boundary", "--num-games", "--disable-hsm"):
@@ -138,7 +145,7 @@ def test_cli_reference_uses_the_installed_workload_union_options() -> None:
 
 
 def test_current_architecture_record_matches_its_issue_neutral_generator() -> None:
-    """The concise current record is reproducible from live ownership surfaces."""
+    """Verify that the current record is reproducible from live ownership surfaces."""
 
     completed = subprocess.run(
         [
@@ -157,7 +164,7 @@ def test_current_architecture_record_matches_its_issue_neutral_generator() -> No
 
 
 def test_issue_numbered_architecture_authorities_are_replaced() -> None:
-    """Current architecture evidence and its executable owners are issue-neutral."""
+    """Require current architecture evidence and generators to be issue-neutral."""
 
     obsolete = (
         "docs/reference/h-group-issue-237-architecture-evidence.md",
