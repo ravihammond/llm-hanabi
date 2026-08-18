@@ -21,7 +21,11 @@ from .corpus import PRESET_GAME_CORPUS_ID, load_preset_game_corpus
 from .corpus_types import PresetGame, PresetGameCorpus
 from .rollout_callbacks import bracket_selected_action
 from .rollout_execution import execute_compiled_rollout
-from .timing_collector import TimedTurnCollector, TimedTurnMeasurement
+from .timing_collector import (
+    TimedTurnCollector,
+    TimedTurnEventSink,
+    TimedTurnMeasurement,
+)
 from .transition import accept_transition, validate_transition
 
 MAX_TRANSITIONS = 72
@@ -533,8 +537,22 @@ def execute_corpus_prefix(
     hsm_enabled: bool = True,
     corpus: PresetGameCorpus | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
+    event_sink: TimedTurnEventSink | None = None,
 ) -> SelectedRolloutResult:
-    """Compile and execute one complete consecutive corpus prefix."""
+    """Compile and execute one complete consecutive corpus prefix.
+
+    Args:
+        num_games: Number of consecutive corpus games selected from Game Seed zero.
+        hsm_enabled: Whether each Timed Turn evaluates the selected-action HSM.
+        corpus: Validated corpus override; the package-owned corpus is the default.
+        clock_ns: Authoritative worker clock sampled around each concurrent HSM
+            makespan after the start event and before the completion event.
+        event_sink: Optional receiver for transport copies emitted outside the
+            authoritative Timed Turn timestamps.
+
+    Returns:
+        The validated finite-rollout result and complete authoritative timings.
+    """
 
     if type(num_games) is not int or not 1 <= num_games <= 10:
         raise ValueError("Selected Rollout game count must be an integer from 1 to 10.")
@@ -548,7 +566,11 @@ def execute_corpus_prefix(
     environment = jaxmarl.make("hanabi", num_agents=5)
     replay = CanonicalReplay()
     initial = _initialize_carry(environment, replay, num_games)
-    collector = TimedTurnCollector(capacity=MAX_TRANSITIONS, clock_ns=clock_ns)
+    collector = TimedTurnCollector(
+        capacity=MAX_TRANSITIONS,
+        clock_ns=clock_ns,
+        event_sink=event_sink,
+    )
     rollout = jax.jit(
         _make_rollout(
             environment,

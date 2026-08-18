@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from threading import Lock
 from time import perf_counter_ns
-from typing import Callable
+from typing import Callable, Protocol
 
 import numpy as np
 
@@ -19,6 +19,16 @@ class TimedTurnMeasurement:
     active_lanes: tuple[int, ...]
 
 
+class TimedTurnEventSink(Protocol):
+    """Receive transport copies outside authoritative callback timing."""
+
+    def timed_turn_start(self, turn: int) -> None:
+        """Publish a Timed Turn before its authoritative start timestamp."""
+
+    def timed_turn_complete(self, turn: int, duration_ns: int) -> None:
+        """Publish a Timed Turn after its authoritative stop timestamp."""
+
+
 class TimedTurnCollector:
     """Own the bounded, paired callback timeline for one profiler run."""
 
@@ -27,6 +37,7 @@ class TimedTurnCollector:
         *,
         capacity: int,
         clock_ns: Callable[[], int] = perf_counter_ns,
+        event_sink: TimedTurnEventSink | None = None,
     ) -> None:
         """Initialize an empty fixed-capacity collector."""
 
@@ -34,6 +45,7 @@ class TimedTurnCollector:
             raise ValueError("Timed Turn collector capacity must be positive.")
         self._capacity = capacity
         self._clock_ns = clock_ns
+        self._event_sink = event_sink
         self._lock = Lock()
         self._measurements: list[TimedTurnMeasurement] = []
         self._open: tuple[int, int, tuple[int, ...]] | None = None
@@ -52,6 +64,8 @@ class TimedTurnCollector:
             if mask.ndim != 1 or mask.dtype != np.bool_ or not bool(mask.any()):
                 raise ValueError("Timed Turn active mask must contain active lanes.")
             active_lanes = tuple(int(index) for index in np.flatnonzero(mask))
+            if self._event_sink is not None:
+                self._event_sink.timed_turn_start(turn)
             self._open = (turn, int(self._clock_ns()), active_lanes)
 
     def start_callback(
@@ -75,10 +89,13 @@ class TimedTurnCollector:
             open_turn, started, active_lanes = self._open
             if stopped < started:
                 raise ValueError("Timed Turn stop precedes its start timestamp.")
+            duration_ns = stopped - started
             self._measurements.append(
-                TimedTurnMeasurement(open_turn, stopped - started, active_lanes)
+                TimedTurnMeasurement(open_turn, duration_ns, active_lanes)
             )
             self._open = None
+            if self._event_sink is not None:
+                self._event_sink.timed_turn_complete(open_turn, duration_ns)
 
     def stop_callback(
         self,

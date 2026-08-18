@@ -18,13 +18,30 @@ from typing import Any, TextIO
 import psutil
 
 from .cleanup import cleanup_owned_process_group, terminate_process_group
-from .progress import LIVE_ANIMATION_INTERVAL_SECONDS, LivePipeline, phase_display_name
-from .protocol import PROTOCOL_FD_ENV, ProfileWorkerFailureKind, ProfileWorkerPhase
+from .progress import (
+    LIVE_ANIMATION_INTERVAL_SECONDS,
+    BoundaryCatalogueProgressPlan,
+    LifecycleProgress,
+    ProfilerProgress,
+    ProgressPlan,
+    ProgressTermination,
+    SelectedRolloutTimingProgressPlan,
+    TimedTurnCompleted,
+    TimedTurnStarted,
+)
+from .protocol import (
+    PROTOCOL_FD_ENV,
+    ProfileWorkerFailureKind,
+    ProfileWorkerPhase,
+    ProfilerWorkload,
+    ProtocolFrameKind,
+)
 from .resources import (
     DEFAULT_STREAM_CAPTURE_LIMIT_BYTES,
     OWNERSHIP_TOKEN_ENV,
     SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS,
     PhaseObservation,
+    ProcessCleanup,
     ProfilePhaseObservation,
     ProfileSupervisorEvidence,
     process_tree_sample,
@@ -77,12 +94,44 @@ class MonitorOutcome:
     maximum_sample_lateness_seconds: float
 
 
+@dataclass
+class _SupervisionRuntime:
+    """Mutable owners shared across spawn, monitoring, cleanup, and projection."""
+
+    started: float
+    progress: ProfilerProgress
+    state: ProtocolState
+    stdout_capture: BoundedStreamCapture
+    stderr_capture: BoundedStreamCapture
+    observations: dict[ProfileWorkerPhase, PhaseObservation]
+    observed: dict[int, psutil.Process]
+    ownership_token: str
+
+
+@dataclass(frozen=True)
+class _CompletedMonitoring:
+    """Process facts finalized after reader shutdown and progress termination."""
+
+    monitor: MonitorOutcome
+    cleanup: ProcessCleanup
+    cleanup_elapsed_seconds: float
+    terminal_elapsed: float
+
+
+def _progress_workload(plan: ProgressPlan) -> ProfilerWorkload:
+    """Map one closed progress plan to its private transport discriminator."""
+
+    if isinstance(plan, SelectedRolloutTimingProgressPlan):
+        return ProfilerWorkload.SELECTED_ROLLOUT_TIMING
+    return ProfilerWorkload.BOUNDARY_CATALOGUE_INSPECTION
+
+
 def _drain_messages(
     messages: queue.Queue[tuple[str, Any]],
     state: ProtocolState,
     *,
     started: float,
-    live_pipeline: LivePipeline,
+    progress: ProfilerProgress,
     observations: dict[ProfileWorkerPhase, PhaseObservation],
     protocol_error: str | None,
     protocol_eof: bool,
@@ -97,25 +146,30 @@ def _drain_messages(
         if event == "frame":
             try:
                 previous_phase = active_phase(state)
-                frame_kind, encoded_payload = payload
+                frame_kind, encoded_payload, received_at = payload
                 message = read_message(encoded_payload)
                 apply_message(frame_kind, message, state)
                 elapsed = time.monotonic() - started
-                live_pipeline.observe(
-                    {
-                        "kind": (
-                            "phase"
-                            if message.get("phase") is not None
-                            else (
-                                "result"
-                                if message.get("outcome") == "success"
-                                else "failure"
+                if frame_kind is ProtocolFrameKind.PHASE:
+                    progress.observe(
+                        LifecycleProgress(ProfileWorkerPhase(message["phase"]), elapsed)
+                    )
+                elif frame_kind is ProtocolFrameKind.TIMED_TURN:
+                    if message["event"] == "start":
+                        progress.observe(
+                            TimedTurnStarted(
+                                turn=message["turn"],
+                                received_at_seconds=received_at - started,
+                                observed_at_seconds=elapsed,
                             )
-                        ),
-                        **message,
-                    },
-                    elapsed,
-                )
+                        )
+                    else:
+                        progress.observe(
+                            TimedTurnCompleted(
+                                turn=message["turn"],
+                                duration_ns=message["duration_ns"],
+                            )
+                        )
                 current_phase = active_phase(state)
                 if current_phase is not previous_phase:
                     observations.setdefault(previous_phase, PhaseObservation()).finish(
@@ -306,8 +360,7 @@ def _monitor_worker(
     timeout_seconds: float,
     heartbeat_interval_seconds: float,
     sample_interval_seconds: float,
-    live_pipeline: LivePipeline,
-    progress_stream: TextIO,
+    progress: ProfilerProgress,
     stdout_capture: BoundedStreamCapture,
     stderr_capture: BoundedStreamCapture,
     observations: dict[ProfileWorkerPhase, PhaseObservation],
@@ -324,14 +377,14 @@ def _monitor_worker(
     next_sample = started
     next_heartbeat = started + heartbeat_interval_seconds
     next_animation = (
-        started + LIVE_ANIMATION_INTERVAL_SECONDS if live_pipeline.enabled else math.inf
+        started + LIVE_ANIMATION_INTERVAL_SECONDS if progress.enabled else math.inf
     )
     while True:
         protocol_error, protocol_eof = _drain_messages(
             messages,
             state,
             started=started,
-            live_pipeline=live_pipeline,
+            progress=progress,
             observations=observations,
             protocol_error=protocol_error,
             protocol_eof=protocol_eof,
@@ -361,19 +414,18 @@ def _monitor_worker(
             resource_reason = "wall-time ceiling exceeded"
             break
         if now >= next_heartbeat:
-            if not live_pipeline.enabled:
-                print(
-                    "Progress — "
-                    f"{phase_display_name(active_phase(state))} — "
-                    f"{elapsed:.3f} s — memory {peak_memory_bytes} bytes — "
-                    f"calculation processes {peak_process_count} — "
-                    "convention calculations not available yet",
-                    file=progress_stream,
-                    flush=True,
+            if not progress.enabled:
+                progress.tick(
+                    elapsed,
+                    resource_detail=(
+                        f"memory {peak_memory_bytes} bytes — calculation processes "
+                        f"{peak_process_count} — convention calculations not "
+                        "available yet"
+                    ),
                 )
             next_heartbeat = now + heartbeat_interval_seconds
-        if live_pipeline.enabled and now >= next_animation:
-            live_pipeline.advance(elapsed)
+        if progress.enabled and now >= next_animation:
+            progress.tick(elapsed)
             next_animation = now + LIVE_ANIMATION_INTERVAL_SECONDS
         if process.poll() is not None and protocol_eof and messages.empty():
             break
@@ -395,6 +447,141 @@ def _monitor_worker(
     )
 
 
+def _spawn_worker(
+    command: tuple[str, ...],
+    environment: dict[str, str],
+    write_fd: int,
+    ownership: contextlib.ExitStack,
+    runtime: _SupervisionRuntime,
+    termination_grace_seconds: float,
+) -> subprocess.Popen[bytes]:
+    """Spawn one isolated worker while blocking interrupt inheritance."""
+
+    previous_signal_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        process = subprocess.Popen(
+            tuple(command),
+            env=environment,
+            pass_fds=(write_fd,),
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+        )
+        ownership.callback(
+            cleanup_owned_process_group,
+            process,
+            runtime.observed,
+            grace_seconds=termination_grace_seconds,
+            ownership_token=runtime.ownership_token,
+        )
+        return process
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_signal_mask)
+
+
+def _terminate_progress(
+    runtime: _SupervisionRuntime,
+    process: subprocess.Popen[bytes],
+    monitor: MonitorOutcome,
+    cleanup: ProcessCleanup,
+    terminal_elapsed: float,
+) -> None:
+    """Finalize presentation from process truth without constructing a report."""
+
+    successful = (
+        monitor.resource_reason is None
+        and monitor.protocol_error is None
+        and process.returncode == 0
+        and runtime.state.failure_kind is None
+        and runtime.state.host_result is not None
+        and cleanup.succeeded
+    )
+    payload = runtime.state.host_result if successful else runtime.state.host_failure
+    payload = payload if isinstance(payload, dict) else {}
+    runtime.progress.terminate(
+        ProgressTermination(
+            success=successful,
+            phase_durations=payload.get("timings", {}),
+            boundary_search=(payload.get("search", {}) if successful else None),
+        ),
+        terminal_elapsed,
+    )
+
+
+def _monitor_owned_worker(
+    process: subprocess.Popen[bytes],
+    stream: Any,
+    runtime: _SupervisionRuntime,
+    *,
+    timeout_seconds: float,
+    heartbeat_interval_seconds: float,
+    sample_interval_seconds: float,
+    termination_grace_seconds: float,
+) -> _CompletedMonitoring:
+    """Run readers, monitor resources, clean up, and finalize progress."""
+
+    assert process.stdout is not None and process.stderr is not None
+    stream_readers = tuple(
+        threading.Thread(
+            target=drain_worker_stream,
+            args=(worker_stream, capture),
+            name=name,
+            daemon=True,
+        )
+        for worker_stream, capture, name in (
+            (process.stdout, runtime.stdout_capture, "hsm-profiler-stdout-reader"),
+            (process.stderr, runtime.stderr_capture, "hsm-profiler-stderr-reader"),
+        )
+    )
+    for reader_thread in stream_readers:
+        reader_thread.start()
+    messages: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+    stop_reader = threading.Event()
+    protocol_reader = threading.Thread(
+        target=read_protocol,
+        args=(stream, messages, stop_reader),
+        name="hsm-profiler-protocol-reader",
+        daemon=True,
+    )
+    protocol_reader.start()
+    monitor = _monitor_worker(
+        process,
+        runtime.state,
+        messages,
+        started=runtime.started,
+        timeout_seconds=timeout_seconds,
+        heartbeat_interval_seconds=heartbeat_interval_seconds,
+        sample_interval_seconds=sample_interval_seconds,
+        progress=runtime.progress,
+        stdout_capture=runtime.stdout_capture,
+        stderr_capture=runtime.stderr_capture,
+        observations=runtime.observations,
+        observed=runtime.observed,
+    )
+    cleanup_started = time.monotonic()
+    cleanup = terminate_process_group(
+        process,
+        tuple(runtime.observed.values()),
+        grace_seconds=termination_grace_seconds,
+        ownership_token=runtime.ownership_token,
+    )
+    cleanup_elapsed_seconds = time.monotonic() - cleanup_started
+    stop_reader.set()
+    protocol_reader.join(timeout=termination_grace_seconds)
+    for reader_thread in stream_readers:
+        reader_thread.join(timeout=termination_grace_seconds)
+    terminal_elapsed = time.monotonic() - runtime.started
+    runtime.observations.setdefault(active_phase(runtime.state), PhaseObservation()).finish(
+        terminal_elapsed
+    )
+    _terminate_progress(runtime, process, monitor, cleanup, terminal_elapsed)
+    return _CompletedMonitoring(
+        monitor, cleanup, cleanup_elapsed_seconds, terminal_elapsed
+    )
+
+
 def supervise_profile_worker(
     *,
     command: tuple[str, ...],
@@ -404,159 +591,94 @@ def supervise_profile_worker(
     termination_grace_seconds: float,
     command_started: float | None = None,
     progress_stream: TextIO | None = None,
+    progress_plan: ProgressPlan | None = None,
 ) -> SupervisedRun:
-    """Own timeout, sampling, protocol ordering, and unconditional cleanup."""
+    """Own timeout, sampling, protocol ordering, and unconditional cleanup.
+
+    Args:
+        progress_plan: Closed workload plan. Defaults to Boundary Catalogue Inspection.
+    """
 
     supervisor_cpu_started = time.process_time()
     started = time.monotonic() if command_started is None else command_started
+    startup_observation = PhaseObservation(started_elapsed_seconds=0.0)
     progress_stream = sys.stdout if progress_stream is None else progress_stream
-    live_pipeline = LivePipeline(progress_stream)
-    live_pipeline.begin(0.0)
+    selected_plan = progress_plan or BoundaryCatalogueProgressPlan()
+    progress = ProfilerProgress(selected_plan, progress_stream)
+    progress.start(0.0)
     read_fd, write_fd = os.pipe()
     environment = os.environ.copy()
     environment[PROTOCOL_FD_ENV] = str(write_fd)
     ownership_token = secrets.token_hex(16)
     environment[OWNERSHIP_TOKEN_ENV] = ownership_token
-    state = ProtocolState()
-    stdout_capture = BoundedStreamCapture()
-    stderr_capture = BoundedStreamCapture()
-    observations = {
-        ProfileWorkerPhase.STARTUP: PhaseObservation(started_elapsed_seconds=0.0)
-    }
-    observed: dict[int, psutil.Process] = {}
+    runtime = _SupervisionRuntime(
+        started=started,
+        progress=progress,
+        state=ProtocolState(workload=_progress_workload(selected_plan)),
+        stdout_capture=BoundedStreamCapture(),
+        stderr_capture=BoundedStreamCapture(),
+        observations={ProfileWorkerPhase.STARTUP: startup_observation},
+        observed={},
+        ownership_token=ownership_token,
+    )
 
     with contextlib.ExitStack() as ownership:
         stream = ownership.enter_context(os.fdopen(read_fd, mode="rb"))
         ownership.callback(close_descriptors, write_fd)
-        previous_signal_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
         try:
-            try:
-                process = subprocess.Popen(
-                    tuple(command),
-                    env=environment,
-                    pass_fds=(write_fd,),
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    close_fds=True,
-                )
-            except OSError:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_signal_mask)
-                close_descriptors(read_fd, write_fd)
-                live_pipeline.fail(time.monotonic() - started)
-                return SupervisedRun(
-                    success=False,
-                    phases=(),
-                    worker_exit_code=-1,
-                    failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
-                    failure_code="START_FAILURE",
-                    failure_message="The calculation process could not start.",
-                    elapsed_seconds=time.monotonic() - started,
-                )
-            ownership.callback(
-                cleanup_owned_process_group,
-                process,
-                observed,
-                grace_seconds=termination_grace_seconds,
-                ownership_token=ownership_token,
+            process = _spawn_worker(
+                command,
+                environment,
+                write_fd,
+                ownership,
+                runtime,
+                termination_grace_seconds,
             )
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous_signal_mask)
+        except OSError:
+            close_descriptors(read_fd, write_fd)
+            failure = ProgressTermination(success=False)
+            progress.terminate(failure, time.monotonic() - started)
+            return SupervisedRun(
+                success=False,
+                phases=(),
+                worker_exit_code=-1,
+                failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
+                failure_code="START_FAILURE",
+                failure_message="The calculation process could not start.",
+                elapsed_seconds=time.monotonic() - started,
+            )
         close_descriptors(write_fd)
-        assert process.stdout is not None and process.stderr is not None
-        stream_readers = tuple(
-            threading.Thread(
-                target=drain_worker_stream,
-                args=(worker_stream, capture),
-                name=name,
-                daemon=True,
-            )
-            for worker_stream, capture, name in (
-                (process.stdout, stdout_capture, "hsm-profiler-stdout-reader"),
-                (process.stderr, stderr_capture, "hsm-profiler-stderr-reader"),
-            )
-        )
-        for reader_thread in stream_readers:
-            reader_thread.start()
-        messages: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
-        stop_reader = threading.Event()
-        protocol_reader = threading.Thread(
-            target=read_protocol,
-            args=(stream, messages, stop_reader),
-            name="hsm-profiler-protocol-reader",
-            daemon=True,
-        )
-        protocol_reader.start()
-        monitor = _monitor_worker(
+        completed = _monitor_owned_worker(
             process,
-            state,
-            messages,
-            started=started,
+            stream,
+            runtime,
             timeout_seconds=timeout_seconds,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             sample_interval_seconds=sample_interval_seconds,
-            live_pipeline=live_pipeline,
-            progress_stream=progress_stream,
-            stdout_capture=stdout_capture,
-            stderr_capture=stderr_capture,
-            observations=observations,
-            observed=observed,
+            termination_grace_seconds=termination_grace_seconds,
         )
 
-        cleanup_started = time.monotonic()
-        cleanup = terminate_process_group(
-            process,
-            tuple(observed.values()),
-            grace_seconds=termination_grace_seconds,
-            ownership_token=ownership_token,
-        )
-        cleanup_elapsed_seconds = time.monotonic() - cleanup_started
-        stop_reader.set()
-        protocol_reader.join(timeout=termination_grace_seconds)
-        for reader_thread in stream_readers:
-            reader_thread.join(timeout=termination_grace_seconds)
-        terminal_elapsed = time.monotonic() - started
-        observations.setdefault(active_phase(state), PhaseObservation()).finish(
-            terminal_elapsed
-        )
-        if (
-            monitor.resource_reason is None
-            and monitor.protocol_error is None
-            and process.returncode == 0
-            and state.failure_kind is None
-            and state.host_result is not None
-            and cleanup.succeeded
-        ):
-            live_pipeline.complete(state.host_result, terminal_elapsed)
-        else:
-            failure_timings = (
-                state.host_failure.get("timings", {})
-                if isinstance(state.host_failure, dict)
-                else {}
-            )
-            live_pipeline.fail(terminal_elapsed, failure_timings)
-
+    maximum_lateness = completed.monitor.maximum_sample_lateness_seconds
     evidence = ProfileSupervisorEvidence(
-        maximum_sample_lateness_seconds=monitor.maximum_sample_lateness_seconds,
+        maximum_sample_lateness_seconds=maximum_lateness,
         supervisor_cpu_seconds=max(0.0, time.process_time() - supervisor_cpu_started),
-        cleanup_elapsed_seconds=cleanup_elapsed_seconds,
-        captured_stdout_bytes=len(stdout_capture.retained),
-        captured_stderr_bytes=len(stderr_capture.retained),
+        cleanup_elapsed_seconds=completed.cleanup_elapsed_seconds,
+        captured_stdout_bytes=len(runtime.stdout_capture.retained),
+        captured_stderr_bytes=len(runtime.stderr_capture.retained),
     )
     return _project_outcome(
         timeout_seconds=timeout_seconds,
         process=process,
-        state=state,
-        resource_reason=monitor.resource_reason,
-        protocol_error=monitor.protocol_error,
-        cleanup_succeeded=cleanup.succeeded,
-        termination_actions=cleanup.actions,
-        stdout_capture=stdout_capture,
-        stderr_capture=stderr_capture,
-        elapsed_seconds=terminal_elapsed,
-        peak_memory_bytes=monitor.peak_memory_bytes,
-        peak_process_count=monitor.peak_process_count,
-        observations=observations,
+        state=runtime.state,
+        resource_reason=completed.monitor.resource_reason,
+        protocol_error=completed.monitor.protocol_error,
+        cleanup_succeeded=completed.cleanup.succeeded,
+        termination_actions=completed.cleanup.actions,
+        stdout_capture=runtime.stdout_capture,
+        stderr_capture=runtime.stderr_capture,
+        elapsed_seconds=completed.terminal_elapsed,
+        peak_memory_bytes=completed.monitor.peak_memory_bytes,
+        peak_process_count=completed.monitor.peak_process_count,
+        observations=runtime.observations,
         evidence=evidence,
     )
