@@ -62,7 +62,7 @@ class AcceptedTransitionResult(NamedTuple):
     evidence: AcceptedTransitionEvidence
 
 
-def _validate_transition(
+def validate_transition(
     environment: Any,
     authority_state: Any,
     hsm_lane: HGroupLaneState,
@@ -189,7 +189,7 @@ def accept_transition(
 ) -> AcceptedTransitionResult:
     """Validate and advance one accepted action through both state owners."""
 
-    validation = _validate_transition(
+    validation = validate_transition(
         environment, authority_state, hsm_lane, action_id
     )
     accepted = (
