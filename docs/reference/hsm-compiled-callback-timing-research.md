@@ -3,9 +3,9 @@
 ## Decision
 
 The requested measurement is possible under the repository's pinned JAX
-0.4.33. It requires ordered `jax.experimental.io_callback` host effects plus a
-`jax.lax.optimization_barrier` over every dynamic classifier input;
-`jax.debug.callback` is not a reliable substitute.
+0.4.33. It requires an ordered `jax.experimental.io_callback` returning a
+runtime scalar permit that controls a `jax.lax.cond`; `jax.debug.callback` and
+an optimization barrier are not reliable substitutes.
 
 The callback pair must surround the **batched selected-action HSM operation**
 inside one compiled, batch-level full-game loop:
@@ -13,23 +13,25 @@ inside one compiled, batch-level full-game loop:
 ```text
 compiled while/scan iteration
   preset action selection
-  start io_callback: publish Turn X, record time, return actions unchanged
-  optimization_barrier(lanes, returned actions, active-lane mask)
-  vmap(the existing selected-action HSM) over the fixed game width using only
-    barrier outputs
-  stop io_callback: record time, publish completion, return results unchanged
+  start io_callback: publish Turn X, record time, return scalar permit
+  cond(permit)
+    true: vmap(the existing selected-action HSM) over the fixed game width
+          stop io_callback: record time, publish completion, return results
+    false: no HSM and no stop callback
   the existing authority/archive advancement
 ```
 
-The values returned by the callbacks are not incidental, but selected-action
-ancestry alone is incomplete. The lane and active mask can independently feed
-pure classifier work. The start-returned action, lane, and mask must therefore
-enter one optimization barrier, and the HSM must consume only barrier outputs.
-Downstream rollout code must consume the values returned by the stop callback.
-This gives the compiler the complete dependency chain:
+The start callback's returned value is not incidental. Selected-action ancestry
+alone is incomplete because the lane and active mask can independently feed
+pure classifier work. Likewise, an optimization barrier constrains only work
+that depends on its outputs; operations after it that are independent of those
+outputs can still execute early. The runtime permit instead controls whether
+the complete HSM branch executes. Downstream rollout code consumes only the
+values returned by the stop callback. This gives the compiler the complete
+control and data chain:
 
 ```text
-start callback -> full-input barrier -> HSM -> stop callback -> result/carry
+start callback -> permit-controlled HSM branch -> stop callback -> result/carry
 ```
 
 Use one callback pair per **parallel batch turn**, not one pair per game lane.
@@ -108,7 +110,7 @@ one vectorized operation, rather than one clean batch-turn bracket.
 `debug.callback` remains useful for diagnostic logging, but not for the
 authoritative timing result requested here.
 
-## Why `io_callback` and an optimization barrier form a real bracket
+## Why `io_callback` and `lax.cond` form the control bracket
 
 `io_callback` is the JAX callback intended for impure host effects. It returns
 values with declared static shapes and dtypes, and its execution is guaranteed
@@ -119,14 +121,21 @@ In 0.4.33 its lowering marks the Python custom call as side-effecting, and the
 ordered form threads an effect token through sequential calls
 ([JAX 0.4.33 source](https://github.com/jax-ml/jax/blob/jax-v0.4.33/jax/_src/callback.py#L430-L470)).
 
-Returning the incoming action unchanged from the start callback creates one
-data dependency on the start event, but it does not constrain work derived
-from the lane or active mask. Ordered effects likewise sequence callback
-effects without inherently constraining ordinary pure calculations. One
-`jax.lax.optimization_barrier` must receive the lane, start-returned action, and
-active mask together, and the classifier must use only its outputs
-([JAX optimization-barrier API](https://docs.jax.dev/en/latest/_autosummary/jax.lax.optimization_barrier.html),
-[JEP 10657](https://docs.jax.dev/en/latest/jep/10657-sequencing-effects.html)).
+The former action-pass-through design created one data dependency on the start
+event, but it did not constrain work derived from the lane or active mask.
+Ordered effects likewise sequence callback effects without inherently
+constraining ordinary pure calculations. A
+full-input optimization barrier does not turn the following source region into
+an execution region: later operations that do not depend on barrier outputs may
+still execute before the callback completes.
+
+Instead, the start callback returns a scalar Boolean only after progress is
+published and the timestamp is recorded. That opaque runtime value is the
+predicate of `jax.lax.cond`; the true branch contains the complete classifier
+and stop callback, while the false branch contains neither. XLA cannot select
+and execute the HSM branch until the callback has produced the predicate
+([`jax.lax.cond` API](https://docs.jax.dev/en/latest/_autosummary/jax.lax.cond.html),
+[JAX external-callback documentation](https://docs.jax.dev/en/latest/external-callbacks.html)).
 
 Returning the incoming action and Follow/Violation unchanged from the stop
 callback makes rollout consumption wait for the stop event. The callbacks must
@@ -137,43 +146,29 @@ Python-callback lowering validates both
 A schematic batch-level adapter is:
 
 ```python
-started_action = io_callback(
-    timer.start_and_passthrough_action,
-    jax.ShapeDtypeStruct(action.shape, action.dtype),
+started = io_callback(
+    timer.start_and_return_permit,
+    jax.ShapeDtypeStruct((), jnp.bool_),
     turn_index,
     active_lanes,
-    action,
     ordered=True,
 )
-lanes, action, active_lanes = jax.lax.optimization_barrier(
-    (lanes, started_action, active_lanes)
-)
 
-if hsm_enabled:  # static executable option
-    result = classify_selected_actions(lanes, action, active_lanes)
-else:
-    result = instrumentation_floor(lanes, action, active_lanes)
-
-action, follows, violates = io_callback(
-    timer.stop_and_passthrough_result,
-    (
-        jax.ShapeDtypeStruct(action.shape, action.dtype),
-        jax.ShapeDtypeStruct(result.follows.shape, result.follows.dtype),
-        jax.ShapeDtypeStruct(result.violates.shape, result.violates.dtype),
-    ),
-    turn_index,
-    action,
-    result.follows,
-    result.violates,
-    ordered=True,
+action, follows, violates = jax.lax.cond(
+    started,
+    classify_then_stop,
+    unstarted_failure_values,
+    (lanes, action, active_lanes),
 )
 ```
 
 This is schematic rather than drop-in code: the `vmap` axes for the lane
 pytree and static `num_players`/MCVP arguments must match the existing selected
 projection. The important structure is that the ordered callbacks are outside
-that `vmap`, the single barrier fences every dynamic classifier input, and all
-three remain inside the compiled game loop.
+that `vmap`, the callback-returned scalar controls the branch containing every
+HSM equation and the stop callback, and all remain inside the compiled game
+loop. The real collector always returns `True`; a false result deliberately
+leaves the Turn open so existing callback-protocol validation rejects the run.
 
 ## Control-flow and batching constraints in JAX 0.4.33
 
@@ -263,11 +258,12 @@ Consequently it can:
 The MVP also needs live progress. The start callback first sends a tiny bounded
 `Turn X` progress frame through the profiler's existing supervised protocol,
 then samples its worker-local start timestamp immediately before returning the
-action. The stop callback samples its timestamp as soon as the HSM result is
-available, stores the authoritative duration, and only then sends the matching
-completion frame. Protocol serialization, pipe scheduling, and terminal
-rendering therefore sit outside the recorded interval. The parent receipt time
-drives only the visual running timer; it is never used as measurement data.
+scalar execution permit. The stop callback samples its timestamp as soon as the
+HSM result is available, stores the authoritative duration, and only then sends
+the matching completion frame. Protocol serialization, pipe scheduling, and
+terminal rendering therefore sit outside the recorded interval. The parent
+receipt time drives only the visual running timer; it is never used as
+measurement data.
 
 The worker-local collector remains the source of truth. After synchronization,
 the worker sends its complete timing result through the existing terminal-result
@@ -288,7 +284,7 @@ rather than silently produce partial timings
 Use `time.perf_counter_ns()` at these two points:
 
 - **start:** as late as possible in the start callback, immediately before it
-  returns the unchanged action batch;
+  returns the scalar execution permit;
 - **stop:** as early as possible on entry to the stop callback, after JAX has
   made the Follow/Violation operands available to the host.
 
@@ -309,7 +305,7 @@ the selected game count and seed range stated once in the setup preamble.
 The interval includes:
 
 - the start callback's result handoff back into the executable;
-- the full-input optimization barrier;
+- selection of the permit-controlled conditional branch;
 - the exact selected-action HSM computation for that batched turn;
 - any device/host synchronization and transfer needed to invoke the stop
   callback; and
@@ -323,13 +319,14 @@ Callbacks perturb the program. JAX documents that host callbacks can inhibit
 fusion, force intermediate materialization, add accelerator/host communication,
 and execute asynchronously
 ([JAX compiled-debugging sharp bits](https://docs.jax.dev/en/latest/debugging/print_breakpoint.html#sharp-bits)).
-This full-input barrier design deliberately adds the dependencies that make the
-bracket true. It measures the instrumented integration path, not an invisible
-probe of the uninstrumented executable.
+This callback-permit conditional deliberately adds the control dependency that
+makes the bracket true. It measures the instrumented integration path, not an
+invisible probe of the uninstrumented executable.
 
-The HSM-off setting should retain the same two callbacks, full-input barrier,
-and passthrough values but replace the HSM body with fixed-shape zero/default
-Follow/Violation. Its result is the callback/synchronization floor and should
+The HSM-off setting should retain the same two callbacks, scalar permit,
+conditional gate, and passthrough values but replace the HSM body with
+fixed-shape zero/default Follow/Violation. The stop callback remains inside the
+permitted branch. Its result is the callback/synchronization floor and should
 be small relative to expensive HSM turns, but it is not expected to be
 literally zero. Because the instrumentation can change fusion and scheduling,
 subtracting the off duration from the on duration is only a diagnostic delta,
@@ -345,12 +342,13 @@ Trace capture is not needed for the MVP text summary.
 ## Risks and acceptance checks for implementation
 
 1. **Bracket placement:** inspect the lowered Jaxpr/StableHLO and verify there
-   is one start callback, one full-input optimization barrier, and one stop
-   callback around one batched selected-action HSM per loop iteration. No
-   ordered callback may remain inside a transformed `vmap`.
-2. **Data dependencies:** tests should fail unless the lane, start-returned
-   action, and active mask reach the HSM only through the one barrier, or if
-   downstream code consumes values from before the stop callback.
+   is one start callback whose scalar Boolean result controls a conditional
+   containing one batched selected-action HSM followed by one stop callback per
+   loop iteration. No ordered callback may remain inside a transformed `vmap`.
+2. **Control and data dependencies:** tests should fail if any selected-action
+   HSM equation or stop callback exists outside the permitted branch, if the
+   denied branch contains either, or if downstream code consumes values from
+   before the stop callback.
 3. **Semantic parity:** for HSM-on, preset-driven games must produce the same
    authority transitions, archive transitions, Follow, and Violation as the
    untimed selected-action route.
@@ -358,7 +356,8 @@ Trace capture is not needed for the MVP text summary.
    terminal; timing records must identify which lanes are active on each batch
    turn.
 5. **HSM-off floor:** it must run the same full games, callback pair, and
-   full-input barrier while skipping only selected-action HSM evaluation.
+   callback-controlled conditional while skipping only selected-action HSM
+   evaluation.
 6. **Synchronization:** no report may be built before both the result tree and
    effect barrier complete.
 7. **Backend scope:** Python callbacks require a local CPU callback device; the
@@ -377,9 +376,9 @@ Trace capture is not needed for the MVP text summary.
 The feature does not need to break a full game into host-driven turns. A full
 game—or one vectorized batch of up to ten full games—can remain one compiled JAX
 invocation. The professional minimal route is a batch-native compiled game
-loop, preset action inputs, one ordered passthrough `io_callback` pair plus one
-full-input optimization barrier around the existing batched
-`evaluate_selected_action`, bounded live `Turn X` events, a small worker-local
+loop, preset action inputs, one ordered `io_callback` pair whose start result
+controls a `lax.cond` around the existing batched `evaluate_selected_action`
+and stop callback, bounded live `Turn X` events, a small worker-local
 authoritative timing collector, and final synchronization before reporting.
 This preserves the real selected-action HSM implementation and normal
 finite-eval completion behavior while making the timer boundary explicit,

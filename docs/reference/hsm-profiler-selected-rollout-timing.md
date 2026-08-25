@@ -30,22 +30,23 @@ Canonical Transition. The last accepted action is classified and advanced
 before its lane freezes, so terminal actions are included.
 
 One ordered start callback and one ordered stop callback provide the host
-timing effects outside the selected-action `vmap`. Ordered effects alone do not
-constrain ordinary pure calculations. The start-returned action, fixed-width
-HSM lane, and active-lane mask therefore cross one
-[`jax.lax.optimization_barrier`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.optimization_barrier.html)
-together, and the selected-action classifier consumes only those fenced
-values. This full-input fence prevents dynamic HSM work from moving before the
-start callback; selected-action ancestry alone would not fence work derived
-from the lane or mask. JAX's
-[effect-sequencing design](https://docs.jax.dev/en/latest/jep/10657-sequencing-effects.html)
-explains the separate role of ordered callback effects.
+timing effects outside the selected-action `vmap`. The start callback publishes
+`Turn X`, records its authoritative timestamp, and only then returns an opaque
+scalar Boolean execution permit. That runtime value selects a
+[`jax.lax.cond`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.cond.html)
+whose permitted branch contains the complete selected-action HSM operation and
+the ordered stop callback. The denied branch contains neither HSM work nor a
+stop callback. The collector always returns `True`; a denied permit leaves an
+open Turn, and callback-protocol validation fails the run.
 
-The stop callback receives the fenced action and the classifier's Follow and
-Violation. Game Authority and `CanonicalReplay` advancement consume the
-stop-returned values and remain outside the authoritative interval. The
-worker's fixed-capacity collector requires exactly one contiguous start/stop
-pair and records exact integer nanoseconds plus the active-lane mask.
+The per-turn execution sequence is therefore: publish and open the Turn;
+return the execution permit; select the permitted branch; run all batched HSM
+work; record and publish the stop; then consume the stop-returned action,
+Follow, and Violation in Game Authority, `CanonicalReplay`, and result-carry
+paths. Authority and replay advancement remain outside the authoritative
+interval. The worker's fixed-capacity collector requires exactly one
+contiguous start/stop pair and records exact integer nanoseconds plus the
+active-lane mask.
 
 After the single executable invocation, the complete result tree is passed to
 `jax.block_until_ready`; `jax.effects_barrier` then completes ordered callback
@@ -108,8 +109,10 @@ Partial progress is operational evidence, never successful timing data.
 HSM is statically enabled by default. `--disable-hsm` compiles a separate
 executable that replaces only the HSM body with same-shape false/false results;
 the same direct trusted-data path, finite rollout, ordered callbacks,
-full-input optimization barrier, synchronization, and execution validation
-remain. Its raw durations are an **instrumentation floor** for that invocation.
+callback-returned execution permit, conditional branch, synchronization, and
+execution validation remain. The permitted branch still owns the stop callback
+but contains no HSM engine equations. Its raw durations are an
+**instrumentation floor** for that invocation.
 
 The instrumentation floor has no numerical threshold, must not be subtracted
 from HSM-on timings as an exact uninstrumented HSM cost, does not prove

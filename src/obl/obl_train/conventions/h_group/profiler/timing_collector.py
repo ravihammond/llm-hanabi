@@ -131,13 +131,12 @@ class TimedTurnCollector:
     def start_callback(
         self,
         turn: np.ndarray,
-        action: np.ndarray,
         active_mask: np.ndarray,
     ) -> np.ndarray:
-        """Record an ordered device start event and pass its action through."""
+        """Open an ordered device turn and return its execution permit."""
 
         self.start(int(np.asarray(turn)), np.asarray(active_mask))
-        return np.asarray(action)
+        return np.asarray(True, dtype=np.bool_)
 
     def stop(self, turn: int) -> None:
         """Close the matching Timed Turn and retain its exact integer duration."""

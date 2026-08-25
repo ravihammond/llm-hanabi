@@ -110,24 +110,59 @@ def rollout_jaxprs(corpus):
     return initial, trace(False), trace(True)
 
 
-def _callback_context(closed):
-    """Find the parent equation whose branch directly owns timing callbacks."""
+def _closed_children(equation):
+    """Return every closed subgraph directly owned by one equation."""
+
+    children = []
+    for value in equation.params.values():
+        children.extend(value if isinstance(value, (tuple, list)) else (value,))
+    return [child for child in children if isinstance(child, jax.core.ClosedJaxpr)]
+
+
+def _all_equations(closed):
+    """Yield all equations recursively from one compiled graph."""
 
     for equation in closed.jaxpr.eqns:
-        children = []
-        for value in equation.params.values():
-            children.extend(value if isinstance(value, (tuple, list)) else (value,))
-        for child in children:
-            if not isinstance(child, jax.core.ClosedJaxpr):
-                continue
+        yield equation
+        for child in _closed_children(equation):
+            yield from _all_equations(child)
+
+
+def _timing_context(closed):
+    """Find the rollout branch containing the start-controlled conditional."""
+
+    for equation in closed.jaxpr.eqns:
+        for child in _closed_children(equation):
             callbacks = [
                 candidate
                 for candidate in child.jaxpr.eqns
                 if candidate.primitive.name == "io_callback"
             ]
-            if callbacks:
-                return closed, equation, child, callbacks
-            found = _callback_context(child)
+            gates = [
+                candidate
+                for candidate in child.jaxpr.eqns
+                if candidate.primitive.name == "cond"
+            ]
+            if len(callbacks) == 1:
+                for gate in gates:
+                    denied, permitted = gate.params["branches"]
+                    permitted_callbacks = [
+                        candidate
+                        for candidate in permitted.jaxpr.eqns
+                        if candidate.primitive.name == "io_callback"
+                    ]
+                    if len(permitted_callbacks) == 1:
+                        return (
+                            closed,
+                            equation,
+                            child,
+                            callbacks[0],
+                            gate,
+                            permitted,
+                            denied,
+                            permitted_callbacks[0],
+                        )
+            found = _timing_context(child)
             if found is not None:
                 return found
     return None
@@ -151,13 +186,11 @@ def _descendant_output_paths(closed, source, initial):
     }
 
 
-def _descendants_without_crossing(equations, sources, barrier):
-    """Trace data descendants while treating one barrier as a hard boundary."""
+def _data_descendants(equations, sources):
+    """Return local data descendants of source variables."""
 
     descendants = {id(source) for source in sources}
     for equation in equations:
-        if equation is barrier:
-            continue
         if any(id(value) in descendants for value in equation.invars):
             descendants.update(id(value) for value in equation.outvars)
     return descendants
@@ -203,6 +236,37 @@ def test_collector_records_one_exact_concurrent_timed_turn() -> None:
             active_lanes=(0, 2),
         ),
     )
+
+
+def test_start_callback_opens_turn_before_returning_scalar_permit() -> None:
+    """The device permit exists only after progress and timestamp publication."""
+
+    events = []
+
+    class EventSink:
+        def timed_turn_start(self, turn):
+            events.append(("published", turn))
+
+        def timed_turn_complete(self, turn, duration_ns):
+            events.append(("completed", turn, duration_ns))
+
+    collector = TimedTurnCollector(
+        capacity=1,
+        clock_ns=lambda: events.append(("timestamped", 0)) or 1_000,
+        event_sink=EventSink(),
+    )
+
+    permit = collector.start_callback(
+        np.asarray(0, dtype=np.int32),
+        np.asarray([True, False], dtype=np.bool_),
+    )
+
+    assert permit.shape == ()
+    assert permit.dtype == np.bool_
+    assert bool(permit)
+    assert events == [("published", 0), ("timestamped", 0)]
+    with pytest.raises(ValueError, match="unmatched start"):
+        collector.snapshot()
 
 
 @pytest.mark.parametrize(
@@ -303,53 +367,58 @@ def test_complete_rollout_compiles_and_synchronizes_before_snapshot() -> None:
     ]
 
 
-def test_closed_jaxpr_fences_dynamic_hsm_inputs_between_callbacks(
+def test_closed_jaxpr_control_gates_hsm_between_callbacks(
     rollout_jaxprs,
 ) -> None:
-    """The compiled bracket fences HSM inputs and gates downstream owners."""
+    """The start permit controls all HSM work and downstream owners."""
 
     initial, _disabled, enabled = rollout_jaxprs
-    parent, conditional, branch, callbacks = _callback_context(enabled)
-    equations = branch.jaxpr.eqns
-    barriers = [
-        equation
-        for equation in equations
-        if equation.primitive.name == "optimization_barrier"
-    ]
+    context = _timing_context(enabled)
+    assert context is not None
+    parent, conditional, branch, start, gate, permitted, denied, stop = context
+    permitted_equations = permitted.jaxpr.eqns
     selected_equations = [
         (index, equation)
-        for index, equation in enumerate(equations)
-        if "vmap(selected_action_hsm)" in str(equation.source_info.name_stack)
+        for index, equation in enumerate(permitted_equations)
+        if "selected_action_hsm" in str(equation.source_info.name_stack)
     ]
-    lane_leaf_count = len(jax.tree_util.tree_leaves(initial.hsm_lane))
-    lane_inputs = branch.jaxpr.invars[3 : 3 + lane_leaf_count]
+    all_equations = list(_all_equations(enabled))
+    all_callbacks = [
+        equation
+        for equation in all_equations
+        if equation.primitive.name == "io_callback"
+    ]
+    permitted_ids = {id(equation) for equation in _all_equations(permitted)}
 
-    assert len(callbacks) == 2
-    start, stop = callbacks
-    assert all(callback.params["ordered"] for callback in callbacks)
-    assert all(
-        "vmap" not in str(callback.source_info.name_stack) for callback in callbacks
-    )
-    assert [value.aval.shape for value in start.outvars] == [(2,)]
+    assert {id(callback) for callback in all_callbacks} == {id(start), id(stop)}
+    assert start.params["ordered"] and stop.params["ordered"]
+    assert "vmap" not in str(start.source_info.name_stack)
+    assert "vmap" not in str(stop.source_info.name_stack)
+    assert [value.aval.shape for value in start.outvars] == [()]
+    assert start.outvars[0].aval.dtype == jnp.bool_
     assert [value.aval.shape for value in stop.outvars] == [(2,), (2,), (2,)]
-    assert len(barriers) == 1
-    barrier = barriers[0]
-    barrier_index = equations.index(barrier)
-    assert equations.index(start) < barrier_index < equations.index(stop)
-    expected_inputs = (*lane_inputs, start.outvars[0], start.invars[2])
-    assert tuple(barrier.invars) == expected_inputs
+    descendants = _data_descendants(branch.jaxpr.eqns, start.outvars)
+    assert id(gate.invars[0]) in descendants
     assert selected_equations
-    assert all(barrier_index < index for index, _equation in selected_equations)
-    unfenced_descendants = _descendants_without_crossing(
-        equations,
-        (*lane_inputs, *start.invars[1:]),
-        barrier,
-    )
     assert all(
-        not any(id(value) in unfenced_descendants for value in equation.invars)
-        for _index, equation in selected_equations
+        index < permitted_equations.index(stop) for index, _ in selected_equations
     )
-    assert tuple(stop.outvars) == tuple(branch.jaxpr.outvars)
+    assert not any(
+        "selected_action_hsm" in str(equation.source_info.name_stack)
+        for equation in all_equations
+        if id(equation) not in permitted_ids
+    )
+    assert tuple(stop.outvars) == tuple(permitted.jaxpr.outvars)
+    assert tuple(gate.outvars) == tuple(branch.jaxpr.outvars)
+    assert not any(
+        equation.primitive.name == "io_callback"
+        or "selected_action_hsm" in str(equation.source_info.name_stack)
+        for equation in _all_equations(denied)
+    )
+    assert not any(
+        equation.primitive.name == "optimization_barrier"
+        for equation in all_equations
+    )
     paths = _descendant_output_paths(parent, conditional.outvars[0], initial)
     assert ".authority_state.turn" in paths
     assert ".hsm_lane.archive.transition_action_id" in paths
@@ -362,29 +431,40 @@ def test_closed_jaxpr_fences_dynamic_hsm_inputs_between_callbacks(
 
 
 def test_hsm_off_jaxpr_has_callbacks_but_no_traced_hsm_engine(rollout_jaxprs) -> None:
-    """The instrumentation floor keeps the bracket without tracing the HSM."""
+    """The instrumentation floor keeps the control gate without HSM work."""
 
-    initial, disabled, _enabled = rollout_jaxprs
-    _parent, _conditional, branch, callbacks = _callback_context(disabled)
-    barriers = [
+    _initial, disabled, _enabled = rollout_jaxprs
+    context = _timing_context(disabled)
+    assert context is not None
+    _parent, _conditional, branch, start, gate, permitted, denied, stop = context
+    all_equations = list(_all_equations(disabled))
+    all_callbacks = [
         equation
-        for equation in branch.jaxpr.eqns
-        if equation.primitive.name == "optimization_barrier"
+        for equation in all_equations
+        if equation.primitive.name == "io_callback"
     ]
-    lane_leaf_count = len(jax.tree_util.tree_leaves(initial.hsm_lane))
-    lane_inputs = branch.jaxpr.invars[3 : 3 + lane_leaf_count]
 
-    assert len(callbacks) == 2
-    start, _stop = callbacks
-    assert all(callback.params["ordered"] for callback in callbacks)
-    assert len(barriers) == 1
-    expected_inputs = (*lane_inputs, start.outvars[0], start.invars[2])
-    assert tuple(barriers[0].invars) == expected_inputs
+    assert {id(callback) for callback in all_callbacks} == {id(start), id(stop)}
+    assert start.params["ordered"] and stop.params["ordered"]
+    assert [value.aval.shape for value in start.outvars] == [()]
+    assert start.outvars[0].aval.dtype == jnp.bool_
+    descendants = _data_descendants(branch.jaxpr.eqns, start.outvars)
+    assert id(gate.invars[0]) in descendants
     assert not any(
         "selected_action_hsm" in str(equation.source_info.name_stack)
-        for equation in branch.jaxpr.eqns
+        for equation in all_equations
     )
-    assert not any(equation.primitive.name == "cond" for equation in branch.jaxpr.eqns)
+    assert tuple(stop.outvars) == tuple(permitted.jaxpr.outvars)
+    assert tuple(gate.outvars) == tuple(branch.jaxpr.outvars)
+    assert not any(
+        equation.primitive.name == "io_callback"
+        or "selected_action_hsm" in str(equation.source_info.name_stack)
+        for equation in _all_equations(denied)
+    )
+    assert not any(
+        equation.primitive.name == "optimization_barrier"
+        for equation in all_equations
+    )
 
 
 def test_hsm_on_matches_direct_selected_action_for_every_active_lane(

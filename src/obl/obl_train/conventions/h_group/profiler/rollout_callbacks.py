@@ -1,4 +1,4 @@
-"""Fence and time one concurrent selected-action evaluation."""
+"""Control-gate and time one concurrent selected-action evaluation."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def bracket_selected_action(
     classify: Classification,
     collector: TimedTurnCollector,
 ) -> tuple[jnp.ndarray, FollowViolation]:
-    """Fence one batched selected-action projection between ordered callbacks.
+    """Control one batched selected-action projection between ordered callbacks.
 
     Args:
         turn: Scalar zero-based Timed Turn index passed to both host callbacks.
@@ -34,7 +34,8 @@ def bracket_selected_action(
         active: Boolean execution mask with shape ``[num_lanes]``. At least one
             lane must be active when the compiled branch invokes this function.
         classify: Static HSM-on or instrumentation-floor projection. It consumes
-            only the fenced batched lane, actions, and active mask, and returns
+            the batched lane, actions, and active mask inside the permitted
+            conditional branch, and returns
             Follow and Violation arrays with shape ``[num_lanes]``.
         collector: Worker-local timing owner whose start and stop callbacks run
             on the host exactly once for this concurrent Timed Turn.
@@ -57,27 +58,37 @@ def bracket_selected_action(
 
     action_shape = jax.ShapeDtypeStruct(action.shape, action.dtype)
     bool_shape = jax.ShapeDtypeStruct(active.shape, jnp.bool_)
-    started_action = io_callback(
+    scalar_bool_shape = jax.ShapeDtypeStruct((), jnp.bool_)
+    started = io_callback(
         collector.start_callback,
-        action_shape,
+        scalar_bool_shape,
         turn,
-        action,
         active,
         ordered=True,
     )
-    # Ordered effects do not fence pure work, so every dynamic classifier input
-    # must cross this single boundary after the start callback completes.
-    fenced_lane, fenced_action, fenced_active = jax.lax.optimization_barrier(
-        (lane, started_action, active)
-    )
-    classification = classify(fenced_lane, fenced_action, fenced_active)
-    stopped_action, follows, violates = io_callback(
-        collector.stop_callback,
-        (action_shape, bool_shape, bool_shape),
-        turn,
-        fenced_action,
-        classification.follows,
-        classification.violates,
-        ordered=True,
+    failure = jnp.zeros_like(active)
+
+    def classify_then_stop(operands):
+        selected_lane, selected_action, selected_active, _failure = operands
+        classification = classify(selected_lane, selected_action, selected_active)
+        return io_callback(
+            collector.stop_callback,
+            (action_shape, bool_shape, bool_shape),
+            turn,
+            selected_action,
+            classification.follows,
+            classification.violates,
+            ordered=True,
+        )
+
+    def unstarted_failure_values(operands):
+        _lane, selected_action, _active, failed = operands
+        return selected_action, failed, failed
+
+    stopped_action, follows, violates = jax.lax.cond(
+        started,
+        classify_then_stop,
+        unstarted_failure_values,
+        (lane, action, active, failure),
     )
     return stopped_action, FollowViolation(follows=follows, violates=violates)

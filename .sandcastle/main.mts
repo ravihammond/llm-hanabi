@@ -782,6 +782,3 @@ if (import.meta.main) {
     if (error instanceof CommanderError) {
       process.exit(error.exitCode);
     }
-    throw error;
-  }
-}
