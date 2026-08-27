@@ -215,6 +215,33 @@ def test_check_rejects_executable_complexity_disguised_as_nominal_data(
     )
 
 
+def test_check_classifies_json_lines_and_rejects_disguised_code(
+    tmp_path: Path,
+) -> None:
+    """JSON Lines is nominal structured data with the existing code scan."""
+
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    _write(repository, "data/events.jsonl", '{"event": "ready"}\n')
+
+    accepted = _run_check(repository, base)
+
+    assert accepted.returncode == 0
+    assert "changed-size check passed" in accepted.stdout
+
+    _write(
+        repository,
+        "data/events.jsonl",
+        '{"payload": "function concealed() { return 1; }"}\n',
+    )
+    rejected = _run_check(repository, base)
+
+    assert rejected.returncode == 1
+    assert (
+        "data/events.jsonl: executable code disguised as nominal data on line 1"
+        in rejected.stderr
+    )
+
+
 def test_check_requires_a_revision_and_includes_untracked_final_tree_files(
     tmp_path: Path,
 ) -> None:

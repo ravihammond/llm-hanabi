@@ -1,0 +1,251 @@
+{
+  "status": "MEASURED_DIAGNOSTIC_NOT_QUALIFYING",
+  "question": "Does literal-plan construction dominate direct chronology?",
+  "semantic_boundary": "isolated sub-stages, not a selected-action turn",
+  "seed": 0,
+  "boundaries": [
+    18,
+    33,
+    51
+  ],
+  "warmups": 2,
+  "repetitions": 7,
+  "environment": {
+    "platform": "macOS-26.3.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.11.15",
+    "jax": "0.4.33",
+    "jaxlib": "0.4.33",
+    "backend": "cpu",
+    "device_count": 1,
+    "devices": [
+      "TFRT_CPU_0"
+    ],
+    "x64_enabled": false,
+    "default_matmul_precision": "None",
+    "environment_flags": {
+      "XLA_FLAGS": null,
+      "OMP_NUM_THREADS": null,
+      "TF_NUM_INTRAOP_THREADS": null,
+      "TF_NUM_INTEROP_THREADS": null
+    }
+  },
+  "source_hashes": {
+    "experiments/chronology-plan-decomposition/benchmark.py": "1fb9c18167c08321e632a1531c5cd6f66172d7796ebc8f2c4f439b71b68b0a56",
+    "candidates/chronology-direct/chronology_direct.py": "11b43b436e4989d75aef519e36cd35bc8b258aa0a1bf8e3eb7e5ba774ae0555c",
+    "candidates/integrated-dense-engine/selected_path.py": "ee9901136ef54142f8aa1120c909e5579c2841dcbdab82b0c042865ea8d3ceff"
+  },
+  "source_hashes_match_after": true,
+  "stages": {
+    "literal_plan": {
+      "lowering_seconds": 0.17932829100755043,
+      "compilation_seconds": 0.10314208299678285,
+      "compiled_memory_analysis": {
+        "argument_size_in_bytes": 225193,
+        "output_size_in_bytes": 8208713,
+        "alias_size_in_bytes": 0,
+        "temp_size_in_bytes": 64,
+        "generated_code_size_in_bytes": 74672
+      },
+      "states": [
+        {
+          "boundary": 18,
+          "first_execution_seconds": 0.00880183299886994,
+          "samples_seconds": [
+            0.007867958003771491,
+            0.007887208004831336,
+            0.007773666002321988,
+            0.007797416998073459,
+            0.007471458011423238,
+            0.007960040995385498,
+            0.007999416993698105
+          ],
+          "p50_seconds": 0.007867958003771491,
+          "p95_seconds": 0.007987604194204322,
+          "p99_seconds": 0.007997054433799349,
+          "maximum_seconds": 0.007999416993698105,
+          "variance_seconds_squared": 2.6102154584929673e-08,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 33,
+          "first_execution_seconds": 0.00816708400088828,
+          "samples_seconds": [
+            0.007992166007170454,
+            0.0076897919934708625,
+            0.0075301670003682375,
+            0.0077815840049879625,
+            0.007541958009824157,
+            0.007892749999882653,
+            0.007949750011903234
+          ],
+          "p50_seconds": 0.0077815840049879625,
+          "p95_seconds": 0.007979441208590288,
+          "p99_seconds": 0.007989621047454421,
+          "maximum_seconds": 0.007992166007170454,
+          "variance_seconds_squared": 3.040084167474075e-08,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 51,
+          "first_execution_seconds": 0.00794708299508784,
+          "samples_seconds": [
+            0.007585625004139729,
+            0.0077810419898014516,
+            0.0077932910062372684,
+            0.007551250004325993,
+            0.0077245830034371465,
+            0.007861749996664003,
+            0.007849542002077214
+          ],
+          "p50_seconds": 0.0077810419898014516,
+          "p95_seconds": 0.007858087598287966,
+          "p99_seconds": 0.007861017516988795,
+          "maximum_seconds": 0.007861749996664003,
+          "variance_seconds_squared": 1.2983997485398932e-08,
+          "deadline_exceedances": 0
+        }
+      ]
+    },
+    "actor_projections": {
+      "lowering_seconds": 0.12798233301145956,
+      "compilation_seconds": 0.141398959007347,
+      "compiled_memory_analysis": {
+        "argument_size_in_bytes": 227442,
+        "output_size_in_bytes": 2676,
+        "alias_size_in_bytes": 0,
+        "temp_size_in_bytes": 86312,
+        "generated_code_size_in_bytes": 75864
+      },
+      "states": [
+        {
+          "boundary": 18,
+          "first_execution_seconds": 0.16118195799936075,
+          "samples_seconds": [
+            0.1574244160001399,
+            0.15725095900415909,
+            0.15806558399344794,
+            0.15774100000271574,
+            0.15775437498814426,
+            0.15756300000066403,
+            0.15753387499717064
+          ],
+          "p50_seconds": 0.15756300000066403,
+          "p95_seconds": 0.15797222129185684,
+          "p99_seconds": 0.1580469114531297,
+          "maximum_seconds": 0.15806558399344794,
+          "variance_seconds_squared": 5.947814552796199e-08,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 33,
+          "first_execution_seconds": 0.33870241600379813,
+          "samples_seconds": [
+            0.3398280419933144,
+            0.33892049999849405,
+            0.33908787500695325,
+            0.33865004101244267,
+            0.33887024999421556,
+            0.33898341600433923,
+            0.33920849999412894
+          ],
+          "p50_seconds": 0.33898341600433923,
+          "p95_seconds": 0.3396421793935588,
+          "p99_seconds": 0.33979086947336323,
+          "maximum_seconds": 0.3398280419933144,
+          "variance_seconds_squared": 1.1996444499728897e-07,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 51,
+          "first_execution_seconds": 0.624760291990242,
+          "samples_seconds": [
+            0.6257058329938445,
+            0.6243219579919241,
+            0.625228375007282,
+            0.6264542920107488,
+            0.6260762080055429,
+            0.6245871249993797,
+            0.6249588330101687
+          ],
+          "p50_seconds": 0.625228375007282,
+          "p95_seconds": 0.626340866809187,
+          "p99_seconds": 0.6264316069704363,
+          "maximum_seconds": 0.6264542920107488,
+          "variance_seconds_squared": 5.254486802027536e-07,
+          "deadline_exceedances": 0
+        }
+      ]
+    },
+    "build_and_solve": {
+      "lowering_seconds": 0.20959162501094397,
+      "compilation_seconds": 0.23653895800816827,
+      "compiled_memory_analysis": {
+        "argument_size_in_bytes": 227443,
+        "output_size_in_bytes": 8214634,
+        "alias_size_in_bytes": 0,
+        "temp_size_in_bytes": 1336,
+        "generated_code_size_in_bytes": 137264
+      },
+      "states": [
+        {
+          "boundary": 18,
+          "first_execution_seconds": 0.16804062499431893,
+          "samples_seconds": [
+            0.16677999999956228,
+            0.1663035840028897,
+            0.16613483299443033,
+            0.16581579101330135,
+            0.16584750000038184,
+            0.165753166002105,
+            0.16599354099889752
+          ],
+          "p50_seconds": 0.16599354099889752,
+          "p95_seconds": 0.16663707520056048,
+          "p99_seconds": 0.16675141503976193,
+          "maximum_seconds": 0.16677999999956228,
+          "variance_seconds_squared": 1.114980090606575e-07,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 33,
+          "first_execution_seconds": 0.34655512499739416,
+          "samples_seconds": [
+            0.3474167079984909,
+            0.3478405420028139,
+            0.348448417003965,
+            0.34740691700426396,
+            0.3471602080098819,
+            0.34802425000816584,
+            0.3477383749996079
+          ],
+          "p50_seconds": 0.3477383749996079,
+          "p95_seconds": 0.34832116690522524,
+          "p99_seconds": 0.34842296698421704,
+          "maximum_seconds": 0.348448417003965,
+          "variance_seconds_squared": 1.630569266094443e-07,
+          "deadline_exceedances": 0
+        },
+        {
+          "boundary": 51,
+          "first_execution_seconds": 0.6337576250080019,
+          "samples_seconds": [
+            0.6388359580014367,
+            0.6344617079885211,
+            0.6345941249892348,
+            0.6362358749902342,
+            0.6350536249956349,
+            0.6327628339931834,
+            0.6333799580024788
+          ],
+          "p50_seconds": 0.6345941249892348,
+          "p95_seconds": 0.638055933098076,
+          "p99_seconds": 0.6386799530207645,
+          "maximum_seconds": 0.6388359580014367,
+          "variance_seconds_squared": 3.473396113999736e-06,
+          "deadline_exceedances": 0
+        }
+      ]
+    }
+  }
+}

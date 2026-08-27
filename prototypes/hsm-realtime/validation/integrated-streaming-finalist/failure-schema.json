@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hsm-integrated-streaming-legal-envelope-failure-v1",
+  "title": "Integrated streaming scanner process failure",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "status",
+    "attempt_id",
+    "phase",
+    "error_type",
+    "error",
+    "positive_evidence",
+    "valid_row_maxima",
+    "summary",
+    "games"
+  ],
+  "properties": {
+    "schema": {"const": "hsm-integrated-streaming-legal-envelope-failure-v1"},
+    "status": {"const": "FAILED_DIAGNOSTIC_NO_POSITIVE_EVIDENCE"},
+    "attempt_id": {"type": "string", "minLength": 1},
+    "phase": {"type": "string", "minLength": 1},
+    "error_type": {"type": "string", "minLength": 1},
+    "error": {"type": "string"},
+    "traceback_tail": {"type": "string"},
+    "worker_manifest": {"type": ["object", "null"]},
+    "partial_progress": {"type": "object"},
+    "controller_manifest_pre_spawn": {"type": ["object", "null"]},
+    "worker_command": {"type": "array"},
+    "worker": {"type": ["object", "null"]},
+    "worker_failure": {"type": ["object", "null"]},
+    "checkpoint_failure": {"type": ["object", "null"]},
+    "progress": {"type": ["object", "null"]},
+    "progress_record": {"type": "object"},
+    "progress_relayed": {"type": "boolean"},
+    "quarantined_previous_outputs": {"type": "array"},
+    "positive_evidence": {"type": "null"},
+    "valid_row_maxima": {"type": "null"},
+    "summary": {"type": "null"},
+    "games": {"type": "null"}
+  }
+}

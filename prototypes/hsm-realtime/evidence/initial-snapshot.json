@@ -1,0 +1,42 @@
+{
+  "captured_at_utc": "2026-08-26T11:15:35Z",
+  "branch": "hgroup-ravi",
+  "commit": "b8cc6b2d1081167dc1232bfc49f4b9442cd52981",
+  "upstream": "origin/hgroup-ravi",
+  "ahead": 0,
+  "behind": 0,
+  "preexisting_worktree_entries": [
+    {
+      "status": "untracked",
+      "path": "docs/reference/hsm-runtime-complexity-audit.md",
+      "sha256": "ac5436ebeb212e9ef5079a9532783a92c4d876a66a6769d4b400744e4681950c",
+      "handling": "protected, user-owned, read-only"
+    }
+  ],
+  "protected_tree_aggregate_sha256": "bf3a539aa05c2d58fd07f85f5819b9321751b034fb784037c62045e0809efe14",
+  "protected_tree_aggregate_scope": [
+    "docs/h-group/**",
+    "src/obl/obl_train/conventions/h_group/**",
+    "tests/obl/obl_train/conventions/h_group/**",
+    "third_party/willflame-bot/**"
+  ],
+  "reference_hardware": {
+    "model": "Mac15,3",
+    "cpu": "Apple M3",
+    "physical_cores": 8,
+    "logical_cores": 8,
+    "memory_bytes": 17179869184,
+    "gpu_cores": 10,
+    "os": "macOS 26.3.1 (25D771280a)",
+    "architecture": "arm64"
+  },
+  "tooling": {
+    "uv": "0.11.25"
+  },
+  "permitted_writes": [
+    "docs/reference/hsm-realtime-algorithm-research.md",
+    "docs/reference/hsm-realtime-algorithm-research/**",
+    "prototypes/hsm-realtime/**"
+  ]
+}
+

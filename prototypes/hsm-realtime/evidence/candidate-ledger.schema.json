@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HSM real-time candidate funnel row",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "status",
+    "scope",
+    "semantic_assessment",
+    "complexity_assessment",
+    "evidence_paths",
+    "prototype_path",
+    "review_status",
+    "next_gate"
+  ],
+  "properties": {
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "status": {
+      "type": "string",
+      "enum": ["SCREENED OUT", "CONCEPTUAL", "VIABLE", "FINALIST", "QUALIFYING"]
+    },
+    "scope": {"type": "string"},
+    "semantic_assessment": {"type": "string"},
+    "complexity_assessment": {"type": "string"},
+    "evidence_paths": {"type": "array", "items": {"type": "string"}},
+    "prototype_path": {"type": ["string", "null"]},
+    "review_status": {"type": "string"},
+    "next_gate": {"type": "string"},
+    "failure_or_risk": {"type": "string"},
+    "integrated_role": {"type": ["string", "null"]},
+    "supersedes": {"type": "array", "items": {"type": "string"}},
+    "updated": {"type": "string", "format": "date"}
+  },
+  "additionalProperties": false
+}
