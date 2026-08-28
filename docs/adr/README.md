@@ -23,21 +23,20 @@ This directory records durable architectural choices whose reversal would be cos
 | [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0024 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
 | [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Superseded by 0024 | HSM Profiler Explains the Complete Action Space |
 | [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Superseded by 0024 | HSM Profiler Inspects Read-Only Boundaries |
-| [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted; amended by 0023 and 0024 | HSM Profiler Factors the Complete-Action Catalogue |
-| [0019](0019-hsm-profiler-presents-compact-multi-hand-beliefs.md) | Accepted; amended by 0023 and 0024 | HSM Profiler Presents Compact Multi-Hand Beliefs |
-| [0020](0020-hsm-profiler-presents-compact-action-meanings.md) | Accepted; amended by 0021, 0022, 0023, and 0024 | HSM Profiler Presents Compact Action Meanings |
-| [0021](0021-hsm-profiler-exposes-play-connections-and-urgent-protection.md) | Accepted; amended by 0022, 0023, and 0024 | HSM Profiler Exposes Play Connections and Urgent Protection |
-| [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted; amended by 0023 and 0024 | HSM Profiler Omits Illegal Actions |
+| [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted; amended by 0025 | HSM Profiler Factors the Complete-Action Catalogue |
+| [0019](0019-hsm-profiler-presents-compact-multi-hand-beliefs.md) | Accepted; amended by 0025 | HSM Profiler Presents Compact Multi-Hand Beliefs |
+| [0020](0020-hsm-profiler-presents-compact-action-meanings.md) | Accepted; amended by 0021, 0022, and 0025 | HSM Profiler Presents Compact Action Meanings |
+| [0021](0021-hsm-profiler-exposes-play-connections-and-urgent-protection.md) | Accepted; amended by 0022 and 0025 | HSM Profiler Exposes Play Connections and Urgent Protection |
+| [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted; amended by 0025 | HSM Profiler Omits Illegal Actions |
 | [0023](0023-h-group-has-two-supported-runtime-pathways.md) | Superseded by 0024 | H-Group Has Two Supported Runtime Pathways |
-| [0024](0024-h-group-supports-three-workflows-through-two-semantic-operations.md) | Accepted | H-Group Supports Three Workflows Through Two Semantic Operations |
+| [0024](0024-h-group-supports-three-workflows-through-two-semantic-operations.md) | Superseded by 0025 | H-Group Supports Three Workflows Through Two Semantic Operations |
+| [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted | Forward HSM Replaces Replay-and-Solve Runtime |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 
-## Related documentation
+## Current H-Group documentation
 
-- [Hanabi.live architecture](../architecture/hanabi-live.md)
-- [Hanabi.live CLI](../reference/hanabi-live-cli.md)
-- [Hanabi.live configuration](../reference/hanabi-live-config.md)
-- [Live bot protocol](../reference/bot-protocol.md)
-- [Live-session lifecycle](../hanabi-live-session-lifecycle.md)
-- [Sandcastle modes and operations](../sandcastle.md)
+- [Architecture](../reference/h-group-architecture.md)
+- [Runtime contract](../reference/h-group-runtime-contract.md)
+- [`hsm-profiler` CLI](../reference/hsm-profiler-cli.md)
+- [Preset Game Corpus](../reference/hsm-profiler-preset-game-corpus.md)

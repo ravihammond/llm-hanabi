@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from functools import partial
 from pathlib import Path
 import importlib
 
@@ -31,6 +32,7 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import get_verifier
 from wrappers import ConventionRewardLogWrapper
+from obl.obl_train import training_evaluation, training_loop, training_update
 
 train = importlib.import_module("train")
 
@@ -103,10 +105,14 @@ def _actions_for_acting_agent(env, acting_agent: int, action: int):
     }
 
 
-def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
-    """Canonical HSM reaches rollout, RCPO update, and actor optimization."""
+@pytest.mark.parametrize("num_players", [2, 3, 4, 5])
+def test_tiny_h_group_training_completes_one_update(
+    num_players, monkeypatch
+) -> None:
+    """Every topology reaches rollout, RCPO update, and actor optimization."""
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
+    config["ENV_KWARGS"] = {"num_agents": num_players}
     for field in (
         "CONVENTIONS",
         "R_MIX",
@@ -119,19 +125,13 @@ def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
         "CONV_ACTION_MASKING_COEF",
     ):
         config.pop(field, None)
-    config.update(
-        {
-            "VERIFIER_TYPE": "h-group",
-            "HSM_ENABLE_MCVP": False,
-        }
-    )
-    monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
+    config["VERIFIER_TYPE"] = "h-group"
     monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
 
     out = train.make_train(
         config,
-        run_name="h-group-smoke",
-        wandb_run_name="h-group-smoke",
+        run_name=f"h-group-{num_players}p-smoke",
+        wandb_run_name=f"h-group-{num_players}p-smoke",
     )(jax.random.PRNGKey(0))
 
     assert "update_states" in out
@@ -159,13 +159,12 @@ def test_h_group_training_runs_only_raw_score_evaluation(
     config.update(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_ENABLE_MCVP": False,
             "EVAL_NUM_GAMES": 1,
         }
     )
     logged: list[dict] = []
-    monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
-    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(training_update, "log_global_metrics", lambda *args: None)
+    monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
 
     train.make_train(
@@ -204,7 +203,6 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
     config.update(
         {
             "VERIFIER_TYPE": "h-group",
-            "HSM_ENABLE_MCVP": False,
             "TRAIN_POLICY": False,
             "TRAIN_BELIEF_MODEL": True,
             "BM_NUM_STEPS": 3,
@@ -215,8 +213,10 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
     def reject_belief_evaluation(*args, **kwargs):
         raise AssertionError("HSM training scheduled belief-model evaluation")
 
-    monkeypatch.setattr(train, "evaluate_belief_models", reject_belief_evaluation)
-    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(
+        training_evaluation, "evaluate_belief_models", reject_belief_evaluation
+    )
+    monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
 
     result = train.make_train(
@@ -344,206 +344,181 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
     assert bool(updated_state.has_prev_j)
 
 
-@pytest.mark.parametrize("controller", ["fixed_lambda", "rcpo", "pi"])
-def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
-    controller,
-    monkeypatch,
+def _capture_cost_call(
+    calls, controller, reward_shape, raw_cost, actor, opportunity, done, advantages
 ) -> None:
-    config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER=controller)
-    cost_advantage_calls = []
-    actor_advantage_calls = []
-    logged_metrics = []
+    calls.append(
+        {
+            "raw_cost": np.asarray(raw_cost),
+            "is_acting_player": np.asarray(actor),
+            "resolved_opportunity": np.asarray(opportunity),
+            "pre_transition_done": np.asarray(done),
+            "cost_advantages": np.asarray(advantages),
+            "raw_cost_shape": raw_cost.shape,
+            "pre_transition_done_shape": done.shape,
+            "reward_advantage_shape": reward_shape,
+            "controller": controller,
+        }
+    )
 
-    original_cost_advantages = train.compute_training_cost_advantages
-    original_actor_advantages = train.normalize_and_combine_actor_advantages
 
-    def spy_cost_advantages(
+def _spy_cost_advantages(
+    calls, original, info, pre_transition_done, reward_advantages, config, **kwargs
+):
+    advantages = original(
         info, pre_transition_done, reward_advantages, config, **kwargs
-    ):
-        cost_advantages = original_cost_advantages(
-            info, pre_transition_done, reward_advantages, config, **kwargs
-        )
-
-        def capture_cost_path(
-            raw_cost,
-            is_acting_player,
-            resolved_opportunity,
-            done_before_step,
-            computed_cost_advantages,
-        ):
-            cost_advantage_calls.append(
-                {
-                    "raw_cost": np.asarray(raw_cost),
-                    "is_acting_player": np.asarray(is_acting_player),
-                    "resolved_opportunity": np.asarray(resolved_opportunity),
-                    "pre_transition_done": np.asarray(done_before_step),
-                    "cost_advantages": np.asarray(computed_cost_advantages),
-                    "raw_cost_shape": raw_cost.shape,
-                    "pre_transition_done_shape": done_before_step.shape,
-                    "reward_advantage_shape": reward_advantages.shape,
-                    "controller": config["CONSTRAINT_CONTROLLER"],
-                }
-            )
-
-        jax.debug.callback(
-            capture_cost_path,
-            info["raw_explicit_violation_cost"],
-            info["is_acting_player"],
-            info["resolved_opportunity"],
-            pre_transition_done,
-            cost_advantages,
-        )
-        return cost_advantages
-
-    def spy_actor_advantages(
-        reward_advantages,
-        actor_mask,
-        cost_advantages,
-        lagrange_multiplier,
-        config,
-    ):
-        actor_advantages = original_actor_advantages(
-            reward_advantages,
-            actor_mask,
-            cost_advantages,
-            lagrange_multiplier,
-            config,
-        )
-
-        def capture_actor_path(
-            captured_reward_advantages,
-            captured_actor_mask,
-            captured_cost_advantages,
-            captured_lagrange_multiplier,
-            captured_actor_advantages,
-        ):
-            actor_advantage_calls.append(
-                {
-                    "reward_advantages": np.asarray(captured_reward_advantages),
-                    "actor_mask": np.asarray(captured_actor_mask),
-                    "cost_advantages": np.asarray(captured_cost_advantages),
-                    "lagrange_multiplier": np.asarray(captured_lagrange_multiplier),
-                    "actor_advantages": np.asarray(captured_actor_advantages),
-                    "reward_advantage_shape": captured_reward_advantages.shape,
-                    "actor_mask_shape": captured_actor_mask.shape,
-                    "cost_advantage_shape": captured_cost_advantages.shape,
-                    "controller": config["CONSTRAINT_CONTROLLER"],
-                }
-            )
-
-        jax.debug.callback(
-            capture_actor_path,
-            reward_advantages,
-            actor_mask,
-            cost_advantages,
-            lagrange_multiplier,
-            actor_advantages,
-        )
-        return actor_advantages
-
-    def capture_global_metrics(metric, *args):
-        logged_metrics.append(metric)
-
-    monkeypatch.setattr(train, "compute_training_cost_advantages", spy_cost_advantages)
-    monkeypatch.setattr(
-        train, "normalize_and_combine_actor_advantages", spy_actor_advantages
     )
-    monkeypatch.setattr(train, "log_convention_metrics", lambda *args: None)
-    monkeypatch.setattr(train, "log_global_metrics", capture_global_metrics)
-    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
-    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    callback = partial(
+        _capture_cost_call,
+        calls,
+        config["CONSTRAINT_CONTROLLER"],
+        reward_advantages.shape,
+    )
+    jax.debug.callback(
+        callback,
+        info["raw_explicit_violation_cost"],
+        info["is_acting_player"],
+        info["resolved_opportunity"],
+        pre_transition_done,
+        advantages,
+    )
+    return advantages
 
-    with jax.disable_jit(False):
-        out = train.make_train(
-            config,
-            run_name="adaptive-smoke",
-            wandb_run_name="adaptive-smoke",
-        )(jax.random.PRNGKey(0))
 
-    update_state = jax.tree.map(lambda x: x[0], out["update_states"])
-    controller_state = update_state[0][8]
-    metric = logged_metrics[-1]
-    cost_call = cost_advantage_calls[-1]
-    actor_call = actor_advantage_calls[-1]
+def _capture_actor_call(
+    calls, controller, rewards, mask, costs, multiplier, advantages
+) -> None:
+    calls.append(
+        {
+            "reward_advantages": np.asarray(rewards),
+            "actor_mask": np.asarray(mask),
+            "cost_advantages": np.asarray(costs),
+            "lagrange_multiplier": np.asarray(multiplier),
+            "actor_advantages": np.asarray(advantages),
+            "reward_advantage_shape": rewards.shape,
+            "actor_mask_shape": mask.shape,
+            "cost_advantage_shape": costs.shape,
+            "controller": controller,
+        }
+    )
 
+
+def _spy_actor_advantages(
+    calls, original, rewards, mask, costs, multiplier, config
+):
+    advantages = original(rewards, mask, costs, multiplier, config)
+    callback = partial(
+        _capture_actor_call, calls, config["CONSTRAINT_CONTROLLER"]
+    )
+    jax.debug.callback(callback, rewards, mask, costs, multiplier, advantages)
+    return advantages
+
+
+def _expected_constraint_facts(config, cost_call):
     raw_cost = cost_call["raw_cost"]
-    is_acting_player = cost_call["is_acting_player"].astype(bool)
-    resolved_opportunity = cost_call["resolved_opportunity"].astype(bool)
-    pre_transition_done = cost_call["pre_transition_done"].astype(bool)
-    active_decision_mask = is_acting_player & ~pre_transition_done
-    expected_t = float(active_decision_mask.sum())
-    expected_o = float((active_decision_mask & resolved_opportunity).sum())
-    expected_v = float((active_decision_mask * raw_cost).sum())
-    adaptive_config = adaptive_constraint_config(config)
-    expected_selected_objective = max(
-        expected_v / (adaptive_config.alpha_global * expected_t + adaptive_config.eps),
-        expected_v / (adaptive_config.alpha_cond * expected_o + adaptive_config.eps),
+    actor = cost_call["is_acting_player"].astype(bool)
+    done = cost_call["pre_transition_done"].astype(bool)
+    opportunity = cost_call["resolved_opportunity"].astype(bool)
+    active = actor & ~done
+    totals = (
+        float(active.sum()),
+        float((active & opportunity).sum()),
+        float((active * raw_cost).sum()),
     )
+    adaptive = adaptive_constraint_config(config)
+    selected = max(
+        totals[2] / (adaptive.alpha_global * totals[0] + adaptive.eps),
+        totals[2] / (adaptive.alpha_cond * totals[1] + adaptive.eps),
+    )
+    return raw_cost, done, active, totals, adaptive, selected
 
-    assert cost_call["raw_cost_shape"] == (3, 2)
-    assert cost_call["pre_transition_done_shape"] == (3, 2)
-    assert actor_call["cost_advantage_shape"] == (3, 2)
-    assert expected_t < float((~pre_transition_done).sum())
-    assert metric["constraint_T"] == pytest.approx(expected_t)
-    assert metric["constraint_O"] == pytest.approx(expected_o)
-    assert metric["constraint_V"] == pytest.approx(expected_v)
-    assert bool(pre_transition_done.any())
-    assert not bool((active_decision_mask & pre_transition_done).any())
 
-    _, expected_cost_advantages = compute_cost_returns_and_advantages(
+def _assert_controller_result(
+    controller, config, state, metric, cost_call, raw_cost, done, adaptive, selected
+) -> None:
+    _, expected_costs = compute_cost_returns_and_advantages(
         jnp.asarray(raw_cost),
-        jnp.asarray(pre_transition_done),
+        jnp.asarray(done),
         gamma=config["GAMMA"],
         gae_lambda=config["GAE_LAMBDA"],
     )
     if controller == "fixed_lambda":
         assert np.allclose(cost_call["cost_advantages"], 0.0)
-        assert controller_state.lagrange_multiplier == pytest.approx(0.5)
-        assert not bool(controller_state.has_prev_j)
-    else:
-        assert np.allclose(
-            cost_call["cost_advantages"],
-            np.asarray(expected_cost_advantages),
-        )
-        assert bool(controller_state.has_prev_j)
-        assert metric["lambda_before_update"] == pytest.approx(0.5)
-        objective_error = expected_selected_objective - 1.0
-        if controller == "rcpo":
-            expected_lambda_after = np.clip(
-                0.5 + adaptive_config.rcpo_lr * objective_error,
-                0.0,
-                adaptive_config.max_lambda,
-            )
-        else:
-            expected_lambda_after = np.clip(
-                0.5
-                + adaptive_config.pid_kp * objective_error
-                + adaptive_config.pid_ki * objective_error,
-                0.0,
-                adaptive_config.max_lambda,
-            )
-        assert metric["lambda_clamped_after_update"] == pytest.approx(
-            expected_lambda_after
-        )
-        assert controller_state.lagrange_multiplier == pytest.approx(
-            expected_lambda_after
-        )
+        assert state.lagrange_multiplier == pytest.approx(0.5)
+        assert not bool(state.has_prev_j)
+        return
+    assert np.allclose(cost_call["cost_advantages"], np.asarray(expected_costs))
+    assert bool(state.has_prev_j)
+    assert metric["lambda_before_update"] == pytest.approx(0.5)
+    error = selected - 1.0
+    gain = adaptive.rcpo_lr if controller == "rcpo" else adaptive.pid_kp + adaptive.pid_ki
+    expected = np.clip(0.5 + gain * error, 0.0, adaptive.max_lambda)
+    assert metric["lambda_clamped_after_update"] == pytest.approx(expected)
+    assert state.lagrange_multiplier == pytest.approx(expected)
 
-    expected_actor_advantages = original_actor_advantages(
-        jnp.asarray(actor_call["reward_advantages"]),
-        jnp.asarray(actor_call["actor_mask"]),
-        jnp.asarray(actor_call["cost_advantages"]),
-        jnp.asarray(actor_call["lagrange_multiplier"]),
+
+def _assert_training_result(
+    controller, config, state, metric, cost_call, actor_call, original_actor
+) -> None:
+    raw_cost, done, active, totals, adaptive, selected = _expected_constraint_facts(
+        config, cost_call
+    )
+    assert cost_call["raw_cost_shape"] == (3, 2)
+    assert cost_call["pre_transition_done_shape"] == (3, 2)
+    assert actor_call["cost_advantage_shape"] == (3, 2)
+    assert totals[0] < float((~done).sum())
+    assert tuple(metric[key] for key in ("constraint_T", "constraint_O", "constraint_V")) == pytest.approx(totals)
+    assert bool(done.any()) and not bool((active & done).any())
+    _assert_controller_result(
+        controller, config, state, metric, cost_call, raw_cost, done, adaptive, selected
+    )
+    expected_actor = original_actor(
+        *(jnp.asarray(actor_call[key]) for key in (
+            "reward_advantages", "actor_mask", "cost_advantages", "lagrange_multiplier"
+        )),
         config,
     )
-    assert np.allclose(
-        actor_call["actor_advantages"],
-        np.asarray(expected_actor_advantages),
-    )
-    assert metric["constraint_selected_objective"] == pytest.approx(
-        expected_selected_objective
-    )
+    assert np.allclose(actor_call["actor_advantages"], np.asarray(expected_actor))
+    assert metric["constraint_selected_objective"] == pytest.approx(selected)
     assert "lambda_before_update" in metric
     assert "lambda_clamped_after_update" in metric
     assert jnp.isfinite(metric["loss"]["loss_actor"])
     assert jnp.isfinite(metric["loss"]["total_loss"])
+
+
+@pytest.mark.parametrize("controller", ["fixed_lambda", "rcpo", "pi"])
+def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
+    controller, monkeypatch
+) -> None:
+    config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER=controller)
+    cost_calls, actor_calls, metrics = [], [], []
+    original_cost = training_update.compute_training_cost_advantages
+    original_actor = training_update.normalize_and_combine_actor_advantages
+    monkeypatch.setattr(
+        training_update,
+        "compute_training_cost_advantages",
+        partial(_spy_cost_advantages, cost_calls, original_cost),
+    )
+    monkeypatch.setattr(
+        training_update,
+        "normalize_and_combine_actor_advantages",
+        partial(_spy_actor_advantages, actor_calls, original_actor),
+    )
+    monkeypatch.setattr(training_update, "log_convention_metrics", lambda *args: None)
+    monkeypatch.setattr(training_update, "log_global_metrics", lambda value, *args: metrics.append(value))
+    monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+    with jax.disable_jit(False):
+        output = train.make_train(
+            config, run_name="adaptive-smoke", wandb_run_name="adaptive-smoke"
+        )(jax.random.PRNGKey(0))
+    update_state = jax.tree.map(lambda value: value[0], output["update_states"])
+    _assert_training_result(
+        controller,
+        config,
+        update_state[0][8],
+        metrics[-1],
+        cost_calls[-1],
+        actor_calls[-1],
+        original_actor,
+    )

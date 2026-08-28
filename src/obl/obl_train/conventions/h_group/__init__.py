@@ -1,11 +1,14 @@
-"""Expose the durable selected-action H-Group training interface.
+"""Bounded forward H-Group Semantic Model."""
 
-Replay mutation and observer-relative preparation remain private to the replay
-domain. The package root deliberately exports only the minimal training
-operation and its Follow/Violation result contract.
-"""
+from .machine import HSM
+from .training import HGroupRuntime, HGroupTrainingState
+from .types import HSMClassification, HSMState, HSMUpdate
 
-from .projections.selected import FollowViolation
-from .training import HGroupRuntime
-
-__all__ = ["FollowViolation", "HGroupRuntime"]
+__all__ = [
+    "HGroupRuntime",
+    "HGroupTrainingState",
+    "HSM",
+    "HSMClassification",
+    "HSMState",
+    "HSMUpdate",
+]

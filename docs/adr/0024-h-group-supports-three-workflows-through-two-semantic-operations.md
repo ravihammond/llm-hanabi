@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: "0025"
 supersedes:
   - 0013
   - 0015

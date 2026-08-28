@@ -17,16 +17,20 @@ if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group import HGroupRuntime
 from conventions.utils import get_verifier
 
 
 def test_canonical_h_group_package_owns_public_integration_names() -> None:
     """The package root exposes only the durable training contract."""
 
-    assert h_group.__all__ == ["FollowViolation", "HGroupRuntime"]
-    assert h_group.FollowViolation.__name__ == "FollowViolation"
-    assert HGroupRuntime.__name__ == "HGroupRuntime"
+    assert h_group.__all__ == [
+        "HGroupRuntime",
+        "HGroupTrainingState",
+        "HSM",
+        "HSMClassification",
+        "HSMState",
+        "HSMUpdate",
+    ]
     for removed_name in (
         "FullDiagnosticMode",
         "api",
@@ -72,49 +76,6 @@ def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
     ]
 
 
-def test_canonical_h_group_routes_to_complete_hsm() -> None:
-    """The canonical route selects the replay-and-solve training integration."""
-
-    runtime = HGroupRuntime.from_config(
-        {
-            "VERIFIER_TYPE": "h-group",
-            "HSM_ENABLE_MCVP": True,
-        }
-    )
-
-    assert isinstance(runtime, HGroupRuntime)
-    assert runtime.labels == ("HSM",)
-
-
-def test_canonical_h_group_runtime_does_not_publish_the_profiler_owner() -> None:
-    """The root training contract does not expose a library profiler route."""
-
-    runtime = HGroupRuntime.from_config({"VERIFIER_TYPE": "h-group"})
-
-    assert isinstance(runtime, HGroupRuntime)
-    assert not hasattr(runtime, "implementation")
-
-
-def test_h_group_runtime_owns_static_semantic_options() -> None:
-    """Selected-action training owns the canonical static MCVP option."""
-
-    runtime = HGroupRuntime.from_config({"VERIFIER_TYPE": "h-group"})
-
-    assert runtime.mcvp_enabled is False
-
-
-def test_canonical_h_group_rejects_the_removed_profile_name() -> None:
-    """The training interface exposes MCVP without a profile selector."""
-
-    with pytest.raises(ValueError, match="HSM_SEMANTIC_PROFILE"):
-        HGroupRuntime.from_config(
-            {
-                "VERIFIER_TYPE": "h-group",
-                "HSM_SEMANTIC_PROFILE": "level-1",
-            }
-        )
-
-
 def test_verifier_names_are_matched_exactly() -> None:
     """Names merely containing h-group must not silently select a verifier."""
 
@@ -153,9 +114,6 @@ def test_h_group_training_config_uses_only_canonical_hsm_fields() -> None:
     path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
     config = yaml.safe_load(path.read_text())
 
-    runtime = HGroupRuntime.from_config(config)
-
-    assert isinstance(runtime, HGroupRuntime)
     assert config["VERIFIER_TYPE"] == "h-group"
     assert config["REWARD_SHAPING_MODE"] == "adaptive_constraint"
     assert config["CONSTRAINT_CONTROLLER"] == "rcpo"
@@ -169,30 +127,8 @@ def test_h_group_training_config_uses_only_canonical_hsm_fields() -> None:
         "CONV_PI_INJECTION",
         "CONV_ACTION_LOSS_MASKS",
         "CONV_ACTION_MASKING_COEF",
+        "HSM_ENABLE_MCVP",
     }.intersection(config)
-
-
-@pytest.mark.parametrize(
-    "legacy_field",
-    [
-        "CONV_BELIEF_INJECTION",
-        "CONV_AWARE_OBS",
-        "CONV_AWARE_BELIEF_MODEL",
-        "CONV_WEIGHT",
-    ],
-)
-def test_canonical_h_group_rejects_legacy_belief_fields(
-    legacy_field: str,
-) -> None:
-    """Canonical HSM configuration cannot retain convention-belief controls."""
-
-    with pytest.raises(ValueError, match=legacy_field):
-        HGroupRuntime.from_config(
-            {
-                "VERIFIER_TYPE": "h-group",
-                legacy_field: False,
-            }
-        )
 
 
 def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
@@ -206,6 +142,34 @@ def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
 
     assert callable(training_operation)
     assert config["CONVENTIONS_STR"] == ["HSM"]
+
+
+def test_removed_mcvp_flag_is_ignored_by_canonical_training_route() -> None:
+    """An external stale MCVP flag neither configures nor blocks the HSM."""
+
+    path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
+    config = OmegaConf.create(yaml.safe_load(path.read_text()))
+    config["HSM_ENABLE_MCVP"] = True
+    train = importlib.import_module("obl.obl_train.train")
+
+    training_operation = train.make_train(config, "test", "test")
+
+    assert callable(training_operation)
+    assert config["CONVENTIONS_STR"] == ["HSM"]
+
+
+def test_removed_mcvp_flag_is_ignored_by_legacy_verifier_route() -> None:
+    """The removed option is not read or validated by legacy reproduction."""
+
+    _, labels = get_verifier(
+        {
+            "VERIFIER_TYPE": "legacy-h-group-flat",
+            "CONVENTIONS": ["play"],
+            "HSM_ENABLE_MCVP": True,
+        }
+    )
+
+    assert labels == ["Play"]
 
 
 def _contains_mixed_h_group(value: object) -> bool:
@@ -233,49 +197,3 @@ def _contains_mixed_h_group(value: object) -> bool:
     elif isinstance(value, list):
         return any(_contains_mixed_h_group(item) for item in value)
     return False
-
-
-@pytest.mark.parametrize(
-    "h_group_field",
-    ["HSM_ENABLE_MCVP"],
-)
-def test_legacy_route_rejects_h_group_semantic_fields(
-    h_group_field: str,
-) -> None:
-    """Legacy experiments cannot silently acquire canonical HSM semantics."""
-
-    with pytest.raises(ValueError, match=h_group_field):
-        get_verifier(
-            {
-                "VERIFIER_TYPE": "legacy-h-group-flat",
-                "CONVENTIONS": ["play"],
-                h_group_field: False,
-            }
-        )
-
-
-@pytest.mark.parametrize(
-    "legacy_field",
-    [
-        "CONVENTIONS",
-        "R_MIX",
-        "CONV_PI_INJECTION",
-        "CONV_ACTION_LOSS_MASKS",
-        "CONV_ACTION_MASKING_COEF",
-        "CONVENTION_OPPORTUNITY",
-        "CONVENTION_NOT_FOLLOWED",
-        "RESOLVED_CONVENTION_CLASSIFIER",
-    ],
-)
-def test_h_group_route_rejects_legacy_fields_before_reporting_cutover(
-    legacy_field: str,
-) -> None:
-    """Mixed configurations must identify the incompatible field directly."""
-
-    with pytest.raises(ValueError, match=legacy_field):
-        HGroupRuntime.from_config(
-            {
-                "VERIFIER_TYPE": "h-group",
-                legacy_field: False,
-            }
-        )

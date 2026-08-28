@@ -25,6 +25,7 @@ from constraints.adaptive import (
 )
 from constraints import adaptive as canonical_adaptive
 from conventions.resolved import ResolvedConventionClassifier
+from obl.obl_train import training_setup
 
 train = importlib.import_module("train")
 ippo_hdr = importlib.import_module("ippo_hdr")
@@ -183,13 +184,14 @@ def test_training_make_train_passes_normalized_reward_mix_to_wrapper(
         captured["r_mix"] = kwargs["r_mix"]
         raise WrapperConstructed
 
-    monkeypatch.setattr(training_module.jaxmarl, "make", lambda *args, **kwargs: object())
+    setup_module = training_setup if training_module is train else training_module
+    monkeypatch.setattr(setup_module.jaxmarl, "make", lambda *args, **kwargs: object())
     monkeypatch.setattr(
-        training_module,
+        setup_module,
         "get_verifier",
         lambda config: (object(), ["play", "chop"]),
     )
-    monkeypatch.setattr(training_module, "BaseConventionRewardWrapper", capture_wrapper)
+    monkeypatch.setattr(setup_module, "BaseConventionRewardWrapper", capture_wrapper)
 
     with pytest.raises(WrapperConstructed):
         training_module.make_train(

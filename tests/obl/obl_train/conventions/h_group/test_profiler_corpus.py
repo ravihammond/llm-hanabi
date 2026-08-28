@@ -1,72 +1,50 @@
-"""Trusted Preset Game action-sequence loading behavior."""
+"""External profiler-corpus validation tests."""
 
-import json
-from importlib.resources import files
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
-from obl.obl_train.conventions.h_group.profiler.trusted_preset_games import (
-    PRESET_GAME_CORPUS_ID,
-    PRESET_GAME_CORPUS_RESOURCE,
-    load_trusted_preset_games,
-)
+from scripts.validate_hsm_profiler_corpora import validate_game
 
 
-def test_trusted_loader_materializes_only_requested_ordered_prefix() -> None:
-    """Runtime loading derives one requested game's deterministic coordinates."""
-
-    games = load_trusted_preset_games(1)
-
-    assert len(games) == 1
-    assert games[0].case_id == "willflame_hgroup_level1_5p_v1_game_0"
-    assert games[0].game_index == 0
-    assert games[0].game_seed == 0
-    assert len(games[0].canonical_action_ids) == 53
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 
 
-def test_trusted_loader_derives_requested_seed_contract_prefix() -> None:
-    """Run Seed zero plus each ordered Game Index determines its Game Seed."""
+@pytest.mark.jax
+def test_external_validator_reports_every_committed_game_seed() -> None:
+    """The public validator replays every topology and seed successfully."""
 
-    games = load_trusted_preset_games(3)
-
-    assert [game.game_index for game in games] == [0, 1, 2]
-    assert [game.game_seed for game in games] == [0, 1, 2]
-    assert [game.case_id for game in games] == [
-        f"{PRESET_GAME_CORPUS_ID}_game_{index}" for index in range(3)
-    ]
-
-
-@pytest.mark.parametrize("count", (0, 11, True, 1.0))
-def test_trusted_loader_rejects_unsupported_requested_counts(count: object) -> None:
-    """The operator-facing selection boundary accepts only supported counts."""
-
-    with pytest.raises(ValueError, match="integer from 1 to 10"):
-        load_trusted_preset_games(count)  # type: ignore[arg-type]
-
-
-def test_packaged_asset_contains_only_ordered_action_sequences() -> None:
-    """Committed trusted data contains no retired verification metadata."""
-
-    resource = files("obl.obl_train.conventions.h_group.profiler").joinpath(
-        "data", PRESET_GAME_CORPUS_RESOURCE
+    result = subprocess.run(
+        [sys.executable, "scripts/validate_hsm_profiler_corpora.py"],
+        cwd=_REPOSITORY_ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
     )
-    document = json.loads(resource.read_bytes())
 
-    assert isinstance(document, list)
-    assert len(document) == 10
-    assert len({len(actions) for actions in document}) >= 2
-    assert all(isinstance(actions, list) and actions for actions in document)
-    assert all(type(action) is int for actions in document for action in actions)
+    assert result.returncode == 0, result.stderr
+    for num_players in range(2, 6):
+        for game_seed in range(10):
+            row = next(
+                line
+                for line in result.stdout.splitlines()
+                if line.startswith(f"{num_players}p seed={game_seed} ")
+            )
+            for field in ("deck=", "initial_hands=", "seats=", "actions=", "score="):
+                assert field in row
+    assert "Validated 40 corpus games." in result.stdout
 
 
-def test_installed_runtime_has_no_retired_corpus_assurance_modules() -> None:
-    """Verification and publication owners are absent from the runtime package."""
+@pytest.mark.jax
+def test_validator_rejects_non_natural_action_with_game_coordinates() -> None:
+    """A corrupt history identifies its topology, seed, and failing turn."""
 
-    package = files("obl.obl_train.conventions.h_group.profiler")
-
-    assert not package.joinpath("corpus.py").is_file()
-    assert not package.joinpath("corpus_schema.py").is_file()
-    assert not package.joinpath("corpus_validation.py").is_file()
-    assert not package.joinpath("corpus_generation.py").is_file()
-    assert not package.joinpath("corpus_publish.py").is_file()
-    assert not package.joinpath("corpus_types.py").is_file()
+    with pytest.raises(
+        ValueError,
+        match=r"2p seed 0 turn 0: action 20 is outside the natural action range",
+    ):
+        validate_game(2, 0, [20])

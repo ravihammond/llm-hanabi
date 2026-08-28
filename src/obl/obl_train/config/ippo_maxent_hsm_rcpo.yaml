@@ -65,7 +65,6 @@ DEBUG: false
 
 # Canonical HSM semantics and RCPO consumer configuration
 VERIFIER_TYPE: h-group
-HSM_ENABLE_MCVP: false
 REWARD_SHAPING_MODE: adaptive_constraint
 CONSTRAINT_CONTROLLER: rcpo
 CONSTRAINT_OBJECTIVE: balanced_max

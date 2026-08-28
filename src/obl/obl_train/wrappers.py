@@ -62,9 +62,16 @@ class ConvLogWrapper(JaxMARLWrapper):
 class ConventionRewardLogWrapper(JaxMARLWrapper):
     """Log returns while forwarding convention reward-shaping step arguments."""
 
-    def __init__(self, env: MultiAgentEnv, replace_info: bool = False):
+    def __init__(
+        self,
+        env: MultiAgentEnv,
+        replace_info: bool = False,
+        *,
+        forward_adaptive_constraint_lambda: bool = True,
+    ):
         super().__init__(env)
         self.replace_info = replace_info
+        self.forward_adaptive_constraint_lambda = forward_adaptive_constraint_lambda
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey, **kwargs) -> Tuple[chex.Array, State]:
@@ -86,12 +93,17 @@ class ConventionRewardLogWrapper(JaxMARLWrapper):
         action: Union[int, float],
         adaptive_constraint_lambda: Any = jnp.array(0.0),
     ) -> Tuple[chex.Array, LogEnvState, float, bool, dict]:
-        obs, env_state, reward, done, info = self._env.step(
-            key,
-            state.env_state,
-            action,
-            adaptive_constraint_lambda=adaptive_constraint_lambda,
-        )
+        if self.forward_adaptive_constraint_lambda:
+            obs, env_state, reward, done, info = self._env.step(
+                key,
+                state.env_state,
+                action,
+                adaptive_constraint_lambda=adaptive_constraint_lambda,
+            )
+        else:
+            obs, env_state, reward, done, info = self._env.step(
+                key, state.env_state, action
+            )
         ep_done = done["__all__"]
         new_episode_return = state.episode_returns + self._batchify_floats(reward)
         new_episode_length = state.episode_lengths + 1

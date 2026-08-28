@@ -23,24 +23,6 @@ from omegaconf import DictConfig
 LEGACY_H_GROUP_FLAT = "legacy-h-group-flat"
 _CANONICAL_H_GROUP = "h-group"
 
-_H_GROUP_FIELDS = frozenset(
-    {
-        "HSM_ENABLE_MCVP",
-    }
-)
-
-
-def _reject_mixed_fields(config, *, forbidden_fields, route: str) -> None:
-    """Reject fields owned by a different semantic configuration family."""
-
-    mixed_fields = sorted(field for field in forbidden_fields if field in config)
-    if mixed_fields:
-        joined = ", ".join(mixed_fields)
-        raise ValueError(
-            f"{route} cannot be combined with configuration field(s): {joined}"
-        )
-
-
 def get_convention_str(type, convention) -> str:
     if type == "unit":
         return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]}"
@@ -60,16 +42,14 @@ def get_verifier(
     Args:
         config: Convention configuration. ``VERIFIER_TYPE`` may select ``unit``
             or ``legacy-h-group-flat``; each route consumes its configured
-            ``CONVENTIONS`` list, while the legacy route rejects canonical HSM
-            options.
+            ``CONVENTIONS`` list.
 
     Returns:
         A tuple containing the resolved union verifier and its display labels.
 
     Raises:
-        ValueError: If the route is canonical ``h-group`` or unknown, the
-            legacy route contains a canonical HSM option, or a configured
-            legacy convention is unknown.
+        ValueError: If the route is canonical ``h-group`` or unknown, or a
+            configured legacy convention is unknown.
         AssertionError: If ``CONVENTIONS`` is not a nonempty list.
     """
 
@@ -90,11 +70,6 @@ def get_verifier(
             convention_strs.append(get_convention_str(verifier_type, convention))
         return UnionConventionVerifier(verifiers), convention_strs
     elif verifier_type == LEGACY_H_GROUP_FLAT:
-        _reject_mixed_fields(
-            config,
-            forbidden_fields=_H_GROUP_FIELDS,
-            route=LEGACY_H_GROUP_FLAT,
-        )
         conventions = config.get("CONVENTIONS", [])
         assert isinstance(conventions, list), "conventions must be a list"
         assert len(conventions) > 0, "conventions must be a non-empty list"

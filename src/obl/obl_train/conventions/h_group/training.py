@@ -1,60 +1,91 @@
-"""Evaluate one authority-legal action for selected-action training.
-
-This workflow projects the replay-owned prepared boundary through the shared
-exact semantic engine and returns only Follow/Violation. It owns neither
-authority normalization nor profiler catalogue retention.
-"""
+"""Batch-native selected-action training integration."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
-from .config import mcvp_enabled_from_config, validate_h_group_training_config
+import jax
+import jax.numpy as jnp
+from flax import struct
 
-if TYPE_CHECKING:
-    from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+from .machine import HSM
+from .topology import Topology
+from .types import HSMState, HSMUpdate
 
-    from .wrapper import HGroupWrapper
+
+@struct.dataclass
+class HGroupTrainingState:
+    """Logged environment state paired with one batched forward HSM state."""
+
+    env_state: Any
+    hsm_state: HSMState
 
 
 @dataclass(frozen=True)
 class HGroupRuntime:
-    """The resolved selected-action training integration.
+    """Statically configured batch-native HSM training owner."""
 
-    Replay and semantic composition remain private so the package-root
-    training contract cannot expose the command-only profiler projection.
-
-    Attributes:
-        mcvp_enabled: Whether the static Minimum Clue Value Principle is enabled.
-        labels: Convention labels published to the training configuration.
-    """
-
-    mcvp_enabled: bool = False
+    hsm: HSM
     labels: tuple[str, ...] = ("HSM",)
 
     @classmethod
-    def from_config(cls, config: Any) -> HGroupRuntime:
-        """Resolve selected-action training from its owned configuration.
+    def from_environment(cls, environment: Any) -> HGroupRuntime:
+        """Configure the HSM from a raw standard-Hanabi environment."""
 
-        Args:
-            config: Mapping-like canonical H-Group training configuration.
+        topology = Topology.standard(int(environment.num_agents))
+        if int(environment.hand_size) != topology.hand_size:
+            raise ValueError("Hanabi hand size does not match standard topology")
+        if int(environment.num_moves) != topology.action_count:
+            raise ValueError("Hanabi action count does not match standard topology")
+        return cls(HSM(topology))
 
-        Returns:
-            The selected-action training integration.
+    @property
+    def topology(self) -> Topology:
+        """Return the statically compiled environment topology."""
 
-        Raises:
-            ValueError: If the selected route is not ``h-group``, a legacy flat
-                convention field is present, or ``HSM_ENABLE_MCVP`` is not a
-                Boolean.
-        """
+        return self.hsm.topology
 
-        validate_h_group_training_config(config)
-        return cls(mcvp_enabled=mcvp_enabled_from_config(config))
+    def initialize(self, authority_state: Any) -> HSMState:
+        """Initialize one batched HSM state from reset authority buffers."""
 
-    def wrap_environment(self, environment: MultiAgentEnv) -> HGroupWrapper:
-        """Wrap an environment with selected-action H-Group training."""
+        return self.hsm.initialize(authority_state)
 
-        from .wrapper import HGroupWrapper
+    def step_selected(
+        self,
+        state: HSMState,
+        authority_before: Any,
+        authority_after: Any,
+        selected_action_ids: jax.Array,
+        selected_legal: jax.Array,
+        reset_mask: jax.Array,
+    ) -> HSMUpdate:
+        """Run one selected-action HSM call for the complete game batch."""
 
-        return HGroupWrapper(environment, mcvp_enabled=self.mcvp_enabled)
+        return self.hsm.step_selected(
+            state,
+            authority_before,
+            authority_after,
+            selected_action_ids,
+            selected_legal,
+            reset_mask,
+        )
+
+    def project_acting_metrics(
+        self, update: HSMUpdate, acting_roster_player: jax.Array
+    ) -> dict[str, jax.Array]:
+        """Project selected outputs onto the acting roster-player axis."""
+
+        players = jnp.arange(self.topology.num_players, dtype=jnp.int32)
+        acting = players[None, :] == acting_roster_player[:, None]
+        mask = acting.astype(jnp.float32)
+        return jax.lax.stop_gradient(
+            {
+                "is_acting_player": acting,
+                "hsm_follow": mask * update.follows[:, None].astype(jnp.float32),
+                "hsm_violation": mask
+                * update.violations[:, None].astype(jnp.float32),
+                "hsm_capacity_overflow": mask
+                * update.capacity_overflow[:, None].astype(jnp.float32),
+            }
+        )

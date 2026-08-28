@@ -1,1 +1,1 @@
-"""Private ownership behind the installed HSM profiler command."""
+"""Standalone profiler for the production forward HSM."""

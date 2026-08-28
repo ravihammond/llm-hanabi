@@ -1,120 +1,91 @@
 # Selected Rollout Timing
 
-Selected Rollout Timing measures the selected-action HSM integration while
-completing one through ten five-player games from the trusted [Preset Game
-Corpus](hsm-profiler-preset-game-corpus.md). It calls the exact
-`evaluate_selected_action` operation used by selected-action training and does
-not load a policy or include action selection.
+Selected Rollout Timing measures the same forward selected-action HSM call
+used by training while completing committed two-, three-, four-, or
+five-player games. It does not load a policy or choose actions.
 
-The measurement is an **instrumented host-observed concurrent selected-action
-HSM makespan**. It is one wall-clock makespan for all active lanes at one
-compiled loop position: not per-game latency and not pure-kernel latency. An
-active Game Seed list makes lane participation auditable without inventing a
-duration for an individual game.
+## Execution sequence
 
-## Complete finite compiled lifecycle
+For `--num-games N`, the profiler loads corpus entries and Game Seeds
+`0..N-1`, resets a raw JAXMARL batch, initializes one topology-specific
+`HSMState`, and compiles `HSM.step_selected` for that player count and batch
+width. Initialization and compilation are measured separately.
 
-One request decodes only the trusted corpus prefix `0..N-1`, direct-resets those
-Game Seeds, and creates a compilation width of exactly `N`. Preparation
-initializes raw Game Authority plus `CanonicalReplay` directly from the
-requested committed action sequences. The workload
-then lowers and compiles a fixed-width batch-level scalar loop before starting
-one complete finite compiled invocation. Compilation is never part of a Timed
-Turn.
+At each synchronized turn the profiler:
 
-At each loop position, every lane that has not completed contributes its next
-recorded authority-legal Canonical Action ID. This position is one concurrent
-Timed Turn, numbered contiguously from zero. Completed lanes remain terminal
-and frozen while longer histories continue; padding work cannot become a
-Canonical Transition. The last accepted action is classified and advanced
-before its lane freezes, so terminal actions are included.
+1. selects the next committed action for every active lane;
+2. builds authority legality once and rejects an illegal corpus action;
+3. steps raw JAXMARL outside the HSM timer;
+4. times one compiled batched `step_selected` call using real pre/post states;
+5. records Follow, Violation, and capacity-overflow counts; and
+6. freezes lanes whose authority has terminated.
 
-One ordered start callback and one ordered stop callback provide the host
-timing effects outside the selected-action `vmap`. The start callback publishes
-`Turn X`, records its authoritative timestamp, and only then returns an opaque
-scalar Boolean execution permit. That runtime value selects a
-[`jax.lax.cond`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.cond.html)
-whose permitted branch contains the complete selected-action HSM operation and
-the ordered stop callback. The denied branch contains neither HSM work nor a
-stop callback. The collector always returns `True`; a denied permit leaves an
-open Turn, and callback-protocol validation fails the run.
+The HSM call is one host-observed synchronized makespan for the fixed-width
+batch at that turn. It is neither per-game attribution nor pure device-kernel
+time. Inactive lanes are masked and retain state while longer games continue.
+The terminal selected action is included. Compilation is excluded from all
+Timed Turns.
 
-The per-turn execution sequence is therefore: publish and open the Turn;
-return the execution permit; select the permitted branch; run all batched HSM
-work; record and publish the stop; then consume the stop-returned action,
-Follow, and Violation in Game Authority, `CanonicalReplay`, and result-carry
-paths. Authority and replay advancement remain outside the authoritative
-interval. The worker's fixed-capacity collector requires exactly one
-contiguous start/stop pair and records exact integer nanoseconds plus the
-active-lane mask.
+No callback protocol, worker supervisor, replay archive, search phase, or
+candidate evaluation is part of this implementation.
 
-After the single executable invocation, the complete result tree is passed to
-`jax.block_until_ready`; `jax.effects_barrier` then completes ordered callback
-effects. Collector snapshot, device-mask comparison, terminal validation, and
-report construction happen only after both synchronization steps. A callback,
-mask, synchronization, history, or terminal mismatch fails the workload.
+## Output contract
 
-## Progress and terminal presentation
+The human report contains these sections:
 
-The preamble states game count, Game Seeds, CPU backend, and whether HSM is
-enabled. Progress keeps retained startup/import, requested-game preparation,
-JAX lowering, JAX compilation, and execution rows, followed by one retained
-`Turn X` row per Timed Turn. Each phase begins at its real operation boundary.
-The
-active interactive row may animate from supervisor receipt time, but completion
-replaces that estimate with the worker's exact duration. Redirected and CI
-output uses stable lines without cursor movement and emits every completed
-Turn even when running heartbeats are rate-limited. A failed open Turn is shown
-as failed without fabricating a duration.
+- `TIMED TURNS`
+- `TIMING SUMMARY`
+- `GAME COMPLETION`
+- `TECHNICAL APPENDIX`
 
-The final human report repeats every exact Timed Turn, then prints the exact
-total and arithmetic mean, followed by one completion line for every Game
-Seed. That line distinguishes raw JAXMARL score from physical fireworks score.
+The structured document has `schema: hsm-profiler-selected-rollout-v2`,
+`workload: selected_rollout_timing`, and a `result` containing:
 
-## Versioned success result
+- topology, game count, HSM-enabled flag, and ordered Game Seeds;
+- ordered `turn` and `duration_seconds` rows;
+- terminal Game Seed, action count, and score rows;
+- Follow, Violation, capacity-overflow, and HSM-call counts; and
+- per-lane state bytes plus initialization and compilation seconds.
 
-Structured output is a timing-owned document with `schema_version: 1`,
-`workload: selected_rollout_timing`, and a closed outcome. A `kind: success`
-outcome contains exactly these groups:
+An illegal action, nonterminal final history, or other exception fails the
+command; there is no successful partial-result schema.
 
-| Group | Contract |
-| --- | --- |
-| `context` | corpus ID/version, Run Seed, player count, requested count, ordered Game Indexes and Game Seeds, JAX backend/device, static HSM state, and measurement name |
-| `timed_turns` | ordered `turn`, `active_game_seeds`, and exact non-negative integer `duration_ns` for each contiguous Timed Turn |
-| `summary` | `timed_turn_count`, exact integer `total_duration_ns`, and `arithmetic_mean_duration_ns` equal to total divided by count |
-| `games` | one ordered execution-derived terminal record for every selected Game Seed |
+With `--disable-hsm`, the profiler compiles a same-shape inert selected step.
+The authority execution and per-turn timing brackets remain. These numbers are
+an instrumentation floor and must not be subtracted as an exact HSM cost.
 
-Each game record contains corpus case ID, Game Index, Game Seed, completion
-status, action count, terminal Timed Turn, authority turn count, Canonical
-Transition count, raw JAXMARL score, physical fireworks score, firework
-heights, information and life tokens, remaining deck count, raw last-round
-count, and independent terminal-cause Booleans for life exhaustion, completed
-fireworks, and deck exhaustion. Coincident causes remain independently true.
+## Measured production baseline
 
-## Atomic failure result
+Measurements below used an Apple M3 (`Mac15,3`, 16 GB), macOS 26.3.1, JAX
+0.4.33 CPU/TFRT. Compilation was excluded and each standalone operation had
+five warm-up calls.
 
-Any invalid executed history, illegal action, chronology divergence, HSM or
-rollout failure, callback or mask defect, synchronization failure, malformed
-protocol, timeout, bounded-stream failure, worker crash, unexpected exit, or
-cleanup failure aborts the whole invocation. Cleanup failure overrides an
-otherwise complete worker result.
+One real accepted 5p clue through `step_selected`:
 
-When structured output was requested, a `kind: failure` outcome contains only
-the stable failure group, code, message, and an optional bounded diagnostic.
-It contains no partial Timed Turns, aggregates, or game-completion array.
-Partial progress is operational evidence, never successful timing data.
+| Batch | Mean ms (30 calls) | Median ms | Persistent state bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.381483 | 0.377417 | 14,167 |
+| 2 | 0.661258 | 0.658375 | 28,334 |
+| 10 | 2.216660 | 2.220271 | 141,670 |
+| 1,024 | 155.777433 | 153.875188 | 14,507,008 |
 
-## HSM-off interpretation
+One warm complete legal-action catalogue call through `evaluate_actions`:
 
-HSM is statically enabled by default. `--disable-hsm` compiles a separate
-executable that replaces only the HSM body with same-shape false/false results;
-the same direct trusted-data path, finite rollout, ordered callbacks,
-callback-returned execution permit, conditional branch, synchronization, and
-execution validation remain. The permitted branch still owns the stop callback
-but contains no HSM engine equations. Its raw durations are an
-**instrumentation floor** for that invocation.
+| Players | Action width | Legal actions | Mean ms (50 calls) | Median ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 21 | 12 | 1.160113 | 1.174250 |
+| 3 | 31 | 19 | 1.716689 | 1.730083 |
+| 4 | 39 | 23 | 1.275817 | 1.281230 |
+| 5 | 49 | 26 | 1.621994 | 1.633021 |
 
-The instrumentation floor has no numerical threshold, must not be subtracted
-from HSM-on timings as an exact uninstrumented HSM cost, does not prove
-correctness, and does not prove benchmark acceptance. HSM-on and HSM-off values
-are reported as separate, host-observed instrumented measurements.
+The comparable prototype reported 0.420, 0.708, and 233.20 ms for selected
+batch widths 1, 2, and 1,024, with 15,461 state bytes per lane. Production is
+9.2%, 6.6%, and 33.2% faster at those widths and uses 8.4% less 5p state
+memory. No comparable regression was observed. The 3p catalogue has more
+Good-Touch card subsets than 4p because its hand size is five rather than four;
+action width alone therefore does not order catalogue latency.
+
+A two-game installed-command smoke for 2p through 5p measured mean Timed Turns
+between 0.865 and 1.034 ms with zero capacity overflow. These are end-to-end
+profiler observations and are not directly interchangeable with the isolated
+microbenchmarks above.

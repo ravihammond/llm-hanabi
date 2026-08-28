@@ -1,86 +1,79 @@
 # HSM profiler CLI
 
-`uv run hsm-profiler` is the installed H-Group profiler process interface. It
-owns two workloads with separate contracts: Selected Rollout Timing and
-Boundary Catalogue Inspection. It is not a generic HSM evaluator.
+`uv run hsm-profiler` is the installed process interface for the bounded
+forward HSM. It provides Selected Rollout Timing by default and an explicit
+Boundary Catalogue Inspection mode.
 
 ## Common invocations
 
 ```text
-# Default timing: one complete corpus game, Game Index/Game Seed 0, HSM on
+# Time all ten committed five-player games with HSM enabled
 uv run hsm-profiler
 
-# Full-corpus timing: all ten games, HSM on
-uv run hsm-profiler --time-rollout --num-games 10
+# Time only Game Seed 0 in the two-player corpus
+uv run hsm-profiler --time-rollout --num-players 2 --num-games 1
 
-# Instrumentation-floor timing over the first three games, HSM off
-uv run hsm-profiler --num-games 3 --disable-hsm
+# Measure the same three-player rollout plumbing with the HSM body disabled
+uv run hsm-profiler --num-players 3 --num-games 3 --disable-hsm
 
-# Explicit inspection of Replay Boundary zero
-uv run hsm-profiler --inspect-boundary --preset-actions ''
+# Inspect the initial boundary of five-player Game Seed 0
+uv run hsm-profiler --inspect-boundary --num-players 5 \
+  --seed 0 --game-index 0 --turn 0 --preset-actions ''
 
-# Exact legacy compatibility form for the same inspection
-uv run hsm-profiler --preset-actions ''
+# Inspect Game Seed 0 after two real actions
+uv run hsm-profiler --inspect-boundary --num-players 5 \
+  --turn 2 --preset-actions 28,6
 
-# Reuse a longer history while inspecting its Replay Boundary 2 prefix
-uv run hsm-profiler --inspect-boundary --turn 2 \
-  --preset-actions 28,6,9,4 --num-players 5
+# Also write the versioned structured result
+uv run hsm-profiler --num-players 4 --num-games 2 \
+  --json-output /tmp/hsm-profile.json
 ```
 
-A bare invocation and `--time-rollout` both select Selected Rollout Timing.
-`--num-games COUNT` selects the consecutive corpus prefix with Game Indexes and
-Game Seeds `0..COUNT-1`; `--num-games` must be an integer from 1 through 10.
-HSM is enabled unless `--disable-hsm` is present.
+## Options
 
-Selected Rollout Timing treats the packaged action sequences as trusted project
-data. It decodes only the requested ordered prefix, then reports real runtime
-boundaries for startup/import, requested-game preparation, JAX lowering, JAX
-compilation, and execution.
-
-`--inspect-boundary` selects Boundary Catalogue Inspection. For compatibility,
-supplying any boundary-only coordinate without a selector also selects that
-workload. It requires an explicit preset history, including `--preset-actions
-''` for Replay Boundary zero. A history may be longer than the requested
-boundary: only the prefix ending at the requested Replay Boundary is replayed.
-The inspection then classifies every authority-legal action without applying a
-candidate action or advancing the boundary.
-
-## Options and aliases
-
-The retained logical aliases are:
-
-| Meaning | Equivalent spellings |
+| Option | Contract |
 | --- | --- |
-| Run Seed | `--seed` / `--run-seed` |
-| Replay Boundary | `--turn` / `--replay-boundary` |
-| Preset Canonical Action IDs | `--preset-actions` / `--preset-action-ids` |
+| `--time-rollout` | explicitly selects the default timing workload |
+| `--inspect-boundary` | selects one read-only catalogue inspection after a real prefix |
+| `--num-games N` | timing corpus prefix length; positive and at most the ten committed games |
+| `--num-players P` | independently compiled standard topology, `P` in 2–5 |
+| `--disable-hsm` | timing only in intent; uses same-shape inert HSM outputs |
+| `--seed N` | non-negative Run Seed for boundary inspection |
+| `--game-index N` | non-negative offset; inspected Game Seed is `seed + game-index` |
+| `--turn N` | inspected turn; must equal the number of preset actions |
+| `--preset-actions IDS` | comma-separated Canonical Action IDs for the real prefix |
+| `--json-output PATH` | writes the workload's versioned JSON document |
 
-Boundary-only controls are those aliases plus `--game-index`, `--num-players`,
-and `--show-search-choices`. Timing-only controls are `--num-games` and
-`--disable-hsm`. Both workloads accept `--json-output` and the positive,
-finite supervision controls `--timeout-seconds`,
-`--heartbeat-interval-seconds`, `--sample-interval-seconds`, and
-`--termination-grace-seconds`.
+The current command has no legacy aliases, search-detail switches, worker or
+timeout controls, policy proposal, or generic evaluator mode. Run
+`uv run hsm-profiler --help` for the executable parser output.
 
-Run `uv run hsm-profiler --help` for the executable option list and examples.
+## Seed behavior
 
-## Fail-closed validation
+Selected Rollout Timing always maps corpus entry `N` to Game Index `N` and
+Game Seed `N`; `--num-games` chooses the prefix beginning at zero. Thus
+`--num-players 2 --num-games 1`, for example, runs the same two-player Game
+Seed 0 layout as `uv run hanabi-live ... --seed 0`.
 
-Usage errors stop before worker launch:
+Boundary inspection instead computes `Game Seed = --seed + --game-index` and
+requires the supplied actions to be legal for that exact layout. The same
+JAXMARL Game Seed contract provides Deck Order, initial hands, and Seat Order
+to both tools.
 
-- `--time-rollout` and `--inspect-boundary` are mutually exclusive.
-- Timing-only options are rejected with Boundary Catalogue Inspection.
-- Boundary-only options are rejected with Selected Rollout Timing.
-- Mixing timing-only and boundary-only options without a selector is rejected.
-- Supplying both spellings of one logical alias is an error; neither spelling
-  takes precedence.
-- Boundary coordinates must be non-negative, player count must be 2 through 5,
-  and preset actions must be comma-separated integers.
-- Selected Rollout Timing accepts only 1 through 10 games.
-- Supervision durations must be positive and finite.
+## Workload behavior
 
-Boundary Catalogue Inspection retains its established rich catalogue result.
-Selected Rollout Timing has a separate versioned success/failure result. See
-the [timing contract](hsm-profiler-selected-rollout-timing.md) and [Preset Game
-Corpus contract](hsm-profiler-preset-game-corpus.md) for those operator-facing
-schemas and guarantees.
+Selected Rollout Timing loads the topology-specific committed corpus, resets
+raw JAXMARL for each Game Seed, executes complete real histories, and reports
+one synchronized duration per turn plus terminal scores. `--disable-hsm`
+preserves the authority path and call shape but returns only false masks; its
+timings are an instrumentation floor, not semantic performance.
+
+Boundary Catalogue Inspection advances the explicit prefix as real authority
+transitions and then makes one HSM call across the complete action width. Only
+legal actions are displayed. Candidate inspection returns masks only and does
+not apply any candidate. `False/False` is implicit unclassified, and capacity
+overflow is displayed explicitly. There is no replay-history store or search
+inside the HSM.
+
+See [Selected Rollout Timing](hsm-profiler-selected-rollout-timing.md) and the
+[Preset Game Corpus](hsm-profiler-preset-game-corpus.md).

@@ -1,1374 +1,146 @@
 """Build and run OBL/PPO training with optional selected-action conventions."""
 
-import sys
+from __future__ import annotations
+
 import argparse
-import yaml
-import jax
-import jax.numpy as jnp
-import numpy as np
-import optax
-from typing import Any
-from flax.training.train_state import TrainState
-import distrax
-import jaxmarl
-import wandb
-import hydra
-from hydra.core.hydra_config import HydraConfig
-from hydra import initialize, compose
-from hydra.core.global_hydra import GlobalHydra
-from omegaconf import OmegaConf, DictConfig
-import os
-import re
-import time
-from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_convention_metrics, log_global_metrics
-from safetensors.flax import load_file
-from flax.traverse_util import unflatten_dict
-from conventions.base import BaseConventionRewardWrapper
-from wrappers import ConventionRewardLogWrapper
-from constraints.adaptive import (
-    ADAPTIVE_CONSTRAINT_MODE,
-    build_resolved_classifier_for_config,
-    compute_training_cost_advantages,
-    controller_rollout_lambda,
-    init_controller_state,
-    normalize_and_combine_actor_advantages,
-    normalize_reward_mix,
-    update_adaptive_constraints_from_rollout,
-    reward_shaping_mode,
-)
-from conventions.utils import get_verifier
-from obl.obl_train.production_step import (
-    ProductionStepControl,
-    make_production_step,
-)
-from llm_hanabi.game_seed import (
-    key_from_game_seed,
-    keys_from_game_seed_range,
-    runtime_key_from_game_seed_key,
-)
 import copy
 from functools import partial
-# ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
-# T = NUM_STEPS
-# K = k
-# E = NUM_ENVS
-# P = NUM_PLAYERS
-# B = BATCH_SIZE = NUM_ACTORS = E * P
-# O = OBSERVATION_SPACE_SIZE
-# A = ACTION_SPACE_SIZE
-# H = HAND_SIZE
-# C = NUM_COLORS
-# R = NUM_RANKS
-# X = C * R
-# Y = H * C * R
-# Z = (P - 1) * H * C * R
-# D = DECK_SIZE
-# M = MINIBATCH_SIZE
-# W = LAYER_WIDTH
-# L = NUM_RNN_LAYERS
-# Q = T*E
-# J = NUM_VERIFIERS
+import os
+import re
+from typing import Any
 
-def make_train(config, run_name, wandb_run_name):
+import jax
+import numpy as np
+from hydra import compose, initialize
+from omegaconf import OmegaConf
+import wandb
+import yaml
+
+from constraints.adaptive import (
+    normalize_reward_mix,
+    update_adaptive_constraints_from_rollout,
+)
+from obl.obl_train.training_evaluation import (
+    log_eval_bm_metrics as _log_eval_bm_metrics,
+    log_eval_policy_metrics as _log_eval_policy_metrics,
+)
+from obl.obl_train.training_loop import run_training
+from obl.obl_train.training_setup import build_training_context
+
+
+def make_train(config: Any, run_name: str, wandb_run_name: str):
+    """Build the configured training callable.
+
+    Args:
+        config: Mutable resolved training configuration.
+        run_name: Stable model and checkpoint run name.
+        wandb_run_name: Weights & Biases run name.
+
+    Returns:
+        A callable accepting one JAX random key and running training.
     """
-    Build the main training function for the OBL / PPO-style learner.
-    
-    This function closes over the configuration, environment construction,
-    network initialisation and optimisation setup, and returns a callable:
-    
-        train(rng: jax.random.PRNGKey) -> dict
-    
-    that performs the full training loop (including OBL fictitious rollouts,
-    PPO updates, cross-play evaluation and checkpointing).
-    """
-    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
-    shaping_mode = reward_shaping_mode(config)
 
-    # Create the authority and attach exactly one semantic runtime.
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    if h_group_route:
-        from obl.obl_train.conventions.h_group import HGroupRuntime
+    context = build_training_context(config, run_name, wandb_run_name)
+    return partial(run_training, context)
 
-        convention_runtime = HGroupRuntime.from_config(config)
-        num_convs = 1
-        verifier = None
-        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
-        env = convention_runtime.wrap_environment(env)
-    else:
-        num_convs = len(config["CONVENTIONS"])
-        config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)
-        if config["CONV_ACTION_LOSS_MASKS"] is False:
-            config["CONV_ACTION_LOSS_MASKS"] = ["None"] * num_convs
-        elif isinstance(config["CONV_ACTION_LOSS_MASKS"], list) and len(config["CONV_ACTION_LOSS_MASKS"]) == 1 and num_convs > 1:
-            config["CONV_ACTION_LOSS_MASKS"] = config["CONV_ACTION_LOSS_MASKS"] * num_convs
-        if config["CONV_PI_INJECTION"] is False:
-            config["CONV_PI_INJECTION"] = ["None"] * num_convs
-        elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
-            config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
-        resolved_classifier = build_resolved_classifier_for_config(config)
-        verifier, convention_labels = get_verifier(config)
-        config["CONVENTIONS_STR"] = convention_labels
-        env = BaseConventionRewardWrapper(
-            env=env,
-            verifier=verifier,
-            r_mix=config["R_MIX"],
-            reward_shaping_mode=shaping_mode,
-            resolved_classifier=resolved_classifier,
-        )
-    legacy_convention_names = (
-        () if h_group_route else tuple(config["CONVENTIONS_STR"])
-    )
 
-    def _log_legacy_convention_metrics(info_dict_TB, process_id):
-        log_convention_metrics(info_dict_TB, process_id, legacy_convention_names)
+def log_eval_policy_metrics(context, rng, projection, document):
+    """Run the policy-evaluation pathway used by the training host."""
 
-    # Wrap environment with a logging wrapper that records episode-level stats.
-    env = ConventionRewardLogWrapper(env)
-    # Helper for belief marginalisation used in OBL fictitious rollouts.
-    # belief_marginalizer = UnitConventionBeliefMarginalizer
-    # verifier = UnitConventionVerifier
-    
-    # If we are training only the belief model, override a bunch of config flags.
-    if config["TRAIN_BELIEF_MODEL"]:
-        assert config["TRAIN_POLICY"] is False
-        # When no AC folder is given, use standard OBL (public RNN).
-        # When loading an external AC (e.g. BC model), respect the config's OBL
-        # setting so the architecture matches the loaded checkpoint.
-        if config["ACTOR_CRITIC_FOLDER"] is False:
-            config["OBL"] = True
-        config["ACTING_PLAYER_ONLY"] = False
-        config["BELIEF_MODEL_FOLDER"] = False
-        config["NUM_STEPS"] = config["BM_NUM_STEPS"]
-        config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
+    return _log_eval_policy_metrics(context, rng, projection, document)
 
-    # Configure OBL-specific behaviour.
-    if config["OBL"]:
-        # Public RNN is used so the recurrent state sees only public info.
-        config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            # For OBL_APO, discounting and GAE need to be 1.0.
-            assert config["k"] % env.num_agents == 0
-            config["GAMMA"] = 1
-            config["GAE_LAMBDA"] = 1
-    else:
-        # Without OBL, we always compute values for both acting and non-acting players.
-        config["ACTING_PLAYER_ONLY"] = False # Necessary since GAE always uses values from the perspective of both acting and non-acting player
 
-    # If we use a public RNN, we also add FF streams with private info.
-    if config["PUBLIC_RNN"]:
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
+def log_eval_bm_metrics(context, rng, projection):
+    """Run the belief-evaluation pathway used by the training host."""
 
-    # Derived configuration quantities.
-    # NUM_ACTORS is number of per-player environments (one per player per env).
-    config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
-    # NUM_UPDATES is total PPO-like update steps.
-    config["NUM_UPDATES"] = int(float(config["TOTAL_TIMESTEPS"])) // config["NUM_STEPS"] // config["NUM_ENVS"]
-    # Per-update minibatch size.
-    config["MINIBATCH_SIZE"] = config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
-    # Split updates into outer loops for logging / XP evaluation.
-    config["NUM_OUTER_UPDATES"] = config["NUM_UPDATES"] // config["LOG_INTERVAL"]
-    config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
-    # Number of available devices (usually GPUs).
-    config["NUM_GPUS"] = jax.device_count()
-    production_step = make_production_step(
-        env,
-        config,
-        h_group_route=h_group_route,
-        verifier=verifier,
-        belief_encode_method=BeliefModel.encode,
-        rollout_lambda_fn=partial(
-            controller_rollout_lambda,
-            config=config,
-        ),
-    )
+    return _log_eval_bm_metrics(context, rng, projection)
 
-    # Load (or initialise dummy) belief model params for each device.
-    if config["BELIEF_MODEL_FOLDER"] == False:
-        # Dummy zero params when not loading a trained belief model.
-        belief_model_params_stacked = jnp.zeros(config["NUM_GPUS"])
-    else:
-        # Load multiple .safetensors belief model checkpoints and stack them.
-        belief_model_filenames = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])
-        belief_model_params_list = [unflatten_dict(load_file(os.path.join(config["BELIEF_MODEL_FOLDER"], f)), sep=",") for f in belief_model_filenames]
-        belief_model_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *belief_model_params_list[:config["NUM_GPUS"]])
-        print("Loaded BeliefModel Weights from: ")
-        for f in belief_model_filenames:
-            print(
-                os.path.join(config["BELIEF_MODEL_FOLDER"], f)
-            )
 
-    # Similarly, load (or initialise dummy) actor-critic params for each device.
-    if config["ACTOR_CRITIC_FOLDER"] == False:
-        actor_critic_params_stacked = jnp.zeros(config["NUM_GPUS"])
-    else:
-        actor_critic_filenames = sorted([f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")])
-        def _load_ac_params(path):
-            raw = unflatten_dict(load_file(path), sep=",")
-            # bc.py saves train_state.params directly (inner dict, no "params" wrapper).
-            # train.py saves params from ac_network.init() which has the wrapper.
-            # Flax apply() needs the {"params": ...} wrapper, so add it if missing.
-            if "params" not in raw:
-                return {"params": raw}
-            return raw
-        actor_critic_params_list = [_load_ac_params(os.path.join(config["ACTOR_CRITIC_FOLDER"], f)) for f in actor_critic_filenames]
-        actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params_list[:config["NUM_GPUS"]])
-        print("Loaded ActorCritic Weights from: ")
-        for f in actor_critic_filenames:
-            print(f)
+def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
+    """Derive the historical run name and tags from a training config."""
 
-    def linear_schedule(count):
-        """
-        Compute a linear learning rate schedule based on update step `count`.
-        
-        The LR decays from initial value to 0 over NUM_UPDATES.
-        """
-        frac = 1.0 - (count // (config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"])) / config["NUM_UPDATES"]
-        return config["LR"] * frac
-
-    def _get_init_update_state(rng, actor_critic_params, belief_model_params):
-        """
-        Initialise all state needed for training on a single device.
-        
-        This includes:
-        - Actor-critic network and optimiser.
-        - Belief model network and optimiser.
-        - Environment states and RNGs.
-        - Recurrent hidden states for actor-critic and belief model.
-        
-        Parameters
-        ----------
-        rng : jax.random.PRNGKey
-            Random key for this device.
-        actor_critic_params : pytree or dummy
-            Pre-loaded params or dummy placeholder.
-        belief_model_params : pytree or dummy
-            Pre-loaded params or dummy placeholder.
-        
-        Returns
-        -------
-        (runner_state, update_steps)
-            runner_state contains all live training state for this device.
-        """
-        # INIT ACTOR-CRITIC NETWORK
-        ac_network = ActorCritic(env.action_space(env.agents[0]).n, config=config)
-
-        # Observation shape for a single agent.
-        obs_shape = env.observation_space(env.agents[0]).shape
-        if not isinstance(obs_shape, tuple):
-            # Ensure we always treat observation as tuple-shaped.
-            obs_shape = (int(obs_shape),)
-        print('Obs shape:', obs_shape)
-
-        if config["ACTOR_CRITIC_FOLDER"] == False:
-            # Freshly initialise actor-critic parameters.
-            rng, _rng = jax.random.split(rng)
-            init_x = (
-                jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),  # obs
-                jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)),  # hand
-                jnp.zeros((1, config["NUM_ACTORS"])),  # done
-                jnp.zeros((1, config["NUM_ACTORS"], env.action_space(env.agents[0]).n)),  # avail_actions
-            )
-            # Initial recurrent state for all actors.
-            init_hidden_state = ActorCritic.initialize_hidden_state(
-                config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-            )
-            # Initialise parameters using a dummy forward pass.
-            ac_network_params = ac_network.init(_rng, init_hidden_state, init_x)
-        else:
-            # Use loaded actor-critic parameters.
-            ac_network_params = actor_critic_params
-
-        # Configure optimizer for actor-critic (with optional LR annealing).
-        if config["ANNEAL_LR"]:
-            ac_tx = optax.chain(
-                optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
-                optax.adam(learning_rate=linear_schedule, eps=1e-5),
-            )
-        else:
-            ac_tx = optax.chain(
-                optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
-                optax.adam(config["LR"], eps=1e-5),
-            )
-
-        # TrainState tracks params, optimizer and apply_fn for actor-critic.
-        train_state = TrainState.create(
-            apply_fn=ac_network.apply,
-            params=ac_network_params,
-            tx=ac_tx,
-        )
-
-        # INIT BELIEF MODEL NETWORK
-        # When training policy and without a pre-trained belief model,
-        # we can use a simple count-based model.
-        count_based = config["TRAIN_POLICY"] and not config["BELIEF_MODEL_FOLDER"]
-        belief_model = BeliefModel(
-            hidden_size=config["LAYER_WIDTH"],
-            num_colors=env.num_colors, 
-            num_ranks=env.num_ranks,
-            hand_size=env.hand_size,
-            num_rnn_layers=config["NUM_RNN_LAYERS"],
-            num_ff_layers_encoder=config["NUM_FF_LAYERS_ENCODER"],
-            num_ff_layers_decoder=config["NUM_FF_LAYERS_DECODER"],
-            count_based=count_based,
-        )
-
-        if config["BELIEF_MODEL_FOLDER"] == False:
-            # Freshly initialise belief model parameters.
-            init_x = (
-                jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),  # obs
-                jnp.zeros((1, config["NUM_ACTORS"])),  # done
-                jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)),  # hand
-                jnp.zeros((1, config["NUM_ACTORS"], env.num_colors * env.num_ranks)),  # hand_plus_deck
-                jnp.zeros((1, config["NUM_ACTORS"], env.hand_size, env.num_colors * env.num_ranks)),  # card_knowledge
-            )
-            # Hidden state for belief model encoder.
-            init_hidden = LSTMEncoder.initialize_hidden_state(
-                config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-            )
-            rng, _rng = jax.random.split(rng)
-            # Initialise params via dummy decode call.
-            bm_params = belief_model.init(_rng, (_rng, init_hidden), init_x)
-        else:
-            # Use loaded belief model params.
-            bm_params = belief_model_params
-        
-        # Configure optimizer for belief model.
-        if config["ANNEAL_LR"]:
-            bm_tx = optax.chain(
-                optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
-                optax.adam(learning_rate=linear_schedule, eps=1e-5),
-            )
-        else:
-            bm_tx = optax.chain(
-                optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
-                optax.adam(learning_rate=config["BM_LR"], eps=1e-5),
-            )
-            
-        # TrainState for belief model.
-        bm_train_state = TrainState.create(
-            apply_fn=belief_model.apply,
-            params=bm_params,
-            tx=bm_tx,
-        )
-
-        # INIT ENV
-        # Reset NUM_ENVS independent environments.
-        reset_seed_key = key_from_game_seed(config["SEED"])
-        rng = runtime_key_from_game_seed_key(reset_seed_key)
-        rng_E_ = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
-        # All actors start as "done" to ensure RNN/reset behaviour is correct.
-        done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
-        # Initial hidden state for actor-critic and belief model encoders.
-        init_hidden_state_LBW_ = ActorCritic.initialize_hidden_state(
-            config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-        )
-        bm_init_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(
-            config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-        )
-        # Previous action initialised to a special no-op index (20).
-        prev_action_B = jnp.full((config["NUM_ACTORS"],), 20, dtype=int)  # 20 is no-op action
-        controller_state = init_controller_state(config)
-        # Runner state will be threaded through the scan over environment steps.
-        runner_state = (
-            train_state,
-            bm_train_state,
-            env_state_E_,
-            prev_action_B,
-            obs_EO_,
-            done_B,
-            init_hidden_state_LBW_,
-            bm_init_hidden_state_LBW_,
-            controller_state,
-            rng,
-        )
-
-        # update_steps counts how many inner-loop updates we have performed.
-        return (runner_state, 0)
-
-    @jax.jit
-    def update_agents(update_state, process_id):
-        """
-        Perform NUM_UPDATES_PER_INNER_LOOP PPO / OBL updates on a single device.
-        
-        Parameters
-        ----------
-        update_state : tuple
-            (runner_state, update_steps) from `_get_init_update_state`.
-        process_id : int
-            Index of this device (used for logging).
-        
-        Returns
-        -------
-        update_state : tuple
-            Updated (runner_state, update_steps) after inner-loop updates.
-        """
-
-        # TRAIN LOOP
-        def _update_step(update_runner_state, unused):
-            """
-            Single "outer" update step:
-            1. Collect on-policy trajectories for NUM_STEPS.
-            2. Optionally generate OBL fictitious rollouts.
-            3. Compute returns / advantages.
-            4. Run PPO-style updates (multiple epochs, minibatches).
-            5. Log metrics to Weights & Biases.
-            """
-            # COLLECT TRAJECTORIES
-            runner_state, update_steps = update_runner_state
-            # Extract initial hidden states used to seed PPO updates.
-            init_hidden_state_LBW_, bm_init_hidden_state_LBW_ = runner_state[-4], runner_state[-3]
-            def _env_step(runner_state, predetermined_action_B):
-                return production_step(
-                    runner_state,
-                    ProductionStepControl(
-                        action_override=predetermined_action_B,
-                        authority_action_override=jnp.full(
-                            (config["NUM_ENVS"],),
-                            -1,
-                            dtype=jnp.int32,
-                        ),
-                    ),
-                )
-
-            # For on-policy rollouts, we use no predetermined actions (all -1).
-            predetermined_actions_TB = -jnp.ones(
-                (config["NUM_STEPS"], config["NUM_ACTORS"]), dtype=int
-            )
-            # Scan over environment steps to collect NUM_STEPS transitions.
-            runner_state, traj_batch_TB_ = jax.lax.scan(
-                _env_step, runner_state, predetermined_actions_TB, config["NUM_STEPS"]
-            )
-
-            # Unpack runner_state after trajectory collection.
-            (
-                train_state,
-                bm_train_state,
-                last_env_state_E_,
-                prev_action_B,
-                last_obs_EO_,
-                last_done_B,
-                last_hidden_state_LBW_,
-                last_bm_hidden_state_LBW_,
-                controller_state,
-                rng,
-            ) = runner_state
-
-            if shaping_mode != ADAPTIVE_CONSTRAINT_MODE:
-                jax.experimental.io_callback(
-                    _log_legacy_convention_metrics,
-                    None,
-                    traj_batch_TB_.info,
-                    process_id,
-                )
-            env_reward = traj_batch_TB_.info["env_reward"].mean()
-            convention_reward = (
-                jnp.asarray(0.0, dtype=jnp.float32)
-                if h_group_route
-                else traj_batch_TB_.info["convention_reward"].mean()
-            )
-            controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
-                controller_state,
-                traj_batch_TB_.info,
-                traj_batch_TB_.done,
-                config,
-            )
-
-            # COMPUTE TD(LAMBDA) TARGETS
-            def _compute_targets(last_env_state_E_, last_obs_EO_, last_done_B, last_hidden_state_LBW_, traj_batch_TB_):
-                """
-                Compute TD(λ) / GAE targets given the last value estimate and trajectory.
-                """
-                # Batchify last observation and construct critic input.
-                last_obs_BO = batchify(last_obs_EO_, env.agents, config["NUM_ACTORS"])
-                last_hand_EPHCR = last_env_state_E_.env_state.env_state.player_hands
-                last_hand_BY = last_hand_EPHCR.swapaxes(0, 1).reshape(
-                    (config["NUM_ACTORS"], -1)
-                )
-                avail_actions_EA_ = avail_actions = jax.vmap(env.get_legal_moves)(
-                    last_env_state_E_.env_state.env_state
-                )
-                avail_actions_BA = jax.lax.stop_gradient(
-                    batchify(avail_actions, env.agents, config["NUM_ACTORS"])
-                )
-                ac_in_1B_ = (
-                    last_obs_BO[None],
-                    last_hand_BY[None],
-                    last_done_B[None],
-                    avail_actions_BA[None],
-                )
-                # Compute last value estimate at time T.
-                _, _, last_value_1B = train_state.apply_fn(
-                    train_state.params, last_hidden_state_LBW_, ac_in_1B_
-                )
-                last_value_B = last_value_1B.squeeze()
-
-                def _compute_targets_from_gae(traj_batch_TB_, last_value_B, last_done_B):
-                    """
-                    Classic GAE computation scanned backwards over time.
-                    """
-                    def _get_gae(gae_and_next_value_B_, transition_B_):
-                        gae_B, next_value_B, next_done_B = gae_and_next_value_B_
-                        done_B, value_B, reward_B = (
-                            transition_B_.done,
-                            transition_B_.value,
-                            transition_B_.reward,
-                        )
-                        delta_B = (
-                            reward_B
-                            + config["GAMMA"] * next_value_B * (1 - next_done_B)
-                            - value_B
-                        )
-                        gae_B = (
-                            delta_B
-                            + config["GAMMA"]
-                            * config["GAE_LAMBDA"]
-                            * (1 - next_done_B)
-                            * gae_B
-                        )
-                        return (gae_B, value_B, done_B), gae_B
-
-                    # Initial GAE state uses last value and done.
-                    init_B_ = (jnp.zeros_like(last_value_B), last_value_B, last_done_B)
-                    # Scan backwards over time dimension using reverse=True.
-                    _, gae_TB = jax.lax.scan(
-                        _get_gae,
-                        init_B_,
-                        traj_batch_TB_,
-                        reverse=True,
-                        unroll=16,
-                    )
-                    # Targets are V + advantage.
-                    return gae_TB + traj_batch_TB_.value
-
-                targets_TB = _compute_targets_from_gae(
-                    traj_batch_TB_, last_value_B, last_done_B
-                )
-                return targets_TB
-
-            # COLLECT FICTITIOUS ROLLOUTS (OBL)
-            def _get_fict_traj_batch(rng, traj_batch_TB_):
-                """
-                Construct OBL fictitious trajectories by:
-                1. Sampling fictitious private hands / decks from the belief model.
-                2. Recomputing observations consistent with those hands.
-                3. Rolling out k-step fictitious trajectories under the current policy.
-                """
-                def _sample_fict_state_and_obs(traj_batch_B_, rng):
-                    """
-                    For a single time step B, sample a new env_state and obs consistent
-                    with agent's belief about the acting player's hand.
-                    """
-                    # Acting player index per environment (E).
-                    acting_player_idx_E = jax.vmap(
-                        lambda x: jnp.nonzero(x, size=1)[0][0]
-                    )(traj_batch_B_.env_state.env_state.env_state.cur_player_idx)
-                    
-                    if config.get("CONV_BELIEF_INJECTION", False):
-                        # # For convention-aware belief marginalisation, we use previous actions.
-                        # log_env_state_E_ = traj_batch_B_.env_state
-                        # conv_env_state_E_ = log_env_state_E_.env_state
-                        # card_knowledge_EPHX = jax.vmap(belief_marginalizer.marginalize, (0,0))(conv_env_state_E_, acting_player_idx_E)
-                        raise NotImplementedError("Convention-aware belief marginalisation not implemented yet")
-
-                    card_knowledge_EPHX = traj_batch_B_.env_state.env_state.env_state.card_knowledge           
-                    
-                    # Sample new hands / decks from the belief model.
-                    fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(
-                        bm_train_state,
-                        rng,
-                        traj_batch_B_.env_state.env_state.env_state, 
-                        traj_batch_B_.encoded_state, 
-                        traj_batch_B_.obs, 
-                        acting_player_idx_E,
-                        card_knowledge_EPHX,
-                    )
-                    # Re-wrap into LogWrapper state (env_state + logging info).
-                    fict_conv_env_state_E_ = traj_batch_B_.env_state.env_state.replace(env_state=fict_env_state_E_)
-                    fict_env_state_E_ = traj_batch_B_.env_state.replace(env_state=fict_conv_env_state_E_)  # wrappers are so gnarly...
-
-                    # Extract hands and flatten to E×P×Y.
-                    fict_hands_EPHCR = fict_env_state_E_.env_state.env_state.player_hands
-                    fict_hands_EPY = fict_hands_EPHCR.reshape(fict_hands_EPHCR.shape[:2] + (-1,))
-
-                    def other_hands(aidx):
-                        """
-                        Rotate hands so viewpoint `aidx` sees all others' hands
-                        concatenated into a single vector.
-                        """
-                        hands_from_self_EPY = jnp.roll(
-                            fict_hands_EPY, -aidx, axis=1
-                        )
-                        other_hands_EZ = hands_from_self_EPY[:, 1:].reshape(
-                            (hands_from_self_EPY.shape[0], -1)
-                        )
-                        return other_hands_EZ
-
-                    # For each player, construct new observation with replaced private component.
-                    other_hands_PEZ = jnp.stack(
-                        [other_hands(aidx) for aidx in range(env.num_agents)]
-                    )
-                    obs_PEO = traj_batch_B_.obs.reshape(
-                        other_hands_PEZ.shape[:2] + (-1,)
-                    )
-                    fict_obs_PEO = obs_PEO.at[:, :, : other_hands_PEZ.shape[-1]].set(
-                        other_hands_PEZ
-                    )
-                    fict_obs_BO = fict_obs_PEO.reshape((config["NUM_ACTORS"], -1))
-                    fict_obs_EO_ = unbatchify(
-                        fict_obs_PEO, env.agents, config["NUM_ENVS"], env.num_agents
-                    )
-
-                    return fict_env_state_E_, fict_obs_EO_, bm_metrics_E_
-
-                # Sample fictitious states / obs for each time step T.
-                rng, _rng = jax.random.split(rng)
-                rng_T_ = jax.random.split(_rng, config["NUM_STEPS"])
-                fict_env_state_TE_, fict_obs_TEO_, bm_metrics_TE_ = jax.vmap(
-                    _sample_fict_state_and_obs, (0, 0)
-                )(traj_batch_TB_, rng_T_)
-
-                # Extract some fields from original trajectories.
-                done_TB, hidden_state_TLBW_, prev_action_TB, action_TB = (
-                    traj_batch_TB_.done,
-                    traj_batch_TB_.hidden_state,
-                    traj_batch_TB_.prev_action,
-                    traj_batch_TB_.action,
-                )
-
-                # Dummy BM hidden state for fictitious rollouts (we already sampled).
-                rng, _rng = jax.random.split(rng)
-                rng_T_ = jax.random.split(_rng, config["NUM_STEPS"])
-                bm_hidden_state_TLBW_ = jax.tree.map(
-                    lambda x: jnp.zeros((config["NUM_STEPS"],) + x.shape),
-                    last_bm_hidden_state_LBW_,
-                )  # Dummy, as it doesn't matter anymore after the fictitious state is already sampled.
-                # Construct runner state per time step (T×(...)).
-                fict_runner_state_T_ = (
-                    fict_env_state_TE_,
-                    prev_action_TB,
-                    fict_obs_TEO_,
-                    done_TB,
-                    hidden_state_TLBW_,
-                    bm_hidden_state_TLBW_,
-                    jax.tree.map(
-                        lambda x: jnp.broadcast_to(x, (config["NUM_STEPS"],) + x.shape),
-                        controller_state,
-                    ),
-                    rng_T_,
-                )
-
-                # predetermined_actions_TKB has T steps, K fict steps, B actors.
-                predetermined_actions_TKB = -jnp.ones(
-                    (config["NUM_STEPS"], config["k"], config["NUM_ACTORS"]), dtype=int
-                )
-                # First fictitious step uses the actual action taken in the real trajectory.
-                predetermined_actions_TKB = predetermined_actions_TKB.at[:, 0].set(
-                    action_TB
-                )
-
-                def _scanned_env_step(train_state, bm_train_state, fict_runner_state, predetermined_actions_KB):
-                    """
-                    For a single time step, run k-step fictitious rollout with fixed
-                    action at step 0, and policy-driven actions afterwards.
-                    """
-                    fict_runner_state = (train_state, bm_train_state) + fict_runner_state
-                    fict_runner_state, fict_traj_batch_KB_ = jax.lax.scan(
-                        _env_step, fict_runner_state, predetermined_actions_KB, config["k"]
-                    )
-                    # Return runner_state without train_state / bm_train_state.
-                    return fict_runner_state[2:], fict_traj_batch_KB_
-                # Vectorise fictitious rollouts over time dimension T.
-                fict_runner_state_T_, fict_traj_batch_TKB_ = jax.vmap(
-                    _scanned_env_step, (None, None, 0, 0)
-                )(train_state, bm_train_state, fict_runner_state_T_, predetermined_actions_TKB)
-                return fict_runner_state_T_, fict_traj_batch_TKB_, bm_metrics_TE_
-
-            # Handle three training regimes:
-            # 1) Policy training with OBL.
-            # 2) Policy training without OBL.
-            # 3) Belief model only training.
-            if config["TRAIN_POLICY"] and config["OBL"]:
-                # Generate fictitious trajectories and BM metrics.
-                fict_runner_state_T_, fict_traj_batch_TKB_, bm_metrics_TE_ = _get_fict_traj_batch(
-                    rng, traj_batch_TB_
-                )
-
-                # Extract final env states and values for fictitious rollouts.
-                (
-                    fict_last_env_state_TE_,
-                    _,
-                    fict_last_obs_TEO_,
-                    fict_last_done_TB,
-                    fict_last_hidden_state_TLBW,
-                    _,
-                    _,
-                    _,
-                ) = fict_runner_state_T_
-
-                # Compute TD targets per time step and per fictitious rollout.
-                fict_targets_TKB = jax.vmap(
-                    _compute_targets, (0, 0, 0, 0, 0)
-                )(
-                    fict_last_env_state_TE_,
-                    fict_last_obs_TEO_,
-                    fict_last_done_TB,
-                    fict_last_hidden_state_TLBW,
-                    fict_traj_batch_TKB_,
-                )
-
-                # For outer updates, we only keep first fictitious trajectory (k=0).
-                traj_batch_TB_ = jax.tree.map(lambda x: x[:, 0], fict_traj_batch_TKB_)
-                targets_TB = fict_targets_TKB[:, 0]
-                gae_TB = targets_TB - traj_batch_TB_.value
-
-            elif config["TRAIN_POLICY"] and not config["OBL"]:
-                # Standard on-policy GAE without fictitious rollouts.
-                targets_TB = _compute_targets(
-                    last_env_state_E_,
-                    last_obs_EO_,
-                    last_done_B,
-                    last_hidden_state_LBW_,
-                    traj_batch_TB_,
-                )
-                gae_TB = targets_TB - traj_batch_TB_.value
-
-                # When not training BM (or not OBL), we use dummy BM metrics.
-                bm_metrics_TE_ = {
-                    "valid_percentage_hands": jnp.ones(1),
-                    "entropy_legal": jnp.zeros(1),
-                    "entropy_count": jnp.zeros(1),
-                }
-
-            elif not config["TRAIN_POLICY"]:
-                # Belief-model only training uses zero targets and advantages.
-                targets_TB = jnp.zeros_like(traj_batch_TB_.value)
-                gae_TB = jnp.zeros_like(traj_batch_TB_.value)
-
-                bm_metrics_TE_ = {
-                    "valid_percentage_hands": jnp.ones(1),
-                    "entropy_legal": jnp.zeros(1),
-                    "entropy_count": jnp.zeros(1),
-                }
-
-            cost_advantages_TB = compute_training_cost_advantages(
-                traj_batch_TB_.info,
-                traj_batch_TB_.done,
-                gae_TB,
-                config,
-                gamma=config["GAMMA"],
-                gae_lambda=config["GAE_LAMBDA"],
-            )
-            
-            # UPDATE NETWORK (PPO + BM)
-            def _update_epoch(update_state, unused):
-                """
-                Run one PPO epoch: shuffle data, split into minibatches, and apply
-                actor-critic and belief model updates.
-                """
-                def _update_minbatch(train_states, batch_info):
-                    """
-                    Single PPO minibatch update for actor-critic and belief model.
-                    
-                    This function computes:
-                    - Policy loss (clipped surrogate objective).
-                    - Value loss (clipped value function).
-                    - Entropy bonus.
-                    - Belief model losses (legal card and count predictions).
-                    """
-                    train_state, bm_train_state = train_states
-                    (
-                        init_hidden_state_LMW_,
-                        bm_init_hidden_state_LMW_,
-                        traj_batch_TM_,
-                        gae_TM,
-                        cost_advantages_TM,
-                        targets_TM,
-                    ) = batch_info
-
-                    def _loss_fn(params):
-                        """
-                        Compute actor-critic total loss and diagnostics.
-                        """
-                        # Mask over actors where more than one legal action exists.
-                        actor_mask_TM = (1 < traj_batch_TM_.avail_actions.sum(axis=-1))
-                        critic_mask_TM = 1 + jnp.zeros_like(actor_mask_TM)
-                        if config["ACTING_PLAYER_ONLY"]:
-                            # For OBL_APO, critic only trained on acting states.
-                            critic_mask_TM *= actor_mask_TM
-
-                        # RERUN NETWORK on stored obs/hand/done/avail-actions.
-                        _, action_logits_TMA, value_TM = train_state.apply_fn(
-                            params,
-                            init_hidden_state_LMW_,
-                            (
-                                traj_batch_TM_.obs,
-                                traj_batch_TM_.hand,
-                                traj_batch_TM_.done,
-                                traj_batch_TM_.avail_actions,
-                            ),
-                        )
-                        pi_TMA_ = distrax.Categorical(action_logits_TMA)
-                        log_prob_TM = pi_TMA_.log_prob(traj_batch_TM_.action)
-                       
-                        # CALCULATE CRITIC LOSS (clipped value).
-                        value_pred_clipped_TM = traj_batch_TM_.value + (
-                            value_TM - traj_batch_TM_.value
-                        ).clip(-config["CLIP_EPS"], config["CLIP_EPS"])
-                        value_losses_TM = jnp.square(value_TM - targets_TM)
-                        value_losses_clipped_TM = jnp.square(
-                            value_pred_clipped_TM - targets_TM
-                        )
-                        value_losses_TM = jnp.maximum(
-                            value_losses_TM, value_losses_clipped_TM
-                        )
-                        value_loss = 0.5 * (critic_mask_TM * value_losses_TM).sum() / critic_mask_TM.sum()
-
-                        # CALCULATE ACTOR LOSS (clipped surrogate).
-                        logratio_TM = log_prob_TM - traj_batch_TM_.log_prob
-                        ratio_TM = jnp.exp(logratio_TM)
-                        actor_advantages_TM = normalize_and_combine_actor_advantages(
-                            gae_TM,
-                            actor_mask_TM,
-                            cost_advantages_TM,
-                            controller_state.lagrange_multiplier,
-                            config,
-                        )
-                        actor_losses_clipped_TM = (
-                            jnp.clip(
-                                ratio_TM,
-                                1.0 - config["CLIP_EPS"],
-                                1.0 + config["CLIP_EPS"],
-                            )
-                            * actor_advantages_TM
-                        )
-                        actor_losses_TM = ratio_TM * actor_advantages_TM
-                        actor_losses_TM = -jnp.minimum(
-                            actor_losses_TM, actor_losses_clipped_TM
-                        )
-                        actor_loss = (
-                            actor_mask_TM * actor_losses_TM
-                        ).sum() / actor_mask_TM.sum()
-
-                        if not h_group_route:
-                            # Legacy convention training can penalize policy
-                            # mass on actions outside its convention mask.
-                            conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
-                            not_conv_action_idxs_TMA = 1.0 - conv_action_idxs_TMA
-                            prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
-                            prob_not_conv_action_TM = (
-                                prob_TMA * not_conv_action_idxs_TMA
-                            ).sum(axis=-1)
-                            conv_action_masking_loss = (
-                                (actor_mask_TM * prob_not_conv_action_TM).sum()
-                                / (actor_mask_TM.sum() + 1e-8)
-                            )
-
-                        # Entropy bonus encourages exploration.
-                        entropy = (
-                            actor_mask_TM * pi_TMA_.entropy()
-                        ).sum() / actor_mask_TM.sum()
-
-                        total_loss = (
-                            actor_loss
-                            + config["VF_COEF"] * value_loss
-                            - config["ENT_COEF"] * entropy
-                        )
-                        if not h_group_route:
-                            total_loss += (
-                                config.get("CONV_ACTION_MASKING_COEF", 0.0)
-                                * conv_action_masking_loss
-                            )
-
-                        # EXTRA DIAGNOSTICS
-                        clip_frac = (
-                            actor_mask_TM
-                            * (jnp.abs(ratio_TM - 1) > config["CLIP_EPS"])
-                        ).sum() / actor_mask_TM.sum()
-                        ratio = ratio_TM.mean()
-
-                        loss_metrics = (
-                            value_loss,
-                            actor_loss,
-                            entropy,
-                            clip_frac,
-                            ratio,
-                        )
-                        if not h_group_route:
-                            loss_metrics += (conv_action_masking_loss,)
-                        return total_loss, loss_metrics
-
-                    if config["TRAIN_POLICY"]:
-                        # Compute gradients for actor-critic.
-                        grad_fn = jax.value_and_grad(_loss_fn, has_aux=True)
-                        total_loss, grads = grad_fn(
-                            train_state.params,
-                        )
-                        train_state = train_state.apply_gradients(grads=grads)
-                    else:
-                        # If not training policy, no-op loss.
-                        total_loss = (0, (0, 0, 0, 0, 0, 0, 0))
-
-                    def _bm_loss_fn(bm_params):
-                        """
-                        Compute belief model loss on current minibatch.
-                        
-                        The BM predicts:
-                        - Count distribution (cards remaining per slot).
-                        - Legal card distribution (which card in a slot).
-                        """
-                        (_, _), (
-                            logits_new_card_count_TMHX,
-                            logits_new_card_legal_TMHX,
-                        ) = bm_train_state.apply_fn(
-                            bm_params,
-                            (_rng, bm_init_hidden_state_LMW_),
-                            (
-                                traj_batch_TM_.obs,
-                                traj_batch_TM_.done,
-                                traj_batch_TM_.hand,
-                                traj_batch_TM_.hand_plus_deck,
-                                traj_batch_TM_.card_knowledge,
-                            ),
-                        )
-
-                        # Ground-truth hand as one-hot over card types.
-                        hand_TMHX = traj_batch_TM_.hand.reshape(
-                            traj_batch_TM_.hand.shape[:2]
-                            + (env.hand_size, -1)
-                        )
-
-                        if h_group_route:
-                            weights_TM = jnp.ones(traj_batch_TM_.done.shape)
-                        else:
-                            convention_applies = traj_batch_TM_.info[
-                                "convention_applies"
-                            ]
-                            weights_TM = (
-                                1
-                                - convention_applies
-                                + convention_applies * config["CONV_WEIGHT"]
-                            )
-                        weights_TM1 = weights_TM[..., jnp.newaxis]
-                        
-                        # Cross-entropy losses for count and legal distributions.
-                        loss_count = jnp.mean(
-                            optax.losses.softmax_cross_entropy(
-                                logits_new_card_count_TMHX, hand_TMHX
-                            ) * weights_TM1
-                        )
-                        loss_legal = jnp.mean(
-                            optax.losses.softmax_cross_entropy(
-                                logits_new_card_legal_TMHX, hand_TMHX
-                            ) * weights_TM1
-                        )
-
-                        entropy_count = jnp.mean(
-                            distrax.Categorical(
-                                logits_new_card_count_TMHX
-                            ).entropy()
-                        )
-                        entropy_legal = jnp.mean(
-                            distrax.Categorical(
-                                logits_new_card_legal_TMHX
-                            ).entropy()
-                        )
-                        return loss_legal, (entropy_legal, loss_count)
-
-                    if config["TRAIN_BELIEF_MODEL"]:
-                        # Compute gradients for belief model.
-                        bm_grad_fn = jax.value_and_grad(
-                            _bm_loss_fn, has_aux=True
-                        )
-                        bm_total_loss, bm_grads = bm_grad_fn(
-                            bm_train_state.params,
-                        )
-                        bm_train_state = bm_train_state.apply_gradients(
-                            grads=bm_grads
-                        )
-                    else:
-                        bm_total_loss = (0, (0, 0))
-
-                    return (train_state, bm_train_state), (
-                        total_loss,
-                        bm_total_loss,
-                    )
-
-                # Unpack update_state: actor-critic / BM states and data.
-                (
-                    train_state,
-                    bm_train_state,
-                    init_hidden_state_LBW_,
-                    bm_init_hidden_state_LBW_,
-                    traj_batch_TB_,
-                    gae_TB,
-                    cost_advantages_TB,
-                    targets_TB,
-                    rng,
-                ) = update_state
-                # Shuffle actors for each epoch and create minibatches.
-                rng, _rng = jax.random.split(rng)
-                batch = (
-                    init_hidden_state_LBW_,
-                    bm_init_hidden_state_LBW_,
-                    traj_batch_TB_,
-                    gae_TB,
-                    cost_advantages_TB,
-                    targets_TB,
-                )
-
-                # Shuffle along the batch axis (B dimension).
-                permutation = jax.random.permutation(
-                    _rng, config["NUM_ACTORS"]
-                )
-                shuffled_batch = jax.tree.map(
-                    lambda x: jnp.take(x, permutation, axis=1), batch
-                )
-                # Split shuffled batch into NUM_MINIBATCHES along B dimension.
-                minibatches = jax.tree.map(
-                    lambda x: jnp.swapaxes(
-                        jnp.reshape(
-                            x,
-                            [x.shape[0], config["NUM_MINIBATCHES"], -1]
-                            + list(x.shape[2:]),
-                        ),
-                        1,
-                        0,
-                    ),
-                    shuffled_batch,
-                )
-
-                # Scan over all minibatches in this epoch.
-                (train_state, bm_train_state), (
-                    total_loss,
-                    bm_total_loss,
-                ) = jax.lax.scan(
-                    _update_minbatch, (train_state, bm_train_state), minibatches
-                )
-                update_state = (
-                    train_state,
-                    bm_train_state,
-                    init_hidden_state_LBW_,
-                    bm_init_hidden_state_LBW_,
-                    traj_batch_TB_,
-                    gae_TB,
-                    cost_advantages_TB,
-                    targets_TB,
-                    rng,
-                )
-                return update_state, (total_loss, bm_total_loss)
-
-            update_state = (train_state, bm_train_state, init_hidden_state_LBW_, bm_init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB, rng)
-            update_state, (loss_info, bm_loss_info) = jax.lax.scan(
-                _update_epoch, update_state, None, config["UPDATE_EPOCHS"]
-            )
-            train_state, bm_train_state = update_state[0], update_state[1]
-            metric_TB_ = traj_batch_TB_.info
-            metric = jax.tree.map(lambda x: x[-1].mean(), metric_TB_)
-            episode_mask = metric_TB_["returned_episode"].astype(jnp.float32)
-            episodes_completed = episode_mask.sum()
-            episode_return_sum = (
-                metric_TB_["returned_episode_returns"] * episode_mask
-            ).sum()
-            metric["episode_return_mean"] = jnp.where(
-                episodes_completed > 0.0,
-                episode_return_sum / (episodes_completed + 1e-8),
-                0.0,
-            )
-            metric["episodes_completed"] = episodes_completed
-            metric.update(constraint_metrics)
-            
-            loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
-            bm_loss_info = jax.tree.map(lambda x: x.mean(), bm_loss_info)
-            bm_metrics = jax.tree.map(lambda x: x.mean(), bm_metrics_TE_)
-
-            metric["loss"] = {
-                "total_loss": loss_info[0],
-                "value_loss": loss_info[1][0],
-                "loss_actor": loss_info[1][1],
-                "entropy": loss_info[1][2],
-                "clip_frac": loss_info[1][3],
-                "ratio": loss_info[1][4],
-                "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
-                "entropy_learned_BM": bm_metrics["entropy_legal"],
-                "entropy_count_BM": bm_metrics["entropy_count"],
-                "loss_belief_model": bm_loss_info[0],
-                "entropy_belief_model": bm_loss_info[1][0],
-                "loss_count": bm_loss_info[1][1],
-            }
-            if not h_group_route:
-                metric["loss"]["conv_action_masking_loss"] = loss_info[1][5]
-
-            jax.experimental.io_callback(log_global_metrics, None, metric, update_steps, env_reward, convention_reward, process_id)
-            rng = update_state[-1]
-            update_steps = update_steps + 1
-
-            runner_state = (train_state, bm_train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B, last_hidden_state_LBW_, last_bm_hidden_state_LBW_, controller_state, rng)
-
-            update_runner_state = (runner_state, update_steps)
-            return update_runner_state, None
-
-        update_state, metric = jax.lax.scan(_update_step, update_state, None, config["NUM_UPDATES_PER_INNER_LOOP"])
-        return update_state
-
-    def train(rng):
-        
-        rng, _rng = jax.random.split(rng)
-        _rng = jax.random.split(_rng, config["NUM_GPUS"])
-        update_states = jax.pmap(_get_init_update_state, axis_name="devices")(_rng, actor_critic_params_stacked, belief_model_params_stacked)
-    
-        pmapped_update = jax.pmap(update_agents, axis_name="devices")
-
-        if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
-            wandb.log({
-                    "Avg SP": 0,
-                    "Min SP": 0,
-                    "Max SP": 0,
-                    "Avg XP": 0,
-                    "UpdateStep": 0
-            })
-        last_call_time = time.time()
-
-        print("Number of GPUs: ", config["NUM_GPUS"])
-        print("Visible CUDA devices:", jax.devices())
-        print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
-        for i in range(config["NUM_OUTER_UPDATES"]):
-
-            print('\n')
-            print("Outer Update Step:", i+1)
-
-            before_update = time.time()
-            if not config["DEBUG"]:
-                update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
-            jax.block_until_ready(update_states)
-            now = time.time()
-            print("Time for Update:", now-before_update)
-
-            # GET ALL WEIGHTS ON ONE GPU
-            update_states_one_gpu = jax.tree.map(lambda x: jax.device_put(x, jax.devices()[0]), update_states)
-            train_states = update_states_one_gpu[0][0]
-            actor_critic_params = [jax.tree.map(lambda x: x[j], train_states).params for j in range(config["NUM_GPUS"])]
-            bm_train_states = update_states_one_gpu[0][1] # TODO
-            update_steps = update_states_one_gpu[1][0]
-
-            # Create WANDB DICT_TO_LOG
-            dict_to_log = {}
-
-            # COMPUTE SP AND XP SCORES
-            if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
-
-                def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
-                    before_xp = time.time()
-                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics, _ = get_cross_play_scores(rng, actor_critic_params, conv_idx, config)
-                    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-                    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
-
-                    now = time.time()
-                    print(f"{conv_str_repr} Time for XP:", now-before_xp)
-
-                    if conv_idx == -1:
-
-                        dict_to_log["Avg SP"] = avg_sp_score
-                        dict_to_log["Min SP"] = min_sp_score
-                        dict_to_log["Max SP"] = max_sp_score
-                        dict_to_log["Avg XP"] = avg_xp_score
-                        dict_to_log["UpdateStep"] = update_steps
-                        
-                        play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"] # "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
-                        sp_play_card_knowledge = list(sp_play_card_knowledge)
-                        # sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-                        # sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-                        # sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-                        for j in range(len(play_card_knowledge_names)):
-                            for process_id in range(config["NUM_GPUS"]):
-                                dict_to_log[f"{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
-        
-                        for process_id in range(config["NUM_GPUS"]):
-                            fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-                            wandb.log({f"{process_id}_eval/ActionMatrix/SP_{process_id}": fig})
-
-                        fig = plot_xp_matrix(sp_scores, xp_scores)
-                        wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
-
-                    else:
-                        for process_id in range(config["NUM_GPUS"]):
-                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
-                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
-                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
-                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
-                
-                if not h_group_route:
-                    for conv_idx, conv_str_repr in enumerate(
-                        config["CONVENTIONS_STR"]
-                    ):
-                        rng, _rng = jax.random.split(rng)
-                        log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
-
-                rng, _rng = jax.random.split(rng)
-                log_eval_policy_metrics(_rng, -1, "All")
-
-                
-            if config["TRAIN_BELIEF_MODEL"] and not h_group_route:
-                def log_eval_bm_metrics(rng, conv_idx, conv_str_repr):
-                    before_bm_eval = time.time()
-                    _config = copy.deepcopy(config)
-                    if config["ACTOR_CRITIC_FOLDER"] is False:
-                        if not h_group_route:
-                            _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
-                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, conv_idx, _config)
-                    now = time.time()
-                    print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
-                    
-                    for process_id in range(config["NUM_GPUS"]):
-                        print(f"{conv_str_repr} Seed {process_id} - BM Accuracy:", bm_acc[process_id])
-                        print(f"{conv_str_repr} Seed {process_id} - Conv Played Mean:", conv_played[process_id])
-                        wandb.log({f"{conv_str_repr}/{process_id}_eval/BM Accuracy": bm_acc[process_id], f"{conv_str_repr}/{process_id}_eval/Conv Played Mean": conv_played[process_id]})
-
-                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
-                    rng, _rng = jax.random.split(rng)
-                    log_eval_bm_metrics(_rng, conv_idx, conv_str_repr)
-
-                # rng, _rng = jax.random.split(rng)
-                # log_eval_bm_metrics(_rng, -1, "All")
-
-            # SAVE CHECKPOINT
-            if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
-                pass
-            
-            else:
-                if config["TRAIN_POLICY"]:
-                    print("Save ActorCritic Weights")
-                    list_train_states = [jax.tree.map(lambda x: x[j], train_states) for j in range(config["NUM_GPUS"])]
-                    for process_id, train_state in enumerate(list_train_states):
-                        save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config)
-
-                if config["TRAIN_BELIEF_MODEL"]:
-                    print("Save BeliefModel Weights")
-                    list_bm_train_states = [jax.tree.map(lambda x: x[j], bm_train_states) for j in range(config["NUM_GPUS"])]
-                    for process_id, bm_train_state in enumerate(list_bm_train_states):
-                        save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id, config)         
-            
-            # COMPUTE REMAINING TIME
-            elapsed = now - last_call_time
-            if i >= 2:
-                remaining = elapsed * (config["NUM_OUTER_UPDATES"] - i+1) / 3600
-            else:
-                remaining = 0
-            dict_to_log["Time remaining in hours"] = remaining
-            last_call_time = time.time()
-
-            # WANDB
-            wandb.log(dict_to_log)
-
-        return {"update_states": update_states}
-    
-    return train
-
-# Set run name and tags
-def _get_run_name_and_tags(config):
     run_name = ""
-    tags = []
-    num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
-
+    tags: list[str] = []
+    num_agents = f"{config['ENV_KWARGS']['num_agents']}P"
     if config["TRAIN_POLICY"]:
         if config["OBL"]:
-            # Determine the level first
             if config["BELIEF_MODEL_FOLDER"] is False:
                 level = "1"
                 tags += ["L1", "CountBM"]
-                
             else:
-                belief_model_filename = sorted(
-                    [f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")]
-                )[0]
-                # extract the number after 'L' and increment
-                level = str(int(re.search(r"L(\d+)", belief_model_filename).group(1)) + 1)
-                tags += [f"L{level}"]
-
-            # Now build the OBL name with the level included
-            run_name += f"OBL{level}_{num_agents}"
-            tags += ["OBL", num_agents]
-            # belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-            # level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
-            run_name += "_L" + level
-            tags += ["L" + level]
+                filenames = sorted(
+                    name
+                    for name in os.listdir(config["BELIEF_MODEL_FOLDER"])
+                    if name.endswith(".safetensors")
+                )
+                level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)) + 1)
+                tags.append(f"L{level}")
+            run_name = f"OBL{level}_{num_agents}_L{level}"
+            tags += ["OBL", num_agents, f"L{level}"]
             if config.get("CONV_AWARE_BELIEF_MODEL", False):
-                run_name += "_CONV_AWARE_BM" #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                tags += ["CONV_AWARE_BM_"] #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+                run_name += "_CONV_AWARE_BM"
+                tags.append("CONV_AWARE_BM_")
             if config["CRITIC_CENTRALIZED"]:
                 run_name += "_CENTRAL"
-                tags += ["CENTRAL"]
+                tags.append("CENTRAL")
             else:
                 run_name += "_LOCAL"
-                tags += ["LOCAL"]
+                tags.append("LOCAL")
             if config.get("CONV_BELIEF_INJECTION", False):
                 run_name += "_BELIEF_INJECTION"
-                tags += ["_BELIEF_INJECTION"]
-
+                tags.append("_BELIEF_INJECTION")
         elif config["CRITIC_CENTRALIZED"]:
-            run_name += "MAPPO"
-            tags += ["MAPPO"]
-            run_name += "_" + num_agents
-            tags += [num_agents]
+            run_name = f"MAPPO_{num_agents}"
+            tags += ["MAPPO", num_agents]
         else:
-            run_name += "IPPO"
-            run_name += "_" + num_agents
-            tags += [num_agents]
-            tags += ["IPPO"]
-
-        r_mix = normalize_reward_mix(
+            run_name = f"IPPO_{num_agents}"
+            tags += [num_agents, "IPPO"]
+        reward_mix = normalize_reward_mix(
             config.get("R_MIX", False),
             len(config.get("CONVENTIONS", config.get("CONVENTIONS_STR", ["HSM"]))),
         )
-        if any(any(float(v) != 0.0 for v in t) for t in r_mix):
-            # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "_R_MIX" # + str(config["R_MIX"])
-            tags += ["R_MIX"] #+ str(config["R_MIX"])]
-
+        if any(any(float(value) != 0.0 for value in row) for row in reward_mix):
+            run_name += "_R_MIX"
+            tags.append("R_MIX")
     elif config["TRAIN_BELIEF_MODEL"]:
-        run_name += "BM_" + num_agents
+        run_name = f"BM_{num_agents}"
         tags += ["BM", num_agents]
         if config["ACTOR_CRITIC_FOLDER"] is False:
             run_name += "_L0"
-            tags += ["L0"]
+            tags.append("L0")
         else:
-            actor_critic_filename = sorted(
-                [f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")]
-            )[0]
-            level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)))
-            run_name += "_L" + level
-            tags += ["L" + level]
-
-        # CONV_PI_INJECTION is a list (one entry per verifier); tag by unique non-None values
-        pi_injection = config.get("CONV_PI_INJECTION", False)
-        if isinstance(pi_injection, str):
-            pi_injection = [pi_injection]
-        active = {m for m in pi_injection if m and str(m).strip().upper() != "NONE"}
-        if active:
-            if len(active) == 1:
-                (mask_type,) = active
-                run_name += f"_{mask_type}_PI_INJECTION"
-                tags += [f"{mask_type}_PI_INJECTION"]
-            else:
-                run_name += "_MIXED_PI_INJECTION"
-                tags += ["MIXED_PI_INJECTION"]
-
+            filenames = sorted(
+                name
+                for name in os.listdir(config["ACTOR_CRITIC_FOLDER"])
+                if name.endswith(".safetensors")
+            )
+            level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)))
+            run_name += f"_L{level}"
+            tags.append(f"L{level}")
+        injection = config.get("CONV_PI_INJECTION", False)
+        injection = [injection] if isinstance(injection, str) else injection
+        active = {
+            value
+            for value in injection
+            if value and str(value).strip().upper() != "NONE"
+        }
+        if len(active) == 1:
+            (mask_type,) = active
+            run_name += f"_{mask_type}_PI_INJECTION"
+            tags.append(f"{mask_type}_PI_INJECTION")
+        elif active:
+            run_name += "_MIXED_PI_INJECTION"
+            tags.append("MIXED_PI_INJECTION")
     return run_name, tags
 
 
-def single_run(config):
+def single_run(config: Any) -> None:
+    """Run one configured training experiment."""
 
-    if config["SEED"] != False:
-        seed = config["SEED"]        
-    else:
-        seed = np.random.randint(10000)
+    seed = config["SEED"] if config["SEED"] is not False else np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
-    
     run_name, tags = _get_run_name_and_tags(config)
     wandb_run_name = run_name + config["SUFFIX"]
-
     run = wandb.init(
         project=config.get("WANDB_PROJECT") or None,
         name=wandb_run_name,
@@ -1376,43 +148,38 @@ def single_run(config):
         config=config,
         mode=config["WANDB_MODE"],
     )
-    # wandb.run.log_code(".")  # disabled: do not upload code artifacts
     with jax.disable_jit(False):
-        train_jit = make_train(config, run_name, wandb_run_name)
-        out = train_jit(rng)
+        make_train(config, run_name, wandb_run_name)(rng)
         run.finish()
 
-def tune(default_config):
+
+def tune(default_config: Any) -> None:
+    """Run the historical action-masking coefficient sweep."""
+
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
     run_name, tags = _get_run_name_and_tags(default_config)
     wandb_run_name = run_name + default_config["SUFFIX"]
-    print('Default Config:', default_config)
+    print("Default Config:", default_config)
+    default_seed = (
+        default_config["SEED"]
+        if default_config["SEED"] is not False
+        else np.random.randint(10000)
+    )
 
-    if default_config["SEED"] != False:
-        default_seed = default_config["SEED"]
-    else:
-        default_seed = np.random.randint(10000)
+    def objective() -> None:
+        """Run one sweep point supplied by Weights & Biases."""
 
-    def objective():
         wandb.init(project="multi-sweeps")
         config = copy.deepcopy(default_config)
-        for k, v in dict(wandb.config).items():
-            config[k] = v
-
+        config.update(dict(wandb.config))
         print("running experiment with params:", config)
-        
-        rng = jax.random.PRNGKey(default_seed)
-        train_jit = make_train(config, run_name, wandb_run_name)
-        out = train_jit(rng)
-    
+        make_train(config, run_name, wandb_run_name)(jax.random.PRNGKey(default_seed))
+
     sweep_config = {
-        "name": f"conv_action_masking_coef_sweep",
+        "name": "conv_action_masking_coef_sweep",
         "method": "grid",
-        "metric": {
-            "name": "Avg SP",
-            "goal": "maximize",
-        },
+        "metric": {"name": "Avg SP", "goal": "maximize"},
         "parameters": {
             "CONV_ACTION_MASKING_COEF": {
                 "values": [
@@ -1431,9 +198,8 @@ def tune(default_config):
                     0.5,
                 ]
             }
-        }
+        },
     }
-
     wandb.login()
     sweep_id = wandb.sweep(
         sweep_config, entity="shshnkreddy", project="multi-sweeps"
@@ -1442,6 +208,8 @@ def tune(default_config):
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the training configuration source."""
+
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "experiment",
@@ -1452,30 +220,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config-file",
         default=None,
-        help="Path to a pre-built config YAML (bypasses hydra composition). "
-             "Used by pipeline_train.py to run frozen configs.",
+        help=(
+            "Path to a pre-built config YAML (bypasses hydra composition). "
+            "Used by pipeline_train.py to run frozen configs."
+        ),
     )
     return parser.parse_args()
 
 
-def main():
+def main() -> None:
+    """Load a resolved configuration and start training or tuning."""
+
     args = parse_args()
-
     if args.config_file is not None:
-        # Load a frozen config generated at pipeline launch time
-        with open(args.config_file) as f:
-            cfg_dict = yaml.safe_load(f)
+        with open(args.config_file, encoding="utf-8") as config_file:
+            config = yaml.safe_load(config_file)
     else:
-        # Normal hydra composition path
         with initialize(version_base=None, config_path="config"):
-            cfg = compose(config_name=args.experiment)
-            print(OmegaConf.to_yaml(cfg))
-            cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-
-    if cfg_dict.get("HYP_TUNE", False):
-        tune(cfg_dict)
+            hydra_config = compose(config_name=args.experiment)
+            print(OmegaConf.to_yaml(hydra_config))
+            config = OmegaConf.to_container(hydra_config, resolve=True)
+    if config.get("HYP_TUNE", False):
+        tune(config)
     else:
-        single_run(cfg_dict)
+        single_run(config)
 
 
 if __name__ == "__main__":
