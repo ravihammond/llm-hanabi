@@ -5,7 +5,13 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from .good_touch_semantics import GoodTouchClueGeometry, project_good_touch
+from .connection_semantics import prompt_candidates
+from .good_touch_semantics import (
+    GoodTouchClueGeometry,
+    GoodTouchContext,
+    good_touch_context,
+    project_good_touch,
+)
 from .types import (
     FULL_IDENTITY_MASK,
     MAX_CARDS,
@@ -52,7 +58,7 @@ def _clue_geometry(
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
     hands = summary.hand_card_ids
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    domains = pre.visible_identity_masks[batch, safe_cards]
+    domains = pre.observer_identity_masks[batch, safe_cards]
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
     support = (domains[..., None] & bits) != 0
@@ -102,7 +108,7 @@ def _clue_geometry(
     focus_card = jnp.take_along_axis(broadcast_hands, safe_focus[..., None], axis=3)[
         ..., 0
     ]
-    focus_domain = pre.visible_identity_masks[
+    focus_domain = pre.observer_identity_masks[
         jnp.arange(summary.early_game.shape[0])[:, None, None],
         jnp.clip(focus_card, 0, MAX_CARDS - 1),
     ]
@@ -131,6 +137,7 @@ def _good_touch(
     summary: HSMState,
     pre: _PreAction,
     clues: EarlyClueTensor,
+    context: GoodTouchContext,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Project every Early Game candidate through shared Good Touch logic."""
 
@@ -178,7 +185,7 @@ def _good_touch(
         newly_touched=clues.newly_touched,
         focus_slot=clues.focus_slot,
     )
-    projection = project_good_touch(summary, pre, geometry)
+    projection = project_good_touch(summary, pre, geometry, context)
     return projection.follow, ~projection.focus_bad, projection.known_trash_by_card
 
 
@@ -188,6 +195,7 @@ def _connection_meaning(
     clues: EarlyClueTensor,
     focus_identity: jnp.ndarray,
     topology: Topology,
+    context: GoodTouchContext,
 ) -> jnp.ndarray:
     """Recognize a complete Prompt/Finesse chain without creating routes."""
 
@@ -205,30 +213,17 @@ def _connection_meaning(
     )
     needed = q_axis[None, None, None, :] < gap[..., None]
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
     num_players = summary.hand_card_ids.shape[1]
     hand_size = summary.hand_card_ids.shape[2]
-    players = jnp.arange(num_players, dtype=jnp.int32)[None, :, None]
     hands = summary.hand_card_ids
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    literal = summary.literal_identity_masks[batch, players, safe_cards]
-    option = (hands[:, None, None, None, :, :] >= 0) & summary.literal_gotten[
-        batch, safe_cards
-    ][:, None, None, None, :, :] & (
-        literal[:, None, None, None, :, :] & required_bits[..., None, None]
-    ) != 0
-    option &= (
-        hands[:, None, None, None, :, :] != clues.focus_card_id[..., None, None, None]
+    focus_ids = jnp.broadcast_to(clues.focus_card_id[..., None], required_bits.shape)
+    prompt_facts = prompt_candidates(
+        summary, pre, required_bits, focus_ids, topology, context
     )
-    active_owner = jnp.arange(num_players) < topology.num_players
-    option &= active_owner[None, None, None, None, :, None]
-    exact = option & (
-        literal[:, None, None, None, :, :] == required_bits[..., None, None]
-    )
-    selected = jnp.where(jnp.any(exact, axis=(4, 5))[..., None, None], exact, option)
-    prompt_owner_count = jnp.sum(jnp.any(selected, axis=5), axis=4)
-    prompt = prompt_owner_count == 1
+    prompt, prompt_owner_count = prompt_facts[:2]
 
+    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
     effective = effective_gotten(summary)[batch, safe_cards]
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     finesse_slot = jnp.max(
@@ -237,7 +232,7 @@ def _connection_meaning(
     finesse_card = jnp.take_along_axis(
         hands, jnp.clip(finesse_slot, 0, hand_size - 1)[..., None], axis=2
     )[..., 0]
-    finesse_domain = pre.visible_identity_masks[
+    finesse_domain = pre.observer_identity_masks[
         jnp.arange(summary.early_game.shape[0])[:, None],
         jnp.clip(finesse_card, 0, MAX_CARDS - 1),
     ]
@@ -358,6 +353,7 @@ def qualifying_clue_remains(
     summary: HSMState,
     pre: _PreAction,
     topology: Topology,
+    context: GoodTouchContext | None = None,
 ) -> jnp.ndarray:
     """Reduce all legal non-Tempo Play/Connection/Save clues once."""
 
@@ -373,8 +369,11 @@ def qualifying_clue_remains(
         summary.fireworks[:, None, :], colors.astype(jnp.int32), axis=2
     )
     direct = jnp.any(focus_support, axis=3) & (heights == ranks)
-    connection = _connection_meaning(summary, pre, clues, focus_identity, topology)
-    good, focus_good, known_trash = _good_touch(summary, pre, clues)
+    context = good_touch_context(summary, pre) if context is None else context
+    connection = _connection_meaning(
+        summary, pre, clues, focus_identity, topology, context
+    )
+    good, focus_good, known_trash = _good_touch(summary, pre, clues, context)
     play = direct | connection
     save = _save_meaning(
         summary, pre, clues, focus_identity, play, focus_good, known_trash

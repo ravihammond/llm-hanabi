@@ -11,6 +11,7 @@ from .configuration import parse_args
 from .inspection import inspect_boundary
 from .report import structured_boundary
 from .rollout import time_rollout
+from .terminal import present
 from .text import render_boundary
 
 
@@ -31,7 +32,7 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     if not config.inspect_boundary:
         result = time_rollout(config)
         _write_json(config.json_output, result)
-        print(result["text"])
+        present(result["text"], success=True)
         return 0
     report = inspect_boundary(config)
     rendering_started = perf_counter()
@@ -41,5 +42,5 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     report = replace(report, timings=timings)
     text = render_boundary(report)
     _write_json(config.json_output, structured_boundary(report))
-    print(text, end="")
+    present(text, success=True)
     return 0

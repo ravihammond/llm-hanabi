@@ -70,10 +70,11 @@ timings are an instrumentation floor, not semantic performance.
 
 Boundary Catalogue Inspection advances the explicit prefix as real authority
 transitions and then makes one HSM call across the complete action width. Only
-legal actions are displayed. Candidate inspection returns masks only and does
-not apply any candidate. `False/False` is implicit unclassified, and capacity
-overflow is displayed explicitly. There is no replay-history store or search
-inside the HSM.
+legal actions are displayed. Its profiler-only projection retains beliefs and
+rule evidence from that same call without applying any candidate or running a
+second semantic evaluation. `False/False` is implicit unclassified, and
+capacity overflow is displayed explicitly. There is no replay-history store,
+MCVP, or search inside the HSM.
 
 See [Selected Rollout Timing](hsm-profiler-selected-rollout-timing.md) and the
 [Preset Game Corpus](hsm-profiler-preset-game-corpus.md).

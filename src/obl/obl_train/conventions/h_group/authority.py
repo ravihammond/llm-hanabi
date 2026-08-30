@@ -25,7 +25,8 @@ from .types import (
 
 class _BoundaryFacts(NamedTuple):
     actor: jax.Array
-    visible_identity_masks: jax.Array
+    observer_identity_masks: jax.Array
+    observer_meaning_masks: jax.Array
 
 
 class _ActionFacts(NamedTuple):
@@ -54,8 +55,10 @@ class _OutcomeFacts(NamedTuple):
 def _pack_identities(values: jax.Array) -> jax.Array:
     """Pack the final 25 identity lanes into uint32 masks."""
 
-    lanes = values if values.shape[-1] == NUM_IDENTITIES else values.reshape(
-        values.shape[:-2] + (NUM_IDENTITIES,)
+    lanes = (
+        values
+        if values.shape[-1] == NUM_IDENTITIES
+        else values.reshape(values.shape[:-2] + (NUM_IDENTITIES,))
     )
     lanes = lanes != 0
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
@@ -73,8 +76,12 @@ def _initial_registry(
     )
     hand_ids = jnp.broadcast_to(ids, (batch_size,) + ids.shape)
     valid = jnp.broadcast_to(jnp.arange(MAX_CARDS) < born, (batch_size, MAX_CARDS))
-    owners = jnp.repeat(jnp.arange(topology.num_players, dtype=jnp.int8), topology.hand_size)
-    slots = jnp.tile(jnp.arange(topology.hand_size, dtype=jnp.int8), topology.num_players)
+    owners = jnp.repeat(
+        jnp.arange(topology.num_players, dtype=jnp.int8), topology.hand_size
+    )
+    slots = jnp.tile(
+        jnp.arange(topology.hand_size, dtype=jnp.int8), topology.num_players
+    )
     owner = jnp.full((batch_size, MAX_CARDS), -1, dtype=jnp.int8)
     owner = owner.at[:, :born].set(owners)
     slot = jnp.full((batch_size, MAX_CARDS), -1, dtype=jnp.int8)
@@ -89,9 +96,7 @@ def _initial_literal_masks(authority_state: object, topology: Topology) -> jax.A
     knowledge = _pack_identities(authority_state.card_knowledge)
     physical = _pack_identities(authority_state.player_hands)
     batch_size = knowledge.shape[0]
-    masks = jnp.zeros(
-        (batch_size, topology.num_players, MAX_CARDS), dtype=jnp.uint32
-    )
+    masks = jnp.zeros((batch_size, topology.num_players, MAX_CARDS), dtype=jnp.uint32)
     observer = jnp.arange(topology.num_players)
     for owner in range(topology.num_players):
         for slot in range(topology.hand_size):
@@ -123,9 +128,7 @@ def _empty_routes(batch_size: int, route_capacity: int, hand_size: int) -> dict:
         "route_candidate_counts": jnp.zeros(prerequisites, dtype=jnp.int8),
         "route_candidate_indices": jnp.zeros(prerequisites, dtype=jnp.int8),
         "route_identity_mask": jnp.zeros(shape, dtype=jnp.uint32),
-        "route_prerequisite_identity_masks": jnp.zeros(
-            prerequisites, dtype=jnp.uint32
-        ),
+        "route_prerequisite_identity_masks": jnp.zeros(prerequisites, dtype=jnp.uint32),
         "route_prerequisite_kinds": jnp.zeros(prerequisites, dtype=jnp.int8),
         "route_prerequisite_owners": jnp.full(prerequisites, -1, dtype=jnp.int8),
         "route_prerequisite_count": jnp.zeros(shape, dtype=jnp.int8),
@@ -164,7 +167,9 @@ def _initialize_state(
         batch_size, NUM_IDENTITIES
     )
     return HSMState(
-        information_tokens=jnp.sum(authority_state.info_tokens, axis=1).astype(jnp.int8),
+        information_tokens=jnp.sum(authority_state.info_tokens, axis=1).astype(
+            jnp.int8
+        ),
         fireworks=jnp.sum(authority_state.fireworks, axis=-1).astype(jnp.int8),
         discard_counts=discard_counts.astype(jnp.int8),
         early_game=jnp.ones((batch_size,), dtype=jnp.bool_),
@@ -235,7 +240,8 @@ def _project_boundary(
             visible = visible.at[batch, safe_card].set(
                 jnp.where(card >= 0, mask, visible[batch, safe_card])
             )
-    return _BoundaryFacts(actor, visible)
+    meanings = state.meaning_identity_masks[batch, actor]
+    return _BoundaryFacts(actor, visible, meanings)
 
 
 def _project_actions(
@@ -261,7 +267,9 @@ def _project_actions(
         jnp.where(
             is_play,
             int(ActionKind.PLAY),
-            jnp.where(is_color, int(ActionKind.REVEAL_COLOR), int(ActionKind.REVEAL_RANK)),
+            jnp.where(
+                is_color, int(ActionKind.REVEAL_COLOR), int(ActionKind.REVEAL_RANK)
+            ),
         ),
     ).astype(jnp.int8)
     action_kind = jnp.where(is_discard | is_play | is_color | is_rank, action_kind, -1)
@@ -281,7 +289,9 @@ def _project_actions(
         (identities[..., None] & jnp.left_shift(jnp.uint32(1), identity_axis)) != 0,
         axis=-1,
     ).astype(jnp.int8)
-    attributes = jnp.where(is_color[..., None], identity_values // 5, identity_values % 5)
+    attributes = jnp.where(
+        is_color[..., None], identity_values // 5, identity_values % 5
+    )
     touched_slots = (is_color | is_rank)[..., None] & (
         attributes == clue_value[..., None]
     )
@@ -296,13 +306,24 @@ def _project_actions(
     valid = target_cards >= 0
     focus_slot = _focus_slot(touched_slots, gotten & valid, valid)
     safe_focus_slot = jnp.clip(focus_slot, 0, topology.hand_size - 1)
-    focus_card = jnp.take_along_axis(target_cards, safe_focus_slot[..., None], axis=2)[..., 0]
-    focus_mask = jnp.take_along_axis(identities, safe_focus_slot[..., None], axis=2)[..., 0]
+    focus_card = jnp.take_along_axis(target_cards, safe_focus_slot[..., None], axis=2)[
+        ..., 0
+    ]
+    focus_mask = jnp.take_along_axis(identities, safe_focus_slot[..., None], axis=2)[
+        ..., 0
+    ]
     focus_card = jnp.where(is_color | is_rank, focus_card, -1).astype(jnp.int8)
     focus_mask = jnp.where(focus_card >= 0, focus_mask, jnp.uint32(0))
     return boundary, _ActionFacts(
-        actor, action_kind, card_id, target, clue_value, is_color, touched,
-        focus_card, focus_mask,
+        actor,
+        action_kind,
+        card_id,
+        target,
+        clue_value,
+        is_color,
+        touched,
+        focus_card,
+        focus_mask,
     )
 
 
@@ -319,9 +340,13 @@ def _project_outcome(
     is_play = (selected_action_ids >= topology.hand_size) & (
         selected_action_ids < 2 * topology.hand_size
     )
-    slot = jnp.where(is_play, selected_action_ids - topology.hand_size, selected_action_ids)
+    slot = jnp.where(
+        is_play, selected_action_ids - topology.hand_size, selected_action_ids
+    )
     batch = jnp.arange(selected_action_ids.shape[0], dtype=jnp.int32)
-    card = authority_before.player_hands[batch, actor, jnp.clip(slot, 0, topology.hand_size - 1)]
+    card = authority_before.player_hands[
+        batch, actor, jnp.clip(slot, 0, topology.hand_size - 1)
+    ]
     revealed = jnp.argmax(card.reshape(card.shape[0], NUM_IDENTITIES), axis=1)
     revealed = jnp.where(is_discard | is_play, revealed, -1).astype(jnp.int8)
     before_score = jnp.sum(authority_before.fireworks, axis=(1, 2))
@@ -333,7 +358,9 @@ def _project_outcome(
     )
     return _OutcomeFacts(
         next_player=jnp.argmax(authority_after.cur_player_idx, axis=1).astype(jnp.int8),
-        information_tokens=jnp.sum(authority_after.info_tokens, axis=1).astype(jnp.int8),
+        information_tokens=jnp.sum(authority_after.info_tokens, axis=1).astype(
+            jnp.int8
+        ),
         fireworks=jnp.sum(authority_after.fireworks, axis=-1).astype(jnp.int8),
         discard_counts=discard_counts.astype(jnp.int8),
         terminal=authority_after.terminal,

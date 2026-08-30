@@ -174,7 +174,8 @@ _Avoid_: HSM Archive State, event log, checkpoint tape
 **HSM Classification**:
 The three same-shape Boolean masks returned for a fixed action catalogue:
 Follow, Violation, and Capacity Overflow. Candidate inspection returns these
-masks only.
+masks through the narrow interface; the profiler may retain bounded evidence
+from the same forward calculation.
 _Avoid_: Candidate state, explanation tree, diagnostic result
 
 **Follow**:
@@ -204,8 +205,10 @@ profiler for current action masks and selected actions.
 _Avoid_: Profiler evaluator, training-only semantics, replay solve
 
 **Candidate Inspection**:
-One read-only `[B,A]` HSM call over action IDs and authority legality. It
-returns masks only and creates no hypothetical post-action states.
+One read-only `[B,A]` HSM call over action IDs and authority legality. Its
+narrow result contains masks only; the profiler-only projection may retain
+current explanation evidence from that call. It creates no hypothetical
+post-action states.
 _Avoid_: Candidate rollout, counterfactual transition, search
 
 **Selected-Action Advancement**:

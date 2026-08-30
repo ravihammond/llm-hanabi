@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from .report import BoundaryReport, RolloutReport
 
+MAJOR_REPORT_SECTIONS = (
+    "RUN CONTEXT",
+    "GAME STATE",
+    "HSM CARD BELIEFS",
+    "ACTIONS",
+    "TIMED TURNS",
+    "TIMING SUMMARY",
+    "GAME COMPLETION",
+    "TECHNICAL APPENDIX",
+)
+
 
 def _seconds(value: float) -> str:
     """Render a measured duration consistently."""
@@ -11,11 +22,45 @@ def _seconds(value: float) -> str:
     return f"{value:.6f} s"
 
 
+def _fact_text(fact: dict[str, object]) -> str:
+    """Render one action-detail fact without assigning a final class."""
+
+    established = fact.get("established")
+    if established is None:
+        return str(fact["label"])
+    return f"{fact['label']} {'✓' if established else '✗'}"
+
+
+def _identity_label(report: BoundaryReport, seat: int) -> str:
+    """Render one physical seat together with its roster-player coordinate."""
+
+    player = next(row for row in report.players if row["seat"] == seat)
+    return f"{player['name']} — seat {seat} — Player {player['roster_player']}"
+
+
+def _action_group(report: BoundaryReport, action_id: int) -> int:
+    """Return discard, play, or relative clue-recipient display group."""
+
+    color_start = 2 * report.hand_size
+    if action_id < report.hand_size:
+        return 0
+    if action_id < color_start:
+        return 1
+    rank_start = color_start + 5 * (report.num_players - 1)
+    base = color_start if action_id < rank_start else rank_start
+    return 2 + (action_id - base) // 5
+
+
 def render_boundary(report: BoundaryReport) -> str:
     """Render the useful profiler sections without search material."""
 
-    actions = []
+    actions = [f"Actor: {report.player_names_by_seat[report.acting_seat]}", ""]
+    previous_group = None
     for action in report.actions:
+        group = _action_group(report, action["action_id"])
+        if previous_group is not None and group != previous_group:
+            actions.append("")
+        previous_group = group
         suffix = ""
         if action["capacity_overflow"]:
             suffix = "  ⚠ CAPACITY OVERFLOW"
@@ -24,9 +69,15 @@ def render_boundary(report: BoundaryReport) -> str:
         elif action["violations"]:
             suffix = "  ✗ VIOLATES"
         actions.append(f"{action['description']} ({action['action_id']}){suffix}")
-    beliefs = [
-        f"Perspective: {report.player_names_by_seat[report.acting_seat]}"
-    ]
+        actions.extend(
+            "  "
+            + explanation["heading"]
+            + ": "
+            + ", ".join(_fact_text(fact) for fact in explanation["facts"])
+            for explanation in action.get("explanations", ())
+        )
+    beliefs = [f"Perspective: {report.player_names_by_seat[report.acting_seat]}"]
+    beliefs.extend(("", f"Hand: {report.player_names_by_seat[report.acting_seat]}", ""))
     for belief in report.beliefs:
         beliefs.extend(
             (
@@ -34,15 +85,31 @@ def render_boundary(report: BoundaryReport) -> str:
                 f"  Belief: {belief['possibilities']}",
             )
         )
+        beliefs.extend(
+            f"  {explanation['label']}: {explanation['possibilities']}"
+            for explanation in belief.get("explanations", ())
+        )
     timing = report.timings
+    played = (
+        "none"
+        if not report.played_actions
+        else ", ".join(map(str, report.played_actions))
+    )
     rows = (
         "HANABI CONVENTION PROFILER",
         "",
         "RUN CONTEXT",
         "───────────",
-        f"Game Seed: {report.game_seed}",
-        f"Player topology: {report.num_players} players / hand {report.hand_size}",
-        f"Inspected turn: {report.turn}",
+        "Status: completed successfully",
+        f"Reproducible run number: {report.run_seed}",
+        f"Game number within the run: {report.game_index}",
+        f"Reproducible game number: {report.game_seed}",
+        f"Played actions: {played}",
+        f"Inspected state: boundary {report.replay_boundary}",
+        f"Players: {report.num_players}",
+        f"Observer: {_identity_label(report, report.observer_seat)}",
+        f"Acting now: {_identity_label(report, report.acting_seat)}",
+        f"Turn order: {' → '.join(report.physical_turn_order)}",
         "",
         "GAME STATE",
         "──────────",

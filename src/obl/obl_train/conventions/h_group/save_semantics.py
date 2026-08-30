@@ -25,6 +25,9 @@ class SaveProjection:
     valid: jnp.ndarray
     supported: jnp.ndarray
     protective: jnp.ndarray
+    five_save: jnp.ndarray
+    two_save: jnp.ndarray
+    critical_save: jnp.ndarray
 
 
 def _focus_on_chop(summary: HSMState, pre: _PreAction) -> jnp.ndarray:
@@ -59,6 +62,18 @@ def _remaining_copies(summary: HSMState) -> jnp.ndarray:
     return copies[ranks][None, :] - summary.discard_counts - played.astype(jnp.int8)
 
 
+def critical_identity_membership(summary: HSMState, trash: jnp.ndarray) -> jnp.ndarray:
+    """Return identities currently critical under the shared Save rule."""
+
+    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    colors = identities // 5
+    ranks = identities % 5
+    playable = summary.fireworks[:, colors] == ranks[None, :]
+    return (
+        (_remaining_copies(summary) == 1) & (ranks[None, :] != 4) & ~playable & ~trash
+    )
+
+
 def _two_save_eligible(
     summary: HSMState,
     pre: _PreAction,
@@ -74,7 +89,7 @@ def _two_save_eligible(
         & (card_axis[None, :] != pre.focus_card_id[:, None])
     )
     support = (
-        pre.visible_identity_masks[:, :, None] & identity_bits[None, None, :]
+        pre.observer_identity_masks[:, :, None] & identity_bits[None, None, :]
     ) != 0
     visible_other = other_live[:, :, None] & support
 
@@ -116,7 +131,7 @@ def save_principle_lanes(
     playable = heights == ranks[None, :]
     trash = trash_identity_membership(summary, pre)
     remaining = _remaining_copies(summary)
-    critical = (remaining == 1) & (ranks[None, :] != 4) & ~playable & ~trash
+    critical = critical_identity_membership(summary, trash)
     five_save = (
         (ranks[None, :] == 4)
         & ~playable
@@ -138,5 +153,13 @@ def save_principle_lanes(
         & ~good_touch.focus_bad
         & ~jnp.any(good_touch.known_trash_by_card, axis=-1)
     )
-    valid = base[:, None] & supported & protective & ~trash
-    return SaveProjection(valid=valid, supported=supported, protective=protective)
+    eligible = base[:, None] & supported & ~trash
+    valid = eligible & protective
+    return SaveProjection(
+        valid=valid,
+        supported=supported,
+        protective=protective,
+        five_save=eligible & five_save,
+        two_save=eligible & two_save,
+        critical_save=eligible & critical,
+    )

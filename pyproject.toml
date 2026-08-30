@@ -58,7 +58,7 @@ build-backend = "hatchling.build"
 packages = ["src/hanabi_live", "src/llm_hanabi", "src/rejax", "src/obl", "src/willflame_interface"]
 
 [project.scripts]
-hanabi-live = "hanabi_live.cli:main"
+hanabi-live = "hanabi_live.entrypoint:main"
 hsm-profiler = "obl.obl_train.conventions.h_group.profiler.command:main"
 
 [tool.hatch.metadata]

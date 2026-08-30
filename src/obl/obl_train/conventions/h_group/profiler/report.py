@@ -10,15 +10,23 @@ from typing import Any
 class BoundaryReport:
     """Host-projected result of one Boundary Catalogue Inspection."""
 
+    run_seed: int
+    game_index: int
     game_seed: int
+    replay_boundary: int
     num_players: int
     hand_size: int
     action_count: int
     turn: int
     played_actions: tuple[int, ...]
+    observer_seat: int
     acting_seat: int
     acting_roster_player: int
     player_names_by_seat: tuple[str, ...]
+    physical_turn_order: tuple[str, ...]
+    roster_player_by_seat: tuple[int, ...]
+    players: tuple[dict[str, Any], ...]
+    authority_hands: tuple[dict[str, Any], ...]
     game_state_rows: tuple[str, ...]
     beliefs: tuple[dict[str, Any], ...]
     actions: tuple[dict[str, Any], ...]
@@ -52,7 +60,7 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
     """Return the versioned replacement JSON schema."""
 
     return {
-        "schema": "hsm-profiler-boundary-v2",
+        "schema": "hsm-profiler-boundary-v3",
         "workload": "boundary_inspection",
         "result": asdict(report),
     }

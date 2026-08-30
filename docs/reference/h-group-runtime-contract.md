@@ -1,7 +1,8 @@
 # H-Group runtime contract
 
 The production H-Group Semantic Model (HSM) is a topology-specialized,
-batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md)
+batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md),
+as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md),
 governs this contract.
 
 ## Interface and shapes
@@ -17,8 +18,10 @@ three Boolean masks of the same shape:
 - `violations`
 - `capacity_overflow`
 
-Candidate inspection returns masks only. It creates no candidate authority
-state, candidate `HSMState`, explanation tree, witness, or search result.
+The narrow candidate interface returns masks only. It creates no candidate
+authority state, candidate `HSMState`, witness, or search result. The installed
+profiler may retain bounded explanation evidence from the same private
+classification call; that projection is not a training or package result.
 
 `HSM.step_selected(state, authority_before, authority_after,
 selected_action_ids, selected_legal, reset_mask)` accepts one real selected
@@ -124,19 +127,19 @@ state enters the training carry.
 
 Boundary Catalogue Inspection resets one Game Seed, advances an explicit real
 action prefix through raw JAXMARL and `step_selected`, builds the acting
-player's legal mask once, and makes exactly one `[1,A]` `evaluate_actions`
-call. The report contains current game state, literal card-belief masks, legal
-action descriptions, classification masks, overflow, and measured phases. It
-contains no search, explanation graph, hypothetical state, or candidate
-transition. Host-only physical card labels are display overlays and cannot
-affect classification.
+player's legal mask once, and makes exactly one `[1,A]` profiled classifier
+call. The report contains current game state, card-belief meanings, legal
+action descriptions, retained rule evidence, classification masks, overflow,
+and measured phases. It contains no replay solve, search, hypothetical state,
+or candidate transition. Host-only physical card labels are display overlays
+and cannot affect classification.
 
 Selected Rollout Timing loads complete committed histories, steps raw
 JAXMARL outside the timer, and times one compiled batched `step_selected` call
 per synchronized turn. Completed lanes freeze while longer lanes continue.
 Compilation is reported separately and excluded from every Timed Turn.
 
-The structured schemas are `hsm-profiler-boundary-v2` and
+The structured schemas are `hsm-profiler-boundary-v3` and
 `hsm-profiler-selected-rollout-v2`. The installed command writes JSON only
 when `--json-output PATH` is supplied and always prints the human report.
 

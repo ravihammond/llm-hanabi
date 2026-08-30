@@ -50,9 +50,7 @@ ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3], dtype=jnp.int8)
 ROUTE_EXPECTS_PLAY_TABLE = jnp.asarray(
     [False, False, True, True, True], dtype=jnp.bool_
 )
-ROUTE_IS_SAVE_TABLE = jnp.asarray(
-    [False, True, False, False, False], dtype=jnp.bool_
-)
+ROUTE_IS_SAVE_TABLE = jnp.asarray([False, True, False, False, False], dtype=jnp.bool_)
 
 
 @struct.dataclass
@@ -112,7 +110,8 @@ class _PreAction:
     touched_card_mask: jax.Array
     focus_card_id: jax.Array
     focus_visible_identity_mask: jax.Array
-    visible_identity_masks: jax.Array
+    observer_identity_masks: jax.Array
+    observer_meaning_masks: jax.Array
 
 
 @struct.dataclass

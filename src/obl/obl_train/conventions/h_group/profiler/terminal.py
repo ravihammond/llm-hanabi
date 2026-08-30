@@ -1,0 +1,205 @@
+"""Own final interactive and redirected terminal presentation."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import textwrap
+from typing import Any
+
+from .text import MAJOR_REPORT_SECTIONS
+
+ANSI_RESET = "\033[0m"
+
+
+def _presentation_enabled(stream: Any) -> bool:
+    return bool(
+        hasattr(stream, "isatty")
+        and stream.isatty()
+        and os.environ.get("TERM") not in {None, "dumb"}
+        and "CI" not in os.environ
+        and "NO_COLOR" not in os.environ
+    )
+
+
+def _report_width(stream: Any) -> int:
+    try:
+        columns = os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        columns = 80
+    return max(20, columns - 1)
+
+
+def _ansi(text: str, code: str) -> str:
+    return f"\033[{code}m{text}{ANSI_RESET}"
+
+
+def _style_card_shorthand(content: str) -> str:
+    codes = {"R": "1;31", "Y": "1;33", "G": "1;32", "W": "1;97", "B": "1;34"}
+    styled = re.sub(
+        r"(?<![A-Za-z0-9])([RYGWB])([0-5])(?![0-9])",
+        lambda match: _ansi(match.group(0), codes[match.group(1)]),
+        content,
+    )
+    knowledge = "RYGWB12345"
+    if knowledge in styled:
+        colored = "".join(_ansi(symbol, codes[symbol]) for symbol in "RYGWB")
+        styled = styled.replace(knowledge, colored + "12345")
+    return styled
+
+
+def _style_content(content: str, *, section: str | None) -> str:
+    if not content:
+        return content
+    if section == "ACTIONS" and content.startswith(" "):
+        return "".join(
+            (
+                _ansi(part, "32" if part == "✓" else "31")
+                if part in {"✓", "✗"}
+                else _ansi(part, "2;37")
+            )
+            for part in re.split(r"([✓✗])", content)
+            if part
+        )
+    if section == "ACTIONS":
+        content = re.sub(
+            r"\(\d+\)(?=(?:  (?:✓ FOLLOWS|✗ VIOLATES|⚠ CAPACITY OVERFLOW))?$)",
+            lambda match: _ansi(match.group(0), "2;37"),
+            content,
+        )
+    if (
+        content.isupper()
+        and any(character.isalpha() for character in content)
+        and not any(character.isdigit() for character in content)
+        and "|" not in content
+    ):
+        return _ansi(content, "1;37")
+    if set(content.strip()) == {"─"}:
+        return _ansi(content, "34")
+    if section == "HSM CARD BELIEFS" and content.startswith("Hand: "):
+        return _ansi(content, "1;37")
+    if section == "HSM CARD BELIEFS" and re.match(r"Card \d+ \(", content):
+        return _style_card_shorthand(_ansi(content, "1;37"))
+    follow_marker = "\0HSM_FOLLOWS\0"
+    violation_marker = "\0HSM_VIOLATES\0"
+    styled = content.replace("✓ FOLLOWS", follow_marker)
+    styled = styled.replace("✗ VIOLATES", violation_marker)
+    styled = styled.replace("✓", _ansi("✓", "32"))
+    styled = styled.replace("✗", _ansi("✗", "31"))
+    styled = styled.replace(follow_marker, _ansi("✓ FOLLOWS", "32"))
+    styled = styled.replace(violation_marker, _ansi("✗ VIOLATES", "31"))
+    if styled != content:
+        return _style_card_shorthand(styled)
+    if ":" in content and not content.lstrip().startswith(("├", "└", "│", "↓")):
+        label, value = content.split(":", 1)
+        label_code = "34" if section == "RUN CONTEXT" else "2;37"
+        styled = f"{_ansi(label + ':', label_code)}{_ansi(value, '1;37')}"
+    return _style_card_shorthand(styled)
+
+
+def _wrapped_lines(line: str, width: int) -> tuple[str, ...]:
+    if not line:
+        return ("",)
+    leading = line[: len(line) - len(line.lstrip())]
+    continuation = leading + ("  " if leading else "")
+    identity_list = re.fullmatch(
+        r"(?P<prefix>\s*[^:]+: )(?P<identities>[RYGWB][1-5](?:,[RYGWB][1-5])*)",
+        line,
+    )
+    if identity_list is not None:
+        prefix = identity_list.group("prefix")
+        identities = identity_list.group("identities").split(",")
+        pieces = tuple(
+            identity + ("," if index < len(identities) - 1 else "")
+            for index, identity in enumerate(identities)
+        )
+        rows: list[str] = []
+        current = prefix
+        for piece in pieces:
+            if len(current) + len(piece) > width and current != prefix:
+                rows.append(current)
+                current = continuation + piece
+            else:
+                current += piece
+        rows.append(current)
+        return tuple(rows)
+    wrapped = textwrap.wrap(
+        line,
+        width=max(1, width),
+        subsequent_indent=continuation,
+        break_long_words=False,
+        break_on_hyphens=False,
+        replace_whitespace=False,
+        drop_whitespace=True,
+    )
+    return tuple(wrapped or ("",))
+
+
+def _interactive_report(report: str, stream: Any) -> str:
+    width = _report_width(stream)
+    content_width = max(1, width - 2)
+    rendered: list[str] = []
+    current_section: str | None = None
+    pending_blank_lines = 0
+    skip_rule = False
+
+    def close_panel() -> None:
+        nonlocal pending_blank_lines
+        pending_blank_lines = 0
+        if current_section is not None:
+            rendered.append(_ansi("╰" + "─" * (width - 1), "34"))
+
+    def flush_blank_lines() -> None:
+        nonlocal pending_blank_lines
+        rendered.extend(_ansi("│", "34") for _ in range(pending_blank_lines))
+        pending_blank_lines = 0
+
+    for raw_line in report.splitlines():
+        if raw_line in MAJOR_REPORT_SECTIONS:
+            close_panel()
+            if rendered and rendered[-1] != "":
+                rendered.append("")
+            current_section = raw_line
+            suffix = max(1, width - len(raw_line) - 4)
+            rendered.append(
+                _ansi("╭─ ", "34")
+                + _ansi(raw_line, "1;37")
+                + _ansi(" " + "─" * suffix, "34")
+            )
+            skip_rule = True
+            continue
+        if skip_rule and set(raw_line) == {"─"}:
+            skip_rule = False
+            continue
+        skip_rule = False
+        if current_section is None:
+            for wrapped in _wrapped_lines(raw_line, width):
+                rendered.append(
+                    _ansi(wrapped, "1;37")
+                    if wrapped == "HANABI CONVENTION PROFILER"
+                    else wrapped
+                )
+            continue
+        if not raw_line:
+            pending_blank_lines += 1
+            continue
+        flush_blank_lines()
+        for wrapped in _wrapped_lines(raw_line, content_width):
+            rendered.append(
+                _ansi("│ ", "34") + _style_content(wrapped, section=current_section)
+            )
+    close_panel()
+    return "\n".join(rendered) + "\n"
+
+
+def present(report: str, *, success: bool, worker_stdout: str = "") -> None:
+    """Publish exactly one final report on the success-appropriate stream."""
+
+    stream = sys.stdout if success else sys.stderr
+    rendered = (
+        _interactive_report(report, stream) if _presentation_enabled(stream) else report
+    )
+    if success and worker_stdout:
+        print(worker_stdout, end="", file=sys.stdout)
+    print(rendered, end="", file=stream)

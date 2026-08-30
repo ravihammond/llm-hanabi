@@ -1,7 +1,8 @@
 # H-Group architecture
 
-[ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md) is
-the current architectural authority. The production H-Group Semantic Model
+[ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md), as
+amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md),
+is the current architectural authority. The production H-Group Semantic Model
 (HSM) is a bounded, forward-only convention transducer shared by training and
 the installed `hsm-profiler` command.
 
@@ -19,9 +20,16 @@ The package exports `HSM`, `HSMState`, `HSMClassification`, `HSMUpdate`,
 Training and both profiler workloads use the same forward classifier. There is
 no parallel profiler semantics implementation.
 
-`evaluate_actions` does not create hypothetical post-action states. Candidate
-inspection returns masks only. `step_selected` classifies from the pre-action
-state, then advances convention state from the one real authority transition.
+Boundary inspection has one command-private `_evaluate_actions_profiled`
+projection. It calls the same private classifier once and returns its ordinary
+`HSMClassification` together with bounded rule and meaning evidence for the
+report. It is not exported by the package and does not alter either training
+operation.
+
+`evaluate_actions` does not create hypothetical post-action states and its
+narrow result contains masks only. `step_selected` classifies from the
+pre-action state, then advances convention state from the one real authority
+transition.
 
 ## Persistent state
 
@@ -55,7 +63,7 @@ executable. Game lanes within that topology remain batch-native.
 | Workflow | HSM call | What the workflow owns |
 | --- | --- | --- |
 | selected-action training | one `step_selected` call for the environment batch | acting-player Follow/Violation/overflow metrics and violation cost |
-| Boundary Catalogue Inspection | real-prefix `step_selected` calls, then one `[1,A]` `evaluate_actions` call | legal-action display, current literal beliefs, timings, and JSON/text presentation |
+| Boundary Catalogue Inspection | real-prefix `step_selected` calls, then one `[1,A]` profiled classifier call | legal-action display, current beliefs and explanations, timings, and JSON/text presentation |
 | Selected Rollout Timing | one compiled batched `step_selected` call per synchronized turn | corpus execution, per-turn HSM duration, terminal checks, and summary |
 
 The boundary report omits illegal actions. For a legal action, `False/False`

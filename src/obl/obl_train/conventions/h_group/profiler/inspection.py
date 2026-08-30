@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from time import perf_counter
 from typing import Any
 
@@ -16,7 +17,9 @@ from obl.obl_train.hanabi_render import (
     format_profiler_game_state,
 )
 
-from ..machine import HSM
+from ..machine import HSM, _evaluate_actions_profiled
+from ..hierarchy import RuleKind
+from ..meaning_state import MeaningKind
 from ..topology import Topology
 from ..types import HSMState
 from .configuration import ProfilerConfig
@@ -141,20 +144,275 @@ def _beliefs(
     authority_state: Any,
     hsm_state: HSMState,
     acting_seat: int,
+    evidence: Any,
 ) -> tuple[dict[str, Any], ...]:
     """Project acting-player beliefs with a host-only physical overlay."""
 
+    trash_mask = int(evidence.belief_trash_identity_mask[0])
+    critical_mask = int(evidence.belief_critical_identity_mask[0])
+    rank_five_mask = sum(1 << identity for identity in range(4, 25, 5))
+    rank_two_mask = sum(1 << identity for identity in range(1, 25, 5))
     rows = []
     for slot in range(environment.hand_size):
         card_id = int(hsm_state.hand_card_ids[0, acting_seat, slot])
         mask = int(hsm_state.literal_identity_masks[0, acting_seat, card_id])
+        meanings = hsm_state.meaning_identity_masks[0, acting_seat, card_id]
+        ready = int(meanings[int(MeaningKind.PLAY_READY)])
+        waiting = int(meanings[int(MeaningKind.PLAY_WAITING)])
+        save = int(meanings[int(MeaningKind.SAVE)])
+        five_save = save & rank_five_mask
+        two_save = save & rank_two_mask
+        critical_save = save & critical_mask
+        good_touch = int(meanings[int(MeaningKind.GOOD_TOUCH)])
+        play_save = ready | waiting | five_save | two_save | critical_save
+        if good_touch & ~play_save == 0:
+            good_touch = 0
+        explanation_masks = (
+            ("Ready to play", ready),
+            ("Waiting for earlier plays", waiting),
+            ("Could be saved because it may be a 5", five_save),
+            ("Could be saved because it may be a 2", two_save),
+            ("Could be saved because it may be critical", critical_save),
+            ("Could be prompted to play", int(meanings[int(MeaningKind.PROMPT)])),
+            (
+                "Could be indirectly prompted to play",
+                int(meanings[int(MeaningKind.FINESSE)]),
+            ),
+            ("Supported as a useful clue touch", good_touch),
+            ("Known to be useless if it is", mask & trash_mask),
+        )
         rows.append(
             {
+                "seat": acting_seat,
+                "hand_slot": slot,
                 "slot": slot,
+                "candidate_identity_mask": mask,
                 "physical": format_card_identity(
                     environment, authority_state.player_hands[acting_seat, slot]
                 ),
                 "possibilities": _identity_text(mask),
+                "explanations": tuple(
+                    {"label": label, "possibilities": _identity_text(reason_mask)}
+                    for label, reason_mask in explanation_masks
+                    if reason_mask
+                ),
+            }
+        )
+    return tuple(rows)
+
+
+def _player_rows(
+    environment: Any,
+    authority_state: Any,
+    names_by_seat: tuple[str, ...],
+) -> tuple[tuple[int, ...], tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    """Project physical-seat, roster-player, and authority-hand rows."""
+
+    roster_by_seat = tuple(
+        int(authority_state.seat_order[seat]) for seat in range(environment.num_agents)
+    )
+    players = tuple(
+        {
+            "name": names_by_seat[seat],
+            "seat": seat,
+            "roster_player": roster_by_seat[seat],
+        }
+        for seat in range(environment.num_agents)
+    )
+    hands = tuple(
+        {
+            "player_name": names_by_seat[seat],
+            "seat": seat,
+            "cards": tuple(
+                {
+                    "hand_slot": slot,
+                    "physical_identity": format_card_identity(
+                        environment, authority_state.player_hands[seat, slot]
+                    ),
+                }
+                for slot in range(environment.hand_size)
+            ),
+        }
+        for seat in range(environment.num_agents)
+    )
+    return roster_by_seat, players, hands
+
+
+def _physical_turn_order(
+    names_by_seat: tuple[str, ...], first_seat: int
+) -> tuple[str, ...]:
+    """Return display names in physical play order from the reset starter."""
+
+    return tuple(
+        names_by_seat[(first_seat + offset) % len(names_by_seat)]
+        for offset in range(len(names_by_seat))
+    )
+
+
+def _status(label: str, established: bool) -> dict[str, Any]:
+    """Return one named action-detail fact."""
+
+    return {"label": label, "established": established}
+
+
+def _action_explanations(
+    action_id: int,
+    evidence: Any,
+    rule_follows: tuple[bool, ...],
+    *,
+    acting_seat: int,
+    topology: Topology,
+    authority_hands: tuple[dict[str, Any], ...],
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    """Project retained evidence into the established action detail rows."""
+
+    if action_id < topology.hand_size:
+        explanations = (
+            {
+                "heading": "Target",
+                "facts": (
+                    _status("Known trash", bool(evidence.known_trash[0, action_id])),
+                    _status("Chop", bool(evidence.chop[0, action_id])),
+                ),
+            },
+            {
+                "heading": "Checks",
+                "facts": (
+                    _status(
+                        "Trash before chop",
+                        rule_follows[int(RuleKind.TRASH_BEFORE_CHOP)],
+                    ),
+                    _status("Early Game", rule_follows[int(RuleKind.EARLY_GAME)]),
+                ),
+            },
+        )
+        return explanations, ()
+    if action_id < 2 * topology.hand_size:
+        facts = tuple(
+            _status(label, rule_follows[int(rule)])
+            for label, rule in (
+                ("Play", RuleKind.PLAY_RESPONSE),
+                ("Prompt", RuleKind.PROMPT_RESPONSE),
+                ("Finesse", RuleKind.FINESSE_RESPONSE),
+                ("Good Touch", RuleKind.GOOD_TOUCH),
+            )
+        )
+        return ({"heading": "Responses", "facts": facts},), ()
+    color_start = 2 * topology.hand_size
+    rank_start = color_start + 5 * (topology.num_players - 1)
+    base = color_start if action_id < rank_start else rank_start
+    recipient = (acting_seat + (action_id - base) // 5 + 1) % topology.num_players
+    focus_slot = int(evidence.focus_slot[0, action_id])
+    physical = authority_hands[recipient]["cards"][focus_slot]["physical_identity"]
+    relationships = tuple(
+        _status(label, bool(getattr(evidence, field)[0, action_id]))
+        for label, field in (
+            ("Direct", "direct_route"),
+            ("Prompt", "prompt_route"),
+            ("Finesse", "finesse_route"),
+        )
+    )
+    explanations = (
+        {
+            "heading": "Focus",
+            "facts": (
+                {"label": f"Card {focus_slot} ({physical})", "established": None},
+            ),
+        },
+        {
+            "heading": "Meaning",
+            "facts": tuple(
+                _status(label, bool(getattr(evidence, field)[0, action_id]))
+                for label, field in (
+                    ("Play", "play_meaning"),
+                    ("5 Save", "five_save_meaning"),
+                    ("2 Save", "two_save_meaning"),
+                    ("Critical Save", "critical_save_meaning"),
+                )
+            ),
+        },
+        {"heading": "Play via", "facts": relationships},
+        {
+            "heading": "Checks",
+            "facts": (
+                _status("Good Touch", rule_follows[int(RuleKind.GOOD_TOUCH)]),
+                _status("Save Principle", rule_follows[int(RuleKind.SAVE_PRINCIPLE)]),
+            ),
+        },
+    )
+    return explanations, relationships
+
+
+def _action_rows(
+    profiled: Any,
+    legal: jax.Array,
+    *,
+    acting_seat: int,
+    topology: Topology,
+    names_by_seat: tuple[str, ...],
+    authority_hands: tuple[dict[str, Any], ...],
+) -> tuple[dict[str, Any], ...]:
+    """Transfer same-call classification and explanation evidence to host rows."""
+
+    result = jax.device_get(profiled.result)
+    evidence = jax.device_get(profiled.evidence)
+    legal_host = np.asarray(legal, dtype=bool)
+    rows = []
+    color_start = 2 * topology.hand_size
+    rank_start = color_start + 5 * (topology.num_players - 1)
+    action_ids = [*range(color_start)]
+    for recipient in range(topology.num_players - 1):
+        action_ids.extend(
+            range(color_start + 5 * recipient, color_start + 5 * (recipient + 1))
+        )
+        action_ids.extend(
+            range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))
+        )
+    for action_id in action_ids:
+        if not legal_host[action_id]:
+            continue
+        rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
+        explanations, relationships = _action_explanations(
+            action_id,
+            evidence,
+            rule_follows,
+            acting_seat=acting_seat,
+            topology=topology,
+            authority_hands=authority_hands,
+        )
+        rows.append(
+            {
+                "action_id": action_id,
+                "description": action_description(
+                    action_id,
+                    acting_seat=acting_seat,
+                    topology=topology,
+                    player_names_by_seat=names_by_seat,
+                ),
+                "follows": bool(result.follows[0, action_id]),
+                "violations": bool(result.violations[0, action_id]),
+                "capacity_overflow": bool(evidence.capacity_overflow[0, action_id]),
+                "rule_follows": rule_follows,
+                "rule_violations": tuple(
+                    map(bool, evidence.rule_violations[0, action_id])
+                ),
+                "known_trash": bool(evidence.known_trash[0, action_id]),
+                "chop": bool(evidence.chop[0, action_id]),
+                "focus_card_id": int(evidence.focus_card_id[0, action_id]),
+                "focus_slot": int(evidence.focus_slot[0, action_id]),
+                "direct_route": bool(evidence.direct_route[0, action_id]),
+                "prompt_route": bool(evidence.prompt_route[0, action_id]),
+                "finesse_route": bool(evidence.finesse_route[0, action_id]),
+                "good_touch": bool(evidence.good_touch[0, action_id]),
+                "save_principle": bool(evidence.save_principle[0, action_id]),
+                "play_meaning": bool(evidence.play_meaning[0, action_id]),
+                "five_save_meaning": bool(evidence.five_save_meaning[0, action_id]),
+                "two_save_meaning": bool(evidence.two_save_meaning[0, action_id]),
+                "critical_save_meaning": bool(
+                    evidence.critical_save_meaning[0, action_id]
+                ),
+                "explanations": explanations,
+                "relationships": relationships,
             }
         )
     return tuple(rows)
@@ -168,6 +426,7 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
     initialization_started = perf_counter()
     environment = jaxmarl.make("hanabi", num_agents=config.num_players)
     _, authority_state = environment.reset(key_from_game_seed(game_seed))
+    first_seat = int(jnp.argmax(authority_state.cur_player_idx))
     machine = HSM(topology)
     hsm_state = machine.initialize(_batch(authority_state))
     jax.block_until_ready(hsm_state)
@@ -185,41 +444,33 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
     acting_seat, acting_roster, legal = _acting_legal(environment, authority_state)
     action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
     legal_mask = legal[None, :]
-    executable = jax.jit(machine.evaluate_actions)
+    executable = jax.jit(partial(_evaluate_actions_profiled, topology=topology))
     compilation_started = perf_counter()
     compiled = executable.lower(
         hsm_state, _batch(authority_state), action_ids, legal_mask
     ).compile()
     compilation = perf_counter() - compilation_started
     call_started = perf_counter()
-    result = jax.block_until_ready(
+    profiled = jax.block_until_ready(
         compiled(hsm_state, _batch(authority_state), action_ids, legal_mask)
     )
     hsm_call = perf_counter() - call_started
     projection_started = perf_counter()
     legal_host = np.asarray(legal, dtype=bool)
-    follows = np.asarray(result.follows[0], dtype=bool)
-    violations = np.asarray(result.violations[0], dtype=bool)
-    overflow = np.asarray(result.capacity_overflow[0], dtype=bool)
     names_by_seat = tuple(
-        _PLAYER_NAMES[int(authority_state.seat_order[seat])]
+        _PLAYER_NAMES[(seat - first_seat) % config.num_players]
         for seat in range(config.num_players)
     )
-    actions = tuple(
-        {
-            "action_id": action_id,
-            "description": action_description(
-                action_id,
-                acting_seat=acting_seat,
-                topology=topology,
-                player_names_by_seat=names_by_seat,
-            ),
-            "follows": bool(follows[action_id]),
-            "violations": bool(violations[action_id]),
-            "capacity_overflow": bool(overflow[action_id]),
-        }
-        for action_id in range(topology.action_count)
-        if legal_host[action_id]
+    roster_by_seat, players, authority_hands = _player_rows(
+        environment, authority_state, names_by_seat
+    )
+    actions = _action_rows(
+        profiled,
+        legal,
+        acting_seat=acting_seat,
+        topology=topology,
+        names_by_seat=names_by_seat,
+        authority_hands=authority_hands,
     )
     rows = format_profiler_game_state(
         environment,
@@ -227,18 +478,28 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         turn=config.turn,
         player_names=names_by_seat,
     )
-    beliefs = _beliefs(environment, authority_state, hsm_state, acting_seat)
+    beliefs = _beliefs(
+        environment, authority_state, hsm_state, acting_seat, profiled.evidence
+    )
     host_projection = perf_counter() - projection_started
     return BoundaryReport(
+        run_seed=config.seed,
+        game_index=config.game_index,
         game_seed=game_seed,
+        replay_boundary=config.turn,
         num_players=topology.num_players,
         hand_size=topology.hand_size,
         action_count=topology.action_count,
         turn=config.turn,
         played_actions=config.preset_actions,
+        observer_seat=acting_seat,
         acting_seat=acting_seat,
         acting_roster_player=acting_roster,
         player_names_by_seat=names_by_seat,
+        physical_turn_order=_physical_turn_order(names_by_seat, first_seat),
+        roster_player_by_seat=roster_by_seat,
+        players=players,
+        authority_hands=authority_hands,
         game_state_rows=rows,
         beliefs=beliefs,
         actions=actions,

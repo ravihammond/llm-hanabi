@@ -2,6 +2,8 @@
 status: accepted
 supersedes:
   - "0024"
+amended_by:
+  - "0026"
 amends:
   - "0018"
   - "0019"
@@ -63,9 +65,9 @@ Selected-action training carries only environment state plus bounded
 Violation, and overflow metrics. RCPO consumes the violation mask.
 
 Boundary inspection advances its supplied prefix as real transitions, then
-makes one `[1,A]` call. Its host report may present current literal beliefs and
-legal action labels, but candidate inspection itself returns masks only and
-contains no search or explanation solve.
+makes one `[1,A]` call. ADR 0026 amends the original masks-only report wording
+to permit profiler-only explanation evidence retained from that same forward
+classification. It still contains no search or explanation solve.
 
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
@@ -78,4 +80,5 @@ validated offline.
 
 ADR 0024 remains a historical record of the replay-and-solve architecture and
 is superseded by this decision. ADRs 0018 through 0022 apply only where their
-presentation choices remain compatible with the forward masks-only boundary.
+presentation choices remain compatible with this forward boundary and ADR
+0026's same-call profiler evidence amendment.

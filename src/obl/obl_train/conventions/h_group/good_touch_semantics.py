@@ -17,11 +17,12 @@ from .types import (
 from .route_state import effective_gotten
 from .trash_semantics import trash_identity_mask
 
-
 _COPY_COUNTS = jnp.asarray([3, 2, 2, 2, 1] * 5, dtype=jnp.int8)
 _IDENTITY_BITS = jnp.left_shift(
     jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
 )
+
+
 @struct.dataclass
 class GoodTouchClueGeometry:
     """One or many fixed-shape clues with a final five-slot hand axis."""
@@ -57,12 +58,16 @@ class GoodTouchProjection:
 class GoodTouchContext:
     """Hand feasibility and Trash facts shared across candidate clues."""
 
+    actor_card_ids: jnp.ndarray
+    actor_identity_domains: jnp.ndarray
+    actor_card_valid: jnp.ndarray
+    remaining_copy_capacities: jnp.ndarray
+    base_feasible: jnp.ndarray
     existing_gotten_counts: jnp.ndarray
-    evidence_feasible: jnp.ndarray
     trash_identity_mask: jnp.ndarray
 
 
-def _hall_feasible(
+def hall_feasible(
     domains: jnp.ndarray,
     card_valid: jnp.ndarray,
     capacities: jnp.ndarray,
@@ -72,13 +77,9 @@ def _hall_feasible(
     hand_size = domains.shape[-1]
     subsets = (
         jnp.arange(1 << hand_size, dtype=jnp.uint8)[:, None]
-        & jnp.left_shift(
-            jnp.uint8(1), jnp.arange(hand_size, dtype=jnp.uint8)[None, :]
-        )
+        & jnp.left_shift(jnp.uint8(1), jnp.arange(hand_size, dtype=jnp.uint8)[None, :])
     ) != 0
-    selected = subsets.reshape(
-        (1,) * (domains.ndim - 1) + subsets.shape
-    )
+    selected = subsets.reshape((1,) * (domains.ndim - 1) + subsets.shape)
     valid = card_valid[..., None, :] & selected
     union = jnp.bitwise_or.reduce(
         jnp.where(valid, domains[..., None, :], jnp.uint32(0)), axis=-1
@@ -102,13 +103,9 @@ def _remaining_copy_capacity(
     colors = identities // 5
     ranks = identities % 5
     played = summary.fireworks[:, colors] > ranks[None, :]
-    actor = jnp.clip(
-        pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
-    exact = (pre.visible_identity_masks != 0) & (
-        pre.visible_identity_masks
-        & (pre.visible_identity_masks - jnp.uint32(1))
-        == 0
+    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
+    exact = (pre.observer_identity_masks != 0) & (
+        pre.observer_identity_masks & (pre.observer_identity_masks - jnp.uint32(1)) == 0
     )
     visible_other = (
         summary.card_valid
@@ -118,7 +115,7 @@ def _remaining_copy_capacity(
     )
     visible_counts = jnp.sum(
         visible_other[:, :, None]
-        & (pre.visible_identity_masks[:, :, None] == _IDENTITY_BITS[None, None, :]),
+        & (pre.observer_identity_masks[:, :, None] == _IDENTITY_BITS[None, None, :]),
         axis=1,
         dtype=jnp.int8,
     )
@@ -131,32 +128,36 @@ def _remaining_copy_capacity(
     return jnp.maximum(raw, 0), jnp.all(raw >= 0, axis=1)
 
 
-def _hidden_identity_support(
+def _actor_feasibility(
     summary: HSMState,
     pre: _PreAction,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Return exact supported identities for the acting player's hand."""
+) -> tuple[jnp.ndarray, ...]:
+    """Build the actor-hand domains and one shared base feasibility proof."""
 
     batch_size = summary.early_game.shape[0]
-    hand_size = summary.hand_card_ids.shape[2]
     batch = jnp.arange(batch_size, dtype=jnp.int32)
-    actor = jnp.clip(
-        pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
+    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
     cards = summary.hand_card_ids[batch, actor]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    literal = summary.literal_identity_masks[batch[:, None], actor[:, None], safe_cards]
-    meanings = summary.meaning_identity_masks[
-        batch[:, None], actor[:, None], safe_cards
-    ]
+    literal = pre.observer_identity_masks[batch[:, None], safe_cards]
+    meanings = pre.observer_meaning_masks[batch[:, None], safe_cards]
     semantic_domain = jnp.bitwise_or.reduce(meanings, axis=-1)
-    effective_literal = literal & jnp.where(
+    domains = literal & jnp.where(
         semantic_domain != 0, semantic_domain, FULL_IDENTITY_MASK
     )
-    visible = pre.visible_identity_masks[batch[:, None], safe_cards]
-    domains = jnp.where(visible != 0, visible, effective_literal)
     valid = cards >= 0
     capacities, capacity_consistent = _remaining_copy_capacity(summary, pre)
+    base_feasible = capacity_consistent & hall_feasible(domains, valid, capacities)
+    return cards, domains, valid, capacities, base_feasible
+
+
+def _hidden_identity_support(context: GoodTouchContext) -> jnp.ndarray:
+    """Return exact supported identities for the acting player's hand."""
+
+    domains = context.actor_identity_domains
+    valid = context.actor_card_valid
+    capacities = context.remaining_copy_capacities
+    batch_size, hand_size = domains.shape
     possible = (domains[..., None] & _IDENTITY_BITS) != 0
     forced = jnp.broadcast_to(
         domains[:, None, None, :],
@@ -167,16 +168,13 @@ def _hidden_identity_support(
         _IDENTITY_BITS[None, :, None],
         forced,
     )
-    forced_valid = jnp.broadcast_to(
-        valid[:, None, None, :], forced.shape
-    )
-    feasible = _hall_feasible(
+    forced_valid = jnp.broadcast_to(valid[:, None, None, :], forced.shape)
+    feasible = hall_feasible(
         forced,
         forced_valid,
         capacities[:, None, None, :],
     )
-    base_feasible = capacity_consistent & _hall_feasible(domains, valid, capacities)
-    return cards, possible & feasible & base_feasible[:, None, None], base_feasible
+    return possible & feasible & context.base_feasible[:, None, None]
 
 
 def selected_clue_geometry(
@@ -191,8 +189,10 @@ def selected_clue_geometry(
     )
     cards = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    source_domains = pre.visible_identity_masks[batch[:, None], safe_cards]
-    literal = summary.literal_identity_masks[batch[:, None], target[:, None], safe_cards]
+    source_domains = pre.observer_identity_masks[batch[:, None], safe_cards]
+    literal = summary.literal_identity_masks[
+        batch[:, None], target[:, None], safe_cards
+    ]
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     matches = jnp.where(
         pre.clue_is_color[:, None],
@@ -211,9 +211,7 @@ def selected_clue_geometry(
     gotten = effective_gotten(summary)[batch[:, None], safe_cards]
     slots = jnp.arange(summary.hand_card_ids.shape[2], dtype=jnp.int8)
     focus_match = cards == pre.focus_card_id[:, None]
-    focus_slot = jnp.max(
-        jnp.where(focus_match, slots[None, :], jnp.int8(-1)), axis=1
-    )
+    focus_slot = jnp.max(jnp.where(focus_match, slots[None, :], jnp.int8(-1)), axis=1)
     clue = pre.action_kind >= int(ActionKind.REVEAL_COLOR)
     return GoodTouchClueGeometry(
         valid=pre.active & clue & jnp.any(touched, axis=1),
@@ -232,10 +230,12 @@ def selected_clue_geometry(
 def _existing_gotten_counts(
     summary: HSMState,
     pre: _PreAction,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
+    context: GoodTouchContext,
+) -> jnp.ndarray:
     """Return feasible identity support counts for already gotten cards."""
 
-    cards, hidden_support, feasible = _hidden_identity_support(summary, pre)
+    cards = context.actor_card_ids
+    hidden_support = _hidden_identity_support(context)
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None]
     hidden_by_card = jnp.zeros(
         (summary.early_game.shape[0], MAX_CARDS, NUM_IDENTITIES), dtype=jnp.bool_
@@ -243,13 +243,9 @@ def _existing_gotten_counts(
     hidden_by_card = hidden_by_card.at[
         batch, jnp.where(cards >= 0, cards, MAX_CARDS)
     ].set(hidden_support, mode="drop")
-    actor = jnp.clip(
-        pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
-    exact_visible = (pre.visible_identity_masks != 0) & (
-        pre.visible_identity_masks
-        & (pre.visible_identity_masks - jnp.uint32(1))
-        == 0
+    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
+    exact_visible = (pre.observer_identity_masks != 0) & (
+        pre.observer_identity_masks & (pre.observer_identity_masks - jnp.uint32(1)) == 0
     )
     visible_other = (
         summary.card_valid
@@ -258,7 +254,7 @@ def _existing_gotten_counts(
         & exact_visible
     )
     visible_support = visible_other[:, :, None] & (
-        pre.visible_identity_masks[:, :, None] == _IDENTITY_BITS[None, None, :]
+        pre.observer_identity_masks[:, :, None] == _IDENTITY_BITS[None, None, :]
     )
     support = hidden_by_card | visible_support
     counts = jnp.sum(
@@ -266,7 +262,7 @@ def _existing_gotten_counts(
         axis=1,
         dtype=jnp.int8,
     )
-    return counts, feasible
+    return counts
 
 
 def _duplicate_membership(
@@ -311,21 +307,26 @@ def _pack_membership(membership: jnp.ndarray) -> jnp.ndarray:
     """Pack a final identity-membership axis into uint32 masks."""
 
     bits = _IDENTITY_BITS.reshape((1,) * (membership.ndim - 1) + (NUM_IDENTITIES,))
-    return jnp.bitwise_or.reduce(
-        jnp.where(membership, bits, jnp.uint32(0)), axis=-1
-    )
+    return jnp.bitwise_or.reduce(jnp.where(membership, bits, jnp.uint32(0)), axis=-1)
 
 
-def good_touch_context(
-    summary: HSMState, pre: _PreAction
-) -> GoodTouchContext:
+def good_touch_context(summary: HSMState, pre: _PreAction) -> GoodTouchContext:
     """Compute actor-hand feasibility once for any number of clue candidates."""
 
-    counts, feasible = _existing_gotten_counts(summary, pre)
-    return GoodTouchContext(
-        existing_gotten_counts=counts,
-        evidence_feasible=feasible,
+    cards, domains, valid, capacities, feasible = _actor_feasibility(summary, pre)
+    context = GoodTouchContext(
+        actor_card_ids=cards,
+        actor_identity_domains=domains,
+        actor_card_valid=valid,
+        remaining_copy_capacities=capacities,
+        base_feasible=feasible,
+        existing_gotten_counts=jnp.zeros(
+            (summary.early_game.shape[0], NUM_IDENTITIES), dtype=jnp.int8
+        ),
         trash_identity_mask=trash_identity_mask(summary, pre),
+    )
+    return context.replace(
+        existing_gotten_counts=_existing_gotten_counts(summary, pre, context)
     )
 
 
@@ -340,13 +341,11 @@ def project_good_touch(
     geometry = selected_clue_geometry(summary, pre) if geometry is None else geometry
     context = good_touch_context(summary, pre) if context is None else context
     existing_counts = context.existing_gotten_counts
-    complete = context.evidence_feasible
+    complete = context.base_feasible
     source_domains = geometry.source_identity_masks
     recipient_domains = geometry.recipient_identity_masks
     source_duplicates = _pack_membership(
-        _duplicate_membership(
-            source_domains, geometry.newly_touched, existing_counts
-        )
+        _duplicate_membership(source_domains, geometry.newly_touched, existing_counts)
     )
     recipient_duplicates = _pack_membership(
         _recipient_duplicate_membership(
@@ -378,9 +377,7 @@ def project_good_touch(
     shared_complete = complete.reshape(
         (complete.shape[0],) + (1,) * (geometry.valid.ndim - 1)
     )
-    touched_complete = jnp.all(
-        ~geometry.touched | (source_domains != 0), axis=-1
-    )
+    touched_complete = jnp.all(~geometry.touched | (source_domains != 0), axis=-1)
     valid = geometry.valid & shared_complete & touched_complete
     follow = valid & every_checked_useful & ~violation
     view_axis = source_domains.ndim - 1

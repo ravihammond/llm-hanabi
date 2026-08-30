@@ -8,6 +8,7 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM
+from obl.obl_train.conventions.h_group.meaning_state import MeaningKind
 from obl.obl_train.conventions.h_group.topology import Topology
 
 
@@ -22,9 +23,7 @@ def _boundary(
 ) -> object:
     """Build a two-player authority boundary with one documented visible hand."""
 
-    environment = jaxmarl.make(
-        "hanabi", num_agents=2, shuffle_player_order=False
-    )
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
     _, authority = environment.reset(jax.random.PRNGKey(0))
     recipient = jnp.stack([_card(identity) for identity in recipient_identities])
     stacks = jnp.zeros_like(authority.fireworks)
@@ -51,9 +50,7 @@ def _after_clue(authority: object) -> object:
 def _after_play(authority: object, *, color: int, rank: int) -> object:
     """Build public post-state facts for a no-draw successful slot-zero play."""
 
-    shifted = authority.player_hands.at[:, 1, :-1].set(
-        authority.player_hands[:, 1, 1:]
-    )
+    shifted = authority.player_hands.at[:, 1, :-1].set(authority.player_hands[:, 1, 1:])
     shifted = shifted.at[:, 1, -1].set(0)
     return authority.replace(
         player_hands=shifted,
@@ -125,6 +122,55 @@ def test_early_game_chop_discard_is_vetoed_while_a_play_clue_remains() -> None:
         machine.initialize(authority),
         authority,
         jnp.asarray([[0]], dtype=jnp.int32),
+        jnp.asarray([[True]]),
+    )
+
+    assert result.follows.tolist() == [[False]]
+    assert result.violations.tolist() == [[True]]
+
+
+@pytest.mark.jax
+def test_prompt_can_be_proven_across_multiple_hidden_candidates() -> None:
+    """Copy capacity can prove a Prompt without identifying its exact slot."""
+
+    authority = _boundary((2, 24, 23, 22, 21), fireworks=(1, 0, 0, 0, 0))
+    red_or_yellow_two = _card(1) + _card(6)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 0, :3].set(
+            jnp.broadcast_to(red_or_yellow_two.reshape(25), (3, 25))
+        )
+    )
+    machine = HSM(Topology.standard(2))
+    state = machine.initialize(authority)
+    state = state.replace(literal_gotten=state.literal_gotten.at[0, :3].set(True))
+
+    result = machine.evaluate_actions(
+        state,
+        authority,
+        jnp.asarray([[10]], dtype=jnp.int32),
+        jnp.asarray([[True]]),
+    )
+
+    assert result.follows.tolist() == [[True]]
+    assert result.violations.tolist() == [[False]]
+
+
+@pytest.mark.jax
+def test_waiting_play_meaning_is_not_a_current_response() -> None:
+    """PLAY_WAITING remains invalid until its public prerequisites complete."""
+
+    authority = _boundary((24, 23, 22, 21, 19), fireworks=(0, 0, 0, 0, 0))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    waiting = state.meaning_identity_masks.at[
+        0, 0, 0, int(MeaningKind.PLAY_WAITING)
+    ].set(jnp.uint32(1))
+
+    result = machine.evaluate_actions(
+        state.replace(meaning_identity_masks=waiting),
+        authority,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
         jnp.asarray([[True]]),
     )
 

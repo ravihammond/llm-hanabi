@@ -30,7 +30,8 @@ This directory records durable architectural choices whose reversal would be cos
 | [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted; amended by 0025 | HSM Profiler Omits Illegal Actions |
 | [0023](0023-h-group-has-two-supported-runtime-pathways.md) | Superseded by 0024 | H-Group Has Two Supported Runtime Pathways |
 | [0024](0024-h-group-supports-three-workflows-through-two-semantic-operations.md) | Superseded by 0025 | H-Group Supports Three Workflows Through Two Semantic Operations |
-| [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted | Forward HSM Replaces Replay-and-Solve Runtime |
+| [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted; amended by 0026 | Forward HSM Replaces Replay-and-Solve Runtime |
+| [0026](0026-profiler-retains-forward-explanation-evidence.md) | Accepted | Profiler Retains Forward Explanation Evidence |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

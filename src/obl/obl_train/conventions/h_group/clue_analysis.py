@@ -14,7 +14,9 @@ from .connection_semantics import (
 )
 from .good_touch_semantics import (
     GoodTouchClueGeometry,
+    GoodTouchContext,
     GoodTouchProjection,
+    good_touch_context,
     project_good_touch,
     selected_clue_geometry,
 )
@@ -63,12 +65,8 @@ def empty_clue_analysis(summary: HSMState) -> ClueAnalysis:
         violation=false,
         focus_bad=false,
         side_bad_by_card=jnp.zeros((batch_size, hand_size), dtype=jnp.bool_),
-        known_trash_by_card=jnp.zeros(
-            (batch_size, hand_size), dtype=jnp.bool_
-        ),
-        useful_identity_masks=jnp.zeros(
-            (batch_size, 2, hand_size), dtype=jnp.uint32
-        ),
+        known_trash_by_card=jnp.zeros((batch_size, hand_size), dtype=jnp.bool_),
+        useful_identity_masks=jnp.zeros((batch_size, 2, hand_size), dtype=jnp.uint32),
         source_accepted=false,
     )
     plan = ConnectionPlan(
@@ -86,6 +84,9 @@ def empty_clue_analysis(summary: HSMState) -> ClueAnalysis:
         valid=jnp.zeros(lanes, dtype=jnp.bool_),
         supported=jnp.zeros(lanes, dtype=jnp.bool_),
         protective=jnp.zeros(lanes, dtype=jnp.bool_),
+        five_save=jnp.zeros(lanes, dtype=jnp.bool_),
+        two_save=jnp.zeros(lanes, dtype=jnp.bool_),
+        critical_save=jnp.zeros(lanes, dtype=jnp.bool_),
     )
     return ClueAnalysis(
         direct_play_lanes=jnp.zeros(lanes, dtype=jnp.bool_),
@@ -176,7 +177,7 @@ def _sibling_clue_pre(
     sibling_value = jnp.where(sibling_is_color, identity // 5, identity % 5)
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    support = (pre.visible_identity_masks[:, :, None] & bits) != 0
+    support = (pre.observer_identity_masks[:, :, None] & bits) != 0
     matches = jnp.where(
         sibling_is_color[:, None],
         identities[None, :] // 5 == sibling_value[:, None],
@@ -190,7 +191,7 @@ def _sibling_clue_pre(
     focus = _canonical_focus(summary, pre, touched)
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     safe_focus = jnp.clip(focus.astype(jnp.int32), 0, MAX_CARDS - 1)
-    focus_mask = pre.visible_identity_masks[batch, safe_focus]
+    focus_mask = pre.observer_identity_masks[batch, safe_focus]
     action_kind = jnp.where(
         sibling_is_color,
         int(ActionKind.REVEAL_COLOR),
@@ -236,6 +237,7 @@ def analyze_clue(
     summary: HSMState,
     pre: _PreAction,
     topology: Topology,
+    context: GoodTouchContext | None = None,
 ) -> ClueAnalysis:
     """Compute every selected-clue projection once from pre-action evidence."""
 
@@ -244,11 +246,12 @@ def analyze_clue(
         selected_clue_geometry(summary, pre),
         selected_clue_geometry(summary, sibling_pre),
     )
-    paired_good_touch = project_good_touch(summary, pre, geometry)
+    context = good_touch_context(summary, pre) if context is None else context
+    paired_good_touch = project_good_touch(summary, pre, geometry, context)
     good_touch = _projection_at(paired_good_touch, 0)
     sibling_good_touch = _projection_at(paired_good_touch, 1)
     direct, _, supported = direct_clue_routes(summary, pre)
-    plan = connection_plan(summary, pre, topology)
+    plan = connection_plan(summary, pre, topology, context)
     connections = expand_connection_lanes(plan)
     save = save_principle_lanes(
         summary,
@@ -257,7 +260,7 @@ def analyze_clue(
         good_touch,
     )
     sibling_direct, _, _ = direct_clue_routes(summary, sibling_pre)
-    sibling_plan = connection_plan(summary, sibling_pre, topology)
+    sibling_plan = connection_plan(summary, sibling_pre, topology, context)
     sibling_save = save_principle_lanes(
         summary,
         sibling_pre,
@@ -273,11 +276,7 @@ def analyze_clue(
     )
     side_bad = jnp.any(good_touch.side_bad_by_card, axis=1)
     side_override = (
-        exact_focus
-        & urgent_save
-        & side_bad
-        & ~good_touch.focus_bad
-        & ~clean_sibling
+        exact_focus & urgent_save & side_bad & ~good_touch.focus_bad & ~clean_sibling
     )
     required_slots = (
         jnp.any(direct, axis=1).astype(jnp.int8)

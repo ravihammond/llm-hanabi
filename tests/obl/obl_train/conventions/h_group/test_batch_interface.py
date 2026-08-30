@@ -25,9 +25,9 @@ def _reset_batch(num_players: int, batch_size: int):
 def _first_legal_clue(environment, authority, topology: Topology) -> int:
     """Return the first authority-legal clue at one reset boundary."""
 
-    legal = environment.get_legal_moves(jax.tree.map(lambda value: value[0], authority))[
-        "agent_0"
-    ].astype(jnp.bool_)
+    legal = environment.get_legal_moves(
+        jax.tree.map(lambda value: value[0], authority)
+    )["agent_0"].astype(jnp.bool_)
     clue_axis = jnp.arange(topology.action_count) >= 2 * topology.hand_size
     clue_axis &= jnp.arange(topology.action_count) < topology.noop_action_id
     return int(jnp.nonzero(legal & clue_axis, size=1)[0][0])
@@ -42,9 +42,9 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
     machine = HSM(topology)
     state = machine.initialize(authority)
     action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
-    legal = environment.get_legal_moves(jax.tree.map(lambda value: value[0], authority))[
-        "agent_0"
-    ][None, :].astype(jnp.bool_)
+    legal = environment.get_legal_moves(
+        jax.tree.map(lambda value: value[0], authority)
+    )["agent_0"][None, :].astype(jnp.bool_)
 
     result = machine.evaluate_actions(state, authority, action_ids, legal)
 
@@ -59,8 +59,8 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
 
 
 @pytest.mark.jax
-def test_selected_action_matrix_keeps_legal_unclassified_rows_distinguishable() -> None:
-    """A `[B,1]` catalogue preserves shape and legal `False/False` plays."""
+def test_selected_action_matrix_marks_unsupported_legal_plays_as_violations() -> None:
+    """A `[B,1]` catalogue rejects plays without a convention response."""
 
     topology = Topology.standard(2)
     _, authority = _reset_batch(2, 3)
@@ -79,7 +79,7 @@ def test_selected_action_matrix_keeps_legal_unclassified_rows_distinguishable() 
     assert result.capacity_overflow.shape == (3, 1)
     assert legal.tolist() == [[True], [True], [True]]
     assert result.follows.tolist() == [[False], [False], [False]]
-    assert result.violations.tolist() == [[False], [False], [False]]
+    assert result.violations.tolist() == [[True], [True], [True]]
     assert result.capacity_overflow.tolist() == [[False], [False], [False]]
 
 
@@ -184,9 +184,7 @@ def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
 
     topology = Topology.standard(2)
     _, before = _reset_batch(2, 1)
-    environment = jaxmarl.make(
-        "hanabi", num_agents=2, shuffle_player_order=False
-    )
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
     _, fresh = environment.reset(jax.random.PRNGKey(101))
     fresh = jax.tree.map(lambda value: value[None], fresh)
     machine = HSM(topology)

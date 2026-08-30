@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
+from .good_touch_semantics import GoodTouchContext, good_touch_context, hall_feasible
 from .types import (
     MAX_CARDS,
     MAX_PREREQUISITES,
@@ -49,67 +50,108 @@ def _identity_lanes(pre: _PreAction) -> tuple[jnp.ndarray, ...]:
     return safe, jnp.where(valid, lane_bits, jnp.uint32(0)), valid
 
 
-def _hand_facts(
-    summary: HSMState, pre: _PreAction
-) -> tuple[jnp.ndarray, ...]:
-    """Gather card ids, validity, literal domains, and visible identities."""
+def _hand_facts(summary: HSMState, pre: _PreAction) -> tuple[jnp.ndarray, ...]:
+    """Gather card ids, validity, gotten state, and actor-view domains."""
 
     batch_size = summary.early_game.shape[0]
     batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None]
-    players = jnp.arange(summary.hand_card_ids.shape[1], dtype=jnp.int32)[
-        None, :, None
-    ]
     hands = summary.hand_card_ids
     valid = hands >= 0
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    literal = summary.literal_identity_masks[batch, players, safe_cards]
     gotten = summary.literal_gotten[batch, safe_cards]
-    visible = pre.visible_identity_masks[batch, safe_cards]
-    return hands, valid, literal, gotten, visible
+    domains = pre.observer_identity_masks[batch, safe_cards]
+    return hands, valid, gotten, domains
 
 
-def _prompt_candidates(
+def prompt_candidates(
     summary: HSMState,
     pre: _PreAction,
     required_bits: jnp.ndarray,
+    focus_card_ids: jnp.ndarray,
     topology: Topology,
+    context: GoodTouchContext | None = None,
 ) -> tuple[jnp.ndarray, ...]:
-    """Return exact-preferred Prompt candidates with a unique owner."""
+    """Prove required Prompt presence and return one owner's candidates."""
 
-    hands, valid, literal, gotten, visible = _hand_facts(summary, pre)
+    context = good_touch_context(summary, pre) if context is None else context
+    hands, valid, gotten, domains = _hand_facts(summary, pre)
+    batch_size = summary.early_game.shape[0]
     num_players = summary.hand_card_ids.shape[1]
     hand_size = summary.hand_card_ids.shape[2]
     players = jnp.arange(num_players, dtype=jnp.int32)
-    active_player = players[None, :] < topology.num_players
-    support = (literal[:, None, None] & required_bits[:, :, :, None, None]) != 0
-    not_focus = hands[:, None, None] != pre.focus_card_id[:, None, None, None, None]
-    option = (
-        valid[:, None, None]
-        & gotten[:, None, None]
-        & support
-        & not_focus
-        & active_player[:, None, None, :, None]
+    query_dims = required_bits.ndim - 1
+    query_shape = (batch_size,) + (1,) * query_dims
+    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, num_players - 1)
+    actor_owner = players[None, :] == actor[:, None]
+    domains = jnp.where(
+        actor_owner[:, :, None], context.actor_identity_domains[:, None], domains
     )
-    exact = option & (literal[:, None, None] == required_bits[:, :, :, None, None])
-    has_exact = jnp.any(exact, axis=(3, 4))
-    selected = jnp.where(has_exact[..., None, None], exact, option)
-    owner_has = jnp.any(selected, axis=4)
-    owner_count = jnp.sum(owner_has, axis=3)
-    owner = jnp.argmax(owner_has.astype(jnp.int8), axis=3)
+    hand_shape = required_bits.shape + (num_players, hand_size)
+    owner_shape = required_bits.shape + (num_players,)
+    expanded_hands = jnp.broadcast_to(
+        hands.reshape((batch_size,) + (1,) * query_dims + hands.shape[1:]),
+        hand_shape,
+    )
+    expanded_domains = domains.reshape(
+        (batch_size,) + (1,) * query_dims + domains.shape[1:]
+    )
+    support = (expanded_domains & required_bits[..., None, None]) != 0
+    option = (
+        valid.reshape((batch_size,) + (1,) * query_dims + valid.shape[1:])
+        & gotten.reshape((batch_size,) + (1,) * query_dims + gotten.shape[1:])
+        & support
+        & (expanded_hands != focus_card_ids[..., None, None])
+        & (players < topology.num_players).reshape(
+            (1,) + (1,) * query_dims + (num_players, 1)
+        )
+    )
+    exact = option & (expanded_domains == required_bits[..., None, None])
+    owner_options = jnp.any(option, axis=-1)
+    actor_mask = jnp.broadcast_to(
+        actor_owner.reshape((batch_size,) + (1,) * query_dims + (num_players,)),
+        owner_shape,
+    )
+    actor_options = jnp.any(option & actor_mask[..., None], axis=-2)
+    actor_domains = jnp.broadcast_to(
+        context.actor_identity_domains.reshape(query_shape + (hand_size,)),
+        required_bits.shape + (hand_size,),
+    )
+    excluded = jnp.where(
+        actor_options,
+        actor_domains & ~required_bits[..., None],
+        actor_domains,
+    )
+    actor_valid = jnp.broadcast_to(
+        context.actor_card_valid.reshape(query_shape + (hand_size,)), excluded.shape
+    )
+    capacities = jnp.broadcast_to(
+        context.remaining_copy_capacities.reshape(query_shape + (NUM_IDENTITIES,)),
+        required_bits.shape + (NUM_IDENTITIES,),
+    )
+    base_feasible = context.base_feasible.reshape(query_shape)
+    actor_proven = base_feasible & ~hall_feasible(excluded, actor_valid, capacities)
+    owner_proven = (owner_options & ~actor_mask) | (
+        actor_mask & actor_proven[..., None]
+    )
+    owner_count = jnp.sum(owner_proven, axis=-1)
+    owner = jnp.argmax(owner_proven.astype(jnp.int8), axis=-1)
     unique = owner_count == 1
-
-    flat_option = selected.reshape(selected.shape[:3] + (num_players * hand_size,))
-    flat_hands = jnp.broadcast_to(hands[:, None, None], selected.shape).reshape(
-        selected.shape[:3] + (num_players * hand_size,)
+    has_exact = jnp.any(exact, axis=(-2, -1))
+    selected = jnp.where(has_exact[..., None, None], exact, option)
+    selected &= owner_proven[..., None]
+    flat_option = selected.reshape(required_bits.shape + (num_players * hand_size,))
+    flat_hands = expanded_hands.reshape(
+        required_bits.shape + (num_players * hand_size,)
     )
     flat_slots = jnp.tile(jnp.arange(hand_size, dtype=jnp.int32), num_players)
     # Higher slots are leftmost in the canonical hand representation.
-    order_key = jnp.where(flat_option, flat_slots[None, None, None, :], -1)
-    order = jnp.argsort(order_key, axis=3, descending=True)
-    ordered_cards = jnp.take_along_axis(flat_hands, order, axis=3)
-    ordered_valid = jnp.take_along_axis(flat_option, order, axis=3)
+    slot_shape = (1,) * required_bits.ndim + (num_players * hand_size,)
+    order_key = jnp.where(flat_option, flat_slots.reshape(slot_shape), -1)
+    order = jnp.argsort(order_key, axis=-1, descending=True)
+    ordered_cards = jnp.take_along_axis(flat_hands, order, axis=-1)
+    ordered_valid = jnp.take_along_axis(flat_option, order, axis=-1)
     candidates = jnp.where(ordered_valid, ordered_cards, -1)[..., :hand_size]
-    counts = jnp.minimum(jnp.sum(flat_option, axis=3), hand_size)
+    counts = jnp.minimum(jnp.sum(flat_option, axis=-1), hand_size)
     return (
         unique,
         owner_count,
@@ -141,7 +183,7 @@ def _finesse_candidate(
 ) -> tuple[jnp.ndarray, ...]:
     """Return the unique intervening owner's effective finesse position."""
 
-    hands, valid, _, gotten, visible = _hand_facts(summary, pre)
+    hands, valid, gotten, visible = _hand_facts(summary, pre)
     num_players = summary.hand_card_ids.shape[1]
     hand_size = summary.hand_card_ids.shape[2]
     players = jnp.arange(num_players, dtype=jnp.int32)
@@ -184,6 +226,7 @@ def connection_plan(
     summary: HSMState,
     pre: _PreAction,
     topology: Topology,
+    context: GoodTouchContext | None = None,
 ) -> ConnectionPlan:
     """Construct every bounded multi-rank Prompt/Finesse connection route."""
 
@@ -200,7 +243,10 @@ def connection_plan(
         jnp.clip(required_identity, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
     )
     needed = position[None, None, :] < gap[:, :, None]
-    prompt = _prompt_candidates(summary, pre, required_bits, topology)
+    focus_ids = jnp.broadcast_to(pre.focus_card_id[:, None, None], required_bits.shape)
+    prompt = prompt_candidates(
+        summary, pre, required_bits, focus_ids, topology, context
+    )
     target_distance = (pre.target_player - pre.actor) % topology.num_players
     finesse = _finesse_candidate(
         summary,

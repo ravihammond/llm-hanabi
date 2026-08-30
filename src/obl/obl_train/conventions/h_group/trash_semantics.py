@@ -65,10 +65,18 @@ def known_duplicate_identity_mask(
     )
     observer_literal = summary.literal_identity_masks[batch, observer]
     known_masks = jnp.where(
-        pre.visible_identity_masks != 0,
-        pre.visible_identity_masks,
+        pre.observer_identity_masks != 0,
+        pre.observer_identity_masks,
         observer_literal,
     )
+    return _known_duplicate_from_masks(summary, known_masks)
+
+
+def _known_duplicate_from_masks(
+    summary: HSMState, known_masks: jnp.ndarray
+) -> jnp.ndarray:
+    """Pack duplicated gotten identities from one observer's current masks."""
+
     exact = (known_masks != 0) & (known_masks & (known_masks - jnp.uint32(1)) == 0)
     live_gotten = (
         summary.card_valid
@@ -86,6 +94,21 @@ def known_duplicate_identity_mask(
         jnp.where(copies >= 2, bits[None, :], jnp.uint32(0)),
         axis=-1,
     )
+
+
+def observer_trash_identity_mask(
+    summary: HSMState, observer: jnp.ndarray
+) -> jnp.ndarray:
+    """Return current Trash identities for one observer in each game lane."""
+
+    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
+    observer = jnp.clip(
+        observer.astype(jnp.int32), 0, summary.literal_identity_masks.shape[1] - 1
+    )
+    known_masks = summary.literal_identity_masks[batch, observer]
+    return unreachable_identity_mask(
+        summary.fireworks, summary.discard_counts
+    ) | _known_duplicate_from_masks(summary, known_masks)
 
 
 def trash_identity_mask(
