@@ -35,7 +35,7 @@ uv run hsm-profiler --num-players 4 --num-games 2 \
 | --- | --- |
 | `--time-rollout` | explicitly selects the default timing workload |
 | `--inspect-boundary` | selects one read-only catalogue inspection after a real prefix |
-| `--num-games N` | timing corpus prefix length; positive and at most the ten committed games |
+| `--num-games N` | positive synchronized batch width; committed seed/history pairs repeat after ten lanes |
 | `--num-players P` | independently compiled standard topology, `P` in 2–5 |
 | `--disable-hsm` | timing only in intent; uses same-shape inert HSM outputs |
 | `--seed N` | non-negative Run Seed for boundary inspection |
@@ -50,8 +50,9 @@ timeout controls, policy proposal, or generic evaluator mode. Run
 
 ## Seed behavior
 
-Selected Rollout Timing always maps corpus entry `N` to Game Index `N` and
-Game Seed `N`; `--num-games` chooses the prefix beginning at zero. Thus
+Selected Rollout Timing maps the first ten lanes to corpus entries and Game
+Seeds `0..9`. Wider performance batches repeat those exact seed/history pairs
+in order. Thus
 `--num-players 2 --num-games 1`, for example, runs the same two-player Game
 Seed 0 layout as `uv run hanabi-live ... --seed 0`.
 

@@ -51,6 +51,29 @@ def _action_group(report: BoundaryReport, action_id: int) -> int:
     return 2 + (action_id - base) // 5
 
 
+def _belief_lines(report: BoundaryReport) -> list[str]:
+    """Render flat modeled-hand rows in the same order as GAME STATE."""
+
+    lines = [f"Perspective: {report.player_names_by_seat[report.observer_seat]}"]
+    for seat, player_name in enumerate(report.player_names_by_seat):
+        marker = " <- current player" if seat == report.acting_seat else ""
+        lines.extend(("", f"Hand: {player_name}{marker}", ""))
+        for belief in report.beliefs:
+            if belief["seat"] != seat:
+                continue
+            lines.extend(
+                (
+                    f"Card {belief['slot']} ({belief['physical']}):",
+                    f"  Belief: {belief['possibilities']}",
+                )
+            )
+            lines.extend(
+                f"  {explanation['label']}: {explanation['possibilities']}"
+                for explanation in belief.get("explanations", ())
+            )
+    return lines
+
+
 def render_boundary(report: BoundaryReport) -> str:
     """Render the useful profiler sections without search material."""
 
@@ -76,19 +99,7 @@ def render_boundary(report: BoundaryReport) -> str:
             + ", ".join(_fact_text(fact) for fact in explanation["facts"])
             for explanation in action.get("explanations", ())
         )
-    beliefs = [f"Perspective: {report.player_names_by_seat[report.acting_seat]}"]
-    beliefs.extend(("", f"Hand: {report.player_names_by_seat[report.acting_seat]}", ""))
-    for belief in report.beliefs:
-        beliefs.extend(
-            (
-                f"Card {belief['slot']} ({belief['physical']}):",
-                f"  Belief: {belief['possibilities']}",
-            )
-        )
-        beliefs.extend(
-            f"  {explanation['label']}: {explanation['possibilities']}"
-            for explanation in belief.get("explanations", ())
-        )
+    beliefs = _belief_lines(report)
     timing = report.timings
     played = (
         "none"

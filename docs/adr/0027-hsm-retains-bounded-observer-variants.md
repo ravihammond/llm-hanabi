@@ -1,0 +1,30 @@
+---
+status: accepted
+amends:
+  - "0025"
+---
+
+# HSM Retains Bounded Observer Variants
+
+The forward HSM uses one central safe projection over raw authority buffers.
+Semantic modules receive only observer-relative candidate identities, literal
+self-knowledge, current meanings, and public game facts.
+
+Unresolved relationships are retained as at most 32 symbolic outer-observer
+variants. Each variant stores an outer seat, a conjunction of hand identity
+masks subject to exact copy-count and Hall feasibility, and observer-relative
+Early Game state. The HSM retains neither complete worlds nor replay history.
+
+Good Touch facts and Routes are stored once and tagged with `uint32` variant
+membership. Sources are removed. Current Play, Save, Prompt, and Finesse
+meanings are derived from compact Routes, so the runtime retains one semantic
+level rather than duplicated provenance and meaning tables.
+
+Candidate classification reduces per-variant evidence with universal Follow
+and any established Violation. A selected transition advances public facts and
+existing lifecycle state regardless of classification, but creates new
+convention facts only for an outer observer whose variants all Follow.
+
+Variant, fact, and Route allocation is atomic. If an exact distinction cannot
+fit, the lane records sticky Capacity Overflow, returns `False/False`, and
+commits no partial convention interpretation. Terminal reset clears overflow.

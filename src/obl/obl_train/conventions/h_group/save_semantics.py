@@ -10,11 +10,10 @@ from .types import (
     MAX_CARDS,
     NUM_IDENTITIES,
     ActionKind,
-    CardZone,
     _PreAction,
-    HSMState,
+    _SafeProjection,
 )
-from .route_state import effective_gotten
+from .route_state import card_owner_and_slot
 from .trash_semantics import trash_identity_membership
 
 
@@ -30,7 +29,7 @@ class SaveProjection:
     critical_save: jnp.ndarray
 
 
-def _focus_on_chop(summary: HSMState, pre: _PreAction) -> jnp.ndarray:
+def _focus_on_chop(summary: _SafeProjection, pre: _PreAction) -> jnp.ndarray:
     """Return whether focus is the recipient's ordinary pre-clue chop."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
@@ -40,7 +39,7 @@ def _focus_on_chop(summary: HSMState, pre: _PreAction) -> jnp.ndarray:
     )
     hands = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = effective_gotten(summary)[batch[:, None], safe_cards]
+    gotten = summary.gotten[batch[:, None], safe_cards]
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     chop_slot = jnp.min(
         jnp.where((hands >= 0) & ~gotten, slots[None, :], hand_size), axis=1
@@ -51,31 +50,33 @@ def _focus_on_chop(summary: HSMState, pre: _PreAction) -> jnp.ndarray:
     return (chop_slot < hand_size) & (pre.focus_card_id == chop_card)
 
 
-def _remaining_copies(summary: HSMState) -> jnp.ndarray:
+def _remaining_copies(summary: _SafeProjection) -> jnp.ndarray:
     """Return public remaining-copy counts for every physical identity."""
 
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     colors = identities // 5
     ranks = identities % 5
     copies = jnp.asarray([3, 2, 2, 2, 1], dtype=jnp.int8)
-    played = summary.fireworks[:, colors] > ranks[None, :]
-    return copies[ranks][None, :] - summary.discard_counts - played.astype(jnp.int8)
+    played = summary.public_fireworks[:, colors] > ranks[None, :]
+    return copies[ranks][None, :] - summary.public_discards - played.astype(jnp.int8)
 
 
-def critical_identity_membership(summary: HSMState, trash: jnp.ndarray) -> jnp.ndarray:
+def critical_identity_membership(
+    summary: _SafeProjection, trash: jnp.ndarray
+) -> jnp.ndarray:
     """Return identities currently critical under the shared Save rule."""
 
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     colors = identities // 5
     ranks = identities % 5
-    playable = summary.fireworks[:, colors] == ranks[None, :]
+    playable = summary.public_fireworks[:, colors] == ranks[None, :]
     return (
         (_remaining_copies(summary) == 1) & (ranks[None, :] != 4) & ~playable & ~trash
     )
 
 
 def _two_save_eligible(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     identity_bits: jnp.ndarray,
 ) -> jnp.ndarray:
@@ -83,18 +84,15 @@ def _two_save_eligible(
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    other_live = (
-        summary.card_valid
-        & (summary.card_zone == int(CardZone.HAND))
-        & (card_axis[None, :] != pre.focus_card_id[:, None])
-    )
-    support = pre.observer_identity_masks[:, :, None] == identity_bits[None, None, :]
+    card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
+    other_live = (card_owner >= 0) & (card_axis[None, :] != pre.focus_card_id[:, None])
+    support = summary.identity_masks[:, :, None] == identity_bits[None, None, :]
     visible_other = other_live[:, :, None] & support
 
     hands = summary.hand_card_ids
     hand_size = hands.shape[2]
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = effective_gotten(summary)[batch[:, None, None], safe_cards]
+    gotten = summary.gotten[batch[:, None, None], safe_cards]
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     chop_slots = jnp.min(
         jnp.where((hands >= 0) & ~gotten, slots[None, None, :], hand_size),
@@ -113,7 +111,7 @@ def _two_save_eligible(
 
 
 def save_principle_lanes(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     play_lanes: jnp.ndarray,
     good_touch: GoodTouchProjection,
@@ -125,7 +123,7 @@ def save_principle_lanes(
     supported = (pre.focus_visible_identity_mask[:, None] & bits[None, :]) != 0
     colors = identities // 5
     ranks = identities % 5
-    heights = summary.fireworks[:, colors]
+    heights = summary.public_fireworks[:, colors]
     playable = heights == ranks[None, :]
     trash = trash_identity_membership(summary, pre)
     remaining = _remaining_copies(summary)

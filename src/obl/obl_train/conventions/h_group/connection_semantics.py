@@ -11,7 +11,8 @@ from .types import (
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
     _PreAction,
-    HSMState,
+    _SafeProjection,
+    MeaningKind,
     RouteKind,
 )
 from .topology import Topology
@@ -50,7 +51,7 @@ def _identity_lanes(pre: _PreAction) -> tuple[jnp.ndarray, ...]:
     return safe, jnp.where(valid, lane_bits, jnp.uint32(0)), valid
 
 
-def _hand_facts(summary: HSMState, pre: _PreAction) -> tuple[jnp.ndarray, ...]:
+def _hand_facts(summary: _SafeProjection, pre: _PreAction) -> tuple[jnp.ndarray, ...]:
     """Gather card ids, validity, gotten state, and actor-view domains."""
 
     batch_size = summary.early_game.shape[0]
@@ -58,13 +59,13 @@ def _hand_facts(summary: HSMState, pre: _PreAction) -> tuple[jnp.ndarray, ...]:
     hands = summary.hand_card_ids
     valid = hands >= 0
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = summary.literal_gotten[batch, safe_cards]
-    domains = pre.observer_identity_masks[batch, safe_cards]
+    gotten = summary.gotten[batch, safe_cards]
+    domains = summary.identity_masks[batch, safe_cards]
     return hands, valid, gotten, domains
 
 
 def prompt_candidates(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     required_bits: jnp.ndarray,
     focus_card_ids: jnp.ndarray,
@@ -161,20 +162,18 @@ def prompt_candidates(
     )
 
 
-def _blocked_finesse_owners(summary: HSMState) -> jnp.ndarray:
+def _blocked_finesse_owners(summary: _SafeProjection) -> jnp.ndarray:
     """Mark players already carrying an unresolved Finesse obligation."""
 
-    player_axis = jnp.arange(summary.hand_card_ids.shape[1], dtype=jnp.int8)
-    blocked = (
-        summary.route_active[:, :, None]
-        & (summary.route_kind[:, :, None] == int(RouteKind.FINESSE))
-        & (summary.route_owner[:, :, None] == player_axis[None, None, :])
-    )
-    return jnp.any(blocked, axis=1)
+    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)[:, None, None]
+    cards = summary.hand_card_ids
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    finesse = summary.meaning_masks[batch, safe_cards, int(MeaningKind.FINESSE)]
+    return jnp.any((cards >= 0) & (finesse != 0), axis=2)
 
 
 def _finesse_candidate(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     required_bits: jnp.ndarray,
     target_distance: jnp.ndarray,
@@ -189,11 +188,7 @@ def _finesse_candidate(
     players = jnp.arange(num_players, dtype=jnp.int32)
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     active = players[None, :] < topology.num_players
-    effective_gotten = gotten | jnp.any(
-        summary.route_active[:, :, None, None]
-        & (summary.route_candidate_card_id[:, :, None, None] == hands[:, None, :, :]),
-        axis=1,
-    )
+    effective_gotten = gotten
     finesse_slot = jnp.max(
         jnp.where(valid & ~effective_gotten, slots[None, None, :], -1), axis=2
     )
@@ -223,7 +218,7 @@ def _finesse_candidate(
 
 
 def connection_plan(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
     context: GoodTouchContext | None = None,
@@ -233,7 +228,7 @@ def connection_plan(
     identity, identity_mask, lane_supported = _identity_lanes(pre)
     colors = identity // 5
     ranks = identity % 5
-    heights = jnp.take_along_axis(summary.fireworks, colors, axis=1)
+    heights = jnp.take_along_axis(summary.public_fireworks, colors, axis=1)
     gap = ranks - heights
     position = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int32)
     prerequisite_rank = heights[:, :, None] + position[None, None, :]

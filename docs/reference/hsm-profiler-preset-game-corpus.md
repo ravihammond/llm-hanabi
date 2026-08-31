@@ -55,8 +55,10 @@ was rejected rather than allowed to replace the live sequence.
 
 ## Independent validation
 
-The runtime loader trusts committed bytes and materializes only the requested
-prefix. Verification deliberately remains outside runtime HSM code:
+The runtime loader trusts committed bytes and materializes the requested
+synchronized width. Widths above ten repeat exact seed/history pairs; they do
+not invent or mutate corpus games. Verification deliberately remains outside
+runtime HSM code:
 
 ```text
 uv run python scripts/validate_hsm_profiler_corpora.py

@@ -92,13 +92,15 @@ def _compile_step(
     """Compile one topology- and batch-width-specific selected executable."""
 
     operation = machine.step_selected if enabled else _disabled_step
-    batch_size = state.early_game.shape[0]
+    batch_size = state.hand_card_ids.shape[0]
     selected = jnp.full((batch_size,), machine.topology.noop_action_id, jnp.int32)
     false = jnp.zeros((batch_size,), dtype=jnp.bool_)
     started = perf_counter()
-    compiled = jax.jit(operation).lower(
-        state, authority, authority, selected, false, false
-    ).compile()
+    compiled = (
+        jax.jit(operation)
+        .lower(state, authority, authority, selected, false, false)
+        .compile()
+    )
     return compiled, perf_counter() - started
 
 
@@ -119,16 +121,18 @@ def _game_actions(
 def _validate_corpus(
     document: list[list[int]], num_players: int, num_games: int
 ) -> list[dict[str, Any]]:
-    """Validate the runtime-owned subset of the versioned corpus schema."""
+    """Validate and repeat committed seed/history pairs to the batch width."""
 
-    if not isinstance(document, list) or num_games > len(document):
-        raise ValueError("requested games exceed the committed profiler corpus")
-    selected = document[:num_games]
-    if any(not isinstance(actions, list) or not actions for actions in selected):
+    if not isinstance(document, list) or not document:
+        raise ValueError(f"{num_players}p profiler corpus is empty or invalid")
+    if any(not isinstance(actions, list) or not actions for actions in document):
         raise ValueError(f"{num_players}p profiler corpus has an invalid history")
     return [
-        {"game_seed": game_seed, "actions": actions}
-        for game_seed, actions in enumerate(selected)
+        {
+            "game_seed": lane % len(document),
+            "actions": document[lane % len(document)],
+        }
+        for lane in range(num_games)
     ]
 
 
@@ -167,9 +171,7 @@ def _run_turns(
     totals = [0, 0, 0]
     max_turns = max(len(game["actions"]) for game in games)
     for turn in range(max_turns):
-        selected = _game_actions(
-            games, turn, active, environment.num_moves - 1
-        )
+        selected = _game_actions(games, turn, active, environment.num_moves - 1)
         acting_roster, legal = _selected_legality(environment, authority, selected)
         if not bool(jnp.all(~active | legal)):
             raise ValueError(f"corpus action is illegal at synchronized turn {turn}")

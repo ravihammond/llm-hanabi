@@ -17,11 +17,11 @@ from obl.obl_train.hanabi_render import (
     format_profiler_game_state,
 )
 
+from ..authority import _project_physical_truth
 from ..machine import HSM, _evaluate_actions_profiled
 from ..hierarchy import RuleKind
-from ..meaning_state import MeaningKind
 from ..topology import Topology
-from ..types import HSMState
+from ..types import NUM_IDENTITIES, HSMState, MeaningKind
 from .configuration import ProfilerConfig
 from .report import BoundaryReport
 
@@ -107,7 +107,7 @@ def _identity_text(mask: int) -> str:
     colors = ("R", "Y", "G", "W", "B")
     identities = [
         f"{colors[index // 5]}{index % 5 + 1}"
-        for index in range(25)
+        for index in range(NUM_IDENTITIES)
         if mask & (1 << index)
     ]
     return ",".join(identities)
@@ -146,58 +146,61 @@ def _beliefs(
     acting_seat: int,
     evidence: Any,
 ) -> tuple[dict[str, Any], ...]:
-    """Project acting-player beliefs with a host-only physical overlay."""
+    """Project every modeled self-belief with a host-only truth overlay."""
 
-    trash_mask = int(evidence.belief_trash_identity_mask[0])
-    critical_mask = int(evidence.belief_critical_identity_mask[0])
-    rank_five_mask = sum(1 << identity for identity in range(4, 25, 5))
-    rank_two_mask = sum(1 << identity for identity in range(1, 25, 5))
+    rank_five_mask = sum(1 << identity for identity in range(4, NUM_IDENTITIES, 5))
+    rank_two_mask = sum(1 << identity for identity in range(1, NUM_IDENTITIES, 5))
+    physical_hands = _project_physical_truth(authority_state)
     rows = []
-    for slot in range(environment.hand_size):
-        card_id = int(hsm_state.hand_card_ids[0, acting_seat, slot])
-        mask = int(hsm_state.literal_identity_masks[0, acting_seat, card_id])
-        meanings = hsm_state.meaning_identity_masks[0, acting_seat, card_id]
-        ready = int(meanings[int(MeaningKind.PLAY_READY)])
-        waiting = int(meanings[int(MeaningKind.PLAY_WAITING)])
-        save = int(meanings[int(MeaningKind.SAVE)])
-        five_save = save & rank_five_mask
-        two_save = save & rank_two_mask
-        critical_save = save & critical_mask
-        good_touch = int(meanings[int(MeaningKind.GOOD_TOUCH)])
-        play_save = ready | waiting | five_save | two_save | critical_save
-        if good_touch & ~play_save == 0:
-            good_touch = 0
-        explanation_masks = (
-            ("Ready to play", ready),
-            ("Waiting for earlier plays", waiting),
-            ("Could be saved because it may be a 5", five_save),
-            ("Could be saved because it may be a 2", two_save),
-            ("Could be saved because it may be critical", critical_save),
-            ("Could be prompted to play", int(meanings[int(MeaningKind.PROMPT)])),
-            (
-                "Could be indirectly prompted to play",
-                int(meanings[int(MeaningKind.FINESSE)]),
-            ),
-            ("Supported as a useful clue touch", good_touch),
-            ("Known to be useless if it is", mask & trash_mask),
-        )
-        rows.append(
-            {
-                "seat": acting_seat,
-                "hand_slot": slot,
-                "slot": slot,
-                "candidate_identity_mask": mask,
-                "physical": format_card_identity(
-                    environment, authority_state.player_hands[acting_seat, slot]
+    for seat in range(environment.num_agents):
+        trash_mask = int(evidence.belief_trash_masks[0, seat])
+        critical_mask = int(evidence.belief_critical_masks[0, seat])
+        for slot in range(environment.hand_size):
+            card_id = int(hsm_state.hand_card_ids[0, seat, slot])
+            if card_id < 0:
+                continue
+            mask = int(evidence.belief_identity_masks[0, seat, slot])
+            meanings = evidence.belief_reason_masks[0, seat, slot]
+            ready = int(meanings[int(MeaningKind.PLAY_READY)])
+            waiting = int(meanings[int(MeaningKind.PLAY_WAITING)])
+            save = int(meanings[int(MeaningKind.SAVE)])
+            five_save = save & rank_five_mask
+            two_save = save & rank_two_mask
+            critical_save = save & critical_mask
+            good_touch = int(meanings[int(MeaningKind.GOOD_TOUCH)])
+            play_save = ready | waiting | five_save | two_save | critical_save
+            good_touch = good_touch if good_touch & ~play_save else 0
+            explanation_masks = (
+                ("Ready to play", ready),
+                ("Waiting for earlier plays", waiting),
+                ("Could be saved because it may be a 5", five_save),
+                ("Could be saved because it may be a 2", two_save),
+                ("Could be saved because it may be critical", critical_save),
+                ("Could be prompted to play", int(meanings[int(MeaningKind.PROMPT)])),
+                (
+                    "Could be indirectly prompted to play",
+                    int(meanings[int(MeaningKind.FINESSE)]),
                 ),
-                "possibilities": _identity_text(mask),
-                "explanations": tuple(
-                    {"label": label, "possibilities": _identity_text(reason_mask)}
-                    for label, reason_mask in explanation_masks
-                    if reason_mask
-                ),
-            }
-        )
+                ("Supported as a useful clue touch", good_touch),
+                ("Known to be useless if it is", mask & trash_mask),
+            )
+            rows.append(
+                {
+                    "seat": seat,
+                    "hand_slot": slot,
+                    "slot": slot,
+                    "candidate_identity_mask": mask,
+                    "physical": format_card_identity(
+                        environment, physical_hands[seat, slot]
+                    ),
+                    "possibilities": _identity_text(mask),
+                    "explanations": tuple(
+                        {"label": label, "possibilities": _identity_text(reason)}
+                        for label, reason in explanation_masks
+                        if reason
+                    ),
+                }
+            )
     return tuple(rows)
 
 
@@ -219,6 +222,7 @@ def _player_rows(
         }
         for seat in range(environment.num_agents)
     )
+    physical_hands = _project_physical_truth(authority_state)
     hands = tuple(
         {
             "player_name": names_by_seat[seat],
@@ -227,7 +231,7 @@ def _player_rows(
                 {
                     "hand_slot": slot,
                     "physical_identity": format_card_identity(
-                        environment, authority_state.player_hands[seat, slot]
+                        environment, physical_hands[seat, slot]
                     ),
                 }
                 for slot in range(environment.hand_size)

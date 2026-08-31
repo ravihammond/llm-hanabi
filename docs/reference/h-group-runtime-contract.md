@@ -2,8 +2,9 @@
 
 The production H-Group Semantic Model (HSM) is a topology-specialized,
 batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md),
-as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md),
-governs this contract.
+as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md)
+and [ADR 0027](../adr/0027-hsm-retains-bounded-observer-variants.md), governs
+this contract.
 
 ## Interface and shapes
 
@@ -18,7 +19,7 @@ three Boolean masks of the same shape:
 - `violations`
 - `capacity_overflow`
 
-The narrow candidate interface returns masks only. It creates no candidate
+Candidate inspection returns masks only. It creates no candidate
 authority state, candidate `HSMState`, witness, or search result. The installed
 profiler may retain bounded explanation evidence from the same private
 classification call; that projection is not a training or package result.
@@ -39,6 +40,12 @@ transition.
 
 ## Classification rules
 
+Candidate inspection evaluates only the current actor's feasible outer
+variants. Rule evidence is reduced before hierarchy resolution: Follow must
+hold for every active variant, while one established variant Violation is
+sufficient. Mixed Follow/unclassified evidence remains `False/False` unless a
+Violation is established.
+
 The public classification has no `Unknown` value:
 
 | Follow | Violation | Meaning |
@@ -56,16 +63,26 @@ the selected action, reward, or environment transition.
 
 `HSMState` contains bounded current facts rather than a history:
 
-- public tokens, fireworks, discards, and Early Game status;
-- stable card locations and literal/meaning identity masks;
-- clue sources and their card notes; and
-- active Save, Play, Prompt, and Finesse routes with bounded prerequisites.
+- stable current-hand card IDs;
+- at most 32 symbolic outer-observer guards with Early Game state;
+- compact Good Touch facts tagged by exact variant membership;
+- compact Save, Play, Prompt, and Finesse Routes tagged by exact variant
+  membership; and
+- sticky lane-level Capacity Overflow.
 
-For a legal real action, `step_selected` first computes its classification from
-the pre-action state and then folds the real post-action consequences into the
-next state. Illegal lanes retain their current state. A terminal auto-reset
-lane is initialized directly from its returned reset authority state. Lanes
-are independent.
+Raw authority access is centralized in `authority.py`. Literal owner
+knowledge, positive clue touches, tokens, fireworks, discards, current card
+owner/slot, and current Route projections are derived at the call boundary and
+are not duplicated in persistent state. No Source or dense persistent
+literal/meaning table remains.
+
+For a legal real action, `step_selected` reuses the selected actor analysis and
+evaluates only the other outer observers for that selected action. Public hand
+compaction, clue knowledge, draw, fireworks, discards, and existing Route
+lifecycle advance regardless of classification. New convention facts are
+created only for an outer observer whose variants universally Follow. Illegal
+lanes retain their current state. A terminal auto-reset lane is initialized
+directly from its returned reset authority state. Lanes are independent.
 
 No replay history or search exists in the runtime HSM. There are no archive
 generations, replay checkpoints, retrospective solves, feasible-world tables,
@@ -79,11 +96,12 @@ or classifier output. Stale configuration input cannot enable it.
 
 ## Capacity contract
 
-All persistent storage is fixed-capacity and JAX-compatible. Source and route
-capacity exhaustion is explicit:
+All persistent storage is fixed-capacity and JAX-compatible. Variant, Good
+Touch fact, and Route capacity exhaustion is explicit:
 
 - the action that would require unavailable storage returns
   `capacity_overflow=True` and `False/False`;
+- selected semantic allocation is atomic and retains no partial new rows;
 - accepted state records a sticky lane-level overflow bit; and
 - subsequent classifications cannot silently treat the lost state as valid
   semantics.
@@ -130,9 +148,11 @@ action prefix through raw JAXMARL and `step_selected`, builds the acting
 player's legal mask once, and makes exactly one `[1,A]` profiled classifier
 call. The report contains current game state, card-belief meanings, legal
 action descriptions, retained rule evidence, classification masks, overflow,
-and measured phases. It contains no replay solve, search, hypothetical state,
-or candidate transition. Host-only physical card labels are display overlays
-and cannot affect classification.
+and measured phases. Card beliefs cover every valid card in every hand from
+the acting outer observer's exact variant relation. Marginal belief masks are
+presentation-only and never feed semantics. The report contains no replay
+solve, search, hypothetical state, or candidate transition. Host-only physical
+card labels are display overlays and cannot affect classification.
 
 Selected Rollout Timing loads complete committed histories, steps raw
 JAXMARL outside the timer, and times one compiled batched `step_selected` call
@@ -145,6 +165,12 @@ when `--json-output PATH` is supplied and always prints the human report.
 
 ## Exactness boundary
 
+Observer guards are conjunctions of per-card Candidate Identity Masks under
+exact public copy capacities and Hall feasibility. Semantically distinct
+guards are never approximated by merging equal marginals. Equal guarded
+relations may converge and reclaim their slot. If another exact distinction
+cannot fit within 32 rows, Capacity Overflow applies instead of approximation.
+
 The HSM trusts the raw authority inputs supplied at its interface. Correct
 Game Seed layout, seat mapping, action legality, terminal chronology, and
 physical score are independently checked when corpora are authored or
@@ -156,12 +182,12 @@ for the seed-parity and terminal-tail rules.
 
 ## Measured state and latency
 
-The bounded persistent state per lane is 10,789 bytes (2p), 12,194 bytes (3p),
-12,763 bytes (4p), and 14,167 bytes (5p). All are below the 15,461-byte
-prototype baseline.
+The bounded persistent state per lane is 5,387 bytes (2p), 5,392 bytes (3p),
+5,009 bytes (4p), and 5,013 bytes (5p).
 
-On an Apple M3 CPU with JAX 0.4.33, warm selected-action means for batch widths
-1, 2, 10, and 1,024 were 0.381, 0.661, 2.217, and 155.777 ms. The directly
-comparable 5p accepted-clue measurements improved on the prototype by 9.2%,
-6.6%, and 33.2% at widths 1, 2, and 1,024. No comparable latency or memory
-regression was observed. Measurement details are in the [timing contract](hsm-profiler-selected-rollout-timing.md).
+On an Apple M3 CPU with JAX 0.4.33, installed-profiler warm selected-turn means
+for 5p batch widths 1, 2, 10, and 1,024 were 2.578, 5.182, 26.893, and
+2,669.929 ms. The widest batch is 2.607 ms per game/turn (about 384
+game-turns/s). Every measured run had zero overflow, exactly one HSM call per
+timed turn, and fixed 5,013-byte per-game persistent state. Measurement details
+and peak RSS are in the [timing contract](hsm-profiler-selected-rollout-timing.md).

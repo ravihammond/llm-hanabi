@@ -4,6 +4,7 @@ supersedes:
   - "0024"
 amended_by:
   - "0026"
+  - "0027"
 amends:
   - "0018"
   - "0019"

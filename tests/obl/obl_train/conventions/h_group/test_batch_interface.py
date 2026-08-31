@@ -8,7 +8,9 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM, HSMClassification, HSMUpdate
+from obl.obl_train.conventions.h_group.machine import _step_selected_width
 from obl.obl_train.conventions.h_group.topology import Topology
+from obl.obl_train.conventions.h_group.types import RouteKind
 
 
 def _reset_batch(num_players: int, batch_size: int):
@@ -84,6 +86,42 @@ def test_selected_action_matrix_marks_unsupported_legal_plays_as_violations() ->
 
 
 @pytest.mark.jax
+def test_actor_variants_require_universal_follow_and_preserve_any_violation() -> None:
+    """Mixed variant evidence follows universally and violates existentially."""
+
+    topology = Topology.standard(2)
+    _, authority = _reset_batch(2, 1)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 2].set(0),
+        variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
+            state.variant_guard_masks[0, 0]
+        ),
+        variant_early_game=state.variant_early_game.at[0, 2].set(True),
+        route_variant_bits=state.route_variant_bits.at[0, 0].set(1 | (1 << 2)),
+        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
+        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
+    )
+    play = jnp.asarray([[topology.hand_size]], dtype=jnp.int32)
+    legal = jnp.asarray([[True]])
+
+    universal = machine.evaluate_actions(state, authority, play, legal)
+    mixed = machine.evaluate_actions(
+        state.replace(route_variant_bits=state.route_variant_bits.at[0, 0].set(1)),
+        authority,
+        play,
+        legal,
+    )
+
+    assert universal.follows.tolist() == [[True]]
+    assert universal.violations.tolist() == [[False]]
+    assert mixed.follows.tolist() == [[False]]
+    assert mixed.violations.tolist() == [[True]]
+
+
+@pytest.mark.jax
 def test_selected_batch_advances_one_real_state_per_game() -> None:
     """A `[B,1]` selected call classifies and advances independent games."""
 
@@ -116,6 +154,39 @@ def test_selected_batch_advances_one_real_state_per_game() -> None:
         [1, 2, 3, 4, 10],
         [1, 2, 3, 4, 10],
     ]
+
+
+@pytest.mark.jax
+def test_live_high_variant_selects_the_exact_full_width_dispatch() -> None:
+    """The fast tier falls back to all 32 rows when a high row is live."""
+
+    topology = Topology.standard(2)
+    environment, before = _reset_batch(2, 1)
+    selected = jnp.asarray([topology.hand_size], dtype=jnp.int32)
+    actions = {
+        "agent_0": selected,
+        "agent_1": jnp.asarray([topology.noop_action_id], dtype=jnp.int32),
+    }
+    keys = jax.random.split(jax.random.PRNGKey(13), 1)
+    _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
+    machine = HSM(topology)
+    state = machine.initialize(before)
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 8].set(0),
+        variant_guard_masks=state.variant_guard_masks.at[0, 8].set(
+            state.variant_guard_masks[0, 0]
+        ),
+        variant_early_game=state.variant_early_game.at[0, 8].set(True),
+    )
+    arguments = (state, before, after, selected, jnp.asarray([True]), dones["__all__"])
+
+    tiered = machine.step_selected(*arguments)
+    full = _step_selected_width(machine, *arguments, 32)
+
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(jax.tree.leaves(tiered), jax.tree.leaves(full))
+    )
 
 
 @pytest.mark.jax
@@ -165,8 +236,9 @@ def test_selected_games_retain_independent_persistent_state() -> None:
     machine = HSM(topology)
     clue = _first_legal_clue(environment, authority, topology)
 
+    initial = machine.initialize(authority)
     result = machine.step_selected(
-        machine.initialize(authority),
+        initial,
         authority,
         authority,
         jnp.asarray([clue, clue], dtype=jnp.int32),
@@ -174,8 +246,12 @@ def test_selected_games_retain_independent_persistent_state() -> None:
         jnp.asarray([False, False]),
     )
 
-    assert jnp.sum(result.next_state.source_active, axis=1).tolist() == [1, 0]
-    assert result.next_state.early_game.tolist() == [True, True]
+    assert all(
+        jnp.array_equal(observed[1], expected[1])
+        for observed, expected in zip(
+            jax.tree.leaves(result.next_state), jax.tree.leaves(initial)
+        )
+    )
 
 
 @pytest.mark.jax
@@ -189,9 +265,9 @@ def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
     fresh = jax.tree.map(lambda value: value[None], fresh)
     machine = HSM(topology)
     stale = machine.initialize(before).replace(
-        early_game=jnp.asarray([False]),
+        variant_early_game=jnp.zeros((1, 32), dtype=jnp.bool_),
         capacity_overflow=jnp.asarray([True]),
-        source_active=jnp.ones((1, 64), dtype=jnp.bool_),
+        good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32),
     )
 
     result = machine.step_selected(
@@ -213,14 +289,14 @@ def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
 
 
 @pytest.mark.jax
-def test_catalogue_reports_capacity_overflow_as_unclassified() -> None:
-    """A legal clue that cannot allocate a Source returns overflow only."""
+def test_catalogue_reports_capacity_overflow_without_mutation() -> None:
+    """A candidate clue that cannot allocate a fact is read-only overflow."""
 
     topology = Topology.standard(2)
     environment, authority = _reset_batch(2, 1)
     machine = HSM(topology)
     state = machine.initialize(authority).replace(
-        source_active=jnp.ones((1, 64), dtype=jnp.bool_)
+        good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32)
     )
     clue = _first_legal_clue(environment, authority, topology)
 
@@ -232,6 +308,28 @@ def test_catalogue_reports_capacity_overflow_as_unclassified() -> None:
     )
 
     assert result.capacity_overflow.tolist() == [[True]]
+    assert result.follows.tolist() == [[False]]
+    assert result.violations.tolist() == [[False]]
+    assert not bool(state.capacity_overflow[0])
+
+
+@pytest.mark.jax
+def test_sticky_overflow_does_not_mark_masked_actions() -> None:
+    """Existing lane overflow remains silent outside authority legality."""
+
+    topology = Topology.standard(2)
+    _, authority = _reset_batch(2, 1)
+    machine = HSM(topology)
+    state = machine.initialize(authority).replace(capacity_overflow=jnp.asarray([True]))
+
+    result = machine.evaluate_actions(
+        state,
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        jnp.asarray([[False]]),
+    )
+
+    assert result.capacity_overflow.tolist() == [[False]]
     assert result.follows.tolist() == [[False]]
     assert result.violations.tolist() == [[False]]
 
@@ -251,7 +349,7 @@ def test_selected_capacity_overflow_is_sticky_in_state_and_result() -> None:
     _, after, _, dones, _ = jax.vmap(environment.step)(key, before, actions)
     machine = HSM(topology)
     state = machine.initialize(before).replace(
-        source_active=jnp.ones((1, 64), dtype=jnp.bool_)
+        good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32)
     )
 
     result = machine.step_selected(

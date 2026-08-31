@@ -167,9 +167,24 @@ _Avoid_: Dynamic player axis, reusable all-player executable
 
 **HSMState**:
 The bounded persistent current convention state for a batch of games,
-including literal card domains, sources, routes, public game facts, and a
-sticky Capacity Overflow bit. It contains no replay history or search state.
+including stable hand card IDs, symbolic observer variants, compact Good Touch
+facts, membership-tagged Routes, and a sticky Capacity Overflow bit. Literal
+knowledge and public game facts are projected from authority rather than
+duplicated. It contains no replay history or search state.
 _Avoid_: HSM Archive State, event log, checkpoint tape
+
+**Safe Projection**:
+The authority-firewalled, observer-relative facts supplied to semantic rules.
+For outer observer `O` modeling subject `S`, `O`'s hand uses the active variant
+guard, `S`'s hand uses modeled owner self-knowledge, and every other hand uses
+visible Physical Card Identity.
+_Avoid_: Raw authority state, persistent physical truth table
+
+**Observer Variant**:
+One bounded symbolic possibility for an outer observer's current hidden hand,
+stored as Candidate Identity Masks with exact remaining-copy and Hall
+constraints. Facts and Routes identify the variants under which they apply.
+_Avoid_: Complete world, deck world, marginal-only observer row
 
 **HSM Classification**:
 The three same-shape Boolean masks returned for a fixed action catalogue:
@@ -195,8 +210,9 @@ _Avoid_: Unknown, neutral enum, unresolved result
 
 **Capacity Overflow**:
 The explicit signal that fixed-capacity current state cannot represent a
-required source or route update. The overflowing action is `False/False`, and
-the accepted lane records overflow as sticky operational evidence.
+required observer variant, Good Touch fact, or Route update. The overflowing
+action is `False/False`; no partial convention interpretation is committed,
+and the accepted lane records overflow as sticky operational evidence.
 _Avoid_: Unknown classification, silent truncation, verifier failure
 
 **Forward Classifier**:
@@ -236,20 +252,22 @@ The packed set of possible Physical Card Identities currently retained for a
 valid card.
 _Avoid_: Probability distribution, invalid identity sentinel
 
-**Source**:
-The bounded current record of one accepted clue's focus and card-note effects.
-Sources provide provenance for active meanings without retaining replay
-history.
-_Avoid_: Historical action tape, search branch, explanation document
-
 **Route**:
-A bounded current Save, Play, Prompt, or Finesse prescription with its owner,
-focus, candidates, prerequisites, and source.
+A bounded current Save, Play, Prompt, or Finesse prescription with a stable
+focus, candidates, prerequisites, cursor, and exact Observer Variant
+membership.
 _Avoid_: Search path, action sequence, replay connection graph
 
+**Good Touch Fact**:
+A compact stable-card identity support record tagged with exact Observer
+Variant membership. It retains side-card Good Touch meaning without a Source
+or dense card-meaning table.
+_Avoid_: Clue history, Source, untagged observer meaning
+
 **Early Game**:
-The period before any current non-Trash chop card has been discarded.
-Known-Trash discards do not end it.
+The observer-relative period before any current non-Trash chop card has been
+discarded. It is retained on each Observer Variant; known-Trash discards do not
+end it.
 _Avoid_: Period before any discard, no-discard opening
 
 **Good Touch**:

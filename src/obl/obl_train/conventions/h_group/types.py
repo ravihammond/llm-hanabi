@@ -12,9 +12,8 @@ from flax import struct
 MAX_CARDS = 50
 NUM_IDENTITIES = 25
 MAX_PREREQUISITES = 4
-MAX_SOURCES = 64
-SOURCE_WORDS = 2
-NUM_MEANINGS = 6
+MAX_OBSERVER_VARIANTS = 32
+MAX_GOOD_TOUCH_FACTS = 64
 FULL_IDENTITY_MASK = jnp.uint32((1 << NUM_IDENTITIES) - 1)
 
 
@@ -28,7 +27,7 @@ class ActionKind(IntEnum):
 
 
 class CardZone(IntEnum):
-    """Current physical zone for a Stable Card ID."""
+    """Transient physical zone derived from public authority facts."""
 
     UNBORN = 0
     HAND = 1
@@ -46,6 +45,18 @@ class RouteKind(IntEnum):
     FINESSE = 4
 
 
+class MeaningKind(IntEnum):
+    """Bounded reasons projected from facts and routes."""
+
+    PLAY_READY = 0
+    PLAY_WAITING = 1
+    SAVE = 2
+    GOOD_TOUCH = 3
+    PROMPT = 4
+    FINESSE = 5
+
+
+NUM_MEANINGS = len(MeaningKind)
 ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3], dtype=jnp.int8)
 ROUTE_EXPECTS_PLAY_TABLE = jnp.asarray(
     [False, False, True, True, True], dtype=jnp.bool_
@@ -55,51 +66,58 @@ ROUTE_IS_SAVE_TABLE = jnp.asarray([False, True, False, False, False], dtype=jnp.
 
 @struct.dataclass
 class HSMState:
-    """Bounded persistent convention state for a batch of games."""
+    """Bounded persistent observer-relative convention state."""
 
-    information_tokens: jax.Array
-    fireworks: jax.Array
-    discard_counts: jax.Array
-    early_game: jax.Array
     hand_card_ids: jax.Array
-    card_valid: jax.Array
-    card_zone: jax.Array
-    card_owner: jax.Array
-    card_slot: jax.Array
-    literal_identity_masks: jax.Array
-    literal_gotten: jax.Array
-    meaning_identity_masks: jax.Array
-    card_source_mask_words: jax.Array
-    source_active: jax.Array
-    source_focus_card_id: jax.Array
-    source_recipient: jax.Array
-    source_good_touch_accepted: jax.Array
-    source_note_card_ids: jax.Array
-    source_recipient_note_masks: jax.Array
-    source_outside_note_masks: jax.Array
-    route_active: jax.Array
-    route_kind: jax.Array
-    route_priority: jax.Array
-    route_owner: jax.Array
+    variant_outer: jax.Array
+    variant_guard_masks: jax.Array
+    variant_early_game: jax.Array
+    good_touch_card_id: jax.Array
+    good_touch_identity_mask: jax.Array
+    good_touch_variant_bits: jax.Array
+    route_variant_bits: jax.Array
     route_focus_card_id: jax.Array
-    route_candidate_card_id: jax.Array
+    route_identity_mask: jax.Array
+    route_final_kind: jax.Array
     route_candidate_card_ids: jax.Array
     route_candidate_counts: jax.Array
     route_candidate_indices: jax.Array
-    route_identity_mask: jax.Array
     route_prerequisite_identity_masks: jax.Array
     route_prerequisite_kinds: jax.Array
     route_prerequisite_owners: jax.Array
     route_prerequisite_count: jax.Array
     route_cursor: jax.Array
-    route_source_id: jax.Array
     capacity_overflow: jax.Array
 
 
 @struct.dataclass
-class _PreAction:
-    """Private transient action facts used by semantic functions."""
+class _SafeProjection:
+    """Authority-firewalled facts for one outer-observer subject model."""
 
+    outer_observer: jax.Array
+    subject_player: jax.Array
+    variant_index: jax.Array
+    variant_active: jax.Array
+    hand_card_ids: jax.Array
+    identity_masks: jax.Array
+    literal_masks: jax.Array
+    gotten: jax.Array
+    meaning_masks: jax.Array
+    early_game: jax.Array
+    route_slots_available: jax.Array
+    good_touch_slots_available: jax.Array
+    capacity_overflow: jax.Array
+    public_fireworks: jax.Array
+    public_discards: jax.Array
+    public_tokens: jax.Array
+    outer_copy_capacities: jax.Array
+
+
+@struct.dataclass
+class _PreAction:
+    """Private safe action projection consumed by semantic functions."""
+
+    view: _SafeProjection
     active: jax.Array
     actor: jax.Array
     action_kind: jax.Array
@@ -110,19 +128,21 @@ class _PreAction:
     touched_card_mask: jax.Array
     focus_card_id: jax.Array
     focus_visible_identity_mask: jax.Array
-    observer_identity_masks: jax.Array
-    observer_meaning_masks: jax.Array
 
 
 @struct.dataclass
-class _PostAction:
-    """Private transient real-action outcome used only for advancement."""
+class _PublicTransition:
+    """Private public result of one accepted authority transition."""
 
     accepted: jax.Array
     next_player: jax.Array
-    information_tokens: jax.Array
-    fireworks: jax.Array
-    discard_counts: jax.Array
+    next_hand_card_ids: jax.Array
+    owner_identity_masks: jax.Array
+    removed_card_id: jax.Array
+    removed_slot: jax.Array
+    public_fireworks: jax.Array
+    public_discards: jax.Array
+    public_tokens: jax.Array
     terminal: jax.Array
     revealed_identity: jax.Array
     play_successful: jax.Array

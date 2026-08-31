@@ -6,10 +6,11 @@ five-player games. It does not load a policy or choose actions.
 
 ## Execution sequence
 
-For `--num-games N`, the profiler loads corpus entries and Game Seeds
-`0..N-1`, resets a raw JAXMARL batch, initializes one topology-specific
-`HSMState`, and compiles `HSM.step_selected` for that player count and batch
-width. Initialization and compilation are measured separately.
+For `--num-games N`, the profiler fills the requested batch from committed
+corpus seed/history pairs, repeating the ten pairs in order for wider scaling
+checks. It resets raw JAXMARL, initializes one topology-specific `HSMState`,
+and compiles `HSM.step_selected` for that player count and batch width.
+Initialization and compilation are measured separately.
 
 At each synchronized turn the profiler:
 
@@ -56,36 +57,27 @@ an instrumentation floor and must not be subtracted as an exact HSM cost.
 
 ## Measured production baseline
 
-Measurements below used an Apple M3 (`Mac15,3`, 16 GB), macOS 26.3.1, JAX
-0.4.33 CPU/TFRT. Compilation was excluded and each standalone operation had
-five warm-up calls.
+Measurements below used the installed command on an Apple M3 CPU with JAX
+0.4.33. Each width ran in a fresh process under `/usr/bin/time -l`:
 
-One real accepted 5p clue through `step_selected`:
+```text
+uv run hsm-profiler --time-rollout --num-players 5 --num-games WIDTH \
+  --json-output RESULT.json
+```
 
-| Batch | Mean ms (30 calls) | Median ms | Persistent state bytes |
-| ---: | ---: | ---: | ---: |
-| 1 | 0.381483 | 0.377417 | 14,167 |
-| 2 | 0.661258 | 0.658375 | 28,334 |
-| 10 | 2.216660 | 2.220271 | 141,670 |
-| 1,024 | 155.777433 | 153.875188 | 14,507,008 |
+Compilation is excluded from every warm turn. Mean, p95, and maximum cover all
+53 synchronized turns at widths 1 and 2 and all 56 turns at widths 10 and
+1,024. Peak RSS includes Python, JAX, both exact compiled variant tiers, and
+transient workspaces; it is not persistent HSM state.
 
-One warm complete legal-action catalogue call through `evaluate_actions`:
+| Games | Compile s | Warm mean ms | p95 ms | Max ms | Peak RSS bytes | Persistent bytes total |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.452486 | 2.578285 | 3.308375 | 13.499667 | 1,751,203,840 | 5,013 |
+| 2 | 11.980633 | 5.181804 | 6.294167 | 17.599625 | 1,834,942,464 | 10,026 |
+| 10 | 12.402646 | 26.892511 | 27.487208 | 39.441458 | 1,776,238,592 | 50,130 |
+| 1,024 | 12.479225 | 2,669.929377 | 2,742.491250 | 3,010.118542 | 2,673,934,336 | 5,133,312 |
 
-| Players | Action width | Legal actions | Mean ms (50 calls) | Median ms |
-| ---: | ---: | ---: | ---: | ---: |
-| 2 | 21 | 12 | 1.160113 | 1.174250 |
-| 3 | 31 | 19 | 1.716689 | 1.730083 |
-| 4 | 39 | 23 | 1.275817 | 1.281230 |
-| 5 | 49 | 26 | 1.621994 | 1.633021 |
-
-The comparable prototype reported 0.420, 0.708, and 233.20 ms for selected
-batch widths 1, 2, and 1,024, with 15,461 state bytes per lane. Production is
-9.2%, 6.6%, and 33.2% faster at those widths and uses 8.4% less 5p state
-memory. No comparable regression was observed. The 3p catalogue has more
-Good-Touch card subsets than 4p because its hand size is five rather than four;
-action width alone therefore does not order catalogue latency.
-
-A two-game installed-command smoke for 2p through 5p measured mean Timed Turns
-between 0.865 and 1.034 ms with zero capacity overflow. These are end-to-end
-profiler observations and are not directly interchangeable with the isolated
-microbenchmarks above.
+Every run reported zero Capacity Overflow and exactly one HSM call per timed
+turn. Persistent storage is exactly 5,013 bytes per 5p game and therefore
+linear in batch width; it does not grow with turn count. The 1,024-game result
+is 2.607 ms per game/turn, or about 384 game-turns/s on this CPU.

@@ -26,12 +26,11 @@ from .types import (
     NUM_IDENTITIES,
     ActionKind,
     _PreAction,
-    HSMState,
+    _SafeProjection,
 )
 from .save_semantics import SaveProjection, save_principle_lanes
-from .source_state import source_capacity_available
 from .topology import Topology
-from .route_state import effective_gotten
+from .route_state import card_owner_and_slot
 
 
 @struct.dataclass
@@ -50,7 +49,7 @@ class ClueAnalysis:
     capacity_ok: jnp.ndarray
 
 
-def empty_clue_analysis(summary: HSMState) -> ClueAnalysis:
+def empty_clue_analysis(summary: _SafeProjection) -> ClueAnalysis:
     """Return a cheap neutral analysis for homogeneous non-clue batches."""
 
     batch_size = summary.early_game.shape[0]
@@ -103,7 +102,7 @@ def empty_clue_analysis(summary: HSMState) -> ClueAnalysis:
 
 
 def direct_clue_routes(
-    summary: HSMState, pre: _PreAction
+    summary: _SafeProjection, pre: _PreAction
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Return supported identity lanes and recognized direct-Play lanes."""
 
@@ -112,7 +111,7 @@ def direct_clue_routes(
     supported = (pre.focus_visible_identity_mask[:, None] & bits[None, :]) != 0
     colors = identity_axis // 5
     ranks = identity_axis % 5
-    playable = summary.fireworks[:, colors] == ranks[None, :]
+    playable = summary.public_fireworks[:, colors] == ranks[None, :]
     is_clue = pre.action_kind >= int(ActionKind.REVEAL_COLOR)
     focus_valid = (
         (pre.focus_card_id >= 0)
@@ -125,7 +124,7 @@ def direct_clue_routes(
 
 
 def _canonical_focus(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     touched_cards: jnp.ndarray,
 ) -> jnp.ndarray:
@@ -139,7 +138,7 @@ def _canonical_focus(
     hands = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
     touched = (hands >= 0) & touched_cards[batch[:, None], safe_cards]
-    gotten = effective_gotten(summary)[batch[:, None], safe_cards]
+    gotten = summary.gotten[batch[:, None], safe_cards]
     newly_touched = touched & ~gotten
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     chop_slot = jnp.min(
@@ -163,21 +162,21 @@ def _canonical_focus(
 
 
 def _sibling_clue_pre(
-    summary: HSMState, pre: _PreAction
+    summary: _SafeProjection, pre: _PreAction
 ) -> tuple[_PreAction, jnp.ndarray]:
     """Construct the focus card's other literal color/rank clue."""
 
     identity = jnp.argmax(
-        ((pre.focus_visible_identity_mask[:, None] >> jnp.arange(25)) & 1).astype(
-            jnp.int8
-        ),
+        (
+            (pre.focus_visible_identity_mask[:, None] >> jnp.arange(NUM_IDENTITIES)) & 1
+        ).astype(jnp.int8),
         axis=1,
     )
     sibling_is_color = ~pre.clue_is_color
     sibling_value = jnp.where(sibling_is_color, identity // 5, identity % 5)
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    support = (pre.observer_identity_masks[:, :, None] & bits) != 0
+    support = (summary.identity_masks[:, :, None] & bits) != 0
     matches = jnp.where(
         sibling_is_color[:, None],
         identities[None, :] // 5 == sibling_value[:, None],
@@ -186,12 +185,13 @@ def _sibling_clue_pre(
     target = jnp.clip(
         pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
     )
-    target_card = summary.card_owner == target[:, None]
+    card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
+    target_card = card_owner == target[:, None]
     touched = target_card & jnp.any(support & matches[:, None, :], axis=2)
     focus = _canonical_focus(summary, pre, touched)
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     safe_focus = jnp.clip(focus.astype(jnp.int32), 0, MAX_CARDS - 1)
-    focus_mask = pre.observer_identity_masks[batch, safe_focus]
+    focus_mask = summary.identity_masks[batch, safe_focus]
     action_kind = jnp.where(
         sibling_is_color,
         int(ActionKind.REVEAL_COLOR),
@@ -234,7 +234,7 @@ def _projection_at(
 
 
 def analyze_clue(
-    summary: HSMState,
+    summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
     context: GoodTouchContext | None = None,
@@ -283,9 +283,8 @@ def analyze_clue(
         + unique_connection_count(plan)
         + jnp.any(save.valid, axis=1).astype(jnp.int8)
     )
-    available_slots = jnp.sum(~summary.route_active, axis=1)
-    capacity_ok = (required_slots <= available_slots) & source_capacity_available(
-        summary
+    capacity_ok = (required_slots <= summary.route_slots_available) & (
+        summary.good_touch_slots_available > 0
     )
     return ClueAnalysis(
         direct_play_lanes=direct,

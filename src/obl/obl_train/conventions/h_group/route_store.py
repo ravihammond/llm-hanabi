@@ -1,51 +1,34 @@
-"""Canonical fixed-capacity storage for forward convention routes."""
+"""Canonical fixed-capacity storage for observer-tagged Routes."""
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
-from .types import (
-    MAX_PREREQUISITES,
-    ROUTE_PRIORITY_TABLE,
-    HSMState,
-)
+from .types import MAX_PREREQUISITES, HSMState
 
 
 def empty_routes(
     batch_size: int, route_capacity: int, hand_size: int
 ) -> dict[str, jnp.ndarray]:
-    """Create canonical empty fixed-capacity route arrays."""
+    """Create canonical empty compact Route arrays."""
 
     shape = (batch_size, route_capacity)
+    prerequisites = shape + (MAX_PREREQUISITES,)
     return {
-        "route_active": jnp.zeros(shape, dtype=jnp.bool_),
-        "route_kind": jnp.zeros(shape, dtype=jnp.uint8),
-        "route_priority": jnp.zeros(shape, dtype=jnp.uint8),
-        "route_owner": jnp.full(shape, -1, dtype=jnp.int8),
+        "route_variant_bits": jnp.zeros(shape, dtype=jnp.uint32),
         "route_focus_card_id": jnp.full(shape, -1, dtype=jnp.int8),
-        "route_candidate_card_id": jnp.full(shape, -1, dtype=jnp.int8),
-        "route_candidate_card_ids": jnp.full(
-            shape + (MAX_PREREQUISITES, hand_size), -1, dtype=jnp.int8
-        ),
-        "route_candidate_counts": jnp.zeros(
-            shape + (MAX_PREREQUISITES,), dtype=jnp.int8
-        ),
-        "route_candidate_indices": jnp.zeros(
-            shape + (MAX_PREREQUISITES,), dtype=jnp.int8
-        ),
         "route_identity_mask": jnp.zeros(shape, dtype=jnp.uint32),
-        "route_prerequisite_identity_masks": jnp.zeros(
-            shape + (MAX_PREREQUISITES,), dtype=jnp.uint32
+        "route_final_kind": jnp.zeros(shape, dtype=jnp.int8),
+        "route_candidate_card_ids": jnp.full(
+            prerequisites + (hand_size,), -1, dtype=jnp.int8
         ),
-        "route_prerequisite_kinds": jnp.zeros(
-            shape + (MAX_PREREQUISITES,), dtype=jnp.uint8
-        ),
-        "route_prerequisite_owners": jnp.full(
-            shape + (MAX_PREREQUISITES,), -1, dtype=jnp.int8
-        ),
+        "route_candidate_counts": jnp.zeros(prerequisites, dtype=jnp.int8),
+        "route_candidate_indices": jnp.zeros(prerequisites, dtype=jnp.int8),
+        "route_prerequisite_identity_masks": jnp.zeros(prerequisites, dtype=jnp.uint32),
+        "route_prerequisite_kinds": jnp.zeros(prerequisites, dtype=jnp.int8),
+        "route_prerequisite_owners": jnp.full(prerequisites, -1, dtype=jnp.int8),
         "route_prerequisite_count": jnp.zeros(shape, dtype=jnp.int8),
         "route_cursor": jnp.zeros(shape, dtype=jnp.int8),
-        "route_source_id": jnp.full(shape, -1, dtype=jnp.int8),
     }
 
 
@@ -55,7 +38,7 @@ def _write_slot(
     enabled: jnp.ndarray,
     value: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Conditionally write one route slot independently for every game."""
+    """Conditionally write one Route slot in each game lane."""
 
     batch = jnp.arange(array.shape[0], dtype=jnp.int32)
     current = array[batch, slot]
@@ -65,8 +48,8 @@ def _write_slot(
     )
 
 
-def _equal_route_field(stored: jnp.ndarray, incoming: jnp.ndarray) -> jnp.ndarray:
-    """Compare a stored route field with one incoming batched value."""
+def _equal_field(stored: jnp.ndarray, incoming: jnp.ndarray) -> jnp.ndarray:
+    """Compare every stored row with one incoming batched value."""
 
     equal = stored == incoming[:, None, ...]
     if equal.ndim > 2:
@@ -77,11 +60,9 @@ def _equal_route_field(stored: jnp.ndarray, incoming: jnp.ndarray) -> jnp.ndarra
 def _matching_route(
     summary: HSMState,
     *,
-    kind: jnp.ndarray,
-    owner: jnp.ndarray,
+    variant_bits: jnp.ndarray,
     focus_card_id: jnp.ndarray,
-    candidate_card_id: jnp.ndarray,
-    source_id: jnp.ndarray,
+    final_kind: jnp.ndarray,
     prerequisite_masks: jnp.ndarray,
     candidate_card_ids: jnp.ndarray,
     candidate_counts: jnp.ndarray,
@@ -90,14 +71,12 @@ def _matching_route(
     prerequisite_owners: jnp.ndarray,
     prerequisite_count: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Match complete future behavior while deliberately excluding identity."""
+    """Match identical future behavior and exact guard applicability."""
 
     fields = (
-        (summary.route_kind, kind),
-        (summary.route_owner, owner),
+        (summary.route_variant_bits, variant_bits),
         (summary.route_focus_card_id, focus_card_id),
-        (summary.route_candidate_card_id, candidate_card_id),
-        (summary.route_source_id, source_id),
+        (summary.route_final_kind, final_kind),
         (summary.route_prerequisite_identity_masks, prerequisite_masks),
         (summary.route_candidate_card_ids, candidate_card_ids),
         (summary.route_candidate_counts, candidate_counts),
@@ -106,9 +85,9 @@ def _matching_route(
         (summary.route_prerequisite_owners, prerequisite_owners),
         (summary.route_prerequisite_count, prerequisite_count),
     )
-    same = summary.route_active & (summary.route_cursor == 0)
+    same = (summary.route_variant_bits != 0) & (summary.route_cursor == 0)
     for stored, incoming in fields:
-        same &= _equal_route_field(stored, incoming)
+        same &= _equal_field(stored, incoming)
     return same
 
 
@@ -116,12 +95,10 @@ def insert_route(
     summary: HSMState,
     *,
     valid: jnp.ndarray,
-    kind: jnp.ndarray,
-    owner: jnp.ndarray,
+    variant_bits: jnp.ndarray,
     focus_card_id: jnp.ndarray,
-    candidate_card_id: jnp.ndarray,
     identity_mask: jnp.ndarray,
-    source_id: jnp.ndarray,
+    final_kind: jnp.ndarray,
     prerequisite_masks: jnp.ndarray,
     candidate_card_ids: jnp.ndarray,
     candidate_counts: jnp.ndarray,
@@ -130,53 +107,52 @@ def insert_route(
     prerequisite_owners: jnp.ndarray,
     prerequisite_count: jnp.ndarray,
 ) -> HSMState:
-    """Merge an identical route or reuse the first inactive route slot."""
+    """Merge a compatible identity lane or allocate one complete Route."""
 
-    matching = _matching_route(
-        summary,
-        kind=kind,
-        owner=owner,
-        focus_card_id=focus_card_id,
-        candidate_card_id=candidate_card_id,
-        source_id=source_id,
-        prerequisite_masks=prerequisite_masks,
-        candidate_card_ids=candidate_card_ids,
-        candidate_counts=candidate_counts,
-        candidate_indices=candidate_indices,
-        prerequisite_kinds=prerequisite_kinds,
-        prerequisite_owners=prerequisite_owners,
-        prerequisite_count=prerequisite_count,
-    )
+    route_args = {
+        "variant_bits": variant_bits,
+        "focus_card_id": focus_card_id,
+        "final_kind": final_kind,
+        "prerequisite_masks": prerequisite_masks,
+        "candidate_card_ids": candidate_card_ids,
+        "candidate_counts": candidate_counts,
+        "candidate_indices": candidate_indices,
+        "prerequisite_kinds": prerequisite_kinds,
+        "prerequisite_owners": prerequisite_owners,
+        "prerequisite_count": prerequisite_count,
+    }
+    matching = _matching_route(summary, **route_args)
     has_match = jnp.any(matching, axis=1)
     merge_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    merged_mask = summary.route_identity_mask[batch, merge_slot] | identity_mask
+    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)
+    merged_identity = summary.route_identity_mask[batch, merge_slot] | identity_mask
     identity_masks = _write_slot(
-        summary.route_identity_mask, merge_slot, valid & has_match, merged_mask
+        summary.route_identity_mask, merge_slot, valid & has_match, merged_identity
     )
-
-    free = ~summary.route_active
+    free = summary.route_variant_bits == 0
     has_free = jnp.any(free, axis=1)
     slot = jnp.argmax(free.astype(jnp.int8), axis=1)
-    insert = valid & ~has_match & has_free
-    priority = ROUTE_PRIORITY_TABLE[kind.astype(jnp.int32)]
+    insert = valid & (variant_bits != 0) & ~has_match & has_free
     values = {
-        "route_active": (valid, summary.route_active),
-        "route_kind": (kind, summary.route_kind),
-        "route_priority": (priority, summary.route_priority),
-        "route_owner": (owner, summary.route_owner),
+        "route_variant_bits": (variant_bits, summary.route_variant_bits),
         "route_focus_card_id": (focus_card_id, summary.route_focus_card_id),
-        "route_candidate_card_id": (candidate_card_id, summary.route_candidate_card_id),
+        "route_identity_mask": (identity_mask, identity_masks),
+        "route_final_kind": (final_kind, summary.route_final_kind),
+        "route_prerequisite_identity_masks": (
+            prerequisite_masks,
+            summary.route_prerequisite_identity_masks,
+        ),
         "route_candidate_card_ids": (
             candidate_card_ids,
             summary.route_candidate_card_ids,
         ),
-        "route_candidate_counts": (candidate_counts, summary.route_candidate_counts),
-        "route_candidate_indices": (candidate_indices, summary.route_candidate_indices),
-        "route_identity_mask": (identity_mask, identity_masks),
-        "route_prerequisite_identity_masks": (
-            prerequisite_masks,
-            summary.route_prerequisite_identity_masks,
+        "route_candidate_counts": (
+            candidate_counts,
+            summary.route_candidate_counts,
+        ),
+        "route_candidate_indices": (
+            candidate_indices,
+            summary.route_candidate_indices,
         ),
         "route_prerequisite_kinds": (
             prerequisite_kinds,
@@ -191,15 +167,45 @@ def insert_route(
             summary.route_prerequisite_count,
         ),
         "route_cursor": (jnp.zeros_like(prerequisite_count), summary.route_cursor),
-        "route_source_id": (source_id, summary.route_source_id),
     }
     written = {
         name: _write_slot(stored, slot, insert, incoming)
         for name, (incoming, stored) in values.items()
     }
+    failed = valid & (variant_bits != 0) & ~has_match & ~has_free
     return summary.replace(
-        **written,
-        capacity_overflow=(
-            summary.capacity_overflow | (valid & ~has_match & ~has_free)
+        **written, capacity_overflow=summary.capacity_overflow | failed
+    )
+
+
+def clear_route_membership(summary: HSMState, clear_bits: jnp.ndarray) -> HSMState:
+    """Clear selected variant memberships and reclaim empty Route rows."""
+
+    bits = summary.route_variant_bits & ~clear_bits[:, None]
+    keep = bits != 0
+    return summary.replace(
+        route_variant_bits=bits,
+        route_focus_card_id=jnp.where(keep, summary.route_focus_card_id, -1),
+        route_identity_mask=jnp.where(keep, summary.route_identity_mask, 0),
+        route_final_kind=jnp.where(keep, summary.route_final_kind, 0),
+        route_candidate_card_ids=jnp.where(
+            keep[..., None, None], summary.route_candidate_card_ids, -1
         ),
+        route_candidate_counts=jnp.where(
+            keep[..., None], summary.route_candidate_counts, 0
+        ),
+        route_candidate_indices=jnp.where(
+            keep[..., None], summary.route_candidate_indices, 0
+        ),
+        route_prerequisite_identity_masks=jnp.where(
+            keep[..., None], summary.route_prerequisite_identity_masks, 0
+        ),
+        route_prerequisite_kinds=jnp.where(
+            keep[..., None], summary.route_prerequisite_kinds, 0
+        ),
+        route_prerequisite_owners=jnp.where(
+            keep[..., None], summary.route_prerequisite_owners, -1
+        ),
+        route_prerequisite_count=jnp.where(keep, summary.route_prerequisite_count, 0),
+        route_cursor=jnp.where(keep, summary.route_cursor, 0),
     )

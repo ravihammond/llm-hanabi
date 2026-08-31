@@ -1,4 +1,4 @@
-"""Bounded forward H-Group Semantic Model."""
+"""Bounded observer-relative H-Group Semantic Model."""
 
 from __future__ import annotations
 
@@ -10,73 +10,63 @@ import jax.numpy as jnp
 
 from .authority import (
     _ActionFacts,
-    _BoundaryFacts,
     _initialize_state,
-    _project_actions,
-    _project_outcome,
+    _project_public_transition,
+    _project_safe_actions,
 )
 from .clue_analysis import ClueAnalysis, analyze_clue
-from .clue_update import apply_accepted_clue
+from .clue_update import apply_following_clue, prepare_following_clue_variants
 from .discard_semantics import classify_discard
 from .early_game_semantics import qualifying_clue_remains
 from .good_touch_semantics import GoodTouchContext, good_touch_context
 from .hierarchy import RuleKind, empty_rule_bits, reduce_hierarchy
-from .meaning_state import (
-    MeaningKind,
-    clear_card_reasons,
-    pack_identity_lanes,
-    rebuild_good_touch_reasons,
-    refresh_relationship_reasons,
+from .perspective_state import (
+    advance_variant_hands,
+    clear_good_touch_cards,
+    merge_variants,
+    restrict_variant_guards,
 )
 from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
-from .save_semantics import critical_identity_membership
-from .source_state import (
-    allocate_clue_source,
-    clear_card_sources,
-    clear_source_note_cards,
-    reclaim_unreferenced_sources,
-)
+from .route_state import card_owner_and_slot
 from .topology import Topology
-from .trash_semantics import observer_trash_identity_mask
+from .trash_semantics import unreachable_identity_mask
 from .types import (
-    FULL_IDENTITY_MASK,
     MAX_CARDS,
+    MAX_OBSERVER_VARIANTS,
     NUM_IDENTITIES,
-    ROUTE_IS_SAVE_TABLE,
+    NUM_MEANINGS,
     ActionKind,
-    CardZone,
     HSMClassification,
     HSMState,
     HSMUpdate,
-    RouteKind,
-    _PostAction,
+    MeaningKind,
     _PreAction,
+    _SafeProjection,
 )
 
 
-class _ClassificationWork(NamedTuple):
-    """Private shared projection and classification for one action matrix."""
+class _VariantWork(NamedTuple):
+    """Per-variant evidence retained from one action catalogue."""
 
-    flat_state: HSMState
+    flat_view: _SafeProjection
     pre: _PreAction
     analysis: ClueAnalysis
-    rules: _RuleWork
-    result: HSMClassification
-
-
-class _RuleWork(NamedTuple):
-    """Facts already computed while reducing one action's rule hierarchy."""
-
-    follows: jax.Array
-    violations: jax.Array
     rule_follows: jax.Array
     rule_violations: jax.Array
     known_trash: jax.Array
     chop: jax.Array
 
 
+class _ClassificationWork(NamedTuple):
+    """Shared variant work and hierarchy-resolved public result."""
+
+    variants: _VariantWork
+    shape: tuple[int, int, int]
+    result: HSMClassification
+
+
 class _ProfilerEvidence(NamedTuple):
-    """Profiler-only rich projection retained from the shared classifier."""
+    """Profiler-only projection retained from the shared classifier."""
 
     rule_follows: jax.Array
     rule_violations: jax.Array
@@ -93,114 +83,256 @@ class _ProfilerEvidence(NamedTuple):
     five_save_meaning: jax.Array
     two_save_meaning: jax.Array
     critical_save_meaning: jax.Array
-    belief_trash_identity_mask: jax.Array
-    belief_critical_identity_mask: jax.Array
+    belief_identity_masks: jax.Array
+    belief_reason_masks: jax.Array
+    belief_trash_masks: jax.Array
+    belief_critical_masks: jax.Array
     capacity_overflow: jax.Array
 
 
 class _ProfiledClassification(NamedTuple):
-    """Narrow classification plus evidence exclusive to profiler inspection."""
+    """Narrow classification plus command-private profiler evidence."""
 
     result: HSMClassification
     evidence: _ProfilerEvidence
 
 
-def _known_playable_masks(state: HSMState, masks: jax.Array) -> jax.Array:
+def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection:
+    """Broadcast only safe projections over the action axis."""
+
+    batch_size, variant_count = views.variant_active.shape
+
+    def flatten(value: jax.Array) -> jax.Array:
+        expanded = jnp.broadcast_to(
+            value[:, None], (batch_size, action_width) + value.shape[1:]
+        )
+        return expanded.reshape(
+            (batch_size * action_width * variant_count,) + value.shape[2:]
+        )
+
+    return jax.tree.map(flatten, views)
+
+
+def _focus_slot(touched: jax.Array, gotten: jax.Array, valid: jax.Array) -> jax.Array:
+    """Select clue focus using the accepted four-case rule."""
+
+    hand_size = touched.shape[-1]
+    slots = jnp.arange(hand_size, dtype=jnp.int8)
+    newly_touched = touched & ~gotten
+    new_count = jnp.sum(newly_touched, axis=-1)
+    chop = jnp.min(jnp.where(valid & ~gotten, slots, hand_size), axis=-1)
+    safe_chop = jnp.clip(chop, 0, hand_size - 1)
+    chop_new = (chop < hand_size) & jnp.take_along_axis(
+        newly_touched, safe_chop[..., None], axis=-1
+    )[..., 0]
+    last_touched = jnp.max(jnp.where(touched, slots, -1), axis=-1)
+    last_new = jnp.max(jnp.where(newly_touched, slots, -1), axis=-1)
+    return jnp.where(
+        new_count == 0,
+        last_touched,
+        jnp.where(new_count == 1, last_new, jnp.where(chop_new, chop, last_new)),
+    )
+
+
+def _action_variant_arrays(
+    views: _SafeProjection, actions: _ActionFacts
+) -> tuple[jax.Array, ...]:
+    """Expand public action geometry over observer variants."""
+
+    batch_size, action_width = actions.actor.shape
+    variants = views.variant_active.shape[1]
+    target_cards = jnp.broadcast_to(
+        actions.target_card_ids[:, :, None, :],
+        (batch_size, action_width, variants, actions.target_card_ids.shape[-1]),
+    )
+    safe_cards = jnp.clip(target_cards, 0, MAX_CARDS - 1)
+    gotten = jnp.broadcast_to(
+        views.gotten[:, None],
+        (batch_size, action_width, variants, MAX_CARDS),
+    )
+    hand_gotten = jnp.take_along_axis(gotten, safe_cards, axis=3)
+    touched = jnp.broadcast_to(actions.touched_slots[:, :, None, :], target_cards.shape)
+    valid = target_cards >= 0
+    focus_slot = _focus_slot(touched, hand_gotten & valid, valid)
+    focus_card = jnp.take_along_axis(
+        target_cards,
+        jnp.clip(focus_slot, 0, target_cards.shape[-1] - 1)[..., None],
+        axis=3,
+    )[..., 0]
+    focus_card = jnp.where(focus_slot >= 0, focus_card, -1).astype(jnp.int8)
+    identity = jnp.broadcast_to(
+        views.identity_masks[:, None],
+        (batch_size, action_width, variants, MAX_CARDS),
+    )
+    focus_mask = jnp.take_along_axis(
+        identity, jnp.clip(focus_card, 0, MAX_CARDS - 1)[..., None], axis=3
+    )[..., 0]
+    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    matches = jnp.where(
+        actions.clue_is_color[..., None],
+        identities[None, None, :] // 5 == actions.clue_value[..., None],
+        identities[None, None, :] % 5 == actions.clue_value[..., None],
+    )
+    clue_mask = jnp.bitwise_or.reduce(jnp.where(matches, bits, jnp.uint32(0)), axis=2)
+    focus_mask &= clue_mask[:, :, None]
+    return focus_card, jnp.where(focus_card >= 0, focus_mask, 0), focus_slot
+
+
+def _build_pre(
+    views: _SafeProjection,
+    actions: _ActionFacts,
+    legal_mask: jax.Array,
+) -> _PreAction:
+    """Build flattened action-and-variant safe semantic inputs."""
+
+    batch_size, action_width = legal_mask.shape
+    variants = views.variant_active.shape[1]
+    flat_view = _flatten_views(views, action_width)
+    focus_card, focus_mask, _ = _action_variant_arrays(views, actions)
+
+    def expand(value: jax.Array) -> jax.Array:
+        shaped = jnp.broadcast_to(
+            value[:, :, None], value.shape[:2] + (variants,) + value.shape[2:]
+        )
+        return shaped.reshape((batch_size * action_width * variants,) + value.shape[2:])
+
+    touched = jnp.broadcast_to(
+        actions.touched_card_mask[:, :, None, :],
+        (batch_size, action_width, variants, MAX_CARDS),
+    ).reshape(-1, MAX_CARDS)
+    return _PreAction(
+        flat_view,
+        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(-1),
+        expand(actions.actor),
+        expand(actions.action_kind),
+        expand(actions.card_id),
+        expand(actions.target_player),
+        expand(actions.clue_value),
+        expand(actions.clue_is_color),
+        touched,
+        focus_card.reshape(-1),
+        focus_mask.reshape(-1),
+    )
+
+
+def _boundary_pre(view: _SafeProjection, actor: jax.Array) -> _PreAction:
+    """Build action-independent safe inputs for Early Game reduction."""
+
+    batch_size = view.variant_active.shape[0]
+    return _PreAction(
+        view,
+        view.variant_active,
+        actor,
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.zeros((batch_size,), dtype=jnp.bool_),
+        jnp.zeros((batch_size, MAX_CARDS), dtype=jnp.bool_),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.zeros((batch_size,), dtype=jnp.uint32),
+    )
+
+
+def _flatten_boundary_views(views: _SafeProjection) -> _SafeProjection:
+    """Flatten the native batch and variant axes without an action copy."""
+
+    batch_size, variants = views.variant_active.shape
+    return jax.tree.map(
+        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
+        views,
+    )
+
+
+def _qualifying_by_variant(
+    views: _SafeProjection, actions: _ActionFacts, topology: Topology
+) -> jax.Array:
+    """Compute the Early Game gate once per observer variant."""
+
+    flat = _flatten_boundary_views(views)
+    actor = jnp.broadcast_to(actions.actor[:, :1], views.variant_active.shape).reshape(
+        -1
+    )
+    pre = _boundary_pre(flat, actor)
+    context = good_touch_context(flat, pre)
+    qualifies = qualifying_clue_remains(flat, pre, topology, context)
+    return qualifies.reshape(views.variant_active.shape)
+
+
+def _known_playable_masks(view: _SafeProjection, masks: jax.Array) -> jax.Array:
     """Return whether every supported identity in each mask is playable."""
 
     identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
     supported = (masks[..., None] & bits) != 0
-    playable = state.fireworks[:, identities // 5] == identities % 5
-    query = playable.reshape(
-        (playable.shape[0],) + (1,) * (masks.ndim - 1) + (NUM_IDENTITIES,)
-    )
-    return jnp.any(supported, axis=-1) & jnp.all(~supported | query, axis=-1)
+    playable = view.public_fireworks[:, identities // 5] == identities % 5
+    return jnp.any(supported, axis=-1) & jnp.all(~supported | playable, axis=-1)
 
 
 def _play_response_reasons(
-    state: HSMState,
-    actor: jax.Array,
-    card_id: jax.Array,
-    action_kind: jax.Array,
-    active: jax.Array,
+    view: _SafeProjection, pre: _PreAction
 ) -> tuple[jax.Array, ...]:
-    """Return independent Play, Prompt, Finesse, and Good Touch reasons."""
+    """Return Play, Prompt, Finesse, and Good Touch response reasons."""
 
-    candidate_dims = card_id.ndim - 1
-    batch = jnp.arange(state.early_game.shape[0], dtype=jnp.int32).reshape(
-        (state.early_game.shape[0],) + (1,) * candidate_dims
-    )
-    safe_actor = jnp.clip(actor.astype(jnp.int32), 0, state.hand_card_ids.shape[1] - 1)
-    safe_card = jnp.clip(card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    meanings = state.meaning_identity_masks[batch, safe_actor, safe_card]
-    route_shape = (state.early_game.shape[0],) + (1,) * candidate_dims + (-1,)
-    route_active = state.route_active.reshape(route_shape)
-    selected_route = (
-        route_active
-        & (state.route_owner.reshape(route_shape) == actor[..., None])
-        & (state.route_candidate_card_id.reshape(route_shape) == card_id[..., None])
-    )
-    route_kind = state.route_kind.reshape(route_shape)
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    safe_card = jnp.clip(pre.card_id, 0, MAX_CARDS - 1)
+    meanings = view.meaning_masks[batch, safe_card]
     eligible = (
-        active
-        & (action_kind == int(ActionKind.PLAY))
-        & (card_id >= 0)
-        & ~state.capacity_overflow.reshape(
-            (state.early_game.shape[0],) + (1,) * candidate_dims
-        )
+        pre.active & (pre.action_kind == int(ActionKind.PLAY)) & (pre.card_id >= 0)
     )
-    play = (meanings[..., int(MeaningKind.PLAY_READY)] != 0) | jnp.any(
-        selected_route & (route_kind == int(RouteKind.PLAY)), axis=-1
+    reasons = (
+        meanings[:, int(MeaningKind.PLAY_READY)] != 0,
+        meanings[:, int(MeaningKind.PROMPT)] != 0,
+        meanings[:, int(MeaningKind.FINESSE)] != 0,
+        _known_playable_masks(view, meanings[:, int(MeaningKind.GOOD_TOUCH)]),
     )
-    prompt = jnp.any(selected_route & (route_kind == int(RouteKind.PROMPT)), axis=-1)
-    finesse = jnp.any(selected_route & (route_kind == int(RouteKind.FINESSE)), axis=-1)
-    good_touch = _known_playable_masks(
-        state, meanings[..., int(MeaningKind.GOOD_TOUCH)]
-    )
-    return tuple(eligible & reason for reason in (play, prompt, finesse, good_touch))
+    return tuple(eligible & reason for reason in reasons)
 
 
-def _classify_active_routes(
-    state: HSMState, pre: _PreAction
+def _response_rule_bits(
+    view: _SafeProjection, pre: _PreAction
 ) -> tuple[jax.Array, jax.Array]:
-    """Emit response-rule bits from the highest-priority live routes."""
+    """Emit hard Prompt/Finesse response and Save-discard evidence."""
 
-    owned = state.route_active & (state.route_owner == pre.actor[:, None])
-    is_save = ROUTE_IS_SAVE_TABLE[state.route_kind.astype(jnp.int32)]
-    hard_response = state.route_kind >= int(RouteKind.PROMPT)
-    selected = (pre.action_kind[:, None] == int(ActionKind.PLAY)) & (
-        pre.card_id[:, None] == state.route_candidate_card_id
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)[:, None, None]
+    hands = view.hand_card_ids
+    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
+    meanings = view.meaning_masks[batch, safe_cards]
+    prompt_cards = (hands >= 0) & (meanings[..., int(MeaningKind.PROMPT)] != 0)
+    finesse_cards = (hands >= 0) & (meanings[..., int(MeaningKind.FINESSE)] != 0)
+    save_cards = (hands >= 0) & (meanings[..., int(MeaningKind.SAVE)] != 0)
+    prompt = jnp.any(prompt_cards, axis=(1, 2))
+    finesse = ~prompt & jnp.any(finesse_cards, axis=(1, 2))
+    selected = hands == pre.card_id[:, None, None]
+    selected_prompt = jnp.any(selected & prompt_cards, axis=(1, 2))
+    selected_finesse = jnp.any(selected & finesse_cards, axis=(1, 2))
+    selected_save = jnp.any(selected & save_cards, axis=(1, 2))
+    is_play = pre.action_kind == int(ActionKind.PLAY)
+    is_discard = pre.action_kind == int(ActionKind.DISCARD)
+    follows, violations = empty_rule_bits(pre.active.shape[0])
+    follows = follows.at[:, int(RuleKind.PROMPT_RESPONSE)].set(
+        pre.active & prompt & is_play & selected_prompt
     )
-    play_ready = selected
-    saved_discard = (
-        is_save
-        & (pre.action_kind[:, None] == int(ActionKind.DISCARD))
-        & (pre.card_id[:, None] == state.route_focus_card_id)
+    follows = follows.at[:, int(RuleKind.FINESSE_RESPONSE)].set(
+        pre.active & finesse & is_play & selected_finesse
     )
-    applicable = owned & (hard_response | play_ready | saved_discard)
-    priority = jnp.max(jnp.where(applicable, state.route_priority, jnp.int8(0)), axis=1)
-    highest = applicable & (state.route_priority == priority[:, None])
-    any_highest = jnp.any(highest, axis=1)
-    follows = any_highest & jnp.all(~highest | (~is_save & selected), axis=1)
-    violations = any_highest & jnp.all(
-        ~highest | (hard_response & ~selected) | saved_discard, axis=1
+    violations = violations.at[:, int(RuleKind.PROMPT_RESPONSE)].set(
+        pre.active & prompt & ~(is_play & selected_prompt)
     )
-    route_rule = jnp.asarray([1, 5, 1, 2, 3], dtype=jnp.int8)
-    selected_rule = jnp.max(
-        jnp.where(highest, route_rule[state.route_kind.astype(jnp.int32)], 0), axis=1
+    violations = violations.at[:, int(RuleKind.FINESSE_RESPONSE)].set(
+        pre.active & finesse & ~(is_play & selected_finesse)
     )
-    rules = jnp.arange(len(RuleKind), dtype=jnp.int8)
-    return (
-        follows[:, None] & (rules[None, :] == selected_rule[:, None]),
-        violations[:, None] & (rules[None, :] == selected_rule[:, None]),
+    violations = violations.at[:, int(RuleKind.SAVE_PRINCIPLE)].set(
+        pre.active & is_discard & selected_save
     )
+    return follows, violations
 
 
-def _classify_clue(
-    state: HSMState, pre: _PreAction, analysis: ClueAnalysis
+def _clue_rule_bits(
+    view: _SafeProjection, pre: _PreAction, analysis: ClueAnalysis
 ) -> tuple[jax.Array, jax.Array]:
-    """Emit independent Focused-Clue and Good-Touch rule evidence."""
+    """Emit independent Focused-Clue, Good-Touch, and Save evidence."""
 
     supported = analysis.supported_focus_lanes
     recognized = (
@@ -223,7 +355,7 @@ def _classify_clue(
         & jnp.all(~supported | ~recognized, axis=1)
         & capacity_ok
     )
-    follows, violations = empty_rule_bits(state.early_game.shape[0])
+    follows, violations = empty_rule_bits(view.early_game.shape[0])
     follows = follows.at[:, int(RuleKind.FOCUSED_CLUE)].set(focus_follow)
     follows = follows.at[:, int(RuleKind.GOOD_TOUCH)].set(
         is_clue & focus_valid & analysis.effective_gtp_follow & capacity_ok
@@ -238,35 +370,31 @@ def _classify_clue(
     return follows, violations
 
 
-def _classify(
-    state: HSMState,
+def _variant_rules(
+    view: _SafeProjection,
     pre: _PreAction,
     analysis: ClueAnalysis,
-    qualifying_action_remains: jax.Array,
-) -> _RuleWork:
-    """Collect applicable rule contributions and reduce them exactly once."""
+    qualifying: jax.Array,
+) -> tuple[jax.Array, ...]:
+    """Collect rule evidence independently for every safe variant."""
 
-    rule_follow, rule_violation = _classify_active_routes(state, pre)
-    play, prompt, finesse, good_touch_play = _play_response_reasons(
-        state, pre.actor, pre.card_id, pre.action_kind, pre.active
-    )
-    legal_play = pre.active & (pre.action_kind == int(ActionKind.PLAY))
-    play_violation = legal_play & ~(play | prompt | finesse | good_touch_play)
-    discard_follow, discard_violation, known_trash, chop = classify_discard(state, pre)
-    early_discard = state.early_game & chop & ~known_trash
-    clue_follow, clue_violation = _classify_clue(state, pre, analysis)
+    rule_follow, rule_violation = _response_rule_bits(view, pre)
+    clue_follow, clue_violation = _clue_rule_bits(view, pre, analysis)
     rule_follow |= clue_follow
     rule_violation |= clue_violation
+    play, prompt, finesse, good_touch_play = _play_response_reasons(view, pre)
+    legal_play = pre.active & (pre.action_kind == int(ActionKind.PLAY))
+    play_violation = legal_play & ~(play | prompt | finesse | good_touch_play)
+    discard_follow, discard_violation, known_trash, chop = classify_discard(view, pre)
+    early_discard = view.early_game & chop & ~known_trash
     rows = (
         (RuleKind.PLAY_RESPONSE, play, play_violation),
-        (RuleKind.PROMPT_RESPONSE, prompt, jnp.zeros_like(prompt)),
-        (RuleKind.FINESSE_RESPONSE, finesse, jnp.zeros_like(finesse)),
-        (RuleKind.GOOD_TOUCH, good_touch_play, jnp.zeros_like(good_touch_play)),
+        (RuleKind.GOOD_TOUCH, good_touch_play, jnp.zeros_like(play)),
         (RuleKind.TRASH_BEFORE_CHOP, discard_follow, discard_violation),
         (
             RuleKind.EARLY_GAME,
-            early_discard & ~qualifying_action_remains,
-            early_discard & qualifying_action_remains,
+            early_discard & ~qualifying,
+            early_discard & qualifying,
         ),
     )
     for rule, follows, violations in rows:
@@ -275,112 +403,42 @@ def _classify(
         rule_violation = rule_violation.at[:, row].set(
             rule_violation[:, row] | violations
         )
-    causal = pre.active & ~state.capacity_overflow
-    rule_follow &= causal[:, None]
-    rule_violation &= causal[:, None]
-    reduced = reduce_hierarchy(rule_follow, rule_violation)
-    return _RuleWork(
-        reduced.follows,
-        reduced.violates,
-        rule_follow,
-        rule_violation,
-        known_trash,
-        chop,
+    return rule_follow, rule_violation, known_trash, chop
+
+
+def _reduce_variants(
+    variant_work: _VariantWork, shape: tuple[int, int, int]
+) -> HSMClassification:
+    """Apply universal Follow and any-established-Violation reduction."""
+
+    batch_size, action_width, variants = shape
+    active = variant_work.pre.active.reshape(shape)
+    rules_shape = shape + (len(RuleKind),)
+    rule_follows = variant_work.rule_follows.reshape(rules_shape)
+    rule_violations = variant_work.rule_violations.reshape(rules_shape)
+    universal = jnp.all(~active[..., None] | rule_follows, axis=2)
+    universal &= jnp.any(active, axis=2)[..., None]
+    established = jnp.any(active[..., None] & rule_violations, axis=2)
+    reduced = reduce_hierarchy(
+        universal.reshape(-1, len(RuleKind)),
+        established.reshape(-1, len(RuleKind)),
     )
-
-
-def _qualifying_action_remains(
-    state: HSMState,
-    boundary_pre: _PreAction,
-    context: GoodTouchContext,
-    actions: _ActionFacts,
-    legal_mask: jax.Array,
-    topology: Topology,
-) -> jax.Array:
-    """Compute the Early Game gate once on the unbroadcast boundary."""
-
-    batch_size = state.early_game.shape[0]
-    clue = jax.lax.cond(
-        jnp.any(state.early_game),
-        lambda _: qualifying_clue_remains(state, boundary_pre, topology, context),
-        lambda _: jnp.zeros((batch_size,), dtype=jnp.bool_),
-        operand=None,
+    focused = (
+        variant_work.pre.active
+        & (variant_work.pre.action_kind >= int(ActionKind.REVEAL_COLOR))
+        & (variant_work.pre.focus_card_id >= 0)
+        & jnp.any(variant_work.pre.touched_card_mask, axis=1)
     )
-    responses = _play_response_reasons(
-        state,
-        actions.actor,
-        actions.card_id,
-        actions.action_kind,
-        legal_mask,
+    overflow = variant_work.pre.active & (
+        variant_work.flat_view.capacity_overflow
+        | (focused & ~variant_work.analysis.capacity_ok)
     )
-    return clue | jnp.any(jnp.stack(responses, axis=-1), axis=(1, 2))
-
-
-def _boundary_pre(state: HSMState, boundary: _BoundaryFacts) -> _PreAction:
-    """Build the transient current-actor projection for one boundary."""
-
-    batch_size = state.early_game.shape[0]
-    return _PreAction(
-        active=jnp.ones((batch_size,), dtype=jnp.bool_),
-        actor=boundary.actor,
-        action_kind=jnp.full((batch_size,), -1, dtype=jnp.int8),
-        card_id=jnp.full((batch_size,), -1, dtype=jnp.int8),
-        target_player=jnp.full((batch_size,), -1, dtype=jnp.int8),
-        clue_value=jnp.full((batch_size,), -1, dtype=jnp.int8),
-        clue_is_color=jnp.zeros((batch_size,), dtype=jnp.bool_),
-        touched_card_mask=jnp.zeros((batch_size, MAX_CARDS), dtype=jnp.bool_),
-        focus_card_id=jnp.full((batch_size,), -1, dtype=jnp.int8),
-        focus_visible_identity_mask=jnp.zeros((batch_size,), dtype=jnp.uint32),
-        observer_identity_masks=boundary.observer_identity_masks,
-        observer_meaning_masks=boundary.observer_meaning_masks,
-    )
-
-
-def _broadcast_tree(tree: object, action_width: int) -> object:
-    """Symbolically broadcast shared boundary facts over action-local lanes."""
-
-    def broadcast(value: jax.Array) -> jax.Array:
-        shape = (value.shape[0], action_width) + value.shape[1:]
-        return jnp.broadcast_to(value[:, None], shape).reshape(
-            (value.shape[0] * action_width,) + value.shape[1:]
-        )
-
-    return jax.tree.map(broadcast, tree)
-
-
-def _flatten_pre(
-    boundary: _BoundaryFacts,
-    actions: _ActionFacts,
-    legal_mask: jax.Array,
-) -> _PreAction:
-    """Flatten action-local facts while keeping boundary facts symbolic."""
-
-    batch_size, action_width = legal_mask.shape
-    identities = jnp.broadcast_to(
-        boundary.observer_identity_masks[:, None, :],
-        (batch_size, action_width, MAX_CARDS),
-    )
-    meanings = jnp.broadcast_to(
-        boundary.observer_meaning_masks[:, None, :, :],
-        (batch_size, action_width) + boundary.observer_meaning_masks.shape[1:],
-    )
-
-    def flatten(value: jax.Array) -> jax.Array:
-        return value.reshape((batch_size * action_width,) + value.shape[2:])
-
-    return _PreAction(
-        active=legal_mask.reshape(-1),
-        actor=actions.actor.reshape(-1),
-        action_kind=actions.action_kind.reshape(-1),
-        card_id=actions.card_id.reshape(-1),
-        target_player=actions.target_player.reshape(-1),
-        clue_value=actions.clue_value.reshape(-1),
-        clue_is_color=actions.clue_is_color.reshape(-1),
-        touched_card_mask=flatten(actions.touched_card_mask),
-        focus_card_id=actions.focus_card_id.reshape(-1),
-        focus_visible_identity_mask=actions.focus_visible_identity_mask.reshape(-1),
-        observer_identity_masks=flatten(identities),
-        observer_meaning_masks=flatten(meanings),
+    overflow = jnp.any(overflow.reshape(shape), axis=2)
+    matrix = (batch_size, action_width)
+    return HSMClassification(
+        reduced.follows.reshape(matrix) & ~overflow,
+        reduced.violates.reshape(matrix) & ~overflow,
+        overflow,
     )
 
 
@@ -390,98 +448,176 @@ def _classify_action_matrix(
     action_ids: jax.Array,
     legal_mask: jax.Array,
     topology: Topology,
+    *,
+    all_outer: bool = False,
+    other_outer_only: bool = False,
+    variant_limit: int = MAX_OBSERVER_VARIANTS,
 ) -> _ClassificationWork:
-    """Run the shared private projection and classification over `[B,A]`."""
+    """Classify one native batch/action/variant catalogue."""
 
-    boundary, actions = _project_actions(state, authority_state, action_ids, topology)
-    action_width = action_ids.shape[1]
-    actor_pre = _boundary_pre(state, boundary)
-    context = good_touch_context(state, actor_pre)
-    qualifying = _qualifying_action_remains(
-        state, actor_pre, context, actions, legal_mask, topology
+    views, actions = _project_safe_actions(
+        state,
+        authority_state,
+        action_ids,
+        topology,
+        all_outer=all_outer,
+        other_outer_only=other_outer_only,
+        variant_limit=variant_limit,
     )
-    flat_state = _broadcast_tree(state, action_width)
-    flat_context = _broadcast_tree(context, action_width)
-    pre = _flatten_pre(boundary, actions, legal_mask)
-    analysis = analyze_clue(flat_state, pre, topology, flat_context)
-    flat_qualifying = jnp.broadcast_to(qualifying[:, None], action_ids.shape).reshape(
-        -1
+    pre = _build_pre(views, actions, legal_mask)
+    qualifying = _qualifying_by_variant(views, actions, topology)
+    qualifying = jnp.broadcast_to(
+        qualifying[:, None],
+        (action_ids.shape[0], action_ids.shape[1], variant_limit),
+    ).reshape(-1)
+    context = good_touch_context(pre.view, pre)
+    analysis = analyze_clue(pre.view, pre, topology, context)
+    rule_follow, rule_violation, known_trash, chop = _variant_rules(
+        pre.view, pre, analysis, qualifying
     )
-    rules = _classify(flat_state, pre, analysis, flat_qualifying)
-    focused_clue = (
-        pre.active
-        & (pre.action_kind >= int(ActionKind.REVEAL_COLOR))
-        & (pre.focus_card_id >= 0)
-        & jnp.any(pre.touched_card_mask, axis=1)
+    variants = _VariantWork(
+        pre.view, pre, analysis, rule_follow, rule_violation, known_trash, chop
     )
-    overflow = focused_clue & ~flat_state.capacity_overflow & ~analysis.capacity_ok
-    shape = action_ids.shape
-    result = HSMClassification(
-        (rules.follows & ~overflow).reshape(shape),
-        (rules.violations & ~overflow).reshape(shape),
-        overflow.reshape(shape),
-    )
-    return _ClassificationWork(flat_state, pre, analysis, rules, result)
+    shape = action_ids.shape + (variant_limit,)
+    return _ClassificationWork(variants, shape, _reduce_variants(variants, shape))
 
 
-def _profile_evidence(
-    work: _ClassificationWork, shape: tuple[int, int]
-) -> _ProfilerEvidence:
-    """Reshape already-computed action facts for profiler presentation."""
+def _variant_any(value: jax.Array, work: _ClassificationWork) -> jax.Array:
+    """Reduce a flattened Boolean projection over active variants."""
 
-    flat_size = work.pre.active.shape[0]
-    flat = jnp.arange(flat_size, dtype=jnp.int32)
-    safe_focus = jnp.clip(work.pre.focus_card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    focus_slot = jnp.where(
-        work.pre.focus_card_id >= 0,
-        work.flat_state.card_slot[flat, safe_focus],
-        -1,
+    shape = work.shape + value.shape[1:]
+    active = work.variants.pre.active.reshape(work.shape)
+    mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
+    return jnp.any(mask & value.reshape(shape), axis=2)
+
+
+def _belief_evidence(work: _ClassificationWork) -> tuple[jax.Array, ...]:
+    """Project all modeled self-beliefs across the acting observer's variants."""
+
+    batch_size, action_width, variants = work.shape
+    view = work.variants.flat_view
+    hands = view.hand_card_ids.reshape(
+        batch_size, action_width, variants, *view.hand_card_ids.shape[1:]
+    )[:, 0]
+    card_owner, _ = card_owner_and_slot(view.hand_card_ids)
+    self_masks = jnp.where(
+        card_owner == view.outer_observer[:, None],
+        view.identity_masks,
+        view.literal_masks,
     )
-    plan = work.analysis.connection_plan
-    position = jnp.arange(plan.prerequisite_kinds.shape[2], dtype=jnp.int8)
-    active_step = plan.valid[:, :, None] & (
-        position[None, None, :] < plan.prerequisite_count[:, :, None]
+    identities = self_masks.reshape(batch_size, action_width, variants, MAX_CARDS)[:, 0]
+    reasons = view.meaning_masks.reshape(
+        batch_size, action_width, variants, MAX_CARDS, NUM_MEANINGS
+    )[:, 0]
+    active = view.variant_active.reshape(batch_size, action_width, variants)[:, 0]
+    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None, None]
+    variant = jnp.arange(variants, dtype=jnp.int32)[None, :, None, None]
+    gathered_identities = identities[batch, variant, safe_cards]
+    gathered_reasons = reasons[batch, variant, safe_cards]
+    gotten = view.gotten.reshape(batch_size, action_width, variants, MAX_CARDS)[:, 0]
+    gathered_gotten = gotten[batch, variant, safe_cards]
+    valid = active[:, :, None, None] & (hands >= 0)
+    belief_masks = jnp.bitwise_or.reduce(
+        jnp.where(valid, gathered_identities, jnp.uint32(0)), axis=1
     )
-    prompt = jnp.any(
-        active_step & (plan.prerequisite_kinds == int(RouteKind.PROMPT)), axis=(1, 2)
+    reason_masks = jnp.bitwise_or.reduce(
+        jnp.where(valid[..., None], gathered_reasons, jnp.uint32(0)), axis=1
     )
-    finesse = jnp.any(
-        active_step & (plan.prerequisite_kinds == int(RouteKind.FINESSE)), axis=(1, 2)
-    )
-    direct = jnp.any(work.analysis.direct_play_lanes, axis=1)
-    connected = jnp.any(work.analysis.connection_lanes, axis=1)
-    representative = jnp.arange(shape[0], dtype=jnp.int32) * shape[1]
-    profile_state = jax.tree.map(lambda value: value[representative], work.flat_state)
-    trash_mask = observer_trash_identity_mask(
-        profile_state, work.pre.actor[representative]
-    )
+    gotten_masks = jnp.any(valid & gathered_gotten, axis=1)
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
-    trash_lanes = (trash_mask[:, None] & bits[None, :]) != 0
-    critical_mask = pack_identity_lanes(
-        critical_identity_membership(profile_state, trash_lanes)
+    exact = (belief_masks != 0) & (belief_masks & (belief_masks - jnp.uint32(1)) == 0)
+    copies = jnp.sum(
+        gotten_masks[..., None] & exact[..., None] & (belief_masks[..., None] == bits),
+        axis=2,
     )
+    duplicate = jnp.bitwise_or.reduce(
+        jnp.where(copies >= 2, bits, jnp.uint32(0)), axis=2
+    )
+    fireworks = view.public_fireworks.reshape(batch_size, action_width, variants, 5)[
+        :, 0, 0
+    ]
+    discards = view.public_discards.reshape(
+        batch_size, action_width, variants, NUM_IDENTITIES
+    )[:, 0, 0]
+    trash = unreachable_identity_mask(fireworks, discards)[:, None] | duplicate
+    identities_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    ranks = identities_axis % 5
+    played = fireworks[:, identities_axis // 5] > ranks[None, :]
+    remaining = (
+        jnp.asarray([3, 2, 2, 2, 1], dtype=jnp.int8)[ranks][None, :]
+        - discards
+        - played.astype(jnp.int8)
+    )
+    playable = fireworks[:, identities_axis // 5] == ranks[None, :]
+    critical_membership = (
+        (remaining[:, None, :] == 1)
+        & (ranks[None, None, :] != 4)
+        & ~playable[:, None, :]
+        & ((trash[..., None] & bits) == 0)
+    )
+    critical = jnp.bitwise_or.reduce(
+        jnp.where(critical_membership, bits, jnp.uint32(0)), axis=2
+    )
+    return belief_masks, reason_masks, trash, critical
 
-    def matrix(value: jax.Array) -> jax.Array:
-        return value.reshape(shape)
 
+def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
+    """Reshape already-computed facts for profiler presentation."""
+
+    variant = work.variants
+    focus = _variant_any(variant.pre.focus_card_id >= 0, work)
+    focus_id = jnp.max(
+        jnp.where(
+            variant.pre.active,
+            variant.pre.focus_card_id,
+            jnp.int8(-1),
+        ).reshape(work.shape),
+        axis=2,
+    )
+    flat_hands = variant.flat_view.hand_card_ids
+    _, slots = card_owner_and_slot(flat_hands)
+    batch = jnp.arange(variant.pre.active.shape[0], dtype=jnp.int32)
+    focus_slot = slots[batch, jnp.clip(variant.pre.focus_card_id, 0, MAX_CARDS - 1)]
+    focus_slot = jnp.max(
+        jnp.where(variant.pre.active, focus_slot, -1).reshape(work.shape), axis=2
+    )
+    plan = variant.analysis.connection_plan
+    plan_active = plan.valid[..., None]
+    prompt = jnp.any(plan_active & (plan.prerequisite_kinds == 3), axis=(1, 2))
+    finesse = jnp.any(plan_active & (plan.prerequisite_kinds == 4), axis=(1, 2))
+    direct = jnp.any(variant.analysis.direct_play_lanes, axis=1)
+    connected = jnp.any(variant.analysis.connection_lanes, axis=1)
+    belief_masks, reason_masks, belief_trash, belief_critical = _belief_evidence(work)
+    del focus
+    rule_shape = work.shape + (len(RuleKind),)
+    active = variant.pre.active.reshape(work.shape)
+    rule_follows = jnp.all(
+        ~active[..., None] | variant.rule_follows.reshape(rule_shape), axis=2
+    )
+    rule_violations = jnp.any(
+        active[..., None] & variant.rule_violations.reshape(rule_shape), axis=2
+    )
     return _ProfilerEvidence(
-        work.rules.rule_follows.reshape(shape + (len(RuleKind),)),
-        work.rules.rule_violations.reshape(shape + (len(RuleKind),)),
-        matrix(work.rules.known_trash),
-        matrix(work.rules.chop),
-        matrix(work.pre.focus_card_id),
-        matrix(focus_slot),
-        matrix(direct),
-        matrix(prompt),
-        matrix(finesse),
-        matrix(work.rules.rule_follows[:, int(RuleKind.GOOD_TOUCH)]),
-        matrix(work.rules.rule_follows[:, int(RuleKind.SAVE_PRINCIPLE)]),
-        matrix(direct | connected),
-        matrix(jnp.any(work.analysis.save.five_save, axis=1)),
-        matrix(jnp.any(work.analysis.save.two_save, axis=1)),
-        matrix(jnp.any(work.analysis.save.critical_save, axis=1)),
-        trash_mask,
-        critical_mask,
+        rule_follows,
+        rule_violations,
+        _variant_any(variant.known_trash, work),
+        _variant_any(variant.chop, work),
+        focus_id,
+        focus_slot,
+        _variant_any(direct, work),
+        _variant_any(prompt, work),
+        _variant_any(finesse, work),
+        rule_follows[..., int(RuleKind.GOOD_TOUCH)],
+        rule_follows[..., int(RuleKind.SAVE_PRINCIPLE)],
+        _variant_any(direct | connected, work),
+        _variant_any(jnp.any(variant.analysis.save.five_save, axis=1), work),
+        _variant_any(jnp.any(variant.analysis.save.two_save, axis=1), work),
+        _variant_any(jnp.any(variant.analysis.save.critical_save, axis=1), work),
+        belief_masks,
+        reason_masks,
+        belief_trash,
+        belief_critical,
         work.result.capacity_overflow,
     )
 
@@ -498,173 +634,145 @@ def _evaluate_actions_profiled(
     work = _classify_action_matrix(
         state, authority_state, action_ids, legal_mask, topology
     )
-    return _ProfiledClassification(
-        work.result, _profile_evidence(work, action_ids.shape)
-    )
+    return _ProfiledClassification(work.result, _profile_evidence(work))
 
 
-def _advance_card_registry(
-    state: HSMState, pre: _PreAction, post: _PostAction
-) -> HSMState:
-    """Apply one real card removal, compaction, reveal, and optional draw."""
+def _follows_by_outer(work: _ClassificationWork, num_players: int) -> jax.Array:
+    """Resolve selected rule evidence independently for each outer observer."""
 
-    batch_size = state.early_game.shape[0]
-    hand_size = state.hand_card_ids.shape[2]
-    num_players = state.hand_card_ids.shape[1]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, num_players - 1)
-    removed_card = jnp.clip(pre.card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    card_action = pre.action_kind <= int(ActionKind.PLAY)
-    apply = post.accepted & card_action & (pre.card_id >= 0)
-    row = state.hand_card_ids[batch, actor]
-    removed_slot = state.card_slot[batch, removed_card].astype(jnp.int32)
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    source_slots = jnp.minimum(
-        jnp.where(slots[None, :] < removed_slot[:, None], slots, slots + 1),
-        hand_size - 1,
-    )
-    compacted = jnp.take_along_axis(row, source_slots, axis=1)
-    compacted = compacted.at[:, hand_size - 1].set(-1)
-    has_draw = post.drawn_card_id >= 0
-    draw_slot = jnp.sum(compacted >= 0, axis=1).astype(jnp.int32)
-    safe_draw_slot = jnp.clip(draw_slot, 0, hand_size - 1)
-    compacted = compacted.at[batch, safe_draw_slot].set(
-        jnp.where(
-            has_draw,
-            post.drawn_card_id,
-            compacted[batch, safe_draw_slot],
+    batch_size, action_width, variants = work.shape
+    assert action_width == 1
+    variant = work.variants
+    active = variant.pre.active.reshape(work.shape)[:, 0]
+    outer = variant.flat_view.outer_observer.reshape(work.shape)[:, 0]
+    rule_shape = work.shape + (len(RuleKind),)
+    follows = variant.rule_follows.reshape(rule_shape)[:, 0]
+    violations = variant.rule_violations.reshape(rule_shape)[:, 0]
+    results = []
+    for player in range(num_players):
+        applies = active & (outer == player)
+        universal = jnp.all(~applies[..., None] | follows, axis=1)
+        universal &= jnp.any(applies, axis=1)[:, None]
+        established = jnp.any(applies[..., None] & violations, axis=1)
+        reduced = reduce_hierarchy(universal, established)
+        focused = (variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0) & jnp.any(
+            variant.pre.touched_card_mask.reshape(work.shape + (MAX_CARDS,))[:, 0],
+            axis=2,
         )
-    )
-    actor_row = jnp.arange(num_players)[None, :] == actor[:, None]
-    hand_card_ids = jnp.where(
-        apply[:, None, None] & actor_row[:, :, None],
-        compacted[:, None, :],
-        state.hand_card_ids,
-    )
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    membership = compacted[:, None, :] == card_axis[None, :, None]
-    in_actor_hand = jnp.any(membership, axis=2)
-    new_slot = jnp.argmax(membership.astype(jnp.int8), axis=2)
-    old_actor_card = state.card_owner == actor[:, None]
-    card_owner = jnp.where(apply[:, None] & old_actor_card, -1, state.card_owner)
-    card_owner = jnp.where(
-        apply[:, None] & in_actor_hand, actor[:, None], card_owner
-    ).astype(jnp.int8)
-    card_slot = jnp.where(apply[:, None] & old_actor_card, -1, state.card_slot)
-    card_slot = jnp.where(apply[:, None] & in_actor_hand, new_slot, card_slot).astype(
-        jnp.int8
-    )
-    removed = apply[:, None] & (card_axis[None, :] == removed_card[:, None])
-    drawn_card = jnp.clip(post.drawn_card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    drawn = (
-        apply[:, None] & has_draw[:, None] & (card_axis[None, :] == drawn_card[:, None])
-    )
-    destination = jnp.where(
-        post.play_successful, int(CardZone.FIREWORK), int(CardZone.DISCARD)
-    ).astype(jnp.int8)
-    card_zone = jnp.where(removed, destination[:, None], state.card_zone)
-    card_zone = jnp.where(drawn, int(CardZone.HAND), card_zone).astype(jnp.int8)
-    identity = jnp.clip(post.revealed_identity, 0, NUM_IDENTITIES - 1)
-    revealed_mask = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
-    literal_masks = jnp.where(
-        removed[:, None, :], revealed_mask[:, None, None], state.literal_identity_masks
-    )
-    literal_masks = jnp.where(drawn[:, None, :], FULL_IDENTITY_MASK, literal_masks)
-    cleared = removed | drawn
-    advanced = state.replace(
-        hand_card_ids=hand_card_ids,
-        card_valid=state.card_valid | drawn,
-        card_zone=card_zone,
-        card_owner=card_owner,
-        card_slot=card_slot,
-        literal_identity_masks=literal_masks,
-        literal_gotten=jnp.where(drawn, False, state.literal_gotten),
-        meaning_identity_masks=clear_card_reasons(
-            state.meaning_identity_masks, cleared
-        ),
-        card_source_mask_words=clear_card_sources(
-            state.card_source_mask_words, cleared
-        ),
-    )
-    return clear_source_note_cards(advanced, cleared)
+        capacity_ok = variant.analysis.capacity_ok.reshape(work.shape)[:, 0]
+        overflow = jnp.any(applies & focused & ~capacity_ok, axis=1)
+        results.append(reduced.follows & ~overflow)
+    return jnp.stack(results, axis=1)
 
 
-def _post_action(
-    authority_before: object,
-    authority_after: object,
-    selected_action_ids: jax.Array,
-    accepted: jax.Array,
-    topology: Topology,
-) -> _PostAction:
-    """Add the selected legality coordinate to projected real outcomes."""
+def _slice_selected_variant(
+    tree: object, variant: int, shape: tuple[int, int, int]
+) -> object:
+    """Select one variant from flattened selected-action work."""
 
-    outcome = _project_outcome(
-        authority_before, authority_after, selected_action_ids, topology
-    )
-    return _PostAction(accepted, *outcome)
+    batch_size, action_width, variants = shape
+    assert action_width == 1
+
+    def select(value: jax.Array) -> jax.Array:
+        reshaped = value.reshape((batch_size, action_width, variants) + value.shape[1:])
+        return reshaped[:, 0, variant]
+
+    return jax.tree.map(select, tree)
 
 
-def _advance_selected(
+def _gather_selected_variant(
+    tree: object,
+    parent: jax.Array,
+    batch_size: int,
+    variants: int,
+) -> object:
+    """Gather one possibly different selected parent in each game lane."""
+
+    batch = jnp.arange(batch_size, dtype=jnp.int32)
+
+    def select(value: jax.Array) -> jax.Array:
+        reshaped = value.reshape((batch_size, variants) + value.shape[1:])
+        return reshaped[batch, parent]
+
+    return jax.tree.map(select, tree)
+
+
+def _advance_variant_early_game(
     state: HSMState,
-    pre: _PreAction,
-    post: _PostAction,
-    analysis: ClueAnalysis,
+    work: _ClassificationWork,
+    accepted: jax.Array,
+) -> HSMState:
+    """End Early Game in variants that observe a real non-Trash chop discard."""
+
+    batch_size, action_width, variants = work.shape
+    assert action_width == 1
+    active = work.variants.pre.active.reshape(work.shape)[:, 0]
+    known_trash = work.variants.known_trash.reshape(work.shape)[:, 0]
+    chop = work.variants.chop.reshape(work.shape)[:, 0]
+    ended = accepted[:, None] & active & chop & ~known_trash
+    assert ended.shape == (batch_size, variants)
+    ended = jnp.pad(
+        ended, ((0, 0), (0, MAX_OBSERVER_VARIANTS - variants)), constant_values=False
+    )
+    return state.replace(variant_early_game=state.variant_early_game & ~ended)
+
+
+def _apply_following_views(
+    state: HSMState,
+    work: _ClassificationWork,
+    follows_by_outer: jax.Array,
+    selected_follows: jax.Array,
     topology: Topology,
 ) -> HSMState:
-    """Advance persistent convention state after one real selected action."""
+    """Insert selected clue semantics for every universally following outer."""
 
-    _, _, known_trash, chop = classify_discard(state, pre)
-    next_state = advance_route_lifecycle(state, pre, post)
-    next_state, source_id, source_available = allocate_clue_source(
-        next_state,
-        pre,
-        post.accepted,
-        analysis.good_touch.source_accepted,
+    batch_size, action_width, variants = work.shape
+    assert action_width == 1
+    flat_pre = work.variants.pre
+    flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
+    flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
+    valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
+    flat_follows = (
+        selected_follows[flat_batch]
+        & valid_outer
+        & follows_by_outer[
+            flat_batch, jnp.clip(flat_outer, 0, topology.num_players - 1)
+        ]
     )
-    accepted_clue = post.accepted & (pre.action_kind >= int(ActionKind.REVEAL_COLOR))
-    next_state = jax.lax.cond(
-        jnp.any(accepted_clue & source_available),
-        lambda current: apply_accepted_clue(
+    follows = flat_follows.reshape(batch_size, variants)
+    prepared, memberships, filters = prepare_following_clue_variants(
+        state, flat_pre, work.variants.analysis, flat_follows, batch_size
+    )
+    group_count = memberships.shape[2]
+    flat_memberships = memberships.reshape(batch_size, -1)
+    candidate_count = flat_memberships.shape[1]
+    candidates = jnp.arange(candidate_count, dtype=jnp.int32)
+    ordered = jnp.sort(
+        jnp.where(flat_memberships != 0, candidates[None, :], candidate_count),
+        axis=1,
+    )[:, :MAX_OBSERVER_VARIANTS]
+    batch = jnp.arange(batch_size, dtype=jnp.int32)
+
+    def apply(item: int, current: HSMState) -> HSMState:
+        candidate = ordered[:, item]
+        valid = candidate < candidate_count
+        safe_candidate = jnp.where(valid, candidate, 0)
+        parent = safe_candidate // group_count
+        group = safe_candidate % group_count
+        pre = _gather_selected_variant(flat_pre, parent, batch_size, variants)
+        analysis = _gather_selected_variant(
+            work.variants.analysis, parent, batch_size, variants
+        )
+        return apply_following_clue(
             current,
             pre,
-            accepted_clue,
-            source_id,
-            source_available,
-            topology,
             analysis,
-        ),
-        lambda current: current,
-        next_state,
-    )
-    next_state = _advance_card_registry(next_state, pre, post)
-    next_state = next_state.replace(
-        information_tokens=jnp.where(
-            post.accepted, post.information_tokens, state.information_tokens
-        ),
-        fireworks=jnp.where(post.accepted[:, None], post.fireworks, state.fireworks),
-        discard_counts=jnp.where(
-            post.accepted[:, None], post.discard_counts, state.discard_counts
-        ),
-        early_game=state.early_game & ~(post.accepted & chop & ~known_trash),
-    )
-    next_state = retract_impossible_routes(next_state)
-    next_state = next_state.replace(
-        meaning_identity_masks=refresh_relationship_reasons(
-            next_state.meaning_identity_masks,
-            route_active=next_state.route_active,
-            route_kind=next_state.route_kind,
-            route_candidate_card_id=next_state.route_candidate_card_id,
-            route_prerequisite_identity_masks=(
-                next_state.route_prerequisite_identity_masks
-            ),
-            route_cursor=next_state.route_cursor,
-            topology=topology,
+            valid & follows[batch, parent],
+            flat_memberships[batch, safe_candidate],
+            filters[batch, parent, group],
         )
-    )
-    next_state = reclaim_unreferenced_sources(next_state)
-    return next_state.replace(
-        meaning_identity_masks=rebuild_good_touch_reasons(next_state, topology)
-    )
+
+    return jax.lax.fori_loop(0, MAX_OBSERVER_VARIANTS, apply, prepared)
 
 
 def _select_lanes(
@@ -677,6 +785,163 @@ def _select_lanes(
         return jnp.where(mask, left, right)
 
     return jax.tree.map(select, selected, otherwise)
+
+
+_FAST_VARIANT_LIMIT = 10
+
+
+def _advance_selected_registry(
+    machine: "HSM",
+    state: HSMState,
+    semantic: HSMState,
+    transition: object,
+    actor: jax.Array,
+    selected_legal: jax.Array,
+    reset_mask: jax.Array,
+    authority_after: object,
+    variant_limit: int,
+) -> HSMState:
+    """Advance public card storage, reclaim semantics, and apply reset."""
+
+    advanced = advance_variant_hands(
+        semantic,
+        actor=actor,
+        removed_slot=transition.removed_slot,
+        drew=transition.drawn_card_id >= 0,
+        accepted=transition.accepted,
+    ).replace(hand_card_ids=transition.next_hand_card_ids)
+    advanced = restrict_variant_guards(advanced, transition.owner_identity_masks)
+    advanced = clear_good_touch_cards(advanced, transition.removed_card_id)
+    advanced = retract_impossible_routes(advanced)
+    advanced = merge_variants(advanced, variant_limit)
+    advanced = _select_lanes(selected_legal, advanced, state)
+    reset_state = _initialize_state(
+        authority_after, machine.topology, machine.route_capacity
+    )
+    return _select_lanes(reset_mask, reset_state, advanced)
+
+
+def _apply_selected_semantics(
+    lifecycle: HSMState,
+    work: _ClassificationWork,
+    other_work: _ClassificationWork,
+    follows_by_outer: jax.Array,
+    transition: object,
+    selected_pre: _PreAction,
+    topology: Topology,
+) -> HSMState:
+    """Apply both observer passes only for a real following clue."""
+
+    def apply(current: HSMState) -> HSMState:
+        current = _apply_following_views(
+            current, work, follows_by_outer, work.result.follows[:, 0], topology
+        )
+        return _apply_following_views(
+            current,
+            other_work,
+            follows_by_outer,
+            work.result.follows[:, 0],
+            topology,
+        )
+
+    following_clue = (
+        transition.accepted
+        & work.result.follows[:, 0]
+        & (selected_pre.action_kind >= int(ActionKind.REVEAL_COLOR))
+    )
+    return jax.lax.cond(
+        jnp.any(following_clue), apply, lambda current: current, lifecycle
+    )
+
+
+def _step_selected_width(
+    machine: "HSM",
+    state: HSMState,
+    authority_before: object,
+    authority_after: object,
+    selected_action_ids: jax.Array,
+    selected_legal: jax.Array,
+    reset_mask: jax.Array,
+    variant_limit: int,
+) -> HSMUpdate:
+    """Apply one selected transition at a static observer-variant width."""
+
+    work = _classify_action_matrix(
+        state,
+        authority_before,
+        selected_action_ids[:, None],
+        selected_legal[:, None],
+        machine.topology,
+        variant_limit=variant_limit,
+    )
+    transition = _project_public_transition(
+        state,
+        authority_before,
+        authority_after,
+        selected_action_ids,
+        selected_legal & ~reset_mask,
+        machine.topology,
+    )
+    other_work = _classify_action_matrix(
+        state,
+        authority_before,
+        selected_action_ids[:, None],
+        selected_legal[:, None],
+        machine.topology,
+        other_outer_only=True,
+        variant_limit=variant_limit,
+    )
+    follows_by_outer = _follows_by_outer(other_work, machine.topology.num_players)
+    selected_pre = _slice_selected_variant(work.variants.pre, 0, work.shape)
+    batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
+    actor = selected_pre.actor.astype(jnp.int32)
+    follows_by_outer = follows_by_outer.at[
+        batch, jnp.clip(actor, 0, machine.topology.num_players - 1)
+    ].set(work.result.follows[:, 0])
+    lifecycle = advance_route_lifecycle(
+        state,
+        selected_pre.actor,
+        selected_pre.action_kind,
+        selected_pre.card_id,
+        transition,
+    )
+    lifecycle = _advance_variant_early_game(lifecycle, work, transition.accepted)
+    lifecycle = _advance_variant_early_game(lifecycle, other_work, transition.accepted)
+    semantic = _apply_selected_semantics(
+        lifecycle,
+        work,
+        other_work,
+        follows_by_outer,
+        transition,
+        selected_pre,
+        machine.topology,
+    )
+    allocation_failed = (
+        (semantic.capacity_overflow & ~state.capacity_overflow)
+        | work.result.capacity_overflow[:, 0]
+        | other_work.result.capacity_overflow[:, 0]
+    )
+    semantic = _select_lanes(~allocation_failed, semantic, lifecycle).replace(
+        capacity_overflow=state.capacity_overflow | allocation_failed
+    )
+    next_state = _advance_selected_registry(
+        machine,
+        state,
+        semantic,
+        transition,
+        actor,
+        selected_legal,
+        reset_mask,
+        authority_after,
+        variant_limit,
+    )
+    overflow = work.result.capacity_overflow[:, 0] | allocation_failed
+    return HSMUpdate(
+        next_state,
+        work.result.follows[:, 0] & ~overflow,
+        work.result.violations[:, 0] & ~overflow,
+        overflow,
+    )
 
 
 @dataclass(frozen=True)
@@ -713,32 +978,23 @@ class HSM:
         selected_legal: jax.Array,
         reset_mask: jax.Array,
     ) -> HSMUpdate:
-        """Classify and advance one real selected action per game."""
+        """Classify and apply the public portion of one selected transition."""
 
-        work = _classify_action_matrix(
+        operands = (
             state,
-            authority_before,
-            selected_action_ids[:, None],
-            selected_legal[:, None],
-            self.topology,
-        )
-        accepted = selected_legal & ~reset_mask
-        post = _post_action(
             authority_before,
             authority_after,
             selected_action_ids,
-            accepted,
-            self.topology,
+            selected_legal,
+            reset_mask,
         )
-        advanced = _advance_selected(
-            work.flat_state, work.pre, post, work.analysis, self.topology
-        )
-        advanced = _select_lanes(selected_legal, advanced, state)
-        reset_state = self.initialize(authority_after)
-        next_state = _select_lanes(reset_mask, reset_state, advanced)
-        return HSMUpdate(
-            next_state,
-            work.result.follows[:, 0],
-            work.result.violations[:, 0],
-            work.result.capacity_overflow[:, 0],
+
+        def run(values: tuple[object, ...], variant_limit: int) -> HSMUpdate:
+            return _step_selected_width(self, *values, variant_limit)
+
+        return jax.lax.cond(
+            jnp.any(state.variant_outer[:, _FAST_VARIANT_LIMIT:] >= 0),
+            lambda values: run(values, MAX_OBSERVER_VARIANTS),
+            lambda values: run(values, _FAST_VARIANT_LIMIT),
+            operands,
         )

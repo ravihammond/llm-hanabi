@@ -10,8 +10,7 @@ import pytest
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.topology import Topology
 
-
-_PROTOTYPE_FIVE_PLAYER_BYTES = 15_461
+_COMPACT_STATE_BYTE_CEILING = 5_400
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
@@ -34,8 +33,8 @@ def _bytes_per_game(state: object) -> int:
 
 
 @pytest.mark.jax
-def test_persistent_state_is_bounded_and_smaller_for_smaller_topologies() -> None:
-    """Topology-sized axes remain monotonic and below the prototype baseline."""
+def test_persistent_state_fits_the_compact_variant_representation() -> None:
+    """Every topology remains below the bounded observer-variant ceiling."""
 
     observed = []
     for num_players in range(2, 6):
@@ -43,9 +42,8 @@ def test_persistent_state_is_bounded_and_smaller_for_smaller_topologies() -> Non
         state = HSM(Topology.standard(num_players)).initialize(authority)
         observed.append(_bytes_per_game(state))
 
-    assert observed == sorted(observed)
     assert len(set(observed)) == 4
-    assert observed[-1] <= _PROTOTYPE_FIVE_PLAYER_BYTES
+    assert max(observed) <= _COMPACT_STATE_BYTE_CEILING
 
 
 @pytest.mark.jax
@@ -63,12 +61,12 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
             jnp.bool_
         )
 
-        compiled = jax.jit(machine.evaluate_actions).lower(
-            state, authority, action_ids, legal
-        ).compile()
-        result = jax.block_until_ready(
-            compiled(state, authority, action_ids, legal)
+        compiled = (
+            jax.jit(machine.evaluate_actions)
+            .lower(state, authority, action_ids, legal)
+            .compile()
         )
+        result = jax.block_until_ready(compiled(state, authority, action_ids, legal))
 
         assert result.follows.shape == (1, topology.action_count)
         assert result.violations.shape == (1, topology.action_count)
@@ -85,18 +83,18 @@ def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
     selected = jnp.full((batch_size,), topology.hand_size, dtype=jnp.int32)
     actions = {
         "agent_0": selected,
-        "agent_1": jnp.full(
-            (batch_size,), topology.noop_action_id, dtype=jnp.int32
-        ),
+        "agent_1": jnp.full((batch_size,), topology.noop_action_id, dtype=jnp.int32),
     }
     keys = jax.random.split(jax.random.PRNGKey(1_024), batch_size)
     _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
     machine = HSM(topology)
     state = machine.initialize(before)
     legal = jnp.ones((batch_size,), dtype=jnp.bool_)
-    compiled = jax.jit(machine.step_selected).lower(
-        state, before, after, selected, legal, dones["__all__"]
-    ).compile()
+    compiled = (
+        jax.jit(machine.step_selected)
+        .lower(state, before, after, selected, legal, dones["__all__"])
+        .compile()
+    )
 
     result = jax.block_until_ready(
         compiled(state, before, after, selected, legal, dones["__all__"])
@@ -105,4 +103,4 @@ def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
     assert result.follows.shape == (batch_size,)
     assert result.violations.shape == (batch_size,)
     assert result.capacity_overflow.shape == (batch_size,)
-    assert result.next_state.early_game.shape == (batch_size,)
+    assert result.next_state.variant_early_game.shape == (batch_size, 32)

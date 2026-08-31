@@ -16,7 +16,10 @@ from obl.obl_train.conventions.h_group.profiler.command import main
 from obl.obl_train.conventions.h_group.profiler.configuration import ProfilerConfig
 from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
 from obl.obl_train.conventions.h_group.profiler.report import structured_boundary
-from obl.obl_train.conventions.h_group.profiler.rollout import time_rollout
+from obl.obl_train.conventions.h_group.profiler.rollout import (
+    _validate_corpus,
+    time_rollout,
+)
 from obl.obl_train.conventions.h_group.profiler.text import render_boundary
 
 
@@ -77,6 +80,15 @@ def _boundary_config(*, num_players: int = 5) -> ProfilerConfig:
         preset_actions=(),
         json_output=None,
     )
+
+
+def test_rollout_batch_width_cycles_committed_games_for_scale_checks() -> None:
+    """Widths beyond the corpus repeat exact seed/history pairs."""
+
+    games = _validate_corpus([[1, 2], [3]], num_players=2, num_games=5)
+
+    assert [game["game_seed"] for game in games] == [0, 1, 0, 1, 0]
+    assert [game["actions"] for game in games] == [[1, 2], [3], [1, 2], [3], [1, 2]]
 
 
 @pytest.mark.jax
@@ -187,9 +199,9 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
 
 @pytest.mark.jax
 def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
-    """Accepted clue meanings appear under the acting player's named hand."""
+    """Bob's same-call model renders every named hand in game-state order."""
 
-    report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(28,)))
+    report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(19,)))
     output = render_boundary(report)
     labels = {
         explanation["label"]
@@ -215,8 +227,33 @@ def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
         for belief in report.beliefs
         for explanation in belief["explanations"]
     )
-    assert "Perspective: Bob\n\nHand: Bob\n" in output
+    assert [belief["seat"] for belief in report.beliefs] == [
+        seat for seat in range(5) for _ in range(4)
+    ]
+    headings = [line for line in output.splitlines() if line.startswith("Hand: ")]
+    assert headings == [
+        "Hand: Alice",
+        "Hand: Bob <- current player",
+        "Hand: Cathy",
+        "Hand: Donald",
+        "Hand: Emily",
+    ]
+    assert "Perspective: Bob" in output
     assert "  Ready to play: " in output
+    by_coordinate = {
+        (belief["seat"], belief["slot"]): belief["candidate_identity_mask"]
+        for belief in report.beliefs
+    }
+    full = (1 << 25) - 1
+    yellow = sum(1 << identity for identity in range(5, 10))
+    assert by_coordinate[(1, 0)] == full
+    assert by_coordinate[(1, 0)] != 1 << 6
+    assert [by_coordinate[(3, slot)] for slot in range(4)] == [
+        yellow,
+        full ^ yellow,
+        yellow,
+        full ^ yellow,
+    ]
 
 
 @pytest.mark.jax
@@ -302,8 +339,8 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
 
 
 @pytest.mark.jax
-def test_play_responses_distinguish_play_from_good_touch() -> None:
-    """Safe side cards do not inherit the focused card's Play response."""
+def test_nonuniversal_outer_clue_creates_no_response_meanings() -> None:
+    """Bob retains no meaning when his possible views disagree on the clue."""
 
     config = replace(_boundary_config(), turn=1, preset_actions=(28,))
     actions = {
@@ -311,19 +348,21 @@ def test_play_responses_distinguish_play_from_good_touch() -> None:
     }
 
     expected = {
-        6: {"Play": False, "Prompt": False, "Finesse": False, "Good Touch": True},
-        7: {"Play": True, "Prompt": False, "Finesse": False, "Good Touch": True},
+        "Play": False,
+        "Prompt": False,
+        "Finesse": False,
+        "Good Touch": False,
     }
-    for action_id, reasons in expected.items():
+    for action_id in range(4, 8):
         facts = actions[action_id]["explanations"][0]["facts"]
-        assert {fact["label"]: fact["established"] for fact in facts} == reasons
-        assert actions[action_id]["follows"] is True
-        assert actions[action_id]["violations"] is False
+        assert {fact["label"]: fact["established"] for fact in facts} == expected
+        assert actions[action_id]["follows"] is False
+        assert actions[action_id]["violations"] is True
 
 
 @pytest.mark.jax
-def test_early_game_discard_is_vetoed_by_qualifying_play_responses() -> None:
-    """An ordinary chop waits while another convention response remains."""
+def test_later_discard_is_judged_independently_after_unclassified_clue() -> None:
+    """An unclassified clue creates no semantic veto for Bob's next discard."""
 
     config = replace(_boundary_config(), turn=1, preset_actions=(28,))
     discard = next(
@@ -335,10 +374,10 @@ def test_early_game_discard_is_vetoed_by_qualifying_play_responses() -> None:
 
     assert {fact["label"]: fact["established"] for fact in checks} == {
         "Trash before chop": True,
-        "Early Game": False,
+        "Early Game": True,
     }
-    assert discard["follows"] is False
-    assert discard["violations"] is True
+    assert discard["follows"] is True
+    assert discard["violations"] is False
 
 
 @pytest.mark.jax

@@ -1,114 +1,110 @@
-"""Accepted-clue advancement from one shared pre-action analysis."""
+"""Follow-gated compact fact and Route advancement."""
 
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
 
-from .clue_analysis import ClueAnalysis, direct_clue_routes
-from .connection_semantics import (
-    ConnectionPlan,
-    MAX_CONNECTION_LANES,
-    connection_plan,
-    expand_connection_lanes,
+from .clue_analysis import ClueAnalysis
+from .connection_semantics import MAX_CONNECTION_LANES
+from .perspective_state import (
+    insert_good_touch_facts,
+    split_all_variants_with_membership,
 )
-from .good_touch_semantics import GoodTouchProjection
-from .meaning_state import (
-    MeaningKind,
-    pack_identity_lanes,
-    write_focus_reason,
-)
+from .route_state import card_owner_and_slot
+from .route_store import insert_route
 from .types import (
     FULL_IDENTITY_MASK,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
-    ActionKind,
-    _PreAction,
     HSMState,
     RouteKind,
+    _PreAction,
 )
-from .route_store import insert_route
-from .save_semantics import save_principle_lanes
-from .source_state import add_card_sources, write_good_touch_source_notes
-from .topology import Topology
+
+MAX_SEMANTIC_GROUPS = 5
 
 
-def _empty_route_fields(summary: HSMState) -> tuple[jnp.ndarray, ...]:
-    """Return shared empty prerequisite arrays for direct and Save routes."""
-
-    masks = jnp.zeros(summary.early_game.shape + (MAX_PREREQUISITES,), dtype=jnp.uint32)
-    hand_size = summary.hand_card_ids.shape[2]
-    cards = jnp.full(
-        summary.early_game.shape + (MAX_PREREQUISITES, hand_size),
-        -1,
-        dtype=jnp.int8,
-    )
-    counts = jnp.zeros(summary.early_game.shape + (MAX_PREREQUISITES,), dtype=jnp.int8)
-    kinds = jnp.zeros(summary.early_game.shape + (MAX_PREREQUISITES,), dtype=jnp.uint8)
-    owners = jnp.full(
-        summary.early_game.shape + (MAX_PREREQUISITES,), -1, dtype=jnp.int8
-    )
-    return masks, cards, counts, kinds, owners
-
-
-def _spawn_identity_routes(
-    summary: HSMState,
-    pre: _PreAction,
-    accepted: jnp.ndarray,
-    source_id: jnp.ndarray,
-    valid: jnp.ndarray,
-    kind: RouteKind,
-) -> HSMState:
-    """Spawn one direct Play or Save route per supported identity lane."""
+def _pack_identity_lanes(valid: jnp.ndarray) -> jnp.ndarray:
+    """Pack final Boolean identity lanes into uint32 masks."""
 
     bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
-    masks, cards, counts, kinds, owners = _empty_route_fields(summary)
-
-    def insert(identity: int, carry: HSMState) -> HSMState:
-        route_kind = jnp.full(carry.early_game.shape, int(kind), dtype=jnp.int8)
-        return insert_route(
-            carry,
-            valid=accepted & (source_id >= 0) & valid[:, identity],
-            kind=route_kind,
-            owner=pre.target_player,
-            focus_card_id=pre.focus_card_id,
-            candidate_card_id=pre.focus_card_id,
-            identity_mask=jnp.full(
-                carry.early_game.shape, bits[identity], dtype=jnp.uint32
-            ),
-            source_id=source_id,
-            prerequisite_masks=masks,
-            candidate_card_ids=cards,
-            candidate_counts=counts,
-            candidate_indices=counts,
-            prerequisite_kinds=kinds,
-            prerequisite_owners=owners,
-            prerequisite_count=jnp.zeros_like(carry.early_game, dtype=jnp.int8),
-        )
-
-    return jax.lax.fori_loop(0, NUM_IDENTITIES, insert, summary)
+    return jnp.bitwise_or.reduce(
+        jnp.where(valid, bits[None, :], jnp.uint32(0)), axis=-1
+    )
 
 
-def _spawn_connection_routes(
+def _empty_route_fields(batch_size: int, hand_size: int) -> tuple[jnp.ndarray, ...]:
+    """Return empty prerequisite arrays for direct and Save Routes."""
+
+    shape = (batch_size, MAX_PREREQUISITES)
+    return (
+        jnp.zeros(shape, dtype=jnp.uint32),
+        jnp.full(shape + (hand_size,), -1, dtype=jnp.int8),
+        jnp.zeros(shape, dtype=jnp.int8),
+        jnp.zeros(shape, dtype=jnp.int8),
+        jnp.full(shape, -1, dtype=jnp.int8),
+    )
+
+
+def _insert_identity_route(
     summary: HSMState,
     pre: _PreAction,
-    accepted: jnp.ndarray,
-    source_id: jnp.ndarray,
-    plan: ConnectionPlan,
+    *,
+    valid_lanes: jnp.ndarray,
+    enabled: jnp.ndarray,
+    variant_bits: jnp.ndarray,
+    kind: RouteKind,
 ) -> HSMState:
-    """Spawn bounded connection configurations with ordered route cursors."""
+    """Insert one packed direct Play or Save Route."""
+
+    batch_size = pre.active.shape[0]
+    masks, cards, counts, kinds, owners = _empty_route_fields(
+        batch_size, summary.hand_card_ids.shape[2]
+    )
+    identity_mask = _pack_identity_lanes(valid_lanes)
+    return insert_route(
+        summary,
+        valid=enabled & (identity_mask != 0),
+        variant_bits=variant_bits,
+        focus_card_id=pre.focus_card_id,
+        identity_mask=identity_mask,
+        final_kind=jnp.full((batch_size,), int(kind), dtype=jnp.int8),
+        prerequisite_masks=masks,
+        candidate_card_ids=cards,
+        candidate_counts=counts,
+        candidate_indices=counts,
+        prerequisite_kinds=kinds,
+        prerequisite_owners=owners,
+        prerequisite_count=jnp.zeros((batch_size,), dtype=jnp.int8),
+    )
+
+
+def _insert_connection_routes(
+    summary: HSMState,
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    enabled: jnp.ndarray,
+    variant_bits: jnp.ndarray,
+    identity_filter: jnp.ndarray,
+) -> HSMState:
+    """Insert bounded connection configurations with ordered cursors."""
+
+    plan = analysis.connection_plan
 
     def insert(lane: int, carry: HSMState) -> HSMState:
         return insert_route(
             carry,
-            valid=accepted & (source_id >= 0) & plan.valid[:, lane],
-            kind=plan.prerequisite_kinds[:, lane, 0],
-            owner=plan.prerequisite_owners[:, lane, 0],
+            valid=(
+                enabled
+                & plan.valid[:, lane]
+                & ((plan.identity_mask[:, lane] & identity_filter) != 0)
+            ),
+            variant_bits=variant_bits,
             focus_card_id=pre.focus_card_id,
-            candidate_card_id=plan.candidate_card_ids[:, lane, 0, 0],
             identity_mask=plan.identity_mask[:, lane],
-            source_id=source_id,
+            final_kind=jnp.full(pre.active.shape, int(RouteKind.PLAY), dtype=jnp.int8),
             prerequisite_masks=plan.prerequisite_masks[:, lane],
             candidate_card_ids=plan.candidate_card_ids[:, lane],
             candidate_counts=plan.candidate_counts[:, lane],
@@ -121,279 +117,260 @@ def _spawn_connection_routes(
     return jax.lax.fori_loop(0, MAX_CONNECTION_LANES, insert, summary)
 
 
-def _observer_masks(
-    target: jnp.ndarray,
-    recipient_masks: jnp.ndarray,
-    outside_masks: jnp.ndarray,
-    num_players: int,
-) -> jnp.ndarray:
-    """Combine recipient uncertainty with exact outside-observer masks."""
-
-    observer = jnp.arange(num_players, dtype=jnp.int32)
-    selector_shape = (target.shape[0], num_players) + (1,) * (
-        recipient_masks.ndim - 1
-    )
-    recipient = (observer[None, :] == target[:, None]).reshape(selector_shape)
-    return jnp.where(
-        recipient,
-        recipient_masks[:, None, ...],
-        outside_masks[:, None, ...],
-    )
-
-
-def _clue_meaning_updates(
+def _insert_good_touch_facts(
     summary: HSMState,
     pre: _PreAction,
-    *,
-    apply: jnp.ndarray,
-    source_id: jnp.ndarray,
-    topology: Topology,
-    literal_masks: jnp.ndarray,
-    actual_direct: jnp.ndarray,
-    actual_connection: jnp.ndarray,
-    actual_save: jnp.ndarray,
-    good_touch: GoodTouchProjection,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return accepted clue meanings and their compact Source references."""
-
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    target = jnp.clip(
-        pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
-    safe_focus = jnp.clip(pre.focus_card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    focus_literal = literal_masks[batch, target, safe_focus]
-    hypothetical_pre = pre.replace(focus_visible_identity_mask=focus_literal)
-    direct_possible, _, _ = direct_clue_routes(summary, hypothetical_pre)
-    connection_possible = expand_connection_lanes(
-        connection_plan(summary, hypothetical_pre, topology)
-    )
-    ready_note = pack_identity_lanes(direct_possible)
-    waiting_note = pack_identity_lanes(connection_possible)
-    save_possible = save_principle_lanes(
-        summary,
-        hypothetical_pre,
-        direct_possible | connection_possible,
-        good_touch,
-    ).valid
-    observer_ready = _observer_masks(
-        target, ready_note, pack_identity_lanes(actual_direct), topology.num_players
-    )
-    observer_waiting = _observer_masks(
-        target,
-        waiting_note,
-        pack_identity_lanes(actual_connection),
-        topology.num_players,
-    )
-    observer_save = _observer_masks(
-        target,
-        pack_identity_lanes(save_possible),
-        pack_identity_lanes(actual_save),
-        topology.num_players,
-    )
-    play_note = ready_note | waiting_note
-    narrow_play = (
-        apply
-        & (pre.focus_card_id >= 0)
-        & jnp.any(actual_direct | actual_connection, axis=1)
-        & (play_note != 0)
-    )
-    meanings = _write_focus_meanings(
-        summary,
-        pre,
-        topology,
-        observer_ready,
-        observer_waiting,
-        observer_save,
-        narrow_play,
-        apply,
-    )
-    source_words = _attach_source_cards(
-        summary, pre, source_id, meanings[1], narrow_play
-    )
-    return meanings[0], source_words
-
-
-def _write_focus_meanings(
-    summary: HSMState,
-    pre: _PreAction,
-    topology: Topology,
-    ready: jnp.ndarray,
-    waiting: jnp.ndarray,
-    save: jnp.ndarray,
-    narrow_play: jnp.ndarray,
-    apply: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Write observer-relative Play and Save reasons on the focus."""
-
-    meanings = write_focus_reason(
-        summary.meaning_identity_masks,
-        focus_card_id=pre.focus_card_id,
-        identity_mask=ready,
-        reason=MeaningKind.PLAY_READY,
-        enabled=narrow_play[:, None] & (ready != 0),
-        topology=topology,
-    )
-    meanings = write_focus_reason(
-        meanings,
-        focus_card_id=pre.focus_card_id,
-        identity_mask=waiting,
-        reason=MeaningKind.PLAY_WAITING,
-        enabled=narrow_play[:, None] & (waiting != 0),
-        topology=topology,
-    )
-    save_meaning = apply[:, None] & (pre.focus_card_id >= 0)[:, None] & (save != 0)
-    meanings = write_focus_reason(
-        meanings,
-        focus_card_id=pre.focus_card_id,
-        identity_mask=save,
-        reason=MeaningKind.SAVE,
-        enabled=save_meaning,
-        topology=topology,
-    )
-    return meanings, jnp.any(save_meaning, axis=1)
-
-
-def _attach_source_cards(
-    summary: HSMState,
-    pre: _PreAction,
-    source_id: jnp.ndarray,
-    save_meaning: jnp.ndarray,
-    narrow_play: jnp.ndarray,
-) -> jnp.ndarray:
-    """Attach compact Source provenance to route and Good Touch cards."""
-
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    focus_card = card_axis[None, :] == pre.focus_card_id[:, None]
-    safe_source = jnp.clip(
-        source_id.astype(jnp.int32), 0, summary.source_active.shape[1] - 1
-    )
-    note_ids = summary.source_note_card_ids[batch, safe_source]
-    safe_note_ids = jnp.where(note_ids >= 0, note_ids, MAX_CARDS)
-    note_cards = jnp.zeros_like(summary.literal_gotten).at[
-        batch[:, None], safe_note_ids
-    ].set(note_ids >= 0, mode="drop")
-    source_cards = (focus_card & (narrow_play | save_meaning)[:, None]) | (
-        note_cards & (source_id[:, None] >= 0)
-    )
-    return add_card_sources(
-        summary.card_source_mask_words,
-        enabled_cards=source_cards,
-        source_id=source_id,
-    )
-
-
-def _advance_literal_clue(
-    summary: HSMState,
-    pre: _PreAction,
-    accepted: jnp.ndarray,
-    source_id: jnp.ndarray,
-    topology: Topology,
-    direct: jnp.ndarray,
-    connection: jnp.ndarray,
-    save: jnp.ndarray,
-    good_touch: GoodTouchProjection,
-) -> HSMState:
-    """Apply positive and negative Literal Fact masks for one accepted clue."""
-
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    matches = jnp.where(
-        pre.clue_is_color[:, None],
-        identities[None, :] // 5 == pre.clue_value[:, None],
-        identities[None, :] % 5 == pre.clue_value[:, None],
-    )
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    clue_mask = jnp.bitwise_or.reduce(
-        jnp.where(matches, bits[None, :], jnp.uint32(0)), axis=1
-    )
-    apply = accepted & (pre.action_kind >= int(ActionKind.REVEAL_COLOR))
-    target = jnp.clip(
-        pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
-    target_owner = jnp.arange(summary.hand_card_ids.shape[1])[None, :] == target[:, None]
-    target_cards = summary.card_owner == target[:, None]
-    allowed = jnp.where(
-        pre.touched_card_mask,
-        clue_mask[:, None],
-        FULL_IDENTITY_MASK ^ clue_mask[:, None],
-    )
-    change = apply[:, None, None] & target_owner[:, :, None] & target_cards[:, None, :]
-    literal_masks = jnp.where(
-        change,
-        summary.literal_identity_masks & allowed[:, None, :],
-        summary.literal_identity_masks,
-    )
-    meanings, source_words = _clue_meaning_updates(
-        summary,
-        pre,
-        apply=apply,
-        source_id=source_id,
-        topology=topology,
-        literal_masks=literal_masks,
-        actual_direct=direct,
-        actual_connection=connection,
-        actual_save=save,
-        good_touch=good_touch,
-    )
-    return summary.replace(
-        literal_identity_masks=literal_masks,
-        literal_gotten=summary.literal_gotten
-        | (apply[:, None] & pre.touched_card_mask),
-        meaning_identity_masks=meanings,
-        card_source_mask_words=source_words,
-    )
-
-
-def apply_accepted_clue(
-    summary: HSMState,
-    pre: _PreAction,
-    accepted: jnp.ndarray,
-    source_id: jnp.ndarray,
-    source_available: jnp.ndarray,
-    topology: Topology,
     analysis: ClueAnalysis,
+    enabled: jnp.ndarray,
+    variant_bits: jnp.ndarray,
+    identity_filter: jnp.ndarray,
 ) -> HSMState:
-    """Apply clue literals, source-local notes, meanings, and trusted routes."""
+    """Insert useful new touches using modeled-owner self-belief masks."""
 
-    route_accepted = accepted & source_available
-    trusted_play = route_accepted & analysis.good_touch.source_accepted
-    trusted_save = route_accepted & (
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    target = jnp.clip(
+        pre.target_player.astype(jnp.int32), 0, pre.view.hand_card_ids.shape[1] - 1
+    )
+    cards = pre.view.hand_card_ids[batch, target]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    newly_touched = (
+        (cards >= 0)
+        & pre.touched_card_mask[batch[:, None], safe_cards]
+        & ~pre.view.gotten[batch[:, None], safe_cards]
+    )
+    useful = analysis.good_touch.useful_identity_masks[:, 0]
+    useful = jnp.where(
+        cards == pre.focus_card_id[:, None],
+        useful & identity_filter[:, None],
+        useful,
+    )
+
+    def insert(slot: int, carry: HSMState) -> HSMState:
+        return insert_good_touch_facts(
+            carry,
+            valid=enabled & newly_touched[:, slot] & (useful[:, slot] != 0),
+            card_id=cards[:, slot],
+            identity_mask=useful[:, slot],
+            variant_bits=variant_bits,
+        )
+
+    return jax.lax.fori_loop(0, cards.shape[1], insert, summary)
+
+
+def _same_lane_semantics(
+    pre: _PreAction, analysis: ClueAnalysis
+) -> tuple[jnp.ndarray, ...]:
+    """Compare exact future behavior across the five supported clue lanes."""
+
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    ordered = jnp.sort(
+        jnp.where(
+            analysis.supported_focus_lanes,
+            identity_axis[None, :],
+            NUM_IDENTITIES,
+        ),
+        axis=1,
+    )[:, :MAX_SEMANTIC_GROUPS]
+    lane_valid = ordered < NUM_IDENTITIES
+    identities = jnp.clip(ordered, 0, NUM_IDENTITIES - 1)
+
+    def gather(field: jnp.ndarray) -> jnp.ndarray:
+        indices = identities.reshape(
+            identities.shape + (1,) * (field.ndim - identities.ndim)
+        )
+        return jnp.take_along_axis(
+            field,
+            jnp.broadcast_to(indices, identities.shape + field.shape[2:]),
+            axis=1,
+        )
+
+    plan = analysis.connection_plan
+
+    def route_field(field: jnp.ndarray, fill: int) -> jnp.ndarray:
+        mask = plan.valid.reshape(plan.valid.shape + (1,) * (field.ndim - 2))
+        return jnp.where(mask, field, fill)
+
+    fields = (
+        gather(analysis.direct_play_lanes),
+        gather(analysis.save.valid),
+        gather(analysis.save.five_save),
+        gather(analysis.save.two_save),
+        gather(analysis.save.critical_save),
+        plan.valid,
+        route_field(plan.prerequisite_count, 0),
+        route_field(plan.prerequisite_masks, 0),
+        route_field(plan.candidate_card_ids, -1),
+        route_field(plan.candidate_counts, 0),
+        route_field(plan.prerequisite_kinds, 0),
+        route_field(plan.prerequisite_owners, -1),
+    )
+    same = lane_valid[:, :, None] & lane_valid[:, None, :]
+    for field in fields:
+        equal = field[:, :, None, ...] == field[:, None, :, ...]
+        if equal.ndim > 3:
+            equal = jnp.all(equal, axis=tuple(range(3, equal.ndim)))
+        same &= equal
+    _, card_slot = card_owner_and_slot(pre.view.hand_card_ids)
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    safe_focus = jnp.clip(pre.focus_card_id, 0, MAX_CARDS - 1)
+    focus_slot = card_slot[batch, safe_focus]
+    useful = jnp.take_along_axis(
+        analysis.good_touch.useful_identity_masks,
+        jnp.clip(focus_slot, 0, pre.view.hand_card_ids.shape[2] - 1)[:, None, None],
+        axis=2,
+    )[..., 0]
+    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
+    useful_support = (useful[..., None] & bits) != 0
+    useful_support = jnp.take_along_axis(
+        useful_support,
+        identities[:, None, :],
+        axis=2,
+    )
+    same &= jnp.all(
+        useful_support[:, :, :, None] == useful_support[:, :, None, :], axis=1
+    )
+    return identities, lane_valid, same
+
+
+def _semantic_partitions(
+    pre: _PreAction, analysis: ClueAnalysis, follows: jnp.ndarray
+) -> tuple[jnp.ndarray, ...]:
+    """Build up to five exact guard groups for distinct clue meanings."""
+
+    identities, lane_valid, same = _same_lane_semantics(pre, analysis)
+    lanes = jnp.arange(MAX_SEMANTIC_GROUPS, dtype=jnp.int32)
+    earlier = lanes[None, None, :] < lanes[None, :, None]
+    representative = lane_valid & ~jnp.any(same & earlier, axis=2)
+    ordered = jnp.sort(
+        jnp.where(representative, lanes[None, :], MAX_SEMANTIC_GROUPS), axis=1
+    )
+    group_valid = ordered < MAX_SEMANTIC_GROUPS
+    safe_group = jnp.clip(ordered, 0, MAX_SEMANTIC_GROUPS - 1)
+    members = jnp.take_along_axis(same, safe_group[..., None], axis=1)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    group_masks = jnp.bitwise_or.reduce(
+        jnp.where(members, identity_bits[:, None, :], jnp.uint32(0)), axis=2
+    )
+    card_owner, card_slot = card_owner_and_slot(pre.view.hand_card_ids)
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    safe_focus = jnp.clip(pre.focus_card_id, 0, MAX_CARDS - 1)
+    focus_owner = card_owner[batch, safe_focus]
+    focus_slot = card_slot[batch, safe_focus]
+    group_count = jnp.sum(group_valid, axis=1)
+    needs_split = (
+        follows
+        & pre.active
+        & (pre.action_kind >= 2)
+        & (focus_owner == pre.view.outer_observer)
+        & (group_count > 1)
+    )
+    first = jnp.arange(MAX_SEMANTIC_GROUPS) == 0
+    valid = jnp.where(needs_split[:, None], group_valid, first[None, :])
+    filters = jnp.where(
+        needs_split[:, None],
+        group_masks,
+        jnp.where(first[None, :], FULL_IDENTITY_MASK, jnp.uint32(0)),
+    )
+    guards = jnp.full(
+        (pre.active.shape[0], MAX_SEMANTIC_GROUPS, pre.view.hand_card_ids.shape[2]),
+        FULL_IDENTITY_MASK,
+        dtype=jnp.uint32,
+    )
+    group = jnp.arange(MAX_SEMANTIC_GROUPS, dtype=jnp.int32)[None, :]
+    guards = guards.at[
+        batch[:, None], group, jnp.clip(focus_slot, 0, guards.shape[2] - 1)[:, None]
+    ].set(filters)
+    return guards, valid, filters
+
+
+def _apply_identity_group(
+    summary: HSMState,
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    variant_bits: jnp.ndarray,
+    follows: jnp.ndarray,
+    identity_filter: jnp.ndarray,
+) -> HSMState:
+    """Insert convention facts for one exact focus-semantic group."""
+
+    is_clue = pre.action_kind >= 2
+    enabled = follows & pre.active & is_clue & (variant_bits != 0)
+    trusted_play = enabled & analysis.good_touch.source_accepted
+    trusted_save = enabled & (
         analysis.good_touch.source_accepted | analysis.side_bad_save_override
     )
-    summary = write_good_touch_source_notes(
+    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
+    allowed = (identity_filter[:, None] & bits) != 0
+    summary = _insert_good_touch_facts(
         summary,
         pre,
-        source_id=source_id,
-        source_accepted=accepted & analysis.good_touch.source_accepted,
-        useful_identity_masks=analysis.good_touch.useful_identity_masks,
+        analysis,
+        enabled & analysis.good_touch.source_accepted,
+        variant_bits,
+        identity_filter,
     )
-    summary = _advance_literal_clue(
+    summary = _insert_identity_route(
         summary,
         pre,
-        accepted,
-        source_id,
-        topology,
-        analysis.direct_play_lanes & trusted_play[:, None],
-        analysis.connection_lanes & trusted_play[:, None],
-        analysis.save.valid & trusted_save[:, None],
-        analysis.good_touch,
+        valid_lanes=analysis.direct_play_lanes & allowed,
+        enabled=trusted_play,
+        variant_bits=variant_bits,
+        kind=RouteKind.PLAY,
     )
-    summary = _spawn_identity_routes(
+    summary = _insert_connection_routes(
+        summary, pre, analysis, trusted_play, variant_bits, identity_filter
+    )
+    return _insert_identity_route(
         summary,
         pre,
-        trusted_play,
-        source_id,
-        analysis.direct_play_lanes,
-        RouteKind.PLAY,
+        valid_lanes=analysis.save.valid & allowed,
+        enabled=trusted_save,
+        variant_bits=variant_bits,
+        kind=RouteKind.SAVE,
     )
-    summary = _spawn_connection_routes(
-        summary, pre, trusted_play, source_id, analysis.connection_plan
+
+
+def prepare_following_clue_variants(
+    summary: HSMState,
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    follows: jnp.ndarray,
+    batch_size: int,
+) -> tuple[HSMState, jnp.ndarray, jnp.ndarray]:
+    """Partition every following parent with one atomic vector allocation."""
+
+    participates = follows & pre.active & (pre.action_kind >= 2)
+    guards, valid, filters = _semantic_partitions(pre, analysis, participates)
+    variants = pre.active.shape[0] // batch_size
+    guard_rows = guards.reshape(
+        batch_size, variants, MAX_SEMANTIC_GROUPS, guards.shape[2]
     )
-    return _spawn_identity_routes(
+    valid_rows = valid.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
+    filter_rows = filters.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
+    selected_rows = participates.reshape(batch_size, variants)
+    capacity_rows = pre.view.outer_copy_capacities.reshape(
+        batch_size, variants, NUM_IDENTITIES
+    )
+    split_state, memberships = split_all_variants_with_membership(
         summary,
-        pre,
-        trusted_save,
-        source_id,
-        analysis.save.valid,
-        RouteKind.SAVE,
+        partition_guard_masks=guard_rows,
+        partition_valid=valid_rows,
+        selected_parents=selected_rows,
+        remaining_copy_capacities=capacity_rows,
+    )
+    return split_state, memberships, filter_rows
+
+
+def apply_following_clue(
+    summary: HSMState,
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    follows: jnp.ndarray,
+    membership: jnp.ndarray,
+    identity_filter: jnp.ndarray,
+) -> HSMState:
+    """Add one prepared following semantic group's compact facts."""
+
+    return _apply_identity_group(
+        summary, pre, analysis, membership, follows, identity_filter
     )
