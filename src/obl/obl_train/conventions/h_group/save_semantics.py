@@ -79,7 +79,7 @@ def _two_save_eligible(
     pre: _PreAction,
     identity_bits: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Apply the unique-copy and documented double-chop exception."""
+    """Apply the exact-visible-copy and documented double-chop exception."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
@@ -88,9 +88,7 @@ def _two_save_eligible(
         & (summary.card_zone == int(CardZone.HAND))
         & (card_axis[None, :] != pre.focus_card_id[:, None])
     )
-    support = (
-        pre.observer_identity_masks[:, :, None] & identity_bits[None, None, :]
-    ) != 0
+    support = pre.observer_identity_masks[:, :, None] == identity_bits[None, None, :]
     visible_other = other_live[:, :, None] & support
 
     hands = summary.hand_card_ids

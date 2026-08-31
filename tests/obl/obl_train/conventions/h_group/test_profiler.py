@@ -274,6 +274,34 @@ def test_reset_boundary_unsupported_plays_are_violations() -> None:
 
 
 @pytest.mark.jax
+def test_seed_zero_action_29_is_unique_two_save() -> None:
+    """Alice's opening rank-2 clue to Bob is a clean 2 Save."""
+
+    report = inspect_boundary(_boundary_config())
+    action = next(item for item in report.actions if item["action_id"] == 29)
+
+    assert action["focus_slot"] == 0
+    assert action["explanations"][0]["facts"] == (
+        {"label": "Card 0 (Y2)", "established": None},
+    )
+    assert action["play_meaning"] is False
+    assert action["direct_route"] is False
+    assert action["prompt_route"] is False
+    assert action["finesse_route"] is False
+    assert action["good_touch"] is True
+    assert action["two_save_meaning"] is True
+    assert action["save_principle"] is True
+    assert action["follows"] is True
+    assert action["violations"] is False
+    assert action["capacity_overflow"] is False
+
+    output = render_boundary(report)
+    assert "Clue 2 to Bob (29)  ✓ FOLLOWS" in output
+    assert "  Meaning: Play ✗, 5 Save ✗, 2 Save ✓, Critical Save ✗" in output
+    assert "  Checks: Good Touch ✓, Save Principle ✓" in output
+
+
+@pytest.mark.jax
 def test_play_responses_distinguish_play_from_good_touch() -> None:
     """Safe side cards do not inherit the focused card's Play response."""
 

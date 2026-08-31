@@ -8,8 +8,10 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM
+from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
 from obl.obl_train.conventions.h_group.meaning_state import MeaningKind
 from obl.obl_train.conventions.h_group.topology import Topology
+from obl.obl_train.conventions.h_group.types import RouteKind
 
 
 def _card(identity: int) -> jax.Array:
@@ -18,33 +20,85 @@ def _card(identity: int) -> jax.Array:
     return jax.nn.one_hot(identity, 25, dtype=jnp.float32).reshape(5, 5)
 
 
-def _boundary(
-    recipient_identities: tuple[int, ...], *, fireworks: tuple[int, ...]
+def _authority_boundary(
+    num_players: int,
+    hands_by_player: dict[int, tuple[int, ...]],
+    *,
+    fireworks: tuple[int, ...],
 ) -> object:
-    """Build a two-player authority boundary with one documented visible hand."""
+    """Build a batched authority boundary with selected physical hands.
 
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    Args:
+        num_players: Number of players in the authority topology.
+        hands_by_player: Physical identity indices keyed by player seat.
+        fireworks: Installed firework height for each color.
+
+    Returns:
+        The requested batched JAXMARL authority state.
+    """
+
+    environment = jaxmarl.make(
+        "hanabi", num_agents=num_players, shuffle_player_order=False
+    )
     _, authority = environment.reset(jax.random.PRNGKey(0))
-    recipient = jnp.stack([_card(identity) for identity in recipient_identities])
+    hands = authority.player_hands
+    for player, identities in hands_by_player.items():
+        physical = jnp.stack([_card(identity) for identity in identities])
+        hands = hands.at[player].set(physical)
     stacks = jnp.zeros_like(authority.fireworks)
     for color, height in enumerate(fireworks):
         stacks = stacks.at[color, :height].set(1)
     authority = authority.replace(
-        player_hands=authority.player_hands.at[1].set(recipient),
+        player_hands=hands,
         fireworks=stacks,
         score=jnp.asarray(sum(fireworks), dtype=jnp.int32),
     )
     return jax.tree.map(lambda value: value[None], authority)
 
 
-def _after_clue(authority: object) -> object:
+def _boundary(
+    recipient_identities: tuple[int, ...], *, fireworks: tuple[int, ...]
+) -> object:
+    """Build the existing two-player documented authority boundary."""
+
+    return _authority_boundary(2, {1: recipient_identities}, fireworks=fireworks)
+
+
+def _after_clue(authority: object, *, next_player: int = 1) -> object:
     """Advance public turn and information-token facts after an accepted clue."""
 
+    current_player = jnp.zeros_like(authority.cur_player_idx)
+    current_player = current_player.at[:, next_player].set(1)
     return authority.replace(
-        cur_player_idx=jnp.asarray([[0.0, 1.0]], dtype=jnp.float32),
+        cur_player_idx=current_player,
         info_tokens=authority.info_tokens.at[:, -1].set(0),
         turn=authority.turn + 1,
     )
+
+
+@pytest.fixture
+def double_chop_twos() -> tuple[HSM, object, object]:
+    """Return a three-player boundary with two Y2 chops and one gotten R2."""
+
+    authority = _authority_boundary(
+        3,
+        {
+            0: (0, 5, 10, 15, 20),
+            1: (6, 1, 2, 13, 19),
+            2: (6, 1, 12, 18, 24),
+        },
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    machine = HSM(Topology.standard(3))
+    state = machine.initialize(authority)
+    bob_r2 = int(state.hand_card_ids[0, 1, 1])
+    state = state.replace(
+        literal_gotten=state.literal_gotten.at[0, bob_r2].set(True),
+        literal_identity_masks=state.literal_identity_masks.at[0, :, bob_r2].set(
+            jnp.uint32(1 << 1)
+        ),
+    )
+    return machine, authority, state
 
 
 def _after_play(authority: object, *, color: int, rank: int) -> object:
@@ -79,6 +133,97 @@ def test_duplicate_green_three_clues_violate_documented_good_touch() -> None:
     assert result.follows.tolist() == [[False, False]]
     assert result.violations.tolist() == [[True, True]]
     assert result.capacity_overflow.tolist() == [[False, False]]
+
+
+@pytest.mark.jax
+def test_double_chop_twos_allow_clean_and_side_bad_saves(
+    double_chop_twos: tuple[HSM, object, object],
+) -> None:
+    """Either Y2 chop may be saved despite Cathy's unavoidable side Bad Touch."""
+
+    machine, authority, state = double_chop_twos
+    actions = jnp.asarray([[21, 26]], dtype=jnp.int32)
+    profiled = _evaluate_actions_profiled(
+        state,
+        authority,
+        actions,
+        jnp.ones_like(actions, dtype=jnp.bool_),
+        machine.topology,
+    )
+
+    assert tuple(
+        int(jnp.argmax(authority.player_hands[0, player, 0])) for player in (1, 2)
+    ) == (6, 6)
+    assert profiled.evidence.focus_slot.tolist() == [[0, 0]]
+    assert profiled.evidence.focus_card_id.tolist() == [[5, 10]]
+    assert profiled.evidence.two_save_meaning.tolist() == [[True, True]]
+    assert profiled.evidence.save_principle.tolist() == [[True, True]]
+    assert profiled.evidence.good_touch.tolist() == [[True, False]]
+    assert profiled.result.follows.tolist() == [[True, True]]
+    assert profiled.result.violations.tolist() == [[False, False]]
+
+    clue = machine.step_selected(
+        state,
+        authority,
+        _after_clue(authority, next_player=1),
+        jnp.asarray([26], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    cathy_y2 = int(state.hand_card_ids[0, 2, 0])
+    active_save = (
+        clue.next_state.route_active[0]
+        & (clue.next_state.route_kind[0] == int(RouteKind.SAVE))
+        & (clue.next_state.route_owner[0] == 2)
+        & (clue.next_state.route_focus_card_id[0] == cathy_y2)
+    )
+    source_id = int(
+        jnp.max(jnp.where(active_save, clue.next_state.route_source_id[0], -1))
+    )
+
+    assert clue.follows.tolist() == [True]
+    assert clue.violations.tolist() == [False]
+    assert bool(jnp.any(active_save))
+    assert source_id >= 0
+    assert bool(clue.next_state.source_active[0, source_id])
+    assert not bool(clue.next_state.source_good_touch_accepted[0, source_id])
+
+
+@pytest.mark.jax
+def test_accepted_violating_clue_blocks_duplicate_two_save(
+    double_chop_twos: tuple[HSM, object, object],
+) -> None:
+    """Getting either Y2 blocks every later clue to its duplicate."""
+
+    machine, authority, state = double_chop_twos
+    after = _after_clue(authority, next_player=1)
+    clue = machine.step_selected(
+        state,
+        authority,
+        after,
+        jnp.asarray([11], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    bob_y2 = int(state.hand_card_ids[0, 1, 0])
+
+    assert clue.follows.tolist() == [False]
+    assert clue.violations.tolist() == [True]
+    assert bool(clue.next_state.literal_gotten[0, bob_y2])
+
+    actions = jnp.asarray([[11, 21]], dtype=jnp.int32)
+    profiled = _evaluate_actions_profiled(
+        clue.next_state,
+        after,
+        actions,
+        jnp.ones_like(actions, dtype=jnp.bool_),
+        machine.topology,
+    )
+
+    assert profiled.result.follows.tolist() == [[False, False]]
+    assert profiled.result.violations.tolist() == [[True, True]]
+    assert not bool(profiled.evidence.two_save_meaning[0, 1])
+    assert not bool(profiled.evidence.save_principle[0, 1])
 
 
 @pytest.mark.jax
