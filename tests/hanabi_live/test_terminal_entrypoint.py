@@ -44,6 +44,87 @@ def test_terminal_is_accepted_by_implicit_play(capsys) -> None:
     assert "--unified requires --num-players" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "roster",
+    [
+        ["--player1", "human", "--player2", "random"],
+        ["--player1", "human.local", "--player2", "human.remote"],
+    ],
+)
+def test_hsm_profiler_supports_non_unified_mixed_rosters(
+    monkeypatch,
+    roster: list[str],
+) -> None:
+    from hanabi_live.entrypoint import main
+
+    delegated: list[list[str]] = []
+
+    def existing_cli(arguments) -> int:
+        delegated.append(list(arguments))
+        return 19
+
+    monkeypatch.setattr("hanabi_live.entrypoint.cli.main", existing_cli)
+
+    assert main(["--hsm-profiler", *roster, "--seed", "3"]) == 19
+    assert delegated == [[*roster, "--seed", "3"]]
+
+
+def test_hsm_profiler_coexists_with_repeated_terminal_flags(monkeypatch) -> None:
+    from hanabi_live.entrypoint import main
+
+    delegated: list[list[str]] = []
+    monkeypatch.setattr(
+        "hanabi_live.entrypoint.cli.main",
+        lambda arguments: delegated.append(list(arguments)) or 0,
+    )
+
+    assert (
+        main(
+            ["play", "--terminal", "--hsm-profiler", "--hsm-profiler"],
+        )
+        == 0
+    )
+    assert delegated == [["play"]]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--hsm-profiler", "--no-browser"], "cannot be used with --no-browser"),
+        (["replay", "--hsm-profiler"], "only available for play"),
+    ],
+)
+def test_hsm_profiler_rejects_unsupported_cli_contexts(
+    arguments: list[str],
+    message: str,
+    capsys,
+) -> None:
+    from hanabi_live.entrypoint import main
+
+    assert main(arguments) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_hsm_profiler_restores_control_client_after_failure(monkeypatch) -> None:
+    from hanabi_live import cli
+    from hanabi_live.entrypoint import main
+
+    original_control_client = cli.ResearchControlClient
+    installed_factories: list[object] = []
+
+    def failing_cli(_arguments) -> int:
+        installed_factories.append(cli.ResearchControlClient)
+        raise RuntimeError("failed")
+
+    monkeypatch.setattr("hanabi_live.entrypoint.cli.main", failing_cli)
+
+    with pytest.raises(RuntimeError, match="failed"):
+        main(["play", "--hsm-profiler"])
+
+    assert installed_factories[0] is not original_control_client
+    assert cli.ResearchControlClient is original_control_client
+
+
 def test_terminal_is_rejected_for_non_play_commands(capsys) -> None:
     from hanabi_live.entrypoint import main
 
@@ -60,6 +141,15 @@ def test_play_help_describes_the_local_terminal(capsys) -> None:
     assert "--terminal" in capsys.readouterr().out
 
 
+def test_play_help_describes_hsm_profiler(capsys) -> None:
+    from hanabi_live.entrypoint import main
+
+    with pytest.raises(SystemExit, match="0"):
+        main(["play", "--help"])
+
+    assert "--hsm-profiler" in capsys.readouterr().out
+
+
 def test_implicit_play_help_describes_the_local_terminal(capsys) -> None:
     from hanabi_live.entrypoint import main
 
@@ -69,11 +159,15 @@ def test_implicit_play_help_describes_the_local_terminal(capsys) -> None:
     assert "--terminal" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("wrapper_flag", ["--terminal", "--hsm-profiler"])
 def test_terminal_wraps_only_the_first_local_join_and_stops(
     monkeypatch,
+    wrapper_flag: str,
 ) -> None:
+    from hanabi_live import cli
     from hanabi_live.entrypoint import main
 
+    original_control_client = cli.ResearchControlClient
     local = "http://127.0.0.1:1212/join/alice"
     second_local = "http://127.0.0.1:1212/join/bob"
     public = "https://example.trycloudflare.com/join/remote"
@@ -93,7 +187,7 @@ def test_terminal_wraps_only_the_first_local_join_and_stops(
 
     monkeypatch.setattr(webbrowser, "open", original_open)
 
-    assert main(["play", "--terminal", "--unified", "--num-players", "5"]) == 7
+    assert main(["play", wrapper_flag, "--unified", "--num-players", "5"]) == 7
 
     launch = urlsplit(opened[1])
     assert launch.hostname == "127.0.0.1"
@@ -101,6 +195,7 @@ def test_terminal_wraps_only_the_first_local_join_and_stops(
     assert opened[0] == public
     assert opened[2] == second_local
     assert webbrowser.open is original_open
+    assert cli.ResearchControlClient is original_control_client
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", launch.port), timeout=0.2)
 
@@ -147,3 +242,4 @@ def test_installed_play_command_exposes_terminal_help() -> None:
     )
 
     assert "--terminal" in completed.stdout
+    assert "--hsm-profiler" in completed.stdout

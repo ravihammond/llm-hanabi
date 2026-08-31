@@ -11,6 +11,7 @@ import queue
 import re
 import secrets
 import select
+import shlex
 import signal
 import socket
 import struct
@@ -21,6 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
+from typing import BinaryIO
 from urllib.parse import SplitResult, parse_qs, urlencode, urlsplit
 
 import psutil
@@ -39,15 +41,40 @@ class _Client:
     """One attached browser and its non-blocking output queue."""
 
     connection: ServerConnection
-    output: queue.Queue[bytes | None]
-    replay_size: int
+    output: queue.Queue[str | bytes | _Replay | None]
+
+
+@dataclass(frozen=True)
+class _Replay:
+    """One atomic transcript replay request."""
+
+    transcript: BinaryIO
+    size: int
+    generation: int | None = None
+    boundary: int | None = None
+
+
+@dataclass
+class _Session:
+    """One persistent profiler shell and its transcript."""
+
+    generation: int
+    boundary: int
+    child_pid: int
+    master_fd: int
+    transcript: BinaryIO
+    command: tuple[str, ...]
+    reader_thread: threading.Thread | None = None
+    closed: bool = False
+    failed: bool = False
 
 
 class BrowserTerminal:
     """Own one host shell and its loopback browser bridge."""
 
-    def __init__(self, *, repository_root: Path) -> None:
+    def __init__(self, *, repository_root: Path, profiler: bool = False) -> None:
         self._repository_root = repository_root.resolve()
+        self._profiler = profiler
         self._token = secrets.token_urlsafe(32)
         self._child_pid: int | None = None
         self._master_fd: int | None = None
@@ -60,6 +87,12 @@ class BrowserTerminal:
         self._client_lock = threading.RLock()
         self._client: _Client | None = None
         self._stopping = threading.Event()
+        self._sessions: dict[int, _Session] = {}
+        self._generation = 0
+        self._active_boundary: int | None = None
+        self._requested_boundary = 0
+        self._rows = 24
+        self._cols = 80
 
     def __enter__(self) -> BrowserTerminal:
         """Start the terminal runtime."""
@@ -80,19 +113,83 @@ class BrowserTerminal:
     def start(self) -> None:
         """Start the shell, output drain, and loopback server once."""
 
-        if self._child_pid is not None:
+        if self._server is not None:
             return
         try:
-            self._start_shell()
-            reader_thread = threading.Thread(
-                target=self._read_output,
-                daemon=True,
-            )
-            reader_thread.start()
-            self._reader_thread = reader_thread
+            if not self._profiler:
+                self._start_shell()
+                reader_thread = threading.Thread(
+                    target=self._read_output,
+                    daemon=True,
+                )
+                reader_thread.start()
+                self._reader_thread = reader_thread
             self._start_server()
         except BaseException:
             self.stop()
+            raise
+
+    def reset_sessions(self) -> None:
+        """Discard one profiler attempt and start a fresh generation."""
+
+        if not self._profiler:
+            raise RuntimeError("profiler sessions require profiler mode")
+        with self._client_lock:
+            sessions = list(self._sessions.values())
+            self._sessions = {}
+            self._generation += 1
+            self._active_boundary = None
+            self._requested_boundary = 0
+            if self._client is not None:
+                control = {
+                    "type": "profiler-reset",
+                    "generation": self._generation,
+                }
+                self._client.output.put(json.dumps(control, separators=(",", ":")))
+        for session in sessions:
+            self._stop_session(session)
+
+    def start_session(self, turn: int, command: tuple[str, ...]) -> None:
+        """Start one persistent profiler shell for a decision boundary."""
+
+        if not self._profiler:
+            raise RuntimeError("profiler sessions require profiler mode")
+        if type(turn) is not int or turn < 0 or not command:
+            raise ValueError("invalid profiler session")
+        with self._client_lock:
+            if turn in self._sessions:
+                return
+            generation = self._generation
+        child_pid, master_fd = self._spawn_shell()
+        session = _Session(
+            generation,
+            turn,
+            child_pid,
+            master_fd,
+            tempfile.TemporaryFile(),
+            tuple(command),
+        )
+        try:
+            self._write_fd(master_fd, (shlex.join(command) + "\n").encode())
+            reader = threading.Thread(
+                target=self._read_session_output,
+                args=(session,),
+                daemon=True,
+            )
+            session.reader_thread = reader
+            with self._client_lock:
+                if generation != self._generation:
+                    raise RuntimeError(
+                        "profiler attempt changed during session startup"
+                    )
+                self._sessions[turn] = session
+                if turn <= self._requested_boundary and (
+                    self._active_boundary is None or turn > self._active_boundary
+                ):
+                    self._activate_boundary(turn)
+            reader.start()
+        except BaseException:
+            self._stop_session(session)
             raise
 
     def launch_url(self, target: str) -> str:
@@ -121,7 +218,14 @@ class BrowserTerminal:
         if self._server_thread is not None:
             self._server_thread.join(timeout=2)
             self._server_thread = None
-        self._stop_shell()
+        if self._profiler:
+            with self._client_lock:
+                sessions = list(self._sessions.values())
+                self._sessions = {}
+            for session in sessions:
+                self._stop_session(session)
+        else:
+            self._stop_shell()
         if self._reader_thread is not None:
             self._reader_thread.join(timeout=2)
             self._reader_thread = None
@@ -129,6 +233,11 @@ class BrowserTerminal:
             self._transcript.close()
 
     def _start_shell(self) -> None:
+        child_pid, master_fd = self._spawn_shell()
+        self._child_pid = child_pid
+        self._master_fd = master_fd
+
+    def _spawn_shell(self) -> tuple[int, int]:
         shell = os.environ.get("SHELL") or "/bin/zsh"
         child_pid, master_fd = pty.fork()
         if child_pid == 0:
@@ -137,10 +246,9 @@ class BrowserTerminal:
             environment.update(TERM="xterm-256color", COLORTERM="truecolor")
             login_name = f"-{Path(shell).name}"
             os.execvpe(shell, [login_name], environment)
-        self._child_pid = child_pid
-        self._master_fd = master_fd
-        _set_pty_size(master_fd, rows=24, cols=80)
+        _set_pty_size(master_fd, rows=self._rows, cols=self._cols)
         os.set_blocking(master_fd, False)
+        return child_pid, master_fd
 
     def _start_server(self) -> None:
         listener = socket.create_server(("127.0.0.1", 0))
@@ -191,8 +299,9 @@ class BrowserTerminal:
     def _attach_client(self, connection: ServerConnection) -> _Client:
         with self._client_lock:
             previous = self._client
-            replay_size = os.fstat(self._transcript.fileno()).st_size
-            client = _Client(connection, queue.Queue(), replay_size)
+            replay = self._current_replay()
+            client = _Client(connection, queue.Queue())
+            client.output.put(replay)
             self._client = client
         if previous is not None:
             previous.output.put(None)
@@ -215,23 +324,63 @@ class BrowserTerminal:
 
     def _send_output(self, client: _Client) -> None:
         try:
-            client.connection.send('{"type":"replay-start"}')
-            offset = 0
-            while offset < client.replay_size:
-                chunk = os.pread(
-                    self._transcript.fileno(),
-                    min(65536, client.replay_size - offset),
-                    offset,
-                )
-                if not chunk:
-                    break
-                client.connection.send(chunk)
-                offset += len(chunk)
-            client.connection.send('{"type":"replay-end"}')
-            while (chunk := client.output.get()) is not None:
-                client.connection.send(chunk)
+            while (item := client.output.get()) is not None:
+                if isinstance(item, _Replay):
+                    self._send_replay(client.connection, item)
+                else:
+                    client.connection.send(item)
         except (ConnectionClosed, OSError):
             return
+
+    def _current_replay(self) -> _Replay:
+        if not self._profiler:
+            size = os.fstat(self._transcript.fileno()).st_size
+            return _Replay(self._transcript, size)
+        boundary = self._active_boundary
+        if boundary is None or boundary not in self._sessions:
+            return _Replay(self._transcript, 0, self._generation, 0)
+        session = self._sessions[boundary]
+        size = os.fstat(session.transcript.fileno()).st_size
+        return _Replay(session.transcript, size, session.generation, boundary)
+
+    def _send_replay(
+        self,
+        connection: ServerConnection,
+        replay: _Replay,
+    ) -> None:
+        if replay.generation is None:
+            self._send_replay_contents(connection, replay)
+            return
+        with self._client_lock:
+            if replay.generation != self._generation:
+                return
+            self._send_replay_contents(connection, replay)
+
+    def _send_replay_contents(
+        self,
+        connection: ServerConnection,
+        replay: _Replay,
+    ) -> None:
+        control = {"type": "replay-start"}
+        if replay.generation is not None:
+            control.update(
+                generation=replay.generation,
+                boundary=replay.boundary,
+            )
+        connection.send(json.dumps(control, separators=(",", ":")))
+        offset = 0
+        while offset < replay.size:
+            chunk = os.pread(
+                replay.transcript.fileno(),
+                min(65536, replay.size - offset),
+                offset,
+            )
+            if not chunk:
+                break
+            connection.send(chunk)
+            offset += len(chunk)
+        control["type"] = "replay-end"
+        connection.send(json.dumps(control, separators=(",", ":")))
 
     def _receive_message(
         self,
@@ -243,41 +392,69 @@ class BrowserTerminal:
             return
         try:
             payload = json.loads(message)
-            rows = payload["rows"]
-            cols = payload["cols"]
-            valid = (
-                payload.get("type") == "resize"
-                and type(rows) is int
-                and type(cols) is int
-                and 1 <= rows <= 1000
-                and 1 <= cols <= 1000
-            )
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-            valid = False
-        if not valid or self._master_fd is None:
-            connection.close(1003, "invalid terminal resize")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = None
+        if self._profiler and self._receive_selection(payload):
             return
-        _set_pty_size(self._master_fd, rows=rows, cols=cols)
+        if not self._receive_resize(payload):
+            connection.close(1003, "invalid terminal control")
+
+    def _receive_selection(self, payload: object) -> bool:
+        if not isinstance(payload, dict) or payload.get("type") != "select-boundary":
+            return False
+        boundary = payload.get("boundary")
+        if type(boundary) is not int or boundary < 0:
+            return False
+        with self._client_lock:
+            self._requested_boundary = boundary
+            available = [turn for turn in self._sessions if turn <= boundary]
+            if available:
+                self._activate_boundary(max(available), force=True)
+            else:
+                self._active_boundary = None
+                if self._client is not None:
+                    self._client.output.put(self._current_replay())
+        return True
+
+    def _receive_resize(self, payload: object) -> bool:
+        if not isinstance(payload, dict) or payload.get("type") != "resize":
+            return False
+        rows = payload.get("rows")
+        cols = payload.get("cols")
+        if not (
+            type(rows) is int
+            and type(cols) is int
+            and 1 <= rows <= 1000
+            and 1 <= cols <= 1000
+        ):
+            return False
+        self._rows = rows
+        self._cols = cols
+        if self._profiler:
+            with self._client_lock:
+                fds = [session.master_fd for session in self._sessions.values()]
+        else:
+            fds = [] if self._master_fd is None else [self._master_fd]
+        for master_fd in fds:
+            _set_pty_size(master_fd, rows=rows, cols=cols)
+        return bool(fds) or self._profiler
+
+    def _activate_boundary(self, boundary: int, *, force: bool = False) -> None:
+        if self._active_boundary == boundary and not force:
+            return
+        self._active_boundary = boundary
+        if self._client is not None:
+            self._client.output.put(self._current_replay())
 
     def _write_input(self, data: bytes) -> None:
-        remaining = memoryview(data)
-        while remaining and not self._stopping.is_set():
+        if self._profiler:
+            with self._client_lock:
+                session = self._sessions.get(self._active_boundary)
+                master_fd = None if session is None else session.master_fd
+        else:
             master_fd = self._master_fd
-            if master_fd is None:
-                return
-            try:
-                written = os.write(master_fd, remaining)
-            except OSError as error:
-                if error.errno in {errno.EBADF, errno.EIO}:
-                    return
-                if error.errno not in {errno.EAGAIN, errno.EWOULDBLOCK}:
-                    raise
-                try:
-                    select.select([], [master_fd], [], 0.1)
-                except OSError:
-                    return
-                continue
-            remaining = remaining[written:]
+        if master_fd is not None:
+            self._write_fd(master_fd, data)
 
     def _process_request(
         self,
@@ -307,10 +484,10 @@ class BrowserTerminal:
         if not target_matches:
             return connection.respond(400, "invalid launch target")
         endpoint = f"ws://127.0.0.1:{self._port}/terminal/{self._token}"
-        descriptor = json.dumps(
-            {"version": 1, "endpoint": endpoint},
-            separators=(",", ":"),
-        )
+        descriptor_data = {"version": 1, "endpoint": endpoint}
+        if self._profiler:
+            descriptor_data["mode"] = "hsm-profiler"
+        descriptor = json.dumps(descriptor_data, separators=(",", ":"))
         html = (
             "<!doctype html><meta charset=utf-8><script>"
             f"window.name={json.dumps(descriptor)};"
@@ -357,6 +534,49 @@ class BrowserTerminal:
                 if self._client is not None:
                     self._client.output.put(data)
 
+    def _read_session_output(self, session: _Session) -> None:
+        while not self._stopping.is_set():
+            try:
+                data = os.read(session.master_fd, 65536)
+            except OSError as error:
+                if error.errno in {errno.EBADF, errno.EIO}:
+                    session.failed = not session.closed
+                    return
+                if error.errno in {errno.EAGAIN, errno.EWOULDBLOCK}:
+                    self._stopping.wait(0.01)
+                    continue
+                session.failed = True
+                raise
+            if not data:
+                session.failed = not session.closed
+                return
+            with self._client_lock:
+                session.transcript.write(data)
+                session.transcript.flush()
+                visible = (
+                    session.generation == self._generation
+                    and session.boundary == self._active_boundary
+                )
+                if visible and self._client is not None:
+                    self._client.output.put(data)
+
+    def _write_fd(self, master_fd: int, data: bytes) -> None:
+        remaining = memoryview(data)
+        while remaining and not self._stopping.is_set():
+            try:
+                written = os.write(master_fd, remaining)
+            except OSError as error:
+                if error.errno in {errno.EBADF, errno.EIO}:
+                    return
+                if error.errno not in {errno.EAGAIN, errno.EWOULDBLOCK}:
+                    raise
+                try:
+                    select.select([], [master_fd], [], 0.1)
+                except OSError:
+                    return
+                continue
+            remaining = remaining[written:]
+
     def _stop_shell(self) -> None:
         child_pid = self._child_pid
         master_fd = self._master_fd
@@ -366,31 +586,20 @@ class BrowserTerminal:
             os.close(master_fd)
         if child_pid is None:
             return
-        session_jobs = _session_jobs(child_pid)
+        _stop_process(child_pid)
+
+    def _stop_session(self, session: _Session) -> None:
+        session.closed = True
         try:
-            os.killpg(child_pid, signal.SIGHUP)
-        except PermissionError:
-            os.kill(child_pid, signal.SIGHUP)
-        except ProcessLookupError:
-            pass
-        deadline = time.monotonic() + 1
-        reaped = False
-        while time.monotonic() < deadline:
-            waited, _ = os.waitpid(child_pid, os.WNOHANG)
-            if waited == child_pid:
-                reaped = True
-                break
-            time.sleep(0.01)
-        if not reaped:
-            try:
-                os.killpg(child_pid, signal.SIGKILL)
-            except PermissionError:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(child_pid, 0)
-        session_jobs.extend(_session_jobs(child_pid))
-        _force_kill(session_jobs)
+            os.close(session.master_fd)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        _stop_process(session.child_pid)
+        if session.reader_thread is not None:
+            session.reader_thread.join(timeout=2)
+        if not session.transcript.closed:
+            session.transcript.close()
 
 
 def _local_join_parts(target: str) -> SplitResult:
@@ -433,6 +642,40 @@ def _session_jobs(session_id: int) -> list[psutil.Process]:
         except (PermissionError, ProcessLookupError):
             pass
     return jobs
+
+
+def _stop_process(child_pid: int) -> None:
+    """Stop one PTY process group and reap its shell."""
+
+    session_jobs = _session_jobs(child_pid)
+    try:
+        os.killpg(child_pid, signal.SIGHUP)
+    except PermissionError:
+        os.kill(child_pid, signal.SIGHUP)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        try:
+            waited, _ = os.waitpid(child_pid, os.WNOHANG)
+        except ChildProcessError:
+            waited = child_pid
+        if waited == child_pid:
+            break
+        time.sleep(0.01)
+    else:
+        try:
+            os.killpg(child_pid, signal.SIGKILL)
+        except PermissionError:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            os.waitpid(child_pid, 0)
+        except ChildProcessError:
+            pass
+    session_jobs.extend(_session_jobs(child_pid))
+    _force_kill(session_jobs)
 
 
 def _force_kill(processes: list[psutil.Process]) -> None:
