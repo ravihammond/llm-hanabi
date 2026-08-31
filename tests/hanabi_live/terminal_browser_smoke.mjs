@@ -8,6 +8,56 @@ const launchURL = process.argv[2];
 const repositoryRoot = process.env.HANABI_LIVE_TERMINAL_REPO_ROOT;
 const resultPath = process.env.HANABI_LIVE_TERMINAL_RESULT;
 const screenshotPath = process.env.HANABI_LIVE_TERMINAL_SCREENSHOT;
+const RESIZE_CASES = [
+  {
+    direction: "top",
+    cursor: "ns-resize",
+    drag: { x: 0, y: 12 },
+    expected: { x: 0, y: 12, width: 0, height: -12 },
+  },
+  {
+    direction: "top-right",
+    cursor: "nesw-resize",
+    drag: { x: -12, y: 12 },
+    expected: { x: 0, y: 12, width: -12, height: -12 },
+  },
+  {
+    direction: "right",
+    cursor: "ew-resize",
+    drag: { x: -12, y: 0 },
+    expected: { x: 0, y: 0, width: -12, height: 0 },
+  },
+  {
+    direction: "bottom-right",
+    cursor: "nwse-resize",
+    drag: { x: -12, y: -12 },
+    expected: { x: 0, y: 0, width: -12, height: -12 },
+  },
+  {
+    direction: "bottom",
+    cursor: "ns-resize",
+    drag: { x: 0, y: -12 },
+    expected: { x: 0, y: 0, width: 0, height: -12 },
+  },
+  {
+    direction: "bottom-left",
+    cursor: "nesw-resize",
+    drag: { x: 12, y: -12 },
+    expected: { x: 12, y: 0, width: -12, height: -12 },
+  },
+  {
+    direction: "left",
+    cursor: "ew-resize",
+    drag: { x: 12, y: 0 },
+    expected: { x: 12, y: 0, width: -12, height: 0 },
+  },
+  {
+    direction: "top-left",
+    cursor: "nwse-resize",
+    drag: { x: 12, y: 12 },
+    expected: { x: 12, y: 12, width: -12, height: -12 },
+  },
+];
 if (!launchURL || !repositoryRoot || !resultPath || !screenshotPath) {
   throw new Error(
     "terminal smoke launch URL, repository root, result path, and screenshot path are required",
@@ -74,21 +124,40 @@ async function dragPanel(page) {
 }
 
 async function resizePanel(page, before) {
-  const handle = await page.locator(".local-terminal-resize").boundingBox();
-  assert(handle, "terminal resize handle was unavailable");
-  const startX = handle.x + handle.width / 2;
-  const startY = handle.y + handle.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + 70, startY + 25, {
-    steps: 5,
-  });
-  await page.mouse.up();
-  const after = await page.locator("#local-terminal-panel").boundingBox();
-  const geometry = JSON.stringify({ before, after });
-  assert(after && after.width > before.width + 40, `terminal panel did not resize: ${geometry}`);
-  assert(after.height > before.height + 10, `terminal panel height did not resize: ${geometry}`);
-  return after;
+  let current = before;
+  for (const resizeCase of RESIZE_CASES) {
+    const locator = page.locator(`[data-direction="${resizeCase.direction}"]`);
+    const handle = await locator.boundingBox();
+    assert(handle, `${resizeCase.direction} resize handle was unavailable`);
+    const startX = handle.x + handle.width / 2;
+    const startY = handle.y + handle.height / 2;
+    await page.mouse.move(startX, startY);
+    const cursor = await locator.evaluate((element) => getComputedStyle(element).cursor);
+    assert(cursor === resizeCase.cursor, `${resizeCase.direction} cursor was ${cursor}`);
+    await page.mouse.down();
+    await page.mouse.move(
+      startX + resizeCase.drag.x,
+      startY + resizeCase.drag.y,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    const after = await page.locator("#local-terminal-panel").boundingBox();
+    assert(after, `terminal geometry was unavailable after ${resizeCase.direction} resize`);
+    const actual = {
+      x: after.x - current.x,
+      y: after.y - current.y,
+      width: after.width - current.width,
+      height: after.height - current.height,
+    };
+    for (const [property, expected] of Object.entries(resizeCase.expected)) {
+      assert(
+        Math.abs(actual[property] - expected) < 2,
+        `${resizeCase.direction} ${property} delta was ${actual[property]}, expected ${expected}`,
+      );
+    }
+    current = after;
+  }
+  return current;
 }
 
 async function assertInitialOverlay(page, capability) {
