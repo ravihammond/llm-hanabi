@@ -16,11 +16,13 @@ from .good_touch_semantics import (
     GoodTouchClueGeometry,
     GoodTouchContext,
     GoodTouchProjection,
-    good_touch_context,
     project_good_touch,
     selected_clue_geometry,
 )
 from .types import (
+    IDENTITY_BITS,
+    IDENTITY_COLORS,
+    IDENTITY_RANKS,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
@@ -106,12 +108,8 @@ def direct_clue_routes(
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Return supported identity lanes and recognized direct-Play lanes."""
 
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
-    supported = (pre.focus_visible_identity_mask[:, None] & bits[None, :]) != 0
-    colors = identity_axis // 5
-    ranks = identity_axis % 5
-    playable = summary.public_fireworks[:, colors] == ranks[None, :]
+    supported = (pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0
+    playable = summary.public_fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
     is_clue = pre.action_kind >= int(ActionKind.REVEAL_COLOR)
     focus_valid = (
         (pre.focus_card_id >= 0)
@@ -167,20 +165,18 @@ def _sibling_clue_pre(
     """Construct the focus card's other literal color/rank clue."""
 
     identity = jnp.argmax(
-        (
-            (pre.focus_visible_identity_mask[:, None] >> jnp.arange(NUM_IDENTITIES)) & 1
-        ).astype(jnp.int8),
+        ((pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0).astype(
+            jnp.int8
+        ),
         axis=1,
     )
     sibling_is_color = ~pre.clue_is_color
     sibling_value = jnp.where(sibling_is_color, identity // 5, identity % 5)
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    support = (summary.identity_masks[:, :, None] & bits) != 0
+    support = (summary.identity_masks[:, :, None] & IDENTITY_BITS) != 0
     matches = jnp.where(
         sibling_is_color[:, None],
-        identities[None, :] // 5 == sibling_value[:, None],
-        identities[None, :] % 5 == sibling_value[:, None],
+        IDENTITY_COLORS[None, :] == sibling_value[:, None],
+        IDENTITY_RANKS[None, :] == sibling_value[:, None],
     )
     target = jnp.clip(
         pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
@@ -237,7 +233,7 @@ def analyze_clue(
     summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
-    context: GoodTouchContext | None = None,
+    context: GoodTouchContext,
 ) -> ClueAnalysis:
     """Compute every selected-clue projection once from pre-action evidence."""
 
@@ -246,7 +242,6 @@ def analyze_clue(
         selected_clue_geometry(summary, pre),
         selected_clue_geometry(summary, sibling_pre),
     )
-    context = good_touch_context(summary, pre) if context is None else context
     paired_good_touch = project_good_touch(summary, pre, geometry, context)
     good_touch = _projection_at(paired_good_touch, 0)
     sibling_good_touch = _projection_at(paired_good_touch, 1)

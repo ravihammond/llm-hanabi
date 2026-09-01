@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from .types import (
+    IDENTITY_BITS,
     MAX_CARDS,
     NUM_IDENTITIES,
     ActionKind,
@@ -20,16 +21,14 @@ def _known_trash_by_slot(
     pre: _PreAction,
     hands: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return owner-literal known-Trash truth for each supplied hand slot."""
+    """Return grounded owner-self known-Trash truth for each hand slot."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
     batch_index = batch.reshape((-1,) + (1,) * (hands.ndim - 1))
-    masks = summary.literal_masks[batch_index, safe_cards]
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    supported = (masks[..., None] & bits) != 0
-    trash = trash_identity_membership(summary, pre)
+    masks = summary.belief_masks[batch_index, safe_cards]
+    supported = (masks[..., None] & IDENTITY_BITS) != 0
+    trash = trash_identity_membership(summary)
     query = trash.reshape(
         (trash.shape[0],) + (1,) * (hands.ndim - 1) + (NUM_IDENTITIES,)
     )
@@ -43,7 +42,7 @@ def _known_trash_by_slot(
 def classify_discard(
     summary: _SafeProjection, pre: _PreAction
 ) -> tuple[jnp.ndarray, ...]:
-    """Classify known Trash or the ordinary chop from literal domains."""
+    """Classify known Trash or the ordinary chop from grounded beliefs."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     hand_size = summary.hand_card_ids.shape[2]

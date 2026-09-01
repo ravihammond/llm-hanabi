@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
+from llm_hanabi.game_seed import key_from_game_seed
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.authority import _project_safe_actions
 from obl.obl_train.conventions.h_group.machine import (
@@ -173,8 +174,8 @@ def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None
 
 
 @pytest.mark.jax
-def test_selected_other_observer_pass_excludes_the_reused_actor_variants() -> None:
-    """The second selected projection contains only non-actor outer models."""
+def test_selected_all_observer_projection_contains_each_outer_model_once() -> None:
+    """One selected projection contains actor and non-actor outer models."""
 
     environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
     _, authority = environment.reset(jax.random.PRNGKey(41))
@@ -188,11 +189,11 @@ def test_selected_other_observer_pass_excludes_the_reused_actor_variants() -> No
         jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
         jnp.asarray([[True]]),
         topology,
-        other_outer_only=True,
+        all_outer=True,
     )
     active = work.variants.pre.active.reshape(work.shape)[0, 0]
 
-    assert active[:3].tolist() == [False, True, True]
+    assert active[:3].tolist() == [True, True, True]
     assert not bool(jnp.any(active[3:]))
 
 
@@ -221,3 +222,42 @@ def test_profiler_marginal_uses_actor_guards_and_other_owner_beliefs() -> None:
 
     assert int(profiled.evidence.belief_identity_masks[0, 0, 0]) == red_or_blue_one
     assert int(profiled.evidence.belief_identity_masks[0, 1, 0]) == (1 << 25) - 1
+
+
+@pytest.mark.jax
+def test_every_observer_subject_frame_grounds_the_visible_unique_copy() -> None:
+    """All O/S frames retain B5 exactly when Donald's hand is uncertain."""
+
+    environment = jaxmarl.make("hanabi", num_agents=5)
+    _, authority = environment.reset(key_from_game_seed(1))
+    topology = Topology.standard(5)
+    batched = jax.tree.map(lambda value: value[None], authority)
+    state = HSM(topology).initialize(batched)
+    blue_five = 1 << 24
+    holder = 3
+
+    for subject in range(5):
+        subject_state = authority.replace(
+            cur_player_idx=jax.nn.one_hot(subject, 5, dtype=jnp.float32)
+        )
+        subject_batch = jax.tree.map(lambda value: value[None], subject_state)
+        views, _ = _project_safe_actions(
+            state,
+            subject_batch,
+            jnp.asarray([[0]], dtype=jnp.int32),
+            topology,
+            all_outer=True,
+        )
+        for observer in range(5):
+            assert bool(views.variant_active[0, observer])
+            assert int(views.frame_copy_capacities[0, observer, 24]) == int(
+                holder in (observer, subject)
+            )
+            assert int(views.observer_copy_capacities[0, observer, 24]) == int(
+                observer == holder
+            )
+            for modeled_owner in range(5):
+                cards = state.hand_card_ids[0, modeled_owner]
+                masks = views.belief_masks[0, observer, cards]
+                expected = observer == holder or modeled_owner == holder
+                assert bool(jnp.all((masks & blue_five != 0) == expected))

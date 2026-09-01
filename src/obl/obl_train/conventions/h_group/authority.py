@@ -7,6 +7,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from .copy_grounding import ground_domains, public_copy_capacities
 from .perspective_state import (
     empty_good_touch_facts,
     initialize_variants,
@@ -16,7 +17,7 @@ from .route_state import effective_gotten
 from .route_store import empty_routes
 from .topology import Topology
 from .types import (
-    FULL_IDENTITY_MASK,
+    IDENTITY_BITS,
     MAX_CARDS,
     MAX_OBSERVER_VARIANTS,
     NUM_IDENTITIES,
@@ -41,9 +42,6 @@ class _ActionFacts(NamedTuple):
     touched_card_mask: jax.Array
 
 
-_COPY_COUNTS = jnp.asarray([3, 2, 2, 2, 1] * 5, dtype=jnp.int8)
-
-
 def _project_physical_truth(authority_state: object) -> jax.Array:
     """Return physical hands solely for host-side profiler overlay formatting."""
 
@@ -58,8 +56,9 @@ def _pack_identities(values: jax.Array) -> jax.Array:
         if values.shape[-1] == NUM_IDENTITIES
         else values.reshape(values.shape[:-2] + (NUM_IDENTITIES,))
     )
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
-    return jnp.bitwise_or.reduce(jnp.where(lanes != 0, bits, jnp.uint32(0)), axis=-1)
+    return jnp.bitwise_or.reduce(
+        jnp.where(lanes != 0, IDENTITY_BITS, jnp.uint32(0)), axis=-1
+    )
 
 
 def _initial_hand_ids(batch_size: int, topology: Topology) -> jax.Array:
@@ -96,91 +95,216 @@ def _scatter_hand_values(
 ) -> jax.Array:
     """Scatter current hand-slot values onto the Stable Card axis."""
 
-    batch_size, num_players, hand_size = hand_card_ids.shape
+    batch_size = hand_card_ids.shape[0]
+    cards = hand_card_ids.reshape(batch_size, -1)
+    flat_values = values.reshape(batch_size, -1)
     result = jnp.full((batch_size, MAX_CARDS), fill, dtype=values.dtype)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-    for owner in range(num_players):
-        for slot in range(hand_size):
-            card = hand_card_ids[:, owner, slot]
-            safe_card = jnp.clip(card, 0, MAX_CARDS - 1)
-            current = result[batch, safe_card]
-            result = result.at[batch, safe_card].set(
-                jnp.where(card >= 0, values[:, owner, slot], current)
-            )
-    return result
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    return result.at[batch, cards].set(flat_values, mode="drop")
 
 
-def _literal_and_gotten(
+def _current_hand_facts(
     state: HSMState, authority_state: object
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Project current owner literals, positive touches, and physical masks."""
+    """Return raw owner domains, Stable Card touches, and physical domains."""
 
-    owner_literals = _pack_identities(authority_state.card_knowledge)
-    literal = _scatter_hand_values(state.hand_card_ids, owner_literals, fill=0)
+    owner_domains = _pack_identities(authority_state.card_knowledge)
     revealed = jnp.any(
         (authority_state.colors_revealed != 0) | (authority_state.ranks_revealed != 0),
         axis=-1,
     )
     gotten = _scatter_hand_values(state.hand_card_ids, revealed, fill=False)
     physical = _pack_identities(authority_state.player_hands)
-    return literal, gotten, physical
+    return owner_domains, gotten, physical
 
 
-def _safe_identities(
-    state: HSMState,
-    subject: jax.Array,
-    owner_literals: jax.Array,
-    physical: jax.Array,
-    variant_limit: int,
+class _GroundedViews(NamedTuple):
+    """Grounded Stable Card masks and selected frame capacities."""
+
+    identity_masks: jax.Array
+    belief_masks: jax.Array
+    frame_copy_capacities: jax.Array
+    observer_copy_capacities: jax.Array
+    frame_feasible: jax.Array
+    observer_feasible: jax.Array
+
+
+class _GroundingCarry(NamedTuple):
+    """Compact owner-hand results accumulated before one Stable Card scatter."""
+
+    belief_hands: jax.Array
+    selected_frame_masks: jax.Array
+    frame_copy_capacities: jax.Array
+    observer_copy_capacities: jax.Array
+    frame_feasible: jax.Array
+    observer_feasible: jax.Array
+
+
+def _physical_counts_by_owner(physical_domains: jax.Array) -> jax.Array:
+    """Count exact physical hand identities per owner."""
+
+    membership = physical_domains[..., None] == IDENTITY_BITS
+    return jnp.sum(membership, axis=2, dtype=jnp.int8)
+
+
+def _scatter_view_cards(
+    result: jax.Array,
+    card_ids: jax.Array,
+    values: jax.Array,
 ) -> jax.Array:
-    """Apply the shared outer-observer/subject-player hiding rule."""
+    """Scatter batched variant card rows onto Stable Card IDs once."""
 
-    batch_size, num_players, hand_size = state.hand_card_ids.shape
-    result = jnp.zeros((batch_size, variant_limit, MAX_CARDS), dtype=jnp.uint32)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    variant = jnp.arange(variant_limit, dtype=jnp.int32)[None, :]
-    outer = state.variant_outer[:, :variant_limit]
-    for owner in range(num_players):
-        for slot in range(hand_size):
-            card = state.hand_card_ids[:, owner, slot]
-            safe_card = jnp.clip(card, 0, MAX_CARDS - 1)
-            identities = jnp.where(
-                outer == owner,
-                state.variant_guard_masks[:, :variant_limit, slot],
-                jnp.where(
-                    subject[:, None] == owner,
-                    owner_literals[:, owner, slot, None],
-                    physical[:, owner, slot, None],
-                ),
-            )
-            current = result[batch, variant, safe_card[:, None]]
-            result = result.at[batch, variant, safe_card[:, None]].set(
-                jnp.where(card[:, None] >= 0, identities, current)
-            )
-    return jnp.where(outer[..., None] >= 0, result, jnp.uint32(0))
-
-
-def _outer_copy_capacities(
-    state: HSMState,
-    physical_masks: jax.Array,
-    fireworks: jax.Array,
-    discards: jax.Array,
-    variant_limit: int,
-) -> jax.Array:
-    """Return exact remaining copies visible outside each outer hand."""
-
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    played = fireworks[:, identities // 5] > identities % 5
-    base = _COPY_COUNTS - discards - played.astype(jnp.int8)
-    owner = jnp.arange(state.hand_card_ids.shape[1], dtype=jnp.int8)
-    outer = state.variant_outer[:, :variant_limit]
-    outside = owner[None, None, :, None] != outer[:, :, None, None]
-    visible = outside[..., None] & (
-        physical_masks[:, None, :, :, None] == bits[None, None, None, None, :]
+    batch_size, variant_count = card_ids.shape[:2]
+    row_count = batch_size * variant_count
+    cards = card_ids.reshape(row_count, -1)
+    flat_values = values.reshape(row_count, -1)
+    rows = jnp.arange(row_count, dtype=jnp.int32)[:, None]
+    scattered = (
+        result.reshape(row_count, MAX_CARDS)
+        .at[rows, cards]
+        .set(flat_values, mode="drop")
     )
-    visible_counts = jnp.sum(visible, axis=(2, 3), dtype=jnp.int8)
-    return jnp.maximum(base[:, None, :] - visible_counts, 0)
+    return scattered.reshape(result.shape)
+
+
+def _frame_inputs(
+    state: HSMState,
+    owner_domains: jax.Array,
+    physical_counts: jax.Array,
+    public_capacities: jax.Array,
+    modeled_owner: jax.Array,
+    variant_limit: int,
+) -> tuple[jax.Array, ...]:
+    """Build one compact outer-observer/modeled-owner assignment frame."""
+
+    batch_size, _, hand_size = state.hand_card_ids.shape
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    outer = state.variant_outer[:, :variant_limit]
+    stored = outer >= 0
+    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, state.hand_card_ids.shape[1] - 1)
+    outer_cards = state.hand_card_ids[batch, safe_outer]
+    modeled_cards = state.hand_card_ids[:, modeled_owner]
+    modeled = jnp.broadcast_to(
+        owner_domains[:, modeled_owner, None, :],
+        (batch_size, variant_limit, hand_size),
+    )
+    distinct = outer != modeled_owner
+    domains = jnp.concatenate(
+        (state.variant_guard_masks[:, :variant_limit], modeled), axis=-1
+    )
+    valid = jnp.concatenate(
+        (
+            stored[..., None] & (outer_cards >= 0),
+            stored[..., None] & distinct[..., None] & (modeled_cards[:, None] >= 0),
+        ),
+        axis=-1,
+    )
+    outer_counts = physical_counts[batch, safe_outer]
+    modeled_counts = physical_counts[:, modeled_owner, :][:, None, :]
+    visible = (
+        jnp.sum(physical_counts, axis=1, dtype=jnp.int8)[:, None, :] - outer_counts
+    )
+    visible -= jnp.where(distinct[..., None], modeled_counts, jnp.int8(0))
+    capacities = jnp.maximum(public_capacities[:, None, :] - visible, jnp.int8(0))
+    return domains, valid, capacities, outer_cards, modeled_cards, distinct
+
+
+def _ground_safe_views(
+    state: HSMState,
+    owner_domains: jax.Array,
+    physical_domains: jax.Array,
+    public_capacities: jax.Array,
+    subject: jax.Array,
+    variant_limit: int,
+) -> _GroundedViews:
+    """Ground every modeled owner before action broadcasting."""
+    batch_size, num_players, hand_size = state.hand_card_ids.shape
+    physical_counts = _physical_counts_by_owner(physical_domains)
+    physical_by_card = _scatter_hand_values(
+        state.hand_card_ids, physical_domains, fill=0
+    )
+    physical_stable = jnp.broadcast_to(
+        physical_by_card[:, None], (batch_size, variant_limit, MAX_CARDS)
+    )
+    empty_masks = jnp.zeros_like(physical_stable)
+    empty_caps = jnp.zeros((batch_size, variant_limit, NUM_IDENTITIES), dtype=jnp.int8)
+    empty_valid = jnp.zeros((batch_size, variant_limit), dtype=jnp.bool_)
+    initial = _GroundingCarry(
+        jnp.zeros(
+            (batch_size, variant_limit, num_players, hand_size), dtype=jnp.uint32
+        ),
+        jnp.zeros((batch_size, variant_limit, 2 * hand_size), dtype=jnp.uint32),
+        empty_caps,
+        empty_caps,
+        empty_valid,
+        empty_valid,
+    )
+
+    def ground_owner(modeled_owner, carry):
+        frame = _frame_inputs(
+            state,
+            owner_domains,
+            physical_counts,
+            public_capacities,
+            modeled_owner,
+            variant_limit,
+        )
+        domains, valid, capacities, _, _, distinct = frame
+        grounded = ground_domains(domains, valid, capacities)
+        owner_values = jnp.where(
+            distinct[..., None],
+            grounded.identity_masks[..., hand_size:],
+            grounded.identity_masks[..., :hand_size],
+        )
+        beliefs = carry.belief_hands.at[:, :, modeled_owner, :].set(owner_values)
+        selected = subject[:, None] == modeled_owner
+        selected_masks = jnp.where(
+            selected[..., None],
+            grounded.identity_masks,
+            carry.selected_frame_masks,
+        )
+        observer = state.variant_outer[:, :variant_limit] == modeled_owner
+        return _GroundingCarry(
+            beliefs,
+            selected_masks,
+            jnp.where(selected[..., None], capacities, carry.frame_copy_capacities),
+            jnp.where(observer[..., None], capacities, carry.observer_copy_capacities),
+            jnp.where(selected, grounded.feasible, carry.frame_feasible),
+            jnp.where(observer, grounded.feasible, carry.observer_feasible),
+        )
+
+    compact = jax.lax.fori_loop(0, num_players, ground_owner, initial)
+    outer = state.variant_outer[:, :variant_limit]
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, num_players - 1)
+    outer_cards = state.hand_card_ids[batch, safe_outer]
+    modeled_cards = state.hand_card_ids[
+        jnp.arange(batch_size, dtype=jnp.int32), subject
+    ]
+    modeled_cards = jnp.broadcast_to(modeled_cards[:, None], outer_cards.shape)
+    distinct = outer != subject[:, None]
+    identities = _scatter_view_cards(
+        physical_stable,
+        outer_cards,
+        compact.selected_frame_masks[..., :hand_size],
+    )
+    identities = _scatter_view_cards(
+        identities,
+        jnp.where(distinct[..., None], modeled_cards, jnp.int8(-1)),
+        compact.selected_frame_masks[..., hand_size:],
+    )
+    all_cards = jnp.broadcast_to(
+        state.hand_card_ids[:, None], compact.belief_hands.shape
+    )
+    beliefs = _scatter_view_cards(empty_masks, all_cards, compact.belief_hands)
+    return _GroundedViews(
+        identities,
+        beliefs,
+        compact.frame_copy_capacities,
+        compact.observer_copy_capacities,
+        compact.frame_feasible,
+        compact.observer_feasible,
+    )
 
 
 def _project_safe_views(
@@ -189,38 +313,35 @@ def _project_safe_views(
     subject: jax.Array,
     *,
     all_outer: bool,
-    other_outer_only: bool,
     variant_limit: int,
 ) -> _SafeProjection:
-    """Build all fixed observer variants without exposing raw authority."""
+    """Build grounded observer variants without exposing raw authority."""
 
-    literal, literal_gotten, physical = _literal_and_gotten(state, authority_state)
-    identities = _safe_identities(
-        state,
-        subject,
-        _pack_identities(authority_state.card_knowledge),
-        physical,
-        variant_limit,
-    )
-    meanings = project_variant_reasons(state, variant_limit)
-    meanings &= literal[:, None, :, None]
-    gotten = effective_gotten(state, literal_gotten, variant_limit)
-    outer = state.variant_outer[:, :variant_limit]
-    active = outer >= 0
-    if other_outer_only:
-        active &= outer != subject[:, None]
-    elif not all_outer:
-        active &= outer == subject[:, None]
+    owner_domains, owner_gotten, physical = _current_hand_facts(state, authority_state)
     batch_size = state.hand_card_ids.shape[0]
-    variants = jnp.broadcast_to(
-        jnp.arange(variant_limit, dtype=jnp.int8)[None, :], outer.shape
-    )
-    literal_views = jnp.broadcast_to(literal[:, None, :], identities.shape)
     public_fireworks = jnp.sum(authority_state.fireworks, axis=-1).astype(jnp.int8)
     public_discards = (
         jnp.sum(authority_state.discard_pile, axis=1)
         .reshape(batch_size, NUM_IDENTITIES)
         .astype(jnp.int8)
+    )
+    grounded = _ground_safe_views(
+        state,
+        owner_domains,
+        physical,
+        public_copy_capacities(public_fireworks, public_discards),
+        subject,
+        variant_limit,
+    )
+    meanings = project_variant_reasons(state, variant_limit)
+    meanings &= grounded.belief_masks[..., None]
+    gotten = effective_gotten(state, owner_gotten, variant_limit)
+    outer = state.variant_outer[:, :variant_limit]
+    active = (outer >= 0) & grounded.frame_feasible & grounded.observer_feasible
+    if not all_outer:
+        active &= outer == subject[:, None]
+    variants = jnp.broadcast_to(
+        jnp.arange(variant_limit, dtype=jnp.int8)[None, :], outer.shape
     )
     public_tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(jnp.int8)
     return _SafeProjection(
@@ -232,8 +353,8 @@ def _project_safe_views(
             state.hand_card_ids[:, None],
             (batch_size, variant_limit) + state.hand_card_ids.shape[1:],
         ),
-        identities,
-        literal_views,
+        grounded.identity_masks,
+        grounded.belief_masks,
         gotten,
         meanings,
         state.variant_early_game[:, :variant_limit],
@@ -247,9 +368,8 @@ def _project_safe_views(
         jnp.broadcast_to(public_fireworks[:, None, :], outer.shape + (5,)),
         jnp.broadcast_to(public_discards[:, None, :], outer.shape + (NUM_IDENTITIES,)),
         jnp.broadcast_to(public_tokens[:, None], outer.shape),
-        _outer_copy_capacities(
-            state, physical, public_fireworks, public_discards, variant_limit
-        ),
+        grounded.frame_copy_capacities,
+        grounded.observer_copy_capacities,
     )
 
 
@@ -320,7 +440,6 @@ def _project_safe_actions(
     topology: Topology,
     *,
     all_outer: bool = False,
-    other_outer_only: bool = False,
     variant_limit: int = MAX_OBSERVER_VARIANTS,
 ) -> tuple[_SafeProjection, _ActionFacts]:
     """Project safe observer views and public action facts once."""
@@ -331,8 +450,7 @@ def _project_safe_actions(
             state,
             authority_state,
             subject,
-            all_outer=all_outer or other_outer_only,
-            other_outer_only=other_outer_only,
+            all_outer=all_outer,
             variant_limit=variant_limit,
         ),
         _decode_actions(state, authority_state, action_ids, topology),

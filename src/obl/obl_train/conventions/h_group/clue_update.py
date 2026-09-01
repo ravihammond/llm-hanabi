@@ -7,6 +7,7 @@ import jax.numpy as jnp
 
 from .clue_analysis import ClueAnalysis
 from .connection_semantics import MAX_CONNECTION_LANES
+from .copy_grounding import domains_feasible
 from .perspective_state import (
     insert_good_touch_facts,
     split_all_variants_with_membership,
@@ -15,6 +16,8 @@ from .route_state import card_owner_and_slot
 from .route_store import insert_route
 from .types import (
     FULL_IDENTITY_MASK,
+    IDENTITY_BITS,
+    IDENTITY_INDEX,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
@@ -29,9 +32,8 @@ MAX_SEMANTIC_GROUPS = 5
 def _pack_identity_lanes(valid: jnp.ndarray) -> jnp.ndarray:
     """Pack final Boolean identity lanes into uint32 masks."""
 
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
     return jnp.bitwise_or.reduce(
-        jnp.where(valid, bits[None, :], jnp.uint32(0)), axis=-1
+        jnp.where(valid, IDENTITY_BITS[None, :], jnp.uint32(0)), axis=-1
     )
 
 
@@ -162,11 +164,10 @@ def _same_lane_semantics(
 ) -> tuple[jnp.ndarray, ...]:
     """Compare exact future behavior across the five supported clue lanes."""
 
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
     ordered = jnp.sort(
         jnp.where(
             analysis.supported_focus_lanes,
-            identity_axis[None, :],
+            IDENTITY_INDEX[None, :],
             NUM_IDENTITIES,
         ),
         axis=1,
@@ -219,8 +220,7 @@ def _same_lane_semantics(
         jnp.clip(focus_slot, 0, pre.view.hand_card_ids.shape[2] - 1)[:, None, None],
         axis=2,
     )[..., 0]
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
-    useful_support = (useful[..., None] & bits) != 0
+    useful_support = (useful[..., None] & IDENTITY_BITS) != 0
     useful_support = jnp.take_along_axis(
         useful_support,
         identities[:, None, :],
@@ -299,8 +299,7 @@ def _apply_identity_group(
     trusted_save = enabled & (
         analysis.good_touch.source_accepted | analysis.side_bad_save_override
     )
-    bits = jnp.left_shift(jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32))
-    allowed = (identity_filter[:, None] & bits) != 0
+    allowed = (identity_filter[:, None] & IDENTITY_BITS) != 0
     summary = _insert_good_touch_facts(
         summary,
         pre,
@@ -330,6 +329,31 @@ def _apply_identity_group(
     )
 
 
+def _ground_partition_validity(
+    pre: _PreAction,
+    partition_guards: jnp.ndarray,
+    partition_valid: jnp.ndarray,
+) -> jnp.ndarray:
+    """Test proposed outer-hand partitions against the O/O relation."""
+
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    outer = jnp.clip(
+        pre.view.outer_observer.astype(jnp.int32),
+        0,
+        pre.view.hand_card_ids.shape[1] - 1,
+    )
+    cards = pre.view.hand_card_ids[batch, outer]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    observer_domains = pre.view.belief_masks[batch[:, None], safe_cards]
+    candidates = observer_domains[:, None, :] & partition_guards
+    card_valid = jnp.broadcast_to(cards[:, None, :] >= 0, candidates.shape)
+    capacities = jnp.broadcast_to(
+        pre.view.observer_copy_capacities[:, None, :],
+        candidates.shape[:-1] + (NUM_IDENTITIES,),
+    )
+    return partition_valid & domains_feasible(candidates, card_valid, capacities)
+
+
 def prepare_following_clue_variants(
     summary: HSMState,
     pre: _PreAction,
@@ -341,6 +365,7 @@ def prepare_following_clue_variants(
 
     participates = follows & pre.active & (pre.action_kind >= 2)
     guards, valid, filters = _semantic_partitions(pre, analysis, participates)
+    valid = _ground_partition_validity(pre, guards, valid)
     variants = pre.active.shape[0] // batch_size
     guard_rows = guards.reshape(
         batch_size, variants, MAX_SEMANTIC_GROUPS, guards.shape[2]
@@ -348,15 +373,11 @@ def prepare_following_clue_variants(
     valid_rows = valid.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
     filter_rows = filters.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
     selected_rows = participates.reshape(batch_size, variants)
-    capacity_rows = pre.view.outer_copy_capacities.reshape(
-        batch_size, variants, NUM_IDENTITIES
-    )
     split_state, memberships = split_all_variants_with_membership(
         summary,
         partition_guard_masks=guard_rows,
         partition_valid=valid_rows,
         selected_parents=selected_rows,
-        remaining_copy_capacities=capacity_rows,
     )
     return split_state, memberships, filter_rows
 

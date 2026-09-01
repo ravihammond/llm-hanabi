@@ -166,21 +166,19 @@ def test_one_slot_sibling_guards_recombine_without_losing_correlation() -> None:
 
 
 @pytest.mark.jax
-def test_hall_infeasible_parent_is_retracted_without_capacity_overflow() -> None:
-    """A zero-world guard is removed rather than reported as exhausted storage."""
+def test_proven_infeasible_parent_is_retracted_without_capacity_overflow() -> None:
+    """The allocator retracts a parent whose partitions were all rejected."""
 
     state = _state()
     partitions = jnp.full((1, 32, 1, 5), (1 << 25) - 1, dtype=jnp.uint32)
-    valid = jnp.zeros((1, 32, 1), dtype=jnp.bool_).at[0, 0, 0].set(True)
+    valid = jnp.zeros((1, 32, 1), dtype=jnp.bool_)
     selected = jnp.zeros((1, 32), dtype=jnp.bool_).at[0, 0].set(True)
-    capacities = jnp.zeros((1, 32, 25), dtype=jnp.int8)
 
     retracted, memberships = split_all_variants_with_membership(
         state,
         partition_guard_masks=partitions,
         partition_valid=valid,
         selected_parents=selected,
-        remaining_copy_capacities=capacities,
     )
 
     assert int(retracted.variant_outer[0, 0]) == -1

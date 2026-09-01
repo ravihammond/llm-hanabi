@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
-
-from .good_touch_semantics import hall_feasible
 from .route_state import current_routes
 from .types import (
     MAX_CARDS,
     MAX_GOOD_TOUCH_FACTS,
     MAX_OBSERVER_VARIANTS,
-    NUM_IDENTITIES,
     NUM_MEANINGS,
     FULL_IDENTITY_MASK,
     HSMState,
@@ -99,106 +96,6 @@ def insert_good_touch_facts(
     )
 
 
-def split_variants_with_membership(
-    summary: HSMState,
-    *,
-    parent_index: jnp.ndarray,
-    partition_guard_masks: jnp.ndarray,
-    partition_valid: jnp.ndarray,
-    remaining_copy_capacities: jnp.ndarray,
-) -> tuple[HSMState, jnp.ndarray]:
-    """Split one variant and return each feasible child's membership bit."""
-
-    batch_size, partition_count, hand_size = partition_guard_masks.shape
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-    parent = jnp.clip(parent_index.astype(jnp.int32), 0, MAX_OBSERVER_VARIANTS - 1)
-    parent_guard = summary.variant_guard_masks[batch, parent]
-    guards = parent_guard[:, None, :] & partition_guard_masks
-    outer = summary.variant_outer[batch, parent]
-    hand_valid = (
-        summary.hand_card_ids[
-            batch, jnp.clip(outer, 0, summary.hand_card_ids.shape[1] - 1)
-        ]
-        >= 0
-    )
-    feasible = partition_valid & hall_feasible(
-        guards,
-        jnp.broadcast_to(hand_valid[:, None, :], guards.shape),
-        jnp.broadcast_to(
-            remaining_copy_capacities[:, None, :],
-            (batch_size, partition_count, NUM_IDENTITIES),
-        ),
-    )
-    child_count = jnp.sum(feasible, axis=1)
-    free = summary.variant_outer < 0
-    free_count = jnp.sum(free, axis=1)
-    capacity_ok = (outer >= 0) & (child_count > 0) & (child_count - 1 <= free_count)
-    variants = jnp.arange(MAX_OBSERVER_VARIANTS, dtype=jnp.int32)
-    free_order = jnp.sort(
-        jnp.where(free, variants[None, :], MAX_OBSERVER_VARIANTS), axis=1
-    )
-    rank = jnp.cumsum(feasible, axis=1) - 1
-    free_rank = jnp.clip(rank - 1, 0, MAX_OBSERVER_VARIANTS - 1)
-    free_slots = jnp.take_along_axis(free_order, free_rank, axis=1)
-    slots = jnp.where(rank == 0, parent[:, None], free_slots)
-    partition_bits = jnp.where(
-        feasible & capacity_ok[:, None],
-        jnp.left_shift(jnp.uint32(1), slots.astype(jnp.uint32)),
-        jnp.uint32(0),
-    )
-    child_bits = jnp.bitwise_or.reduce(partition_bits, axis=1)
-    next_outer = summary.variant_outer
-    next_guards = summary.variant_guard_masks
-    next_early = summary.variant_early_game
-    parent_early = summary.variant_early_game[batch, parent]
-    for partition in range(partition_count):
-        slot = jnp.clip(slots[:, partition], 0, MAX_OBSERVER_VARIANTS - 1)
-        write = capacity_ok & feasible[:, partition]
-        next_outer = next_outer.at[batch, slot].set(
-            jnp.where(write, outer, next_outer[batch, slot])
-        )
-        next_guards = next_guards.at[batch, slot].set(
-            jnp.where(write[:, None], guards[:, partition], next_guards[batch, slot])
-        )
-        next_early = next_early.at[batch, slot].set(
-            jnp.where(write, parent_early, next_early[batch, slot])
-        )
-    parent_bit = jnp.left_shift(jnp.uint32(1), parent.astype(jnp.uint32))
-    fact_has_parent = (summary.good_touch_variant_bits & parent_bit[:, None]) != 0
-    route_has_parent = (summary.route_variant_bits & parent_bit[:, None]) != 0
-    next_state = summary.replace(
-        variant_outer=next_outer,
-        variant_guard_masks=next_guards,
-        variant_early_game=next_early,
-        good_touch_variant_bits=summary.good_touch_variant_bits
-        | jnp.where(fact_has_parent, child_bits[:, None], jnp.uint32(0)),
-        route_variant_bits=summary.route_variant_bits
-        | jnp.where(route_has_parent, child_bits[:, None], jnp.uint32(0)),
-        capacity_overflow=summary.capacity_overflow | ~capacity_ok,
-    )
-    return next_state, partition_bits
-
-
-def split_variants(
-    summary: HSMState,
-    *,
-    parent_index: jnp.ndarray,
-    partition_guard_masks: jnp.ndarray,
-    partition_valid: jnp.ndarray,
-    remaining_copy_capacities: jnp.ndarray,
-) -> HSMState:
-    """Replace one variant by exact feasible guard partitions atomically."""
-
-    state, _ = split_variants_with_membership(
-        summary,
-        parent_index=parent_index,
-        partition_guard_masks=partition_guard_masks,
-        partition_valid=partition_valid,
-        remaining_copy_capacities=remaining_copy_capacities,
-    )
-    return state
-
-
 def _remap_memberships(
     stored_bits: jnp.ndarray, selected_bits: jnp.ndarray, child_bits: jnp.ndarray
 ) -> jnp.ndarray:
@@ -255,32 +152,18 @@ def split_all_variants_with_membership(
     partition_guard_masks: jnp.ndarray,
     partition_valid: jnp.ndarray,
     selected_parents: jnp.ndarray,
-    remaining_copy_capacities: jnp.ndarray,
 ) -> tuple[HSMState, jnp.ndarray]:
-    """Split every selected parent in one bounded atomic allocation."""
+    """Allocate every selected parent's already-proven exact partitions."""
 
     batch_size, parent_count, partition_count, hand_size = partition_guard_masks.shape
     storage_count = summary.variant_outer.shape[1]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
     parents = jnp.arange(parent_count, dtype=jnp.int32)
     outer = summary.variant_outer[:, :parent_count]
-    safe_outer = jnp.clip(
-        outer.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
-    )
-    hand_valid = summary.hand_card_ids[batch[:, None], safe_outer] >= 0
     guards = (
         summary.variant_guard_masks[:, :parent_count, None, :] & partition_guard_masks
     )
-    feasible = partition_valid & hall_feasible(
-        guards,
-        jnp.broadcast_to(hand_valid[:, :, None, :], guards.shape),
-        jnp.broadcast_to(
-            remaining_copy_capacities[:, :, None, :],
-            (batch_size, parent_count, partition_count, NUM_IDENTITIES),
-        ),
-    )
     selected = selected_parents & (outer >= 0)
-    feasible &= selected[..., None]
+    feasible = partition_valid & selected[..., None]
     child_order = jnp.cumsum(feasible, axis=2)
     first = feasible & (child_order == 1)
     extra = feasible & (child_order > 1)

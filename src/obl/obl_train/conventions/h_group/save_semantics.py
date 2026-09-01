@@ -5,10 +5,13 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
+from .copy_grounding import public_copy_capacities
 from .good_touch_semantics import GoodTouchProjection
 from .types import (
+    IDENTITY_BITS,
+    IDENTITY_COLORS,
+    IDENTITY_RANKS,
     MAX_CARDS,
-    NUM_IDENTITIES,
     ActionKind,
     _PreAction,
     _SafeProjection,
@@ -50,28 +53,17 @@ def _focus_on_chop(summary: _SafeProjection, pre: _PreAction) -> jnp.ndarray:
     return (chop_slot < hand_size) & (pre.focus_card_id == chop_card)
 
 
-def _remaining_copies(summary: _SafeProjection) -> jnp.ndarray:
-    """Return public remaining-copy counts for every physical identity."""
-
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    colors = identities // 5
-    ranks = identities % 5
-    copies = jnp.asarray([3, 2, 2, 2, 1], dtype=jnp.int8)
-    played = summary.public_fireworks[:, colors] > ranks[None, :]
-    return copies[ranks][None, :] - summary.public_discards - played.astype(jnp.int8)
-
-
 def critical_identity_membership(
     summary: _SafeProjection, trash: jnp.ndarray
 ) -> jnp.ndarray:
     """Return identities currently critical under the shared Save rule."""
 
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    colors = identities // 5
-    ranks = identities % 5
-    playable = summary.public_fireworks[:, colors] == ranks[None, :]
+    playable = summary.public_fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
     return (
-        (_remaining_copies(summary) == 1) & (ranks[None, :] != 4) & ~playable & ~trash
+        (public_copy_capacities(summary.public_fireworks, summary.public_discards) == 1)
+        & (IDENTITY_RANKS[None, :] != 4)
+        & ~playable
+        & ~trash
     )
 
 
@@ -118,27 +110,25 @@ def save_principle_lanes(
 ) -> SaveProjection:
     """Classify complete per-identity Save Principle support."""
 
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    supported = (pre.focus_visible_identity_mask[:, None] & bits[None, :]) != 0
-    colors = identities // 5
-    ranks = identities % 5
-    heights = summary.public_fireworks[:, colors]
-    playable = heights == ranks[None, :]
-    trash = trash_identity_membership(summary, pre)
-    remaining = _remaining_copies(summary)
+    supported = (pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0
+    heights = summary.public_fireworks[:, IDENTITY_COLORS]
+    playable = heights == IDENTITY_RANKS
+    trash = trash_identity_membership(summary)
+    remaining = public_copy_capacities(
+        summary.public_fireworks, summary.public_discards
+    )
     critical = critical_identity_membership(summary, trash)
     five_save = (
-        (ranks[None, :] == 4)
+        (IDENTITY_RANKS == 4)
         & ~playable
         & (pre.action_kind[:, None] == int(ActionKind.REVEAL_RANK))
         & (pre.clue_value[:, None] == 4)
     )
     two_save = (
-        (ranks[None, :] == 1)
+        (IDENTITY_RANKS == 1)
         & (remaining == 2)
         & (heights < 1)
-        & _two_save_eligible(summary, pre, bits)
+        & _two_save_eligible(summary, pre, IDENTITY_BITS)
         & (pre.action_kind[:, None] == int(ActionKind.REVEAL_RANK))
         & (pre.clue_value[:, None] == 1)
     )

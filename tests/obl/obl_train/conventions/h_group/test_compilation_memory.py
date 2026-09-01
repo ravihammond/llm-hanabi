@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from functools import partial
+from time import perf_counter
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM
+from obl.obl_train.conventions.h_group.authority import _project_safe_actions
+from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
 from obl.obl_train.conventions.h_group.topology import Topology
 
 _COMPACT_STATE_BYTE_CEILING = 5_400
+_TRANSIENT_BATCH_BYTE_CEILING = 900 * 1_024 * 1_024
+_EXPECTED_STATE_BYTES = {2: 5_387, 3: 5_392, 4: 5_009, 5: 5_013}
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
@@ -42,8 +49,37 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
         state = HSM(Topology.standard(num_players)).initialize(authority)
         observed.append(_bytes_per_game(state))
 
-    assert len(set(observed)) == 4
+    assert observed == list(_EXPECTED_STATE_BYTES.values())
     assert max(observed) <= _COMPACT_STATE_BYTE_CEILING
+
+
+@pytest.mark.jax
+def test_grounded_safe_projection_is_independent_of_action_width() -> None:
+    """Grounded belief storage has no candidate-action coordinate."""
+
+    _, authority = _reset_batch(5, 1)
+    topology = Topology.standard(5)
+    state = HSM(topology).initialize(authority)
+    one, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.zeros((1, 1), dtype=jnp.int32),
+        topology,
+    )
+    catalogue, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.arange(topology.action_count, dtype=jnp.int32)[None],
+        topology,
+    )
+
+    assert one.belief_masks.shape == (1, 32, 50)
+    assert one.frame_copy_capacities.shape == (1, 32, 25)
+    assert one.observer_copy_capacities.shape == (1, 32, 25)
+    assert all(
+        jnp.array_equal(left, right)
+        for left, right in zip(jax.tree.leaves(one), jax.tree.leaves(catalogue))
+    )
 
 
 @pytest.mark.jax
@@ -74,6 +110,28 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
 
 
 @pytest.mark.jax
+def test_five_player_profiled_catalogue_executes_within_50_milliseconds() -> None:
+    """The complete one-game profiler pass stays within its latency budget."""
+
+    environment, authority = _reset_batch(5, 1)
+    topology = Topology.standard(5)
+    state = HSM(topology).initialize(authority)
+    action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
+    unbatched = jax.tree.map(lambda value: value[0], authority)
+    legal = environment.get_legal_moves(unbatched)["agent_0"][None, :].astype(jnp.bool_)
+    evaluate = partial(_evaluate_actions_profiled, topology=topology)
+    compiled = jax.jit(evaluate).lower(state, authority, action_ids, legal).compile()
+    jax.block_until_ready(compiled(state, authority, action_ids, legal))
+    samples = []
+    for _ in range(3):
+        started = perf_counter()
+        jax.block_until_ready(compiled(state, authority, action_ids, legal))
+        samples.append(perf_counter() - started)
+
+    assert min(samples) < 0.050
+
+
+@pytest.mark.jax
 def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
     """The training-width path compiles and returns one result per game lane."""
 
@@ -95,11 +153,14 @@ def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
         .lower(state, before, after, selected, legal, dones["__all__"])
         .compile()
     )
+    memory = compiled.memory_analysis()
 
     result = jax.block_until_ready(
         compiled(state, before, after, selected, legal, dones["__all__"])
     )
 
+    assert memory is not None
+    assert memory.temp_size_in_bytes <= _TRANSIENT_BATCH_BYTE_CEILING
     assert result.follows.shape == (batch_size,)
     assert result.violations.shape == (batch_size,)
     assert result.capacity_overflow.shape == (batch_size,)

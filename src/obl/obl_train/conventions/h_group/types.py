@@ -14,7 +14,12 @@ NUM_IDENTITIES = 25
 MAX_PREREQUISITES = 4
 MAX_OBSERVER_VARIANTS = 32
 MAX_GOOD_TOUCH_FACTS = 64
-FULL_IDENTITY_MASK = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+IDENTITY_INDEX = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+IDENTITY_BITS = jnp.left_shift(jnp.uint32(1), IDENTITY_INDEX.astype(jnp.uint32))
+IDENTITY_COLORS = IDENTITY_INDEX // 5
+IDENTITY_RANKS = IDENTITY_INDEX % 5
+IDENTITY_COPY_COUNTS = jnp.asarray([3, 2, 2, 2, 1] * 5, dtype=jnp.int8)
+FULL_IDENTITY_MASK = jnp.bitwise_or.reduce(IDENTITY_BITS)
 
 
 class ActionKind(IntEnum):
@@ -92,7 +97,7 @@ class HSMState:
 
 @struct.dataclass
 class _SafeProjection:
-    """Authority-firewalled facts for one outer-observer subject model."""
+    """Grounded authority-safe facts for one observer/subject frame."""
 
     outer_observer: jax.Array
     subject_player: jax.Array
@@ -100,7 +105,7 @@ class _SafeProjection:
     variant_active: jax.Array
     hand_card_ids: jax.Array
     identity_masks: jax.Array
-    literal_masks: jax.Array
+    belief_masks: jax.Array
     gotten: jax.Array
     meaning_masks: jax.Array
     early_game: jax.Array
@@ -110,7 +115,8 @@ class _SafeProjection:
     public_fireworks: jax.Array
     public_discards: jax.Array
     public_tokens: jax.Array
-    outer_copy_capacities: jax.Array
+    frame_copy_capacities: jax.Array
+    observer_copy_capacities: jax.Array
 
 
 @struct.dataclass

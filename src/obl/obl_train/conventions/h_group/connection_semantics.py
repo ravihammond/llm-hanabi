@@ -5,8 +5,10 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from .good_touch_semantics import GoodTouchContext, good_touch_context, hall_feasible
+from .good_touch_semantics import GoodTouchContext
 from .types import (
+    IDENTITY_BITS,
+    IDENTITY_INDEX,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
@@ -39,11 +41,9 @@ class ConnectionPlan:
 def _identity_lanes(pre: _PreAction) -> tuple[jnp.ndarray, ...]:
     """Compact supported focus identities into five fixed route lanes."""
 
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    supported = (pre.focus_visible_identity_mask[:, None] & bits) != 0
+    supported = (pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0
     sentinel = jnp.int32(NUM_IDENTITIES)
-    ordered = jnp.sort(jnp.where(supported, identities[None, :], sentinel), axis=1)
+    ordered = jnp.sort(jnp.where(supported, IDENTITY_INDEX[None, :], sentinel), axis=1)
     lanes = ordered[:, :MAX_CONNECTION_LANES]
     valid = lanes < NUM_IDENTITIES
     safe = jnp.clip(lanes, 0, NUM_IDENTITIES - 1)
@@ -64,24 +64,34 @@ def _hand_facts(summary: _SafeProjection, pre: _PreAction) -> tuple[jnp.ndarray,
     return hands, valid, gotten, domains
 
 
+def _actor_prompt_proven(
+    context: GoodTouchContext,
+    actor_options: jnp.ndarray,
+    required_bits: jnp.ndarray,
+) -> jnp.ndarray:
+    """Read the action-independent proof for one required identity."""
+
+    query_shape = (required_bits.shape[0],) + (1,) * (required_bits.ndim - 1)
+    required = context.actor_required_identity_mask.reshape(query_shape)
+    return jnp.any(actor_options, axis=-1) & ((required & required_bits) != 0)
+
+
 def prompt_candidates(
     summary: _SafeProjection,
     pre: _PreAction,
     required_bits: jnp.ndarray,
     focus_card_ids: jnp.ndarray,
     topology: Topology,
-    context: GoodTouchContext | None = None,
+    context: GoodTouchContext,
 ) -> tuple[jnp.ndarray, ...]:
     """Prove required Prompt presence and return one owner's candidates."""
 
-    context = good_touch_context(summary, pre) if context is None else context
     hands, valid, gotten, domains = _hand_facts(summary, pre)
     batch_size = summary.early_game.shape[0]
     num_players = summary.hand_card_ids.shape[1]
     hand_size = summary.hand_card_ids.shape[2]
     players = jnp.arange(num_players, dtype=jnp.int32)
     query_dims = required_bits.ndim - 1
-    query_shape = (batch_size,) + (1,) * query_dims
     actor = jnp.clip(pre.actor.astype(jnp.int32), 0, num_players - 1)
     actor_owner = players[None, :] == actor[:, None]
     domains = jnp.where(
@@ -113,24 +123,7 @@ def prompt_candidates(
         owner_shape,
     )
     actor_options = jnp.any(option & actor_mask[..., None], axis=-2)
-    actor_domains = jnp.broadcast_to(
-        context.actor_identity_domains.reshape(query_shape + (hand_size,)),
-        required_bits.shape + (hand_size,),
-    )
-    excluded = jnp.where(
-        actor_options,
-        actor_domains & ~required_bits[..., None],
-        actor_domains,
-    )
-    actor_valid = jnp.broadcast_to(
-        context.actor_card_valid.reshape(query_shape + (hand_size,)), excluded.shape
-    )
-    capacities = jnp.broadcast_to(
-        context.remaining_copy_capacities.reshape(query_shape + (NUM_IDENTITIES,)),
-        required_bits.shape + (NUM_IDENTITIES,),
-    )
-    base_feasible = context.base_feasible.reshape(query_shape)
-    actor_proven = base_feasible & ~hall_feasible(excluded, actor_valid, capacities)
+    actor_proven = _actor_prompt_proven(context, actor_options, required_bits)
     owner_proven = (owner_options & ~actor_mask) | (
         actor_mask & actor_proven[..., None]
     )
@@ -194,7 +187,6 @@ def _finesse_candidate(
     )
     safe_slot = jnp.clip(finesse_slot, 0, hand_size - 1)
     finesse_card = jnp.take_along_axis(hands, safe_slot[..., None], axis=2)[..., 0]
-    safe_card = jnp.clip(finesse_card, 0, MAX_CARDS - 1)
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None]
     finesse_domain = visible[batch, players[None, :], safe_slot]
     distance = (players[None, :] - pre.actor[:, None]) % topology.num_players
@@ -221,7 +213,7 @@ def connection_plan(
     summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
-    context: GoodTouchContext | None = None,
+    context: GoodTouchContext,
 ) -> ConnectionPlan:
     """Construct every bounded multi-rank Prompt/Finesse connection route."""
 
@@ -255,9 +247,7 @@ def connection_plan(
     use_finesse = first & finesse[0][:, :, None] & ~prompt[0]
     found = prompt[0] | use_finesse
     all_found = jnp.all(~needed | found, axis=2)
-    trash = jnp.take_along_axis(
-        trash_identity_membership(summary, pre), identity, axis=1
-    )
+    trash = jnp.take_along_axis(trash_identity_membership(summary), identity, axis=1)
     valid = lane_supported & (gap > 0) & (gap <= MAX_PREREQUISITES) & ~trash & all_found
 
     candidate_axis = jnp.arange(summary.hand_card_ids.shape[2], dtype=jnp.int32)
@@ -288,9 +278,9 @@ def connection_plan(
 def expand_connection_lanes(plan: ConnectionPlan) -> jnp.ndarray:
     """Expand compact connection lanes to the 25-identity rule axis."""
 
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int8)
     return jnp.any(
-        plan.valid[:, :, None] & (plan.identity[:, :, None] == identities[None, None]),
+        plan.valid[:, :, None]
+        & (plan.identity[:, :, None] == IDENTITY_INDEX.astype(jnp.int8)[None, None]),
         axis=1,
     )
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
-
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -11,16 +9,9 @@ import pytest
 
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
-from obl.obl_train.conventions.h_group.perspective_state import (
-    merge_variants,
-    project_variant_reasons,
-    restrict_variant_guards,
-    split_variants,
-)
-from obl.obl_train.conventions.h_group.route_state import current_routes
+from obl.obl_train.conventions.h_group.perspective_state import project_variant_reasons
 from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.types import (
-    FULL_IDENTITY_MASK,
     MeaningKind,
     RouteKind,
 )
@@ -165,53 +156,6 @@ def _after_discard(authority: object) -> object:
 
 
 @pytest.mark.jax
-def test_equal_marginals_retain_exact_guarded_correlation() -> None:
-    """Two equal-marginal hand relations remain distinct until they converge."""
-
-    authority = _boundary((0, 24, 23, 22, 21), fireworks=(0, 0, 0, 0, 0))
-    state = HSM(Topology.standard(2)).initialize(authority)
-    red_one, blue_one = 0, 20
-    oracle = tuple(
-        hand
-        for hand in itertools.product((red_one, blue_one), repeat=2)
-        if sorted(hand) == [red_one, blue_one]
-    )
-    assert oracle == ((red_one, blue_one), (blue_one, red_one))
-    marginal = (1 << red_one) | (1 << blue_one)
-    base_guard = state.variant_guard_masks[0, 0].at[:2].set(marginal)
-    state = state.replace(
-        variant_guard_masks=state.variant_guard_masks.at[0, 0].set(base_guard)
-    )
-    partitions = jnp.full((1, 2, 5), FULL_IDENTITY_MASK, dtype=jnp.uint32)
-    for lane, hand in enumerate(oracle):
-        partitions = partitions.at[0, lane, 0].set(1 << hand[0])
-        partitions = partitions.at[0, lane, 1].set(1 << hand[1])
-    capacities = jnp.asarray([[3, 2, 2, 2, 1] * 5], dtype=jnp.int8)
-
-    split = split_variants(
-        state,
-        parent_index=jnp.asarray([0], dtype=jnp.int8),
-        partition_guard_masks=partitions,
-        partition_valid=jnp.asarray([[True, True]]),
-        remaining_copy_capacities=capacities,
-    )
-    guarded = split.variant_guard_masks[0, split.variant_outer[0] == 0]
-
-    assert guarded[:, :2].tolist() == [
-        [1 << red_one, 1 << blue_one],
-        [1 << blue_one, 1 << red_one],
-    ]
-    assert int(jnp.bitwise_or.reduce(guarded[:, 0])) == marginal
-    assert int(jnp.bitwise_or.reduce(guarded[:, 1])) == marginal
-
-    public_masks = jnp.full((1, 2, 5), FULL_IDENTITY_MASK, dtype=jnp.uint32)
-    public_masks = public_masks.at[0, 0, 0].set(1 << red_one)
-    converged = merge_variants(restrict_variant_guards(split, public_masks))
-
-    assert int(jnp.sum(converged.variant_outer[0] == 0)) == 1
-
-
-@pytest.mark.jax
 def test_duplicate_green_three_clues_violate_documented_good_touch() -> None:
     """Both color and rank clues fail when they newly touch duplicate green 3s."""
 
@@ -295,8 +239,6 @@ def test_accepted_violating_clue_blocks_duplicate_two_save(
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    bob_y2 = int(state.hand_card_ids[0, 1, 0])
-
     assert clue.follows.tolist() == [False]
     assert clue.violations.tolist() == [True]
     assert int(after.colors_revealed[0, 1, 0, 1]) == 1
@@ -322,8 +264,11 @@ def test_accepted_violating_clue_blocks_duplicate_two_save(
         card_knowledge=after.card_knowledge.at[0, 1, 0].set(known_red_one),
         fireworks=after.fireworks.at[0, 0, 0].set(1),
     )
+    later_state = clue.next_state.replace(
+        variant_guard_masks=clue.next_state.variant_guard_masks.at[0, 1, 0].set(1)
+    )
     later_result = machine.evaluate_actions(
-        clue.next_state,
+        later_state,
         later,
         jnp.asarray([[0]], dtype=jnp.int32),
         jnp.asarray([[True]]),

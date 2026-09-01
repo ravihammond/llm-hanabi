@@ -165,6 +165,28 @@ def test_boundary_v3_retains_reader_coordinates_and_authority_hands() -> None:
 
 
 @pytest.mark.jax
+def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
+    """Alice grounds every modeled self-belief against Donald's visible B5."""
+
+    report = inspect_boundary(replace(_boundary_config(), seed=1))
+    blue_five = 1 << 24
+    masks_by_seat = {
+        seat: [
+            belief["candidate_identity_mask"]
+            for belief in report.beliefs
+            if belief["seat"] == seat
+        ]
+        for seat in range(5)
+    }
+
+    assert report.authority_hands[3]["cards"][0]["physical_identity"] == "B5"
+    for seat in (0, 1, 2, 4):
+        assert all(mask & blue_five == 0 for mask in masks_by_seat[seat])
+    assert all(mask & blue_five for mask in masks_by_seat[3])
+    assert report.hsm_call_count == 1
+
+
+@pytest.mark.jax
 def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
     """Profiler evidence comes from the catalogue call behind each header."""
 
@@ -246,13 +268,15 @@ def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
     }
     full = (1 << 25) - 1
     yellow = sum(1 << identity for identity in range(5, 10))
-    assert by_coordinate[(1, 0)] == full
+    visibly_exhausted = sum(1 << identity for identity in (3, 14, 17, 22))
+    assert by_coordinate[(1, 0)] == full ^ visibly_exhausted
     assert by_coordinate[(1, 0)] != 1 << 6
+    donald_visible_exhausted = sum(1 << identity for identity in (3, 14, 17))
     assert [by_coordinate[(3, slot)] for slot in range(4)] == [
         yellow,
-        full ^ yellow,
+        full ^ yellow ^ donald_visible_exhausted,
         yellow,
-        full ^ yellow,
+        full ^ yellow ^ donald_visible_exhausted,
     ]
 
 

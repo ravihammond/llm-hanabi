@@ -6,14 +6,17 @@ import jax.numpy as jnp
 from flax import struct
 
 from .connection_semantics import prompt_candidates
+from .copy_grounding import public_copy_capacities
 from .good_touch_semantics import (
     GoodTouchClueGeometry,
     GoodTouchContext,
-    good_touch_context,
     project_good_touch,
 )
 from .types import (
     FULL_IDENTITY_MASK,
+    IDENTITY_BITS,
+    IDENTITY_COLORS,
+    IDENTITY_RANKS,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
@@ -50,22 +53,20 @@ def _clue_geometry(
     pre: _PreAction,
     topology: Topology,
 ) -> EarlyClueTensor:
-    """Derive literal touches and canonical focus for every possible clue."""
+    """Derive clue touches and canonical focus for every possible clue."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
     hands = summary.hand_card_ids
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
     domains = summary.identity_masks[batch, safe_cards]
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    support = (domains[..., None] & bits) != 0
+    support = (domains[..., None] & IDENTITY_BITS) != 0
     clue_axis = jnp.arange(NUM_CLUE_COMPONENTS, dtype=jnp.int32)
     clue_is_color = clue_axis < 5
     clue_value = clue_axis % 5
     matches = jnp.where(
         clue_is_color[:, None],
-        identities[None, :] // 5 == clue_value[:, None],
-        identities[None, :] % 5 == clue_value[:, None],
+        IDENTITY_COLORS[None, :] == clue_value[:, None],
+        IDENTITY_RANKS[None, :] == clue_value[:, None],
     )
     touched = jnp.any(
         support[:, :, :, None, :] & matches[None, None, None, :, :], axis=4
@@ -142,17 +143,15 @@ def _good_touch(
     batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None]
     num_players = summary.hand_card_ids.shape[1]
     safe_cards = jnp.clip(clues.hands, 0, MAX_CARDS - 1)
-    literal = summary.literal_masks[batch, safe_cards]
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    recipient = summary.belief_masks[batch, safe_cards]
     clue_mask = jnp.bitwise_or.reduce(
         jnp.where(
             jnp.where(
                 clues.clue_is_color[:, None],
-                identities[None, :] // 5 == clues.clue_value[:, None],
-                identities[None, :] % 5 == clues.clue_value[:, None],
+                IDENTITY_COLORS[None, :] == clues.clue_value[:, None],
+                IDENTITY_RANKS[None, :] == clues.clue_value[:, None],
             ),
-            bits[None, :],
+            IDENTITY_BITS[None, :],
             jnp.uint32(0),
         ),
         axis=1,
@@ -176,7 +175,7 @@ def _good_touch(
         target_player=targets,
         card_ids=card_ids,
         source_identity_masks=source_domains,
-        recipient_identity_masks=literal[:, :, None, :] & restriction,
+        recipient_identity_masks=recipient[:, :, None, :] & restriction,
         touched=clues.touched,
         newly_touched=clues.newly_touched,
         focus_slot=clues.focus_slot,
@@ -251,7 +250,7 @@ def _connection_meaning(
     finesse = jnp.sum(finesse_owner, axis=3) == 1
     found = prompt.at[..., 0].set(prompt[..., 0] | finesse)
     trash = jnp.take_along_axis(
-        trash_identity_membership(summary, pre)[:, None, :],
+        trash_identity_membership(summary)[:, None, :],
         focus_identity.astype(jnp.int32),
         axis=2,
     )
@@ -280,21 +279,20 @@ def _save_meaning(
         summary.public_fireworks[:, None, :], colors.astype(jnp.int32), axis=2
     )
     ready = heights == ranks
-    played = heights > ranks
-    copies = jnp.asarray([3, 2, 2, 2, 1], dtype=jnp.int8)[ranks]
-    discarded = jnp.take_along_axis(
-        summary.public_discards[:, None, :], focus_identity.astype(jnp.int32), axis=2
+    remaining = jnp.take_along_axis(
+        public_copy_capacities(summary.public_fireworks, summary.public_discards)[
+            :, None, :
+        ],
+        focus_identity.astype(jnp.int32),
+        axis=2,
     )
-    remaining = copies - discarded - played.astype(jnp.int8)
     five = (
         ~clues.clue_is_color[None, None, :]
         & (clues.clue_value[None, None, :] == 4)
         & (ranks == 4)
         & ~ready
     )
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
-    support = (clues.hand_domains[..., None] & bits) != 0
+    support = (clues.hand_domains[..., None] & IDENTITY_BITS) != 0
     exact = (clues.hand_domains != 0) & (
         clues.hand_domains & (clues.hand_domains - jnp.uint32(1)) == 0
     )
@@ -304,7 +302,7 @@ def _save_meaning(
         jnp.clip(clues.chop_slot, 0, summary.hand_card_ids.shape[2] - 1)[..., None],
         axis=2,
     )[..., 0]
-    chop_support = (chop_domains[..., None] & bits) != 0
+    chop_support = (chop_domains[..., None] & IDENTITY_BITS) != 0
     chop_count = jnp.sum(chop_support, axis=1, dtype=jnp.int8)
     focus_visible_count = jnp.take_along_axis(
         visible_count[:, None, :], focus_identity.astype(jnp.int32), axis=2
@@ -324,7 +322,7 @@ def _save_meaning(
         & two_eligible
     )
     trash = jnp.take_along_axis(
-        trash_identity_membership(summary, pre)[:, None, :],
+        trash_identity_membership(summary)[:, None, :],
         focus_identity.astype(jnp.int32),
         axis=2,
     )
@@ -345,15 +343,12 @@ def qualifying_clue_remains(
     summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
-    context: GoodTouchContext | None = None,
+    context: GoodTouchContext,
 ) -> jnp.ndarray:
     """Reduce all legal non-Tempo Play/Connection/Save clues once."""
 
     clues = _clue_geometry(summary, pre, topology)
-    identity_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    )
-    focus_support = (clues.focus_domain[..., None] & identity_bits) != 0
+    focus_support = (clues.focus_domain[..., None] & IDENTITY_BITS) != 0
     focus_identity = jnp.argmax(focus_support.astype(jnp.int8), axis=3)
     colors = focus_identity // 5
     ranks = focus_identity % 5
@@ -361,7 +356,6 @@ def qualifying_clue_remains(
         summary.public_fireworks[:, None, :], colors.astype(jnp.int32), axis=2
     )
     direct = jnp.any(focus_support, axis=3) & (heights == ranks)
-    context = good_touch_context(summary, pre) if context is None else context
     connection = _connection_meaning(
         summary, pre, clues, focus_identity, topology, context
     )

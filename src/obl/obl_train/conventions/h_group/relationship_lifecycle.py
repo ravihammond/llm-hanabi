@@ -6,6 +6,9 @@ import jax.numpy as jnp
 
 from .route_state import CurrentRoutes, card_owner_and_slot, current_routes
 from .types import (
+    IDENTITY_BITS,
+    IDENTITY_COLORS,
+    IDENTITY_RANKS,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
@@ -55,13 +58,9 @@ def _fulfilled_prerequisites(summary: HSMState, fireworks: jnp.ndarray) -> jnp.n
     """Return stored prerequisites already installed in public fireworks."""
 
     masks = summary.route_prerequisite_identity_masks
-    identity_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
-    )
-    supported = (masks[..., None] & identity_bits) != 0
-    identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    heights = fireworks[:, None, None, identities // 5]
-    complete = heights > identities[None, None, None, :] % 5
+    supported = (masks[..., None] & IDENTITY_BITS) != 0
+    heights = fireworks[:, None, None, IDENTITY_COLORS]
+    complete = heights > IDENTITY_RANKS[None, None, None, :]
     return (masks != 0) & jnp.all(~supported | complete, axis=3)
 
 
