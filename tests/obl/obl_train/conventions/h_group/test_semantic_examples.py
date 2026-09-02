@@ -11,10 +11,7 @@ from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
 from obl.obl_train.conventions.h_group.perspective_state import project_variant_reasons
 from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import (
-    MeaningKind,
-    RouteKind,
-)
+from obl.obl_train.conventions.h_group.types import MeaningKind, RouteKind
 
 
 def _card(identity: int) -> jax.Array:
@@ -279,6 +276,33 @@ def test_accepted_violating_clue_blocks_duplicate_two_save(
 
 
 @pytest.mark.jax
+def test_known_playable_card_follows_without_a_route() -> None:
+    """Owner knowledge alone licenses a card whose identities can all play."""
+
+    authority = _authority_boundary(
+        2,
+        {0: (0, 6, 12, 18, 24)},
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    rank_ones = (jnp.arange(25) % 5 == 0).astype(jnp.float32)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(rank_ones)
+    )
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+
+    result = machine.evaluate_actions(
+        machine.initialize(authority),
+        authority,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
+        jnp.asarray([[True]]),
+    )
+
+    assert result.follows.tolist() == [[True]]
+    assert result.violations.tolist() == [[False]]
+
+
+@pytest.mark.jax
 def test_playable_chop_clue_licenses_play_and_protects_against_discard() -> None:
     """A direct clue to playable chop follows, licenses play, and forbids discard."""
 
@@ -342,6 +366,36 @@ def test_selected_clue_splits_distinct_outer_play_and_save_meanings() -> None:
 
 
 @pytest.mark.jax
+def test_grounded_clue_contradiction_retains_literal_observer_frame() -> None:
+    """A trusted clue adds no meaning to an incompatible grounded frame."""
+
+    authority = _boundary((0, 24, 23, 22, 21), fireworks=(0, 0, 0, 0, 0))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    red_nonplayable = sum(1 << identity for identity in (1, 2, 3))
+    state = state.replace(
+        variant_guard_masks=state.variant_guard_masks.at[0, 1, 0].set(red_nonplayable)
+    )
+
+    update = machine.step_selected(
+        state,
+        authority,
+        _after_clue(authority, target=1, color=0),
+        jnp.asarray([10], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    recipient_bit = jnp.uint32(1 << 1)
+
+    assert update.follows.tolist() == [True]
+    assert int(update.next_state.variant_outer[0, 1]) == 1
+    assert int(update.next_state.variant_guard_masks[0, 1, 0]) == red_nonplayable
+    assert not bool(jnp.any(update.next_state.route_variant_bits & recipient_bit))
+    assert not bool(jnp.any(update.next_state.good_touch_variant_bits & recipient_bit))
+
+
+@pytest.mark.jax
 def test_early_game_chop_discard_is_vetoed_while_a_play_clue_remains() -> None:
     """Early Game requires giving the visible direct-play clue before discard."""
 
@@ -376,6 +430,52 @@ def test_real_chop_discard_ends_early_game_for_each_observer_variant() -> None:
     )
 
     assert update.next_state.variant_early_game[0, :2].tolist() == [False, False]
+
+
+@pytest.mark.parametrize(
+    ("discard_kind", "follows", "violates"),
+    (("known_trash", True, False), ("clued", False, True)),
+)
+@pytest.mark.jax
+def test_non_chop_discards_preserve_early_game(
+    discard_kind: str, follows: bool, violates: bool
+) -> None:
+    """Known-Trash and clued-card discards do not end Early Game."""
+
+    fireworks = (1, 0, 0, 0, 0) if discard_kind == "known_trash" else (0,) * 5
+    authority = _boundary((24, 23, 22, 21, 19), fireworks=fireworks)
+    if discard_kind == "known_trash":
+        red_one = jax.nn.one_hot(0, 25, dtype=jnp.float32)
+        authority = authority.replace(
+            card_knowledge=authority.card_knowledge.at[0, 0, 0].set(red_one)
+        )
+    else:
+        authority = authority.replace(
+            ranks_revealed=authority.ranks_revealed.at[0, 0, 0, 0].set(1)
+        )
+    machine = HSM(Topology.standard(2))
+    state = machine.initialize(authority)
+    if discard_kind == "known_trash":
+        state = state.replace(
+            route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
+            route_focus_card_id=state.route_focus_card_id.at[0, 0].set(1),
+            route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 5),
+            route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PROMPT)),
+        )
+
+    update = machine.step_selected(
+        state,
+        authority,
+        _after_discard(authority),
+        jnp.asarray([0], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+
+    assert update.follows.tolist() == [follows]
+    assert update.violations.tolist() == [violates]
+    active = update.next_state.variant_outer[0] >= 0
+    assert bool(jnp.all(update.next_state.variant_early_game[0, active]))
 
 
 @pytest.mark.jax
@@ -426,7 +526,7 @@ def test_waiting_play_meaning_is_not_a_current_response() -> None:
             0, 0, 0
         ].set(1),
         route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
-            int(RouteKind.PROMPT)
+            int(RouteKind.PLAY)
         ),
         route_prerequisite_owners=state.route_prerequisite_owners.at[0, 0, 0].set(1),
         route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(1),

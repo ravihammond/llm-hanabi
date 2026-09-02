@@ -18,7 +18,7 @@ from .clue_analysis import ClueAnalysis, analyze_clue
 from .clue_update import apply_following_clue, prepare_following_clue_variants
 from .copy_grounding import public_copy_capacities
 from .discard_semantics import classify_discard
-from .early_game_semantics import qualifying_clue_remains
+from .early_game_semantics import early_alternative_exists
 from .good_touch_semantics import good_touch_context
 from .hierarchy import RuleKind, empty_rule_bits, reduce_hierarchy
 from .perspective_state import (
@@ -27,6 +27,7 @@ from .perspective_state import (
     merge_variants,
     restrict_variant_guards,
 )
+from .play_semantics import play_reasons
 from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
 from .route_state import card_owner_and_slot
 from .topology import Topology
@@ -247,36 +248,8 @@ def _flatten_boundary_views(views: _SafeProjection) -> _SafeProjection:
     )
 
 
-def _known_playable_masks(view: _SafeProjection, masks: jax.Array) -> jax.Array:
-    """Return whether every supported identity in each mask is playable."""
-
-    supported = (masks[..., None] & IDENTITY_BITS) != 0
-    playable = view.public_fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
-    return jnp.any(supported, axis=-1) & jnp.all(~supported | playable, axis=-1)
-
-
-def _play_response_reasons(
-    view: _SafeProjection, pre: _PreAction
-) -> tuple[jax.Array, ...]:
-    """Return Play, Prompt, Finesse, and Good Touch response reasons."""
-
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    safe_card = jnp.clip(pre.card_id, 0, MAX_CARDS - 1)
-    meanings = view.meaning_masks[batch, safe_card]
-    eligible = (
-        pre.active & (pre.action_kind == int(ActionKind.PLAY)) & (pre.card_id >= 0)
-    )
-    reasons = (
-        meanings[:, int(MeaningKind.PLAY_READY)] != 0,
-        meanings[:, int(MeaningKind.PROMPT)] != 0,
-        meanings[:, int(MeaningKind.FINESSE)] != 0,
-        _known_playable_masks(view, meanings[:, int(MeaningKind.GOOD_TOUCH)]),
-    )
-    return tuple(eligible & reason for reason in reasons)
-
-
 def _response_rule_bits(
-    view: _SafeProjection, pre: _PreAction
+    view: _SafeProjection, pre: _PreAction, known_trash: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
     """Emit hard Prompt/Finesse response and Save-discard evidence."""
 
@@ -295,6 +268,7 @@ def _response_rule_bits(
     selected_save = jnp.any(selected & save_cards, axis=(1, 2))
     is_play = pre.action_kind == int(ActionKind.PLAY)
     is_discard = pre.action_kind == int(ActionKind.DISCARD)
+    trash_exception = is_discard & known_trash
     follows, violations = empty_rule_bits(pre.active.shape[0])
     follows = follows.at[:, int(RuleKind.PROMPT_RESPONSE)].set(
         pre.active & prompt & is_play & selected_prompt
@@ -303,10 +277,10 @@ def _response_rule_bits(
         pre.active & finesse & is_play & selected_finesse
     )
     violations = violations.at[:, int(RuleKind.PROMPT_RESPONSE)].set(
-        pre.active & prompt & ~(is_play & selected_prompt)
+        pre.active & prompt & ~trash_exception & ~(is_play & selected_prompt)
     )
     violations = violations.at[:, int(RuleKind.FINESSE_RESPONSE)].set(
-        pre.active & finesse & ~(is_play & selected_finesse)
+        pre.active & finesse & ~trash_exception & ~(is_play & selected_finesse)
     )
     violations = violations.at[:, int(RuleKind.SAVE_PRINCIPLE)].set(
         pre.active & is_discard & selected_save
@@ -363,18 +337,21 @@ def _variant_rules(
 ) -> tuple[jax.Array, ...]:
     """Collect rule evidence independently for every safe variant."""
 
-    rule_follow, rule_violation = _response_rule_bits(view, pre)
+    discard_follow, discard_violation, known_trash, chop = classify_discard(view, pre)
+    rule_follow, rule_violation = _response_rule_bits(view, pre, known_trash)
     clue_follow, clue_violation = _clue_rule_bits(view, pre, analysis)
     rule_follow |= clue_follow
     rule_violation |= clue_violation
-    play, prompt, finesse, good_touch_play = _play_response_reasons(view, pre)
+    reasons = play_reasons(view, pre.card_id)
     legal_play = pre.active & (pre.action_kind == int(ActionKind.PLAY))
-    play_violation = legal_play & ~(play | prompt | finesse | good_touch_play)
-    discard_follow, discard_violation, known_trash, chop = classify_discard(view, pre)
+    eligible = legal_play & (pre.card_id >= 0)
+    play = eligible & (reasons.known_playable | reasons.direct)
+    prompt = eligible & reasons.prompt
+    finesse = eligible & reasons.finesse
+    play_violation = legal_play & ~(play | prompt | finesse)
     early_discard = view.early_game & chop & ~known_trash
     rows = (
         (RuleKind.PLAY_RESPONSE, play, play_violation),
-        (RuleKind.GOOD_TOUCH, good_touch_play, jnp.zeros_like(play)),
         (RuleKind.TRASH_BEFORE_CHOP, discard_follow, discard_violation),
         (
             RuleKind.EARLY_GAME,
@@ -456,10 +433,23 @@ def _classify_action_matrix(
     ).reshape(-1)
     boundary_pre = _boundary_pre(boundary_view, boundary_actor)
     boundary_context = good_touch_context(boundary_view, boundary_pre)
-    qualifying = qualifying_clue_remains(
-        boundary_view, boundary_pre, topology, boundary_context
-    ).reshape(views.variant_active.shape)
     pre = _build_pre(views, actions, legal_mask)
+    needs_early_check = jnp.any(
+        pre.active & (pre.action_kind == int(ActionKind.DISCARD)) & pre.view.early_game
+    )
+    alternatives = jax.lax.cond(
+        needs_early_check,
+        lambda _: early_alternative_exists(
+            boundary_view,
+            boundary_pre,
+            topology,
+            boundary_context,
+            views.variant_active.shape,
+        ),
+        lambda _: jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
+        operand=None,
+    )
+    qualifying = jnp.broadcast_to(alternatives[:, None], views.variant_active.shape)
     qualifying = jnp.broadcast_to(
         qualifying[:, None],
         (action_ids.shape[0], action_ids.shape[1], variant_limit),
@@ -493,6 +483,18 @@ def _variant_any(value: jax.Array, work: _ClassificationWork) -> jax.Array:
     active = work.variants.pre.active.reshape(work.shape)
     mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
     return jnp.any(mask & value.reshape(shape), axis=2)
+
+
+def _variant_all(value: jax.Array, work: _ClassificationWork) -> jax.Array:
+    """Require a Boolean projection in every active actor variant."""
+
+    shape = work.shape + value.shape[1:]
+    active = work.variants.pre.active.reshape(work.shape)
+    mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
+    universal = jnp.all(~mask | value.reshape(shape), axis=2)
+    return universal & jnp.any(active, axis=2).reshape(
+        active.shape[:2] + (1,) * (value.ndim - 1)
+    )
 
 
 def _belief_evidence(views: _SafeProjection) -> tuple[jax.Array, ...]:
@@ -582,8 +584,8 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
     return _ProfilerEvidence(
         rule_follows,
         rule_violations,
-        _variant_any(variant.known_trash, work),
-        _variant_any(variant.chop, work),
+        _variant_all(variant.known_trash, work),
+        _variant_all(variant.chop, work),
         focus_id,
         focus_slot,
         _variant_any(direct, work),
@@ -618,38 +620,22 @@ def _evaluate_actions_profiled(
     return _ProfiledClassification(work.result, _profile_evidence(work))
 
 
-def _classification_by_outer(
-    work: _ClassificationWork, num_players: int
-) -> tuple[jax.Array, jax.Array]:
-    """Resolve selected evidence independently for each outer observer."""
+def _overflow_by_outer(work: _ClassificationWork, num_players: int) -> jax.Array:
+    """Reduce selected capacity failures for each outer observer."""
 
     variant = work.variants
     active = variant.pre.active.reshape(work.shape)[:, 0]
     outer = variant.pre.view.outer_observer.reshape(work.shape)[:, 0]
-    rule_shape = work.shape + (len(RuleKind),)
-    follows = variant.rule_follows.reshape(rule_shape)[:, 0]
-    violations = variant.rule_violations.reshape(rule_shape)[:, 0]
     players = jnp.arange(num_players, dtype=jnp.int8)
     applies = active[:, None, :] & (outer[:, None, :] == players[None, :, None])
-    universal = jnp.all(~applies[..., None] | follows[:, None], axis=2)
-    universal &= jnp.any(applies, axis=2)[..., None]
-    established = jnp.any(applies[..., None] & violations[:, None], axis=2)
-    reduced = reduce_hierarchy(
-        universal.reshape(-1, len(RuleKind)),
-        established.reshape(-1, len(RuleKind)),
-    )
     focused = (variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0) & jnp.any(
         variant.pre.touched_card_mask.reshape(work.shape + (MAX_CARDS,))[:, 0],
         axis=2,
     )
     capacity_ok = variant.analysis.capacity_ok.reshape(work.shape)[:, 0]
     view_overflow = variant.pre.view.capacity_overflow.reshape(work.shape)[:, 0]
-    overflow = jnp.any(
+    return jnp.any(
         applies & (view_overflow | (focused & ~capacity_ok))[:, None], axis=2
-    )
-    return (
-        reduced.follows.reshape(active.shape[0], num_players) & ~overflow,
-        overflow,
     )
 
 
@@ -691,24 +677,26 @@ def _advance_variant_early_game(
 def _apply_following_views(
     state: HSMState,
     work: _ClassificationWork,
-    follows_by_outer: jax.Array,
     selected_follows: jax.Array,
     topology: Topology,
 ) -> HSMState:
-    """Insert selected clue semantics for every universally following outer."""
+    """Insert actor-trusted clue semantics into each grounded outer view."""
 
     batch_size, _, variants = work.shape
     flat_pre = work.variants.pre
     flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
     flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
     valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
-    flat_follows = (
-        selected_follows[flat_batch]
-        & valid_outer
-        & follows_by_outer[
-            flat_batch, jnp.clip(flat_outer, 0, topology.num_players - 1)
-        ]
+    flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
+    source = flat_pre.active & (
+        flat_pre.view.outer_observer == flat_pre.view.subject_player
     )
+    source = source.reshape(batch_size, variants)
+    source_good_touch = work.variants.analysis.good_touch.source_accepted.reshape(
+        batch_size, variants
+    )
+    good_touch_trusted = jnp.all(~source | source_good_touch, axis=1)
+    good_touch_trusted &= jnp.any(source, axis=1)
     follows = flat_follows.reshape(batch_size, variants)
     prepared, memberships, filters = prepare_following_clue_variants(
         state, flat_pre, work.variants.analysis, flat_follows, batch_size
@@ -739,6 +727,7 @@ def _apply_following_views(
             analysis,
             valid & follows[batch, parent],
             flat_memberships[batch, safe_candidate],
+            good_touch_trusted,
             filters[batch, parent, group],
         )
 
@@ -820,9 +809,7 @@ def _step_selected_width(
         selected_legal & ~reset_mask,
         machine.topology,
     )
-    follows_by_outer, outer_overflow = _classification_by_outer(
-        work, machine.topology.num_players
-    )
+    outer_overflow = _overflow_by_outer(work, machine.topology.num_players)
     batch_size = state.hand_card_ids.shape[0]
     selected_pre = _gather_selected_variant(
         work.variants.pre,
@@ -849,7 +836,6 @@ def _step_selected_width(
         lambda current: _apply_following_views(
             current,
             work,
-            follows_by_outer,
             work.result.follows[:, 0],
             machine.topology,
         ),

@@ -32,7 +32,8 @@ This directory records durable architectural choices whose reversal would be cos
 | [0024](0024-h-group-supports-three-workflows-through-two-semantic-operations.md) | Superseded by 0025 | H-Group Supports Three Workflows Through Two Semantic Operations |
 | [0025](0025-forward-hsm-replaces-replay-and-solve-runtime.md) | Accepted; amended by 0026 and 0027 | Forward HSM Replaces Replay-and-Solve Runtime |
 | [0026](0026-profiler-retains-forward-explanation-evidence.md) | Accepted | Profiler Retains Forward Explanation Evidence |
-| [0027](0027-hsm-retains-bounded-observer-variants.md) | Accepted | HSM Retains Bounded Observer Variants |
+| [0027](0027-hsm-retains-bounded-observer-variants.md) | Accepted; amended by 0028 | HSM Retains Bounded Observer Variants |
+| [0028](0028-clue-giver-follow-trusts-conventional-meaning.md) | Accepted | Clue-Giver Follow Trusts Conventional Meaning |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

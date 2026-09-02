@@ -12,14 +12,11 @@ import jaxmarl
 import numpy as np
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.hanabi_render import (
-    format_card_identity,
-    format_profiler_game_state,
-)
+from obl.obl_train.hanabi_render import format_card_identity, format_profiler_game_state
 
 from ..authority import _project_physical_truth
-from ..machine import HSM, _evaluate_actions_profiled
 from ..hierarchy import RuleKind
+from ..machine import HSM, _evaluate_actions_profiled
 from ..topology import Topology
 from ..types import NUM_IDENTITIES, HSMState, MeaningKind
 from .configuration import ProfilerConfig
@@ -253,16 +250,72 @@ def _physical_turn_order(
     )
 
 
-def _status(label: str, established: bool) -> dict[str, Any]:
+def _status(label: str, established: bool | None) -> dict[str, Any]:
     """Return one named action-detail fact."""
 
     return {"label": label, "established": established}
+
+
+def _discard_explanations(
+    action_id: int,
+    evidence: Any,
+    rule_follows: tuple[bool, ...],
+    rule_violations: tuple[bool, ...],
+) -> tuple[dict[str, Any], ...]:
+    """Return uniform target and priority evidence for one discard."""
+
+    trash_row = int(RuleKind.TRASH_BEFORE_CHOP)
+    early_row = int(RuleKind.EARLY_GAME)
+    trash_applies = rule_follows[trash_row] or rule_violations[trash_row]
+    early_applies = rule_follows[early_row] or rule_violations[early_row]
+    return (
+        {
+            "heading": "Target",
+            "facts": (
+                _status("Known trash", bool(evidence.known_trash[0, action_id])),
+                _status("Chop", bool(evidence.chop[0, action_id])),
+            ),
+        },
+        {
+            "heading": "Priority",
+            "facts": (
+                _status(
+                    "Trash before chop",
+                    rule_follows[trash_row] if trash_applies else None,
+                ),
+                _status(
+                    "Play/clue before first chop",
+                    rule_follows[early_row] if early_applies else None,
+                ),
+            ),
+        },
+    )
+
+
+def _play_explanation(
+    action_id: int, evidence: Any, acting_seat: int, hand_size: int
+) -> dict[str, Any]:
+    """Return uniform stored meanings for one play action."""
+
+    slot = action_id - hand_size
+    meanings = evidence.belief_reason_masks[0, acting_seat, slot]
+    facts = tuple(
+        _status(label, bool(meanings[int(meaning)]))
+        for label, meaning in (
+            ("Direct", MeaningKind.PLAY_READY),
+            ("Prompt", MeaningKind.PROMPT),
+            ("Finesse", MeaningKind.FINESSE),
+            ("Good Touch", MeaningKind.GOOD_TOUCH),
+        )
+    )
+    return {"heading": "Meaning", "facts": facts}
 
 
 def _action_explanations(
     action_id: int,
     evidence: Any,
     rule_follows: tuple[bool, ...],
+    rule_violations: tuple[bool, ...],
     *,
     acting_seat: int,
     topology: Topology,
@@ -271,37 +324,15 @@ def _action_explanations(
     """Project retained evidence into the established action detail rows."""
 
     if action_id < topology.hand_size:
-        explanations = (
-            {
-                "heading": "Target",
-                "facts": (
-                    _status("Known trash", bool(evidence.known_trash[0, action_id])),
-                    _status("Chop", bool(evidence.chop[0, action_id])),
-                ),
-            },
-            {
-                "heading": "Checks",
-                "facts": (
-                    _status(
-                        "Trash before chop",
-                        rule_follows[int(RuleKind.TRASH_BEFORE_CHOP)],
-                    ),
-                    _status("Early Game", rule_follows[int(RuleKind.EARLY_GAME)]),
-                ),
-            },
+        return (
+            _discard_explanations(action_id, evidence, rule_follows, rule_violations),
+            (),
         )
-        return explanations, ()
     if action_id < 2 * topology.hand_size:
-        facts = tuple(
-            _status(label, rule_follows[int(rule)])
-            for label, rule in (
-                ("Play", RuleKind.PLAY_RESPONSE),
-                ("Prompt", RuleKind.PROMPT_RESPONSE),
-                ("Finesse", RuleKind.FINESSE_RESPONSE),
-                ("Good Touch", RuleKind.GOOD_TOUCH),
-            )
+        return (
+            (_play_explanation(action_id, evidence, acting_seat, topology.hand_size),),
+            (),
         )
-        return ({"heading": "Responses", "facts": facts},), ()
     color_start = 2 * topology.hand_size
     rank_start = color_start + 5 * (topology.num_players - 1)
     base = color_start if action_id < rank_start else rank_start
@@ -319,9 +350,7 @@ def _action_explanations(
     explanations = (
         {
             "heading": "Focus",
-            "facts": (
-                {"label": f"Card {focus_slot} ({physical})", "established": None},
-            ),
+            "facts": ({"label": f"Card {focus_slot} ({physical})"},),
         },
         {
             "heading": "Meaning",
@@ -376,10 +405,12 @@ def _action_rows(
         if not legal_host[action_id]:
             continue
         rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
+        rule_violations = tuple(map(bool, evidence.rule_violations[0, action_id]))
         explanations, relationships = _action_explanations(
             action_id,
             evidence,
             rule_follows,
+            rule_violations,
             acting_seat=acting_seat,
             topology=topology,
             authority_hands=authority_hands,
@@ -397,9 +428,7 @@ def _action_rows(
                 "violations": bool(result.violations[0, action_id]),
                 "capacity_overflow": bool(evidence.capacity_overflow[0, action_id]),
                 "rule_follows": rule_follows,
-                "rule_violations": tuple(
-                    map(bool, evidence.rule_violations[0, action_id])
-                ),
+                "rule_violations": rule_violations,
                 "known_trash": bool(evidence.known_trash[0, action_id]),
                 "chop": bool(evidence.chop[0, action_id]),
                 "focus_card_id": int(evidence.focus_card_id[0, action_id]),

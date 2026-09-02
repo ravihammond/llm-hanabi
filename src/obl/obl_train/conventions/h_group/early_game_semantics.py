@@ -12,6 +12,9 @@ from .good_touch_semantics import (
     GoodTouchContext,
     project_good_touch,
 )
+from .play_semantics import candidate_play_results, response_priority
+from .topology import Topology
+from .trash_semantics import trash_identity_membership
 from .types import (
     FULL_IDENTITY_MASK,
     IDENTITY_BITS,
@@ -24,8 +27,6 @@ from .types import (
     _PreAction,
     _SafeProjection,
 )
-from .topology import Topology
-from .trash_semantics import trash_identity_membership
 
 NUM_CLUE_COMPONENTS = 10
 
@@ -136,7 +137,7 @@ def _good_touch(
     pre: _PreAction,
     clues: EarlyClueTensor,
     context: GoodTouchContext,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> tuple[jnp.ndarray, ...]:
     """Project every Early Game candidate through shared Good Touch logic."""
 
     batch_size = summary.early_game.shape[0]
@@ -181,7 +182,12 @@ def _good_touch(
         focus_slot=clues.focus_slot,
     )
     projection = project_good_touch(summary, pre, geometry, context)
-    return projection.follow, ~projection.focus_bad, projection.known_trash_by_card
+    return (
+        projection.follow,
+        projection.violation,
+        ~projection.focus_bad,
+        projection.known_trash_by_card,
+    )
 
 
 def _connection_meaning(
@@ -339,13 +345,13 @@ def _save_meaning(
     return base & ~trash & (play | five | two | critical)
 
 
-def qualifying_clue_remains(
+def _candidate_clue_results(
     summary: _SafeProjection,
     pre: _PreAction,
     topology: Topology,
     context: GoodTouchContext,
-) -> jnp.ndarray:
-    """Reduce all legal non-Tempo Play/Connection/Save clues once."""
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Classify every legal clue before observer-variant reduction."""
 
     clues = _clue_geometry(summary, pre, topology)
     focus_support = (clues.focus_domain[..., None] & IDENTITY_BITS) != 0
@@ -359,22 +365,81 @@ def qualifying_clue_remains(
     connection = _connection_meaning(
         summary, pre, clues, focus_identity, topology, context
     )
-    good, focus_good, known_trash = _good_touch(summary, pre, clues, context)
+    good, bad, focus_good, known_trash = _good_touch(summary, pre, clues, context)
     play = direct | connection
     save = _save_meaning(
         summary, pre, clues, focus_identity, play, focus_good, known_trash
     )
-    tempo = direct & ~jnp.any(clues.newly_touched, axis=3) & ~connection
+    sibling_index = jnp.where(
+        clues.clue_is_color[None, None, :], 5 + ranks, colors
+    ).astype(jnp.int32)
+    sibling_focus = jnp.take_along_axis(clues.focus_card_id, sibling_index, axis=2)
+    sibling_save = jnp.take_along_axis(save, sibling_index, axis=2)
+    sibling_good = jnp.take_along_axis(good, sibling_index, axis=2)
+    exact_focus = (clues.focus_domain != 0) & (
+        clues.focus_domain & (clues.focus_domain - jnp.uint32(1)) == 0
+    )
+    clean_sibling = (sibling_focus == clues.focus_card_id) & sibling_save & sibling_good
+    side_override = exact_focus & save & bad & focus_good & ~clean_sibling
     route_need = (
         direct.astype(jnp.int8) + connection.astype(jnp.int8) + save.astype(jnp.int8)
     )
     capacity = (summary.good_touch_slots_available > 0)[:, None, None] & (
         route_need <= summary.route_slots_available[:, None, None]
     )
-    qualifies = (
-        clues.valid
-        & (summary.public_tokens > 0)[:, None, None]
-        & capacity
-        & (((play & good) | save) & ~tempo)
+    legal = clues.valid & (summary.public_tokens > 0)[:, None, None]
+    response = response_priority(summary)
+    response_violation = (response.prompt | response.finesse)[:, None, None]
+    recognized = play | save
+    violations = (
+        legal & capacity & (~recognized | (bad & ~side_override) | response_violation)
     )
-    return jnp.any(qualifies, axis=(1, 2))
+    follows = (
+        legal[..., None]
+        & capacity[..., None]
+        & jnp.stack((recognized, good, save), axis=3)
+    )
+    return follows, violations
+
+
+def _final_follow_exists(
+    follows: jnp.ndarray,
+    violations: jnp.ndarray,
+    active: jnp.ndarray,
+    variant_shape: tuple[int, int],
+) -> jnp.ndarray:
+    """Reduce matching candidates with the public variant hierarchy."""
+
+    batch_size, variants = variant_shape
+    rule_count = follows.shape[-1]
+    candidate_count = follows.size // (batch_size * variants * rule_count)
+    candidate_shape = (batch_size, variants, candidate_count)
+    follows = follows.reshape(candidate_shape + (rule_count,))
+    violations = violations.reshape(candidate_shape)
+    active = active.reshape(variant_shape)
+    universal = jnp.all(~active[..., None, None] | follows, axis=1)
+    universal &= jnp.any(active, axis=1)[:, None, None]
+    established = jnp.any(active[..., None] & violations, axis=1)
+    final_follows = jnp.any(universal, axis=2) & ~established
+    return jnp.any(final_follows, axis=1)
+
+
+def early_alternative_exists(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    topology: Topology,
+    context: GoodTouchContext,
+    variant_shape: tuple[int, int],
+) -> jnp.ndarray:
+    """Return whether one matching play or clue final-follows per game."""
+
+    play = candidate_play_results(summary, pre.actor)
+    clues = _candidate_clue_results(summary, pre, topology, context)
+    follows = jnp.concatenate(
+        (play[0], clues[0].reshape(play[0].shape[0], -1, play[0].shape[2])), axis=1
+    )
+    violations = jnp.concatenate(
+        (play[1], clues[1].reshape(play[1].shape[0], -1)), axis=1
+    )
+    active = summary.variant_active & (summary.outer_observer == summary.subject_player)
+    return _final_follow_exists(follows, violations, active, variant_shape)

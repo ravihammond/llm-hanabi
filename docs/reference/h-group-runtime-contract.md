@@ -4,7 +4,8 @@ The production H-Group Semantic Model (HSM) is a topology-specialized,
 batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-replaces-replay-and-solve-runtime.md),
 as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md)
 and [ADR 0027](../adr/0027-hsm-retains-bounded-observer-variants.md), governs
-this contract.
+this contract. [ADR 0028](../adr/0028-clue-giver-follow-trusts-conventional-meaning.md)
+further amends ADR 0027.
 
 ## Interface and shapes
 
@@ -59,6 +60,13 @@ Both true is invalid. An authority-illegal or masked action always returns
 state. A classification is advisory: it never changes authority legality,
 the selected action, reward, or environment transition.
 
+A play follows when the actor's grounded belief is entirely playable now or a
+ready Play, Prompt, or Finesse meaning licenses it. Good Touch alone records
+usefulness and does not license play. During Early Game, a non-Trash chop
+discard violates while any matching play or Play/Save clue resolves to final
+Follow across the actor's variants. A deduced known-Trash discard remains a
+Follow regardless of those alternatives.
+
 ## Forward state advancement
 
 `HSMState` contains bounded current facts rather than a history:
@@ -76,13 +84,17 @@ owner/slot, and current Route projections are derived at the call boundary and
 are not duplicated in persistent state. No Source or dense persistent
 literal/meaning table remains.
 
-For a legal real action, `step_selected` reuses the selected actor analysis and
-evaluates only the other outer observers for that selected action. Public hand
-compaction, clue knowledge, draw, fireworks, discards, and existing Route
-lifecycle advance regardless of classification. New convention facts are
-created only for an outer observer whose variants universally Follow. Illegal
-lanes retain their current state. A terminal auto-reset lane is initialized
-directly from its returned reset authority state. Lanes are independent.
+For a legal real action, `step_selected` reuses the selected actor analysis.
+Public hand compaction, clue knowledge, draw, fireworks, discards, and existing
+Route lifecycle advance regardless of classification. A clue giver's final
+Follow makes the clue's conventional meaning trusted. Other observers retain
+locally grounded meanings from that clue; inability to prove the giver's facts
+from hidden self-knowledge is not a veto. A grounded contradiction retains only
+literal clue facts. Only an accepted current non-Trash chop discard ends an
+Observer Variant's Early Game; known-Trash and clued-card discards preserve it.
+Illegal lanes retain their current state. A terminal auto-reset lane is
+initialized directly from its returned reset authority state. Lanes are
+independent.
 
 No replay history or search exists in the runtime HSM. There are no archive
 generations, replay checkpoints, retrospective solves, feasible-world tables,

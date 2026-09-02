@@ -122,6 +122,45 @@ def test_actor_variants_require_universal_follow_and_preserve_any_violation() ->
 
 
 @pytest.mark.jax
+def test_only_final_following_alternative_blocks_early_game_chop() -> None:
+    """A play that violates in one actor variant cannot block the first chop."""
+
+    topology = Topology.standard(2)
+    _, authority = _reset_batch(2, 1)
+    authority = authority.replace(info_tokens=jnp.zeros_like(authority.info_tokens))
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 2].set(0),
+        variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
+            state.variant_guard_masks[0, 0]
+        ),
+        variant_early_game=state.variant_early_game.at[0, 2].set(True),
+        route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
+        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
+        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
+    )
+
+    result = machine.evaluate_actions(
+        state,
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        jnp.asarray([[True]]),
+    )
+    plays = machine.evaluate_actions(
+        state,
+        authority,
+        jnp.arange(topology.hand_size, 2 * topology.hand_size)[None],
+        jnp.ones((1, topology.hand_size), dtype=jnp.bool_),
+    )
+
+    assert not bool(jnp.any(plays.follows))
+    assert result.follows.tolist() == [[True]]
+    assert result.violations.tolist() == [[False]]
+
+
+@pytest.mark.jax
 def test_selected_batch_advances_one_real_state_per_game() -> None:
     """A `[B,1]` selected call classifies and advances independent games."""
 

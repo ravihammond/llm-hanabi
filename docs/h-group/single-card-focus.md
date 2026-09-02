@@ -6,6 +6,7 @@
 - We agree that if a clue touches two or more cards, the clue only delivers a message about **one specific card**. This is referred to as the _focus_ of the clue.
 - With every clue, only **one card is focused**. Nothing specific is implied about non-focused cards (except that they will be useful at some point later on).
 - For example, if Alice gives a _Play Clue_ to Bob that touches two cards, then Bob can **only play the focused card**. He has to hold on to the non-focused card for later.
+- This focus rule does not forbid an independently known play: a side card may also be played when every identity remaining in the player's own knowledge is playable now.
 
 ### New Cards
 

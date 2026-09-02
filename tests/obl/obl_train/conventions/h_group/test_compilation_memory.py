@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from statistics import median
 from time import perf_counter
 
 import jax
@@ -123,12 +124,12 @@ def test_five_player_profiled_catalogue_executes_within_50_milliseconds() -> Non
     compiled = jax.jit(evaluate).lower(state, authority, action_ids, legal).compile()
     jax.block_until_ready(compiled(state, authority, action_ids, legal))
     samples = []
-    for _ in range(3):
+    for _ in range(5):
         started = perf_counter()
         jax.block_until_ready(compiled(state, authority, action_ids, legal))
         samples.append(perf_counter() - started)
 
-    assert min(samples) < 0.050
+    assert median(samples) < 0.050
 
 
 @pytest.mark.jax

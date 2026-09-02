@@ -260,8 +260,8 @@ _Avoid_: Search path, action sequence, replay connection graph
 
 **Good Touch Fact**:
 A compact stable-card identity support record tagged with exact Observer
-Variant membership. It retains side-card Good Touch meaning without a Source
-or dense card-meaning table.
+Variant membership. It retains useful newly touched card meaning without a
+Source or dense card-meaning table.
 _Avoid_: Clue history, Source, untagged observer meaning
 
 **Early Game**:

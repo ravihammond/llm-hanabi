@@ -217,26 +217,6 @@ def _duplicate_membership(
     return support & (other_count >= 1)
 
 
-def _recipient_duplicate_membership(
-    recipient_domains: jnp.ndarray,
-    source_domains: jnp.ndarray,
-    newly_touched: jnp.ndarray,
-    existing_counts: jnp.ndarray,
-) -> jnp.ndarray:
-    """Test recipient hypotheses against other cards' source-time identities."""
-
-    recipient_support = (recipient_domains[..., None] & IDENTITY_BITS) != 0
-    source_support = (source_domains[..., None] & IDENTITY_BITS) != 0
-    lead_dims = recipient_domains.ndim - 2
-    existing = existing_counts.reshape(
-        (existing_counts.shape[0],) + (1,) * lead_dims + (NUM_IDENTITIES,)
-    )
-    new_source = newly_touched[..., None] & source_support
-    source_counts = jnp.sum(new_source, axis=-2, dtype=jnp.int8)
-    other_count = existing[..., None, :] + source_counts[..., None, :] - new_source
-    return recipient_support & (other_count >= 1)
-
-
 def _pack_membership(membership: jnp.ndarray) -> jnp.ndarray:
     """Pack a final identity-membership axis into uint32 masks."""
 
@@ -326,21 +306,21 @@ def project_good_touch(
     source_duplicates = _pack_membership(
         _duplicate_membership(source_domains, geometry.newly_touched, existing_counts)
     )
-    recipient_duplicates = _pack_membership(
-        _recipient_duplicate_membership(
-            recipient_domains,
-            source_domains,
-            geometry.newly_touched,
-            existing_counts,
-        )
-    )
     trash = context.trash_identity_mask
     lead_dims = source_domains.ndim - 2
+    existing = existing_counts.reshape(
+        (existing_counts.shape[0],) + (1,) * lead_dims + (NUM_IDENTITIES,)
+    )
     trash = trash.reshape((trash.shape[0],) + (1,) * lead_dims + (1,))
     known_trash = (recipient_domains != 0) & (recipient_domains & ~trash == 0)
     bad_masks = source_domains & (trash | source_duplicates)
     outside_useful = source_domains & ~trash & ~source_duplicates
-    recipient_useful = recipient_domains & ~trash & ~recipient_duplicates
+    recipient_support = (recipient_domains[..., None] & IDENTITY_BITS) != 0
+    recipient_duplicates = _pack_membership(
+        recipient_support & (existing[..., None, :] >= 1)
+    )
+    trusted_outside = outside_useful
+    trusted_recipient = recipient_domains & ~trash & ~recipient_duplicates
     hand_size = source_domains.shape[-1]
     slot = jnp.arange(hand_size, dtype=jnp.int8)
     focus = slot.reshape((1,) * (geometry.focus_slot.ndim) + (hand_size,)) == (
@@ -360,7 +340,7 @@ def project_good_touch(
     valid = geometry.valid & shared_complete & touched_complete
     follow = valid & every_checked_useful & ~violation
     view_axis = source_domains.ndim - 1
-    useful = jnp.stack((recipient_useful, outside_useful), axis=view_axis)
+    useful = jnp.stack((trusted_recipient, trusted_outside), axis=view_axis)
     return GoodTouchProjection(
         follow=follow,
         violation=valid & violation,

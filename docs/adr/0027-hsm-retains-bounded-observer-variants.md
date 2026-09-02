@@ -2,6 +2,8 @@
 status: accepted
 amends:
   - "0025"
+amended_by:
+  - "0028"
 ---
 
 # HSM Retains Bounded Observer Variants

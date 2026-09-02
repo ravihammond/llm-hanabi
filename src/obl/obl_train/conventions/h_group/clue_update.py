@@ -140,7 +140,12 @@ def _insert_good_touch_facts(
         & pre.touched_card_mask[batch[:, None], safe_cards]
         & ~pre.view.gotten[batch[:, None], safe_cards]
     )
-    useful = analysis.good_touch.useful_identity_masks[:, 0]
+    projection = (pre.view.outer_observer != pre.target_player).astype(jnp.int32)
+    useful = jnp.take_along_axis(
+        analysis.good_touch.useful_identity_masks,
+        projection[:, None, None],
+        axis=1,
+    )[:, 0]
     useful = jnp.where(
         cards == pre.focus_card_id[:, None],
         useful & identity_filter[:, None],
@@ -164,9 +169,12 @@ def _same_lane_semantics(
 ) -> tuple[jnp.ndarray, ...]:
     """Compare exact future behavior across the five supported clue lanes."""
 
+    recognized = (
+        analysis.direct_play_lanes | analysis.connection_lanes | analysis.save.valid
+    )
     ordered = jnp.sort(
         jnp.where(
-            analysis.supported_focus_lanes,
+            analysis.supported_focus_lanes & recognized,
             IDENTITY_INDEX[None, :],
             NUM_IDENTITIES,
         ),
@@ -262,10 +270,14 @@ def _semantic_partitions(
         & pre.active
         & (pre.action_kind >= 2)
         & (focus_owner == pre.view.outer_observer)
-        & (group_count > 1)
+        & (group_count > 0)
     )
     first = jnp.arange(MAX_SEMANTIC_GROUPS) == 0
-    valid = jnp.where(needs_split[:, None], group_valid, first[None, :])
+    valid = jnp.where(
+        needs_split[:, None],
+        group_valid,
+        first[None, :] & (group_count > 0)[:, None],
+    )
     filters = jnp.where(
         needs_split[:, None],
         group_masks,
@@ -289,22 +301,19 @@ def _apply_identity_group(
     analysis: ClueAnalysis,
     variant_bits: jnp.ndarray,
     follows: jnp.ndarray,
+    good_touch_trusted: jnp.ndarray,
     identity_filter: jnp.ndarray,
 ) -> HSMState:
     """Insert convention facts for one exact focus-semantic group."""
 
     is_clue = pre.action_kind >= 2
     enabled = follows & pre.active & is_clue & (variant_bits != 0)
-    trusted_play = enabled & analysis.good_touch.source_accepted
-    trusted_save = enabled & (
-        analysis.good_touch.source_accepted | analysis.side_bad_save_override
-    )
     allowed = (identity_filter[:, None] & IDENTITY_BITS) != 0
     summary = _insert_good_touch_facts(
         summary,
         pre,
         analysis,
-        enabled & analysis.good_touch.source_accepted,
+        enabled & good_touch_trusted,
         variant_bits,
         identity_filter,
     )
@@ -312,18 +321,18 @@ def _apply_identity_group(
         summary,
         pre,
         valid_lanes=analysis.direct_play_lanes & allowed,
-        enabled=trusted_play,
+        enabled=enabled,
         variant_bits=variant_bits,
         kind=RouteKind.PLAY,
     )
     summary = _insert_connection_routes(
-        summary, pre, analysis, trusted_play, variant_bits, identity_filter
+        summary, pre, analysis, enabled, variant_bits, identity_filter
     )
     return _insert_identity_route(
         summary,
         pre,
         valid_lanes=analysis.save.valid & allowed,
-        enabled=trusted_save,
+        enabled=enabled,
         variant_bits=variant_bits,
         kind=RouteKind.SAVE,
     )
@@ -372,7 +381,9 @@ def prepare_following_clue_variants(
     )
     valid_rows = valid.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
     filter_rows = filters.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
-    selected_rows = participates.reshape(batch_size, variants)
+    selected_rows = participates.reshape(batch_size, variants) & jnp.any(
+        valid_rows, axis=2
+    )
     split_state, memberships = split_all_variants_with_membership(
         summary,
         partition_guard_masks=guard_rows,
@@ -388,10 +399,17 @@ def apply_following_clue(
     analysis: ClueAnalysis,
     follows: jnp.ndarray,
     membership: jnp.ndarray,
+    good_touch_trusted: jnp.ndarray,
     identity_filter: jnp.ndarray,
 ) -> HSMState:
     """Add one prepared following semantic group's compact facts."""
 
     return _apply_identity_group(
-        summary, pre, analysis, membership, follows, identity_filter
+        summary,
+        pre,
+        analysis,
+        membership,
+        follows,
+        good_touch_trusted,
+        identity_filter,
     )

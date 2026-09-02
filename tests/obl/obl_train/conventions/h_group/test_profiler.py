@@ -282,7 +282,7 @@ def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
 
 @pytest.mark.jax
 def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
-    """Legal action details retain old labels without inventing final results."""
+    """Every action kind exposes the same concise algorithmic evidence."""
 
     report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(28,)))
     actions = {action["action_id"]: action for action in report.actions}
@@ -290,17 +290,32 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
 
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
         "Target",
-        "Checks",
+        "Priority",
     )
     assert tuple(
         fact["label"] for row in actions[0]["explanations"] for fact in row["facts"]
-    ) == ("Known trash", "Chop", "Trash before chop", "Early Game")
-    assert tuple(row["heading"] for row in actions[4]["explanations"]) == ("Responses",)
+    ) == (
+        "Known trash",
+        "Chop",
+        "Trash before chop",
+        "Play/clue before first chop",
+    )
+    assert all(
+        tuple(row["heading"] for row in actions[action_id]["explanations"])
+        == ("Target", "Priority")
+        for action_id in range(4)
+    )
+    assert tuple(row["heading"] for row in actions[4]["explanations"]) == ("Meaning",)
     assert tuple(fact["label"] for fact in actions[4]["explanations"][0]["facts"]) == (
-        "Play",
+        "Direct",
         "Prompt",
         "Finesse",
         "Good Touch",
+    )
+    assert all(
+        tuple(row["heading"] for row in actions[action_id]["explanations"])
+        == ("Meaning",)
+        for action_id in range(4, 8)
     )
     assert tuple(row["heading"] for row in actions[8]["explanations"]) == (
         "Focus",
@@ -308,11 +323,11 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         "Play via",
         "Checks",
     )
-    assert actions[8]["explanations"][0]["facts"] == (
-        {"label": "Card 0 (R4)", "established": None},
-    )
+    assert actions[8]["explanations"][0]["facts"] == ({"label": "Card 0 (R4)"},)
     assert "  Target: Known trash " in output
-    assert "  Responses: Play " in output
+    assert "  Priority: Trash before chop " in output
+    assert "  Meaning: Direct " in output
+    assert "Play/clue before first chop —" in output
     assert "  Focus: Card 0 (R4)" in output
     assert "  Meaning: Play " in output
     assert "  Play via: Direct " in output
@@ -342,9 +357,7 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
     action = next(item for item in report.actions if item["action_id"] == 29)
 
     assert action["focus_slot"] == 0
-    assert action["explanations"][0]["facts"] == (
-        {"label": "Card 0 (Y2)", "established": None},
-    )
+    assert action["explanations"][0]["facts"] == ({"label": "Card 0 (Y2)"},)
     assert action["play_meaning"] is False
     assert action["direct_route"] is False
     assert action["prompt_route"] is False
@@ -363,30 +376,64 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
 
 
 @pytest.mark.jax
-def test_nonuniversal_outer_clue_creates_no_response_meanings() -> None:
-    """Bob retains no meaning when his possible views disagree on the clue."""
+def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
+    """Bob trusts Alice's clue without learning either card's physical color."""
 
     config = replace(_boundary_config(), turn=1, preset_actions=(28,))
-    actions = {
-        action["action_id"]: action for action in inspect_boundary(config).actions
+    report = inspect_boundary(config)
+    actions = {action["action_id"]: action for action in report.actions}
+    reasons = {
+        (belief["seat"], belief["slot"]): {
+            explanation["label"] for explanation in belief["explanations"]
+        }
+        for belief in report.beliefs
     }
+    beliefs = {
+        (belief["seat"], belief["slot"]): belief["candidate_identity_mask"]
+        for belief in report.beliefs
+    }
+    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
 
-    expected = {
-        "Play": False,
+    assert reasons[(1, 2)] == {"Supported as a useful clue touch"}
+    assert reasons[(1, 3)] == {"Ready to play"}
+    assert beliefs[(1, 2)] == rank_ones
+    assert beliefs[(1, 3)] == rank_ones
+    assert [actions[action_id]["follows"] for action_id in range(4, 8)] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert [actions[action_id]["violations"] for action_id in range(4, 8)] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    meanings = {
+        action_id: {
+            fact["label"]: fact["established"]
+            for fact in actions[action_id]["explanations"][0]["facts"]
+        }
+        for action_id in (6, 7)
+    }
+    assert meanings[6] == {
+        "Direct": False,
         "Prompt": False,
         "Finesse": False,
-        "Good Touch": False,
+        "Good Touch": True,
     }
-    for action_id in range(4, 8):
-        facts = actions[action_id]["explanations"][0]["facts"]
-        assert {fact["label"]: fact["established"] for fact in facts} == expected
-        assert actions[action_id]["follows"] is False
-        assert actions[action_id]["violations"] is True
+    assert meanings[7] == {
+        "Direct": True,
+        "Prompt": False,
+        "Finesse": False,
+        "Good Touch": True,
+    }
 
 
 @pytest.mark.jax
-def test_later_discard_is_judged_independently_after_unclassified_clue() -> None:
-    """An unclassified clue creates no semantic veto for Bob's next discard."""
+def test_following_play_blocks_later_early_game_chop_discard() -> None:
+    """Bob must use a following play before making the first chop discard."""
 
     config = replace(_boundary_config(), turn=1, preset_actions=(28,))
     discard = next(
@@ -398,10 +445,10 @@ def test_later_discard_is_judged_independently_after_unclassified_clue() -> None
 
     assert {fact["label"]: fact["established"] for fact in checks} == {
         "Trash before chop": True,
-        "Early Game": True,
+        "Play/clue before first chop": False,
     }
-    assert discard["follows"] is True
-    assert discard["violations"] is False
+    assert discard["follows"] is False
+    assert discard["violations"] is True
 
 
 @pytest.mark.jax

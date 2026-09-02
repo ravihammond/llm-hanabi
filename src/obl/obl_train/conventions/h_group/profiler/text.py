@@ -25,9 +25,11 @@ def _seconds(value: float) -> str:
 def _fact_text(fact: dict[str, object]) -> str:
     """Render one action-detail fact without assigning a final class."""
 
-    established = fact.get("established")
-    if established is None:
+    if "established" not in fact:
         return str(fact["label"])
+    established = fact["established"]
+    if established is None:
+        return f"{fact['label']} —"
     return f"{fact['label']} {'✓' if established else '✗'}"
 
 
