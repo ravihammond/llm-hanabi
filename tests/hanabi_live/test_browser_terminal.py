@@ -106,6 +106,36 @@ def test_terminal_startup_failure_cleans_up_its_shell(
         terminal.stop()
 
 
+def test_terminal_spawn_failure_closes_pty_descriptors(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A failed spawn must release both parent-owned PTY descriptors."""
+
+    import hanabi_live.browser_terminal as browser_terminal
+
+    descriptors = os.openpty()
+
+    def fail_spawn(*_args, **_kwargs) -> int:
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(browser_terminal.os, "openpty", lambda: descriptors)
+    monkeypatch.setattr(browser_terminal.os, "posix_spawn", fail_spawn)
+    terminal = browser_terminal.BrowserTerminal(repository_root=tmp_path)
+    try:
+        with pytest.raises(OSError, match="spawn failed"):
+            terminal.start()
+        for descriptor in descriptors:
+            with pytest.raises(OSError):
+                os.fstat(descriptor)
+    finally:
+        for descriptor in descriptors:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
 def test_launch_page_transfers_private_descriptor_then_redirects(
     tmp_path: Path,
 ) -> None:

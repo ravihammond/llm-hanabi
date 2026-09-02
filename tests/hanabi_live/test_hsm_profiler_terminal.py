@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import warnings
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -358,3 +359,46 @@ def test_profiler_terminal_rejects_invalid_boundary_selection(
 
     assert error.value.rcvd is not None
     assert error.value.rcvd.code == 1003
+
+
+@pytest.mark.jax
+def test_profiler_reset_avoids_fork_after_jax_initialization(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A replacement profiler shell must not fork the JAX parent."""
+
+    import jax.numpy as jnp
+
+    from hanabi_live.browser_terminal import BrowserTerminal
+
+    jnp.arange(1).block_until_ready()
+    monkeypatch.setenv("ZDOTDIR", str(tmp_path))
+    target = "http://127.0.0.1:1212/join/local-human"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with BrowserTerminal(repository_root=tmp_path, profiler=True) as terminal:
+            terminal.reset_sessions()
+            terminal.start_session(0, ("printf", "__INITIAL__"))
+            terminal.reset_sessions()
+            terminal.start_session(0, ("printf", "__REPLACEMENT__"))
+
+            descriptor = _descriptor(terminal.launch_url(target))
+            with connect(
+                descriptor["endpoint"],
+                origin="http://127.0.0.1:1212",
+                proxy=None,
+                compression=None,
+            ) as connection:
+                start, output, _ = _replay(connection)
+                if b"__REPLACEMENT__" not in output:
+                    output += _receive_until(connection, b"__REPLACEMENT__")
+
+    assert start == {"type": "replay-start", "generation": 2, "boundary": 0}
+    assert b"__REPLACEMENT__" in output
+    assert not any(
+        item.category is RuntimeWarning
+        and "os.fork() was called" in str(item.message)
+        for item in caught
+    )

@@ -6,7 +6,6 @@ import errno
 import fcntl
 import json
 import os
-import pty
 import queue
 import re
 import secrets
@@ -15,6 +14,7 @@ import shlex
 import signal
 import socket
 import struct
+import sys
 import tempfile
 import termios
 import threading
@@ -238,16 +238,42 @@ class BrowserTerminal:
         self._master_fd = master_fd
 
     def _spawn_shell(self) -> tuple[int, int]:
+        """Start one repository-local interactive shell without forking."""
+
         shell = os.environ.get("SHELL") or "/bin/zsh"
-        child_pid, master_fd = pty.fork()
-        if child_pid == 0:
-            os.chdir(self._repository_root)
-            environment = os.environ.copy()
-            environment.update(TERM="xterm-256color", COLORTERM="truecolor")
-            login_name = f"-{Path(shell).name}"
-            os.execvpe(shell, [login_name], environment)
-        _set_pty_size(master_fd, rows=self._rows, cols=self._cols)
-        os.set_blocking(master_fd, False)
+        environment = os.environ.copy()
+        environment.update(TERM="xterm-256color", COLORTERM="truecolor")
+        master_fd, slave_fd = os.openpty()
+        try:
+            slave_path = os.ttyname(slave_fd)
+            _set_pty_size(master_fd, rows=self._rows, cols=self._cols)
+            os.set_blocking(master_fd, False)
+            # Reopen the slave after setsid so the child can acquire terminal control.
+            file_actions = (
+                (os.POSIX_SPAWN_CLOSE, master_fd),
+                (os.POSIX_SPAWN_CLOSE, slave_fd),
+                (os.POSIX_SPAWN_OPEN, 0, slave_path, os.O_RDWR, 0),
+                (os.POSIX_SPAWN_DUP2, 0, 1),
+                (os.POSIX_SPAWN_DUP2, 0, 2),
+            )
+            child_pid = os.posix_spawn(
+                sys.executable,
+                (
+                    sys.executable,
+                    "-m",
+                    "hanabi_live._terminal_shell",
+                    str(self._repository_root),
+                    shell,
+                ),
+                environment,
+                file_actions=file_actions,
+                setsid=True,
+            )
+        except BaseException:
+            os.close(master_fd)
+            raise
+        finally:
+            os.close(slave_fd)
         return child_pid, master_fd
 
     def _start_server(self) -> None:
