@@ -207,7 +207,7 @@ def test_prompt_and_finesse_project_to_distinct_authoritative_lanes() -> None:
     notes = project_card_notes(
         state,
         grounded_masks=domains,
-        posterior_masks=domains,
+        semantic_identity_masks=domains,
         trash_identity_masks=jnp.zeros((1, 1, 2), dtype=jnp.uint32),
         hand_card_ids=state.hand_card_ids[:, None],
         active=jnp.asarray([[True]]),

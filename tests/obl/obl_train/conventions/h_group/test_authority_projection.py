@@ -497,8 +497,8 @@ def test_required_actor_identities_match_complete_assignment_enumeration() -> No
 
 
 @pytest.mark.jax
-def test_profiler_separates_literal_grounding_from_actor_guards() -> None:
-    """Semantic guards narrow Posterior without changing Grounded."""
+def test_profiler_separates_literal_grounding_from_semantic_guards() -> None:
+    """Semantic guards narrow internal support without changing Grounded."""
 
     environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
     _, authority = environment.reset(jax.random.PRNGKey(53))
@@ -536,7 +536,7 @@ def test_profiler_separates_literal_grounding_from_actor_guards() -> None:
     notes = profiled.evidence.card_note_masks
     assert jnp.array_equal(notes, expected)
     assert int(notes[0, 0, 0, int(CardNoteKind.GROUNDED)]) == (1 << 25) - 1
-    assert int(notes[0, 0, 0, int(CardNoteKind.POSTERIOR)]) == red_or_blue_one
+    assert int(views.semantic_identity_masks[0, 0, 0, 0]) == red_or_blue_one
     assert int(notes[0, 1, 0, int(CardNoteKind.GROUNDED)]) == (1 << 25) - 1
 
 
@@ -578,12 +578,16 @@ def test_trusted_variants_union_support_and_intersect_convention_trash() -> None
     )
     notes, _ = _profile_card_notes(views)
 
-    assert views.posterior_masks[0, 0, 0, :2].tolist() == [1 << 23, 1 << 24]
-    assert views.posterior_masks[0, 2, 0, :2].tolist() == [blue_four_five] * 2
+    assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == [
+        1 << 23,
+        1 << 24,
+    ]
+    assert views.semantic_identity_masks[0, 2, 0, :2].tolist() == [
+        blue_four_five
+    ] * 2
     assert jnp.array_equal(
         views.grounded_masks[0, 0], views.grounded_masks[0, 2]
     )
-    assert int(notes[0, 0, 1, int(CardNoteKind.POSTERIOR)]) == blue_four_five
     assert int(notes[0, 0, 1, int(CardNoteKind.GOOD_TOUCH)]) == blue_four_five
     assert int(notes[0, 0, 1, int(CardNoteKind.TRASH)] & (1 << 23)) == 0
 
@@ -599,7 +603,7 @@ def test_prompt_preserves_the_ordered_candidate_disjunction() -> None:
 
     first = (1 << 0) | (1 << 20)
     second = (1 << 0) | (1 << 10)
-    assert views.posterior_masks[0, 0, 0, :2].tolist() == [first, second]
+    assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == [first, second]
     assert int(views.card_notes.masks[0, 0, 0, 0, CardNoteKind.PROMPT]) == 1
     assert int(views.card_notes.masks[0, 0, 0, 1, CardNoteKind.PROMPT]) == 0
 
@@ -613,7 +617,7 @@ def test_later_promise_redirects_the_current_prompt_candidate() -> None:
         state, authority, jnp.asarray([[0]]), topology, variant_limit=1
     )
 
-    assert views.posterior_masks[0, 0, 0, :2].tolist() == [1 << 20, 1]
+    assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == [1 << 20, 1]
     prompt = views.card_notes.masks[0, 0, 0, :2, CardNoteKind.PROMPT]
     assert prompt.tolist() == [0, 1]
 
@@ -682,7 +686,6 @@ def test_profiler_retains_literal_beliefs_without_a_semantic_variant() -> None:
 
     notes = profiled.evidence.card_note_masks[0, 0]
     assert bool(jnp.all(notes[..., int(CardNoteKind.GROUNDED)] != 0))
-    assert not bool(jnp.any(notes[..., int(CardNoteKind.POSTERIOR)]))
     assert bool(
         jnp.all(notes[:, int(CardNoteKind.TRASH)] & jnp.uint32(1) != 0)
     )

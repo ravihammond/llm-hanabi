@@ -170,14 +170,15 @@ The bounded persistent current convention state for a batch of games,
 including stable hand card IDs, symbolic observer variants, compact Good Touch
 facts, membership-tagged Routes, and a sticky Capacity Overflow bit. Literal
 knowledge and public game facts are projected from authority rather than
-duplicated. Grounded and Posterior beliefs are transient projections; the state
-contains neither of them, replay history, nor search state.
+duplicated. Grounded beliefs, semantic support, and matching witnesses are
+transient; the state contains none of them, replay history, or search state.
 _Avoid_: HSM Archive State, event log, checkpoint tape
 
 **Safe Projection**:
-The authority-firewalled, observer-relative Grounded and Posterior facts
-supplied to semantic rules. It combines literal owner knowledge and public copy
-capacities without exposing hidden Physical Card Identity.
+The authority-firewalled, observer-relative Grounded facts and internal
+semantic support supplied to semantic rules. It combines literal owner
+knowledge and public copy capacities without exposing hidden Physical Card
+Identity.
 _Avoid_: Raw authority state, persistent physical truth table
 
 **Observer Variant**:
@@ -259,15 +260,15 @@ The identities supported for a card by literal positive and negative clues,
 public facts, and physical copy capacities. It excludes convention promises.
 _Avoid_: Convention-conditioned belief, Physical Card Identity
 
-**Posterior Belief**:
-The identities supported for a card by at least one exact joint assignment in
-at least one surviving trusted Observer Variant. Each assignment satisfies the
-Grounded domains, accepted meanings, physical copy capacities, and the rule
-that at most one useful promised card occupies an identity.
-_Avoid_: Probability distribution, independent per-card filtering
+**Semantic Support**:
+The internal identities retained for a card by at least one exact joint
+assignment in one trusted Observer Variant. It conditions Grounded domains on
+accepted meanings and shared capacities solely to derive concrete semantic
+notes and action classifications; it is not a displayed belief.
+_Avoid_: Public card note, probability distribution, independent filtering
 
 **Convention Trash**:
-A promised identity excluded from a card's Posterior by every surviving
+A promised identity excluded from a card's semantic support by every surviving
 trusted Observer Variant, although it remains Grounded for that card. It is
 reported together with independently known public or literal Trash.
 _Avoid_: Identity excluded only by one variant, non-focus Play alternative
@@ -293,7 +294,7 @@ _Avoid_: Period before any discard, no-discard opening
 **Good Touch**:
 The clue principle requiring newly touched cards to be supported as useful or
 known Trash under the current forward state. Its displayed identities are the
-Posterior-supported identities carrying a Good Touch promise in at least one
+semantically supported identities carrying a Good Touch promise in at least one
 surviving Observer Variant.
 _Avoid_: Focus-only clue validation, MCVP
 
@@ -335,8 +336,9 @@ _Avoid_: Training run, live HSM debug, policy evaluation
 **Boundary Catalogue Inspection**:
 The workload that advances an explicit real action prefix, then makes one
 read-only complete-width Candidate Inspection at the resulting current state.
-Its host report shows current game facts, Grounded and Posterior beliefs, legal
-action masks, capacity, and timings, with no search or candidate advancement.
+Its host report shows current game facts, Grounded beliefs, concrete convention
+notes, legal action masks, capacity, and timings, with no search or candidate
+advancement.
 _Avoid_: Selected Rollout Timing, counterfactual rollout, replay solver
 
 **Selected Rollout Timing**:

@@ -48,7 +48,9 @@ def _known_playable(view: _SafeProjection, masks: jax.Array) -> jax.Array:
 def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
     """Return belief- and convention-derived reasons for current cards."""
 
-    beliefs = gather_card_values(view.hand_card_ids, view.posterior_masks, card_ids)
+    beliefs = gather_card_values(
+        view.hand_card_ids, view.semantic_identity_masks, card_ids
+    )
     notes = gather_card_values(view.hand_card_ids, view.card_notes.masks, card_ids)
     ready = gather_card_values(
         view.hand_card_ids, view.card_notes.play_ready, card_ids

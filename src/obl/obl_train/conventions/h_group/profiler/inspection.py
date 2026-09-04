@@ -27,7 +27,6 @@ _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("Red", "Yellow", "Green", "White", "Blue")
 _CARD_NOTE_LABELS = (
     (CardNoteKind.GROUNDED, "Grounded"),
-    (CardNoteKind.POSTERIOR, "Posterior"),
     (CardNoteKind.GOOD_TOUCH, "Good Touch"),
     (CardNoteKind.PLAY, "Play"),
     (CardNoteKind.PROMPT, "Prompt"),
@@ -230,8 +229,7 @@ def _beliefs(
                     "possibilities": _identity_text(int(masks[int(kind)])),
                 }
                 for kind, label in _CARD_NOTE_LABELS
-                if kind in (CardNoteKind.GROUNDED, CardNoteKind.POSTERIOR)
-                or int(masks[int(kind)]) != 0
+                if kind == CardNoteKind.GROUNDED or int(masks[int(kind)]) != 0
             )
             rows.append(
                 {

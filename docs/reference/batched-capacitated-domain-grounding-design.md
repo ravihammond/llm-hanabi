@@ -48,7 +48,7 @@ First-version decisions:
 - **Expanded-copy matching, Dinic, and Hopcroft--Karp: no for production
   v1.** They remain benchmark references, not coexisting runtime selectors.
 - **One authoritative projection: yes.** Runtime rules and profiler rows read
-  the same Grounded, Posterior, and note masks.
+  the same Grounded and concrete note masks.
 
 ## 2. Exact contract and static sizes
 
@@ -76,12 +76,12 @@ kernel, repaired from the literal witness, returns:
 
 ```text
 variant_feasible
-posterior[c] = {i | some complete assignment sets c to i,
+semantic_support[c] = {i | some complete assignment sets c to i,
                       uses no more than cap[i] physical copies,
                       and uses no more than pcap[i] promised cards}
 ```
 
-`Grounded` excludes convention promises. `Posterior` is their exact joint
+`Grounded` excludes convention promises. Semantic support is their exact joint
 marginal, not a probability distribution or independent per-card filtering.
 Every accepted meaning within a variant is conjunctive; surviving variants are
 a trusted disjunction.
@@ -102,7 +102,7 @@ The HSM dimensions are:
 | `P` | players / modeled owners | `2..5` |
 | `H` | cards per hand | `5` for 2/3p; `4` for 4/5p |
 | `V_store` | persistent observer-variant rows | always `32` |
-| `V` | compiled Posterior execution width | always `32` |
+| `V` | compiled semantic support execution width | always `32` |
 | `N` | allocated O/S card slots | `2H`; padding excluded by `valid` |
 | `r` | real variables in a frame | `0..N` |
 | `I` | normalized identities | `25` |
@@ -121,15 +121,15 @@ The schemas define `I=25`, capacities `[3,2,2,2,1]` per color, persistent
 ## 3. Condition variants on revealed cards
 
 A selected play or discard conditions each acting observer variant on the
-pre-transition Posterior before hand compaction. The real transition supplies
+pre-transition semantic support before hand compaction. The real transition supplies
 the removed card's revealed identity. The lifecycle applies:
 
 ```text
 for each accepted play/discard by outer observer O:
     revealed_bit = bit(transition.revealed_identity)
     for every live variant whose outer observer is O:
-        oo = pre-transition exact O/O Posterior result for this variant
-        if not oo.feasible or oo.posterior[removed_slot] excludes revealed_bit:
+        oo = pre-transition exact O/O semantic support result for this variant
+        if not oo.feasible or oo.semantic_support[removed_slot] excludes revealed_bit:
             delete the variant and remove its fact/route memberships
         else:
             compact its guard and append the draw domain, if a card was drawn
@@ -246,7 +246,7 @@ function GROUND_FRAME(domain[N], valid[N], physical_cap[I],
 ```
 
 Literal Grounded calls use `promised=false` and unconstraining promise
-capacities. Posterior repair supplies the variant's promised-card flags and
+capacities. Semantic-support repair supplies the variant's promised-card flags and
 remaining capacity, normally one per identity. The empty padded frame is
 feasible. Invalid rows and identities with zero physical capacity are masked
 before matching.
@@ -290,7 +290,7 @@ edge is supported exactly when it is:
 - able to displace an owner that reaches a terminal or closes an alternating
   cycle.
 
-Thus every returned Grounded or Posterior edge has a complete joint witness.
+Thus every returned Grounded or semantic support edge has a complete joint witness.
 One matching and one closure produce every marginal; the HSM neither rematches
 per edge nor materializes card-to-card correlations. This is the
 capacity-compressed residual filtering characterized by Régin and Quimper.
@@ -332,13 +332,13 @@ function REPAIR_AFTER_DOMAIN_DELETIONS(
 safety contract. Rebuilding both loads prevents retained matches from carrying
 stale promise occupancy.
 
-### 7.2 Reuse the Posterior actor frame
+### 7.2 Reuse the semantic support actor frame
 
 Good Touch analysis reuses safe frame `(outer, actor)` after the joint promise
 projection. When `outer != actor`, it permutes outer-first/actor-second into
 actor-first/outer-second by Stable Card ID; when equal, it does not swap.
 Transient subject, observer, and clue-recipient witnesses carry the same
-physical and promise capacities as their Posterior domains. No second base
+physical and promise capacities as their semantic support domains. No second base
 grounding pass is required.
 
 ### 7.3 Eliminate the 25 required-identity rematches
@@ -409,7 +409,7 @@ observation must precede conventional focus meaning. Other outer observers do
 not rewrite their own guard and continue through the established trust rule:
 
 ```text
-literal[c] = oo_posterior[c] & (clue_mask if touched[c] else ~clue_mask)
+literal[c] = oo_semantic_support[c] & (clue_mask if touched[c] else ~clue_mask)
 literal_ok, literal_match = REPAIR_AFTER_DOMAIN_DELETIONS(
     literal, oo_valid, oo_capacity, oo_feasible, oo_match, H)
 if not literal_ok:
@@ -457,9 +457,9 @@ function PROJECT_BELIEFS(state, authority, subject):
         base = literal_witness[b, variant_outer[b,v], s]
         semantic_domains = grounded restricted by every accepted meaning in v
         promise_cap = one - exact promised cards visible outside the frame
-        posterior[b,v,s] = REPAIR(base, semantic_domains, promise_cap)
+        semantic_support[b,v,s] = REPAIR(base, semantic_domains, promise_cap)
 
-    compile card notes from grounded, posterior, and the same promises
+    compile card notes from grounded, semantic_support, and the same promises
     retain only subject, observer, and recipient witnesses for current rules
     return one safe projection
 ```
@@ -467,7 +467,7 @@ function PROJECT_BELIEFS(state, authority, subject):
 This is observer-relative, not an omniscient projection. In frame `(O,S)`, both
 `O`'s hidden hand and, when distinct, `S`'s owner-knowledge hand remain joint
 variables. Grounded is computed once per distinct literal frame rather than
-once per semantic variant. Posterior then adds the variant guard, accepted
+once per semantic variant. Semantic support then adds the variant guard, accepted
 meaning masks, public Trash exclusions for promised cards, and the useful-
 promise capacity.
 
@@ -519,22 +519,22 @@ equal topology and shapes, not equal device wall-clock duration.
 ## 9. Runtime and profiler use exactly the same masks
 
 There is no profiler-only belief computation. `Grounded` is the literal/copy
-support above; `Posterior` is the exact joint convention-conditioned support
+support above; semantic support is the exact joint convention-conditioned support
 consumed by runtime semantics.
 
 For the agreed dynamic note projection:
 
 ```text
 public_trash[v,c] = grounded[v,c] & current_trash_identity_mask[v]
-good_touch[v,c] = posterior[v,c] & stored_good_touch_support[v,c]
+good_touch[v,c] = semantic_support[v,c] & stored_good_touch_support[v,c]
 convention_trash[v,c] = eligible_promise[v,c]
-                        & ~posterior[v,c]
+                        & ~semantic_support[v,c]
                         & ~public_trash[v,c]
 ```
 
 Every note is first computed per active subject-observer variant. The profiler
-unions Posterior and positive meanings because one trusted alternative is a
-witness. It intersects convention Trash because an identity is established as
+unions positive meanings because one trusted alternative is a witness. It
+intersects convention Trash because an identity is established as
 Trash only when every surviving trusted variant excludes it. Public/literal
 Trash remains independent. Exclusion by a focus card's own Play mask does not
 make its alternative Grounded identities Trash.
@@ -543,7 +543,6 @@ The profiler renders only nonempty rows from these core-owned masks:
 
 ```text
 Grounded
-Posterior
 Good Touch
 Play
 Prompt
@@ -554,15 +553,15 @@ Critical Save
 Trash
 ```
 
-Grounded and Posterior appear for every valid card; other empty rows may be
+Grounded appears for every valid card; other empty rows may be
 omitted. Play includes ready and delayed routes under one label. The physical
 card identity in parentheses remains a host-side truth overlay and never
 enters grounding or classification. Boundary output is
-`hsm-profiler-boundary-v5`; no legacy alias is retained.
+`hsm-profiler-boundary-v6`; no legacy alias is retained.
 
 ## 10. Complexity
 
-Let `F = B*V*P` be the Posterior frame count. Literal Grounded work has only
+Let `F = B*V*P` be the semantic support frame count. Literal Grounded work has only
 `B*P*P` distinct frames.
 
 For one frame, matching is `O(N^3+I)` packed-word work, support is
@@ -608,7 +607,7 @@ For five players, `H=4`, `N=8`, and fixed `V=32`:
 
 ```text
 literal frames   = 1024 * 5 * 5  = 25,600
-Posterior frames = 1024 * 32 * 5 = 163,840
+semantic support frames = 1024 * 32 * 5 = 163,840
 ```
 
 This illustrative source-level ledger assumes all listed values coexist; it is
@@ -627,11 +626,11 @@ not a compiler peak-memory prediction:
 | Shape | Packed logical total if every frame scratch materializes |
 | --- | ---: |
 | Grounded `B=1024,P=5,P=5,N=8` | about 7.0 MiB |
-| Posterior `B=1024,V=32,P=5,N=8` | about 45.0 MiB |
+| semantic support `B=1024,V=32,P=5,N=8` | about 45.0 MiB |
 
 The corresponding 32-bit-promoted logical totals are about 16.1 MiB and
 103.1 MiB. These stages need not retain all scratch simultaneously. Each
-variant-gathered Grounded or Posterior owner-hand output `[B,V,P,H]` is 2.50
+variant-gathered Grounded or semantic support owner-hand output `[B,V,P,H]` is 2.50
 MiB.
 
 These are logical payload calculations, not XLA or CUDA peak-memory claims. A
@@ -714,11 +713,11 @@ none provided a more specialized exact algorithm for this batched tiny case.
 
 - `belief_projection.py` is the single seam between authority-safe literal
   knowledge and runtime/profiler semantics.
-- Literal Grounded frames are solved once and repaired for Posterior; candidate
+- Literal Grounded frames are solved once and repaired for semantic support; candidate
   actions do not multiply that work.
 - Physical and useful-promise capacities are checked by one matching kernel.
 - Width 32 and every inner traversal bound are static JAX shapes.
-- Matching witnesses, Grounded, Posterior, and correlations remain transient.
+- Matching witnesses, Grounded, semantic support, and correlations remain transient.
 - There is no runtime algorithm switch, duplicate profiler solve, persistent
   cache, possible-world enumeration, or legacy schema branch.
 
@@ -763,7 +762,7 @@ Lifecycle and notes:
 - raw-present but unsupported reveal `A={x,y},B={x},C={x}` deletes its variant;
 - surviving variants, Good Touch facts, and Routes retain exact membership;
 - draw/reset/terminal transitions invalidate the right transient relation;
-- profiler Grounded and Posterior masks equal runtime projection bit-for-bit;
+- profiler Grounded and meaning masks equal runtime projection bit-for-bit;
 - positive meanings are existential and convention Trash is definite across
   surviving variants;
 - one useful promised card per identity, including cross-hand duplicate cases;

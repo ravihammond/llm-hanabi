@@ -19,23 +19,23 @@ def _known_trash_by_slot(
     pre: _PreAction,
     hands: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return Posterior owner-self known-Trash truth for each hand slot."""
+    """Return semantic owner-self known-Trash truth for each hand slot."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     actor = jnp.clip(
         pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
     )
-    posterior = summary.posterior_masks[batch, actor]
+    support = summary.semantic_identity_masks[batch, actor]
     trash = summary.card_notes.masks[
         batch, actor, :, int(CardNoteKind.TRASH)
     ]
-    return (hands >= 0) & (posterior != 0) & ((posterior & ~trash) == 0)
+    return (hands >= 0) & (support != 0) & ((support & ~trash) == 0)
 
 
 def classify_discard(
     summary: _SafeProjection, pre: _PreAction
 ) -> tuple[jnp.ndarray, ...]:
-    """Classify known Trash or the ordinary chop from Posterior beliefs."""
+    """Classify known Trash or the ordinary chop from semantic support."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     hand_size = summary.hand_card_ids.shape[2]

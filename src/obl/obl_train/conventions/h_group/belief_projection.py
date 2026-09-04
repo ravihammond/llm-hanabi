@@ -335,7 +335,7 @@ def _stable_subject_masks(
 def _grounding_context(
     state: HSMState,
     grid: _VariantFrames,
-    posterior: object,
+    semantic_support: object,
     promised: jax.Array,
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
@@ -343,19 +343,19 @@ def _grounding_context(
     subject: jax.Array,
     recipient: jax.Array,
 ) -> _GroundingContext:
-    """Gather repairable Posterior witnesses for action semantics."""
+    """Gather repairable joint witnesses for action semantics."""
 
-    variants = posterior.identity_masks.shape[1]
+    variants = semantic_support.identity_masks.shape[1]
     outer = state.variant_outer[:, :variants]
     safe_outer = jnp.clip(outer.astype(jnp.int32), 0, grid.owner_cards.shape[2] - 1)
 
     def gather(owner: jax.Array) -> tuple[jax.Array, ...]:
         return (
-            _gather_owner(posterior.identity_masks, owner),
+            _gather_owner(semantic_support.identity_masks, owner),
             _gather_owner(grid.valid, owner),
             _gather_owner(grid.capacities, owner),
-            _gather_owner(posterior.feasible, owner),
-            _gather_owner(posterior.matching, owner),
+            _gather_owner(semantic_support.feasible, owner),
+            _gather_owner(semantic_support.matching, owner),
             _gather_owner(promised, owner),
             _gather_owner(promise_capacities, owner),
             _gather_owner(promise_minimums, owner),
@@ -409,7 +409,7 @@ def _literal_fallback(
     return grounded, grounded & trash[..., None]
 
 
-def _repair_posterior(
+def _repair_semantic_support(
     state: HSMState,
     grid: _VariantFrames,
     literal: object,
@@ -426,7 +426,7 @@ def _repair_posterior(
     )
     stored = outer >= 0
     base_feasible = literal.feasible & stored[..., None] & visible
-    posterior = repair_grounding(
+    semantic_support = repair_grounding(
         domains,
         grid.valid,
         grid.capacities,
@@ -437,7 +437,7 @@ def _repair_posterior(
         promise_capacities=capacities,
         promise_minimums=minimums,
     )
-    return posterior, promised, capacities, minimums
+    return semantic_support, promised, capacities, minimums
 
 
 def project_beliefs(
@@ -453,7 +453,7 @@ def project_beliefs(
     recipient: jax.Array,
     variant_limit: int,
 ) -> _BeliefProjection:
-    """Project literal Grounded and trusted joint Posterior beliefs."""
+    """Project literal Grounded beliefs and trusted semantic support."""
 
     frames = _literal_frame_grid(
         state, owner_domains, physical_domains, public_capacities
@@ -475,24 +475,28 @@ def project_beliefs(
     )
     unreachable = unreachable_identity_mask(fireworks, discards)
     stored = outer >= 0
-    posterior, promised, promise_capacities, promise_minimums = _repair_posterior(
-        state, grid, literal, raw, trash, physical_domains, unreachable, outer
+    semantic_support, promised, promise_capacities, promise_minimums = (
+        _repair_semantic_support(
+            state, grid, literal, raw, trash, physical_domains, unreachable, outer
+        )
     )
     hand_size = state.hand_card_ids.shape[2]
     grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
-    conditioned = _owner_hand_masks(grid, posterior.identity_masks, hand_size)
+    conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
     grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
     conditioned = jnp.where(
-        posterior.feasible[..., None], conditioned, jnp.uint32(0)
+        semantic_support.feasible[..., None], conditioned, jnp.uint32(0)
     )
-    observer_feasible = _gather_owner(posterior.feasible, jnp.clip(outer, 0))
+    observer_feasible = _gather_owner(
+        semantic_support.feasible, jnp.clip(outer, 0)
+    )
     feasible = stored & observer_feasible
-    active = feasible[..., None] & posterior.feasible
+    active = feasible[..., None] & semantic_support.feasible
     effective_indices = effective_route_indices(state, conditioned, variant_limit)
     notes = condition_card_notes(
         raw,
         grounded_masks=grounded,
-        posterior_masks=conditioned,
+        semantic_identity_masks=conditioned,
         trash_identity_masks=trash,
         active=active,
         prompt_reason_masks=_prompt_reason_masks(
@@ -511,10 +515,14 @@ def project_beliefs(
     )
     return _BeliefProjection(
         subject_identity_masks=_stable_subject_masks(
-            state, grid, posterior.identity_masks, physical_domains, subject
+            state,
+            grid,
+            semantic_support.identity_masks,
+            physical_domains,
+            subject,
         ),
         grounded_masks=grounded,
-        posterior_masks=conditioned,
+        semantic_identity_masks=conditioned,
         literal_grounded_masks=literal_grounded_masks,
         literal_trash_masks=literal_trash_masks,
         effective_route_indices=effective_indices,
@@ -523,7 +531,7 @@ def project_beliefs(
         grounding=_grounding_context(
             state,
             grid,
-            posterior,
+            semantic_support,
             promised,
             promise_capacities,
             promise_minimums,

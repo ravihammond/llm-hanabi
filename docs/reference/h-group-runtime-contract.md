@@ -5,7 +5,7 @@ batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-rep
 as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md)
 and [ADR 0027](../adr/0027-hsm-retains-bounded-observer-variants.md), governs
 this contract. [ADR 0028](../adr/0028-clue-giver-follow-trusts-conventional-meaning.md)
-and [ADR 0029](../adr/0029-hsm-separates-grounded-and-posterior-beliefs.md)
+and [ADR 0029](../adr/0029-hsm-keeps-convention-support-internal.md)
 further amend ADR 0027.
 
 ## Interface and shapes
@@ -61,8 +61,8 @@ Both true is invalid. An authority-illegal or masked action always returns
 state. A classification is advisory: it never changes authority legality,
 the selected action, reward, or environment transition.
 
-A play follows when the actor's Posterior belief is entirely playable now or a
-ready Play, Prompt, or Finesse meaning licenses it. Good Touch alone records
+A play follows when the actor's internal semantic support is entirely playable
+now or a ready Play, Prompt, or Finesse meaning licenses it. Good Touch records
 usefulness and does not license play. During Early Game, a non-Trash chop
 discard violates while any matching play or Play/Save clue resolves to final
 Follow across the actor's variants. A deduced known-Trash discard remains a
@@ -82,7 +82,7 @@ Follow regardless of those alternatives.
 Raw authority access is centralized in `authority.py`. Literal owner
 knowledge, positive clue touches, tokens, fireworks, discards, current card
 owner/slot, and current Route projections are derived at the call boundary and
-are not duplicated in persistent state. Grounded and Posterior masks and their
+are not duplicated in persistent state. Grounded masks, semantic support, and
 matching witnesses are transient. No Source, dense persistent literal/meaning
 table, possible-world table, matching cache, or card-correlation matrix remains.
 
@@ -144,7 +144,7 @@ literal frames by independent game, outer player, and modeled owner. One
 capacitated matching pass produces Grounded support from literal positive and
 negative clues, public facts, and physical copy capacities only. It then
 repairs each transient witness under the corresponding Observer Variant's
-trusted meanings to produce Posterior support. Hidden cards stay together
+trusted meanings to produce internal semantic support. Hidden cards stay together
 inside each frame because both physical copies and promises couple assignments.
 
 Within one variant, all accepted Good Touch, focused Play or Save, active Prompt
@@ -163,22 +163,22 @@ batch-global 10/32 dispatch changes the operation graph.
 ## Authoritative card notes
 
 One observer-relative projection produces all runtime and profiler card notes
-with shape `[batch, variant, owner, hand slot, 10]`. `Grounded` is physical
-support `G`; `Posterior` is the subset `P` appearing in some complete joint
-assignment for that variant. Positive meanings are their stored support
-intersected with `P`. Public or literal Trash is `G` intersected with current
-known-useless identities. Convention Trash is an otherwise eligible promised
-identity in `G` but not `P`; it does not include alternatives rejected only by
-the same focus card's Play meaning.
+with shape `[batch, variant, owner, hand slot, 9]`. `Grounded` is physical
+support `G`. Positive meanings are their stored masks intersected with the
+internal identities supported by a complete joint assignment for that variant.
+Public or literal Trash is `G` intersected with current known-useless
+identities. Convention Trash is an otherwise eligible promised identity in `G`
+but absent from semantic support; it does not include alternatives rejected
+only by the same focus card's Play meaning.
 
-Profiler aggregation preserves the trusted disjunction. It unions Posterior
-and every positive meaning over surviving variants, but reports
-convention-derived Trash only when every surviving variant establishes it.
+Profiler aggregation preserves the trusted disjunction. It unions every
+positive meaning over surviving variants, but reports convention-derived Trash
+only when every surviving variant establishes it.
 Public or literal Trash remains independently reportable. Grounded is projected
 from literal frames even when convention variants are refuted.
 
-The public note order is Grounded, Posterior, Good Touch, Play, Prompt,
-Finesse, 5 Save, 2 Save, Critical Save, and Trash. All ten rows are represented
+The public note order is Grounded, Good Touch, Play, Prompt, Finesse, 5 Save,
+2 Save, Critical Save, and Trash. All nine rows are represented
 for every valid card; the human report omits empty optional rows. Public Play
 combines ready and waiting Routes; private `play_ready` alone licenses an
 immediate route-based play. This projection adds no persistent HSM state.
@@ -223,11 +223,11 @@ JAXMARL outside the timer, and times one compiled batched `step_selected` call
 per synchronized turn. Completed lanes freeze while longer lanes continue.
 Compilation is reported separately and excluded from every Timed Turn.
 
-The structured schemas are `hsm-profiler-boundary-v5` and
+The structured schemas are `hsm-profiler-boundary-v6` and
 `hsm-profiler-selected-rollout-v2`. The installed command writes JSON only
 when `--json-output PATH` is supplied and always prints the human report.
-Boundary v5 redefines Grounded and adds Posterior without a compatibility alias
-or legacy boundary-schema path.
+Boundary v6 exposes Grounded and concrete convention notes without a
+compatibility alias or legacy boundary-schema path.
 
 ## Exactness boundary
 
@@ -238,8 +238,8 @@ relations may converge and reclaim their slot. If another exact distinction
 cannot fit within 32 rows, Capacity Overflow applies instead of approximation.
 
 Each surviving Observer Variant is one trusted conjunction. The complete set
-is a disjunction: any joint witness supports a Posterior or positive-note
-identity, while convention Trash must hold in all survivors. Variants are
+is a disjunction: any joint witness may support a positive-note identity, while
+convention Trash must hold in all survivors. Variants are
 removed only by observer-safe literal, public, copy-capacity, or trusted-joint
 contradictions; they are never ranked or voted on.
 

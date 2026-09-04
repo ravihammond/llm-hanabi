@@ -157,8 +157,8 @@ def _project_safe_views(
     grounded_masks = jnp.where(
         literal_active[..., None, None], beliefs.grounded_masks, 0
     )
-    posterior_masks = jnp.where(
-        active[..., None, None], beliefs.posterior_masks, 0
+    semantic_identity_masks = jnp.where(
+        active[..., None, None], beliefs.semantic_identity_masks, 0
     )
     literal_grounded, literal_trash = _broadcast_literal_fallbacks(
         beliefs, batch_size, variant_limit
@@ -192,7 +192,7 @@ def _project_safe_views(
         hand_card_ids=hand_card_ids,
         subject_identity_masks=identity_masks,
         grounded_masks=grounded_masks,
-        posterior_masks=posterior_masks,
+        semantic_identity_masks=semantic_identity_masks,
         literal_grounded_masks=literal_grounded,
         literal_trash_masks=literal_trash,
         effective_route_indices=beliefs.effective_route_indices,

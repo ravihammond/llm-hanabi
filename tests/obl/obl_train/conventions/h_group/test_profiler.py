@@ -88,7 +88,6 @@ def _boundary_config(*, num_players: int = 5) -> ProfilerConfig:
 
 _CARD_NOTE_ORDER = (
     "Grounded",
-    "Posterior",
     "Good Touch",
     "Play",
     "Prompt",
@@ -148,7 +147,7 @@ def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_v5_retains_reader_coordinates_and_authority_hands(
+def test_boundary_v6_retains_reader_coordinates_and_authority_hands(
     monkeypatch,
 ) -> None:
     """The structured report keeps physical and roster coordinates separate."""
@@ -162,7 +161,7 @@ def test_boundary_v5_retains_reader_coordinates_and_authority_hands(
     report = inspection.inspect_boundary(_boundary_config())
     document = structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v5"
+    assert document["schema"] == "hsm-profiler-boundary-v6"
     assert (report.run_seed, report.game_index, report.game_seed) == (0, 0, 0)
     assert report.replay_boundary == 0
     assert report.played_actions == ()
@@ -306,8 +305,8 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
 
 
 @pytest.mark.jax
-def test_trusted_yellow_play_publishes_literal_and_posterior_beliefs() -> None:
-    """A trusted play promise propagates duplicate trash across all hands."""
+def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
+    """A trusted play promise publishes meanings without a generic belief row."""
 
     report = inspect_boundary(
         replace(_boundary_config(), turn=3, preset_actions=(28, 7, 9))
@@ -334,28 +333,30 @@ def test_trusted_yellow_play_publishes_literal_and_posterior_beliefs() -> None:
     expected = {
         (3, 0): {
             "Grounded": yellow,
-            "Posterior": yellow_one,
             "Good Touch": yellow_one,
             "Play": yellow_one,
             "Trash": None,
         },
         (3, 2): {
             "Grounded": yellow,
-            "Posterior": yellow_later,
             "Good Touch": yellow_later,
             "Trash": yellow_one,
         },
         (1, 2): {
             "Grounded": rank_ones,
-            "Posterior": bob_supported,
             "Good Touch": bob_supported,
             "Trash": bob_trash,
         },
     }
-    bad_order = [
+    bad_grounded = [
         coordinate
         for coordinate, order in labels.items()
-        if order[:2] != ["Grounded", "Posterior"]
+        if not order or order[0] != "Grounded"
+    ]
+    generic_beliefs = [
+        coordinate
+        for coordinate, order in labels.items()
+        if any(label not in _CARD_NOTE_ORDER for label in order)
     ]
     mismatches = {
         coordinate: {
@@ -367,12 +368,14 @@ def test_trusted_yellow_play_publishes_literal_and_posterior_beliefs() -> None:
     }
 
     failures = {}
-    if document["schema"] != "hsm-profiler-boundary-v5":
+    if document["schema"] != "hsm-profiler-boundary-v6":
         failures["schema"] = document["schema"]
     if report.hsm_call_count != 1:
         failures["hsm_call_count"] = report.hsm_call_count
-    if bad_order:
-        failures["cards_without_grounded_then_posterior"] = bad_order
+    if bad_grounded:
+        failures["cards_without_grounded_first"] = bad_grounded
+    if generic_beliefs:
+        failures["generic_belief_rows"] = generic_beliefs
     if any(mismatches.values()):
         failures["belief_mismatches"] = mismatches
 
@@ -661,10 +664,9 @@ def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
     }
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
 
-    assert reasons[(1, 2)] == {"Grounded", "Posterior", "Good Touch"}
+    assert reasons[(1, 2)] == {"Grounded", "Good Touch"}
     assert reasons[(1, 3)] == {
         "Grounded",
-        "Posterior",
         "Good Touch",
         "Play",
     }

@@ -98,7 +98,7 @@ def _gather_stable_masks(masks: jnp.ndarray, cards: jnp.ndarray) -> jnp.ndarray:
 
 
 def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
-    """Put the shared Posterior witness in actor-first order."""
+    """Put the shared semantic witness in actor-first order."""
 
     grounding = summary.grounding
     cards = _gather_hand(summary.hand_card_ids, pre.actor)
@@ -140,7 +140,7 @@ def selected_clue_geometry(
     cards = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
     source_domains = summary.subject_identity_masks[batch[:, None], safe_cards]
-    recipient = summary.posterior_masks[batch, target]
+    recipient = summary.semantic_identity_masks[batch, target]
     matches = jnp.where(
         pre.clue_is_color[:, None],
         IDENTITY_COLORS[None, :] == pre.clue_value[:, None],

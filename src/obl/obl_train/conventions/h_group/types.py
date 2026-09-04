@@ -54,15 +54,14 @@ class CardNoteKind(IntEnum):
     """Authoritative current card-note rows in public display order."""
 
     GROUNDED = 0
-    POSTERIOR = 1
-    GOOD_TOUCH = 2
-    PLAY = 3
-    PROMPT = 4
-    FINESSE = 5
-    FIVE_SAVE = 6
-    TWO_SAVE = 7
-    CRITICAL_SAVE = 8
-    TRASH = 9
+    GOOD_TOUCH = 1
+    PLAY = 2
+    PROMPT = 3
+    FINESSE = 4
+    FIVE_SAVE = 5
+    TWO_SAVE = 6
+    CRITICAL_SAVE = 7
+    TRASH = 8
 
 
 NUM_CARD_NOTES = len(CardNoteKind)
@@ -175,11 +174,11 @@ class _PromiseProjection:
 
 @struct.dataclass
 class _BeliefProjection:
-    """Literal and convention-conditioned beliefs for safe observer views."""
+    """Literal beliefs and internal semantic support for safe views."""
 
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
-    posterior_masks: jax.Array
+    semantic_identity_masks: jax.Array
     literal_grounded_masks: jax.Array
     literal_trash_masks: jax.Array
     effective_route_indices: jax.Array
@@ -200,7 +199,7 @@ class _SafeProjection:
     hand_card_ids: jax.Array
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
-    posterior_masks: jax.Array
+    semantic_identity_masks: jax.Array
     literal_grounded_masks: jax.Array
     literal_trash_masks: jax.Array
     effective_route_indices: jax.Array

@@ -291,11 +291,11 @@ def compile_promises(state: HSMState, variant_limit: int) -> _PromiseProjection:
 
 
 def effective_route_indices(
-    state: HSMState, posterior_masks: jax.Array, variant_limit: int
+    state: HSMState, semantic_identity_masks: jax.Array, variant_limit: int
 ) -> jax.Array:
     """Choose each variant's first remaining Prompt candidate supporting q."""
 
-    batch_size, variants = posterior_masks.shape[:2]
+    batch_size, variants = semantic_identity_masks.shape[:2]
     route_count = state.route_variant_bits.shape[1]
     cursor = jnp.clip(
         state.route_cursor.astype(jnp.int32), 0, state.route_prerequisite_count.shape[1] - 1
@@ -321,7 +321,9 @@ def effective_route_indices(
     flat_cards = jnp.broadcast_to(cards[:, None], (batch_size, variants, route_count, cards.shape[2]))
     support = gather_card_values(
         flat_hands,
-        posterior_masks.reshape(batch_size * variants, *posterior_masks.shape[2:]),
+        semantic_identity_masks.reshape(
+            batch_size * variants, *semantic_identity_masks.shape[2:]
+        ),
         flat_cards.reshape(batch_size * variants, route_count, cards.shape[2]),
     ).reshape(batch_size, variants, route_count, cards.shape[2])
     positions = jnp.arange(cards.shape[2], dtype=jnp.int8)
@@ -382,7 +384,7 @@ def condition_card_notes(
     raw: _PromiseProjection,
     *,
     grounded_masks: jax.Array,
-    posterior_masks: jax.Array,
+    semantic_identity_masks: jax.Array,
     trash_identity_masks: jax.Array,
     active: jax.Array,
     prompt_reason_masks: jax.Array | None = None,
@@ -392,23 +394,22 @@ def condition_card_notes(
     physical_trash = grounded_masks & trash_identity_masks[..., None]
     eligible = grounded_masks & raw.local_masks
     convention_trash = jnp.where(
-        raw.promised, eligible & ~posterior_masks & ~physical_trash, jnp.uint32(0)
+        raw.promised,
+        eligible & ~semantic_identity_masks & ~physical_trash,
+        jnp.uint32(0),
     )
     convention_enabled = active[..., None, None]
     reasons = jnp.where(
         convention_enabled,
-        raw.reason_masks & posterior_masks[..., None],
+        raw.reason_masks & semantic_identity_masks[..., None],
         jnp.uint32(0),
     )
     if prompt_reason_masks is not None:
         reasons = reasons.at[..., int(CardNoteKind.PROMPT)].set(
             reasons[..., int(CardNoteKind.PROMPT)]
-            | (prompt_reason_masks & posterior_masks)
+            | (prompt_reason_masks & semantic_identity_masks)
         )
     reasons = reasons.at[..., int(CardNoteKind.GROUNDED)].set(grounded_masks)
-    reasons = reasons.at[..., int(CardNoteKind.POSTERIOR)].set(
-        jnp.where(active[..., None], posterior_masks, jnp.uint32(0))
-    )
     reasons = reasons.at[..., int(CardNoteKind.TRASH)].set(
         physical_trash
         | jnp.where(active[..., None], convention_trash, jnp.uint32(0))
@@ -416,7 +417,9 @@ def condition_card_notes(
     return _CardNoteProjection(
         masks=reasons,
         play_ready=jnp.where(
-            active[..., None], raw.play_ready_masks & posterior_masks, jnp.uint32(0)
+            active[..., None],
+            raw.play_ready_masks & semantic_identity_masks,
+            jnp.uint32(0),
         ),
     )
 
@@ -425,7 +428,7 @@ def project_card_notes(
     state: HSMState,
     *,
     grounded_masks: jax.Array,
-    posterior_masks: jax.Array,
+    semantic_identity_masks: jax.Array,
     trash_identity_masks: jax.Array,
     hand_card_ids: jax.Array,
     active: jax.Array,
@@ -435,11 +438,11 @@ def project_card_notes(
 
     del hand_card_ids
     raw = compile_promises(state, variant_limit)
-    indices = effective_route_indices(state, posterior_masks, variant_limit)
+    indices = effective_route_indices(state, semantic_identity_masks, variant_limit)
     return condition_card_notes(
         raw,
         grounded_masks=grounded_masks,
-        posterior_masks=posterior_masks,
+        semantic_identity_masks=semantic_identity_masks,
         trash_identity_masks=trash_identity_masks,
         active=active,
         prompt_reason_masks=_prompt_reason_masks(state, indices, variant_limit),
