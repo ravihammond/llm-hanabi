@@ -135,6 +135,37 @@ Standard Hanabi compiles separately for each player count:
 The action count is `2 * hand_size + 10 * (players - 1) + 1`. Code must not
 reuse a compiled executable across topologies.
 
+## Batched capacitated grounding
+
+The public runtime remains batch-native. Authority projection constructs joint
+hidden-card domains with shape `[batch, variants, owners, 2 * hand_size]`,
+flattens only the independent game, observer-variant, and modeled-owner axes,
+and applies one single-frame kernel with `jax.vmap`. Results are reshaped back
+to `[batch, variants, owners, ...]`. Hidden cards stay together inside each
+frame because copy capacities couple their assignments.
+
+Training therefore continues passing one array of games; it never invokes the
+HSM once per game. On multiple devices the existing `pmap` first shards the
+outer batch, and grounding vectorizes the local games, variants, and owners on
+each device. Grounding runs once before candidate actions acquire an action
+axis, and matching witnesses remain transient within that HSM call.
+
+## Authoritative card notes
+
+One observer-relative projection produces all runtime and profiler card notes
+with shape `[batch, variant, owner, hand slot, 9]`. For current Grounded
+possibilities `G`, stored accepted Good Touch support `S`, and current
+known-useless identities `T`, it defines `Good Touch = G & S & ~T` and
+`Trash = G & T`. Remaining Grounded identities are intentionally unlabelled.
+Trash is therefore available on unclued or newly drawn cards, while Good Touch
+is recalculated at every boundary.
+
+The public note order is Grounded, Good Touch, Play, Prompt, Finesse, 5 Save,
+2 Save, Critical Save, and Trash. Public Play combines ready and waiting
+routes; private `play_ready` alone licenses an immediate route-based play.
+Save provenance is packed into the existing Route kind byte, so this projection
+adds no persistent HSM state.
+
 ## Training integration
 
 `HGroupTrainingState` pairs the logged environment state with one batched
@@ -155,14 +186,17 @@ state enters the training carry.
 
 `uv run hsm-profiler` owns two small workflows.
 
-Boundary Catalogue Inspection resets one Game Seed, advances an explicit real
-action prefix through raw JAXMARL and `step_selected`, builds the acting
-player's legal mask once, and makes exactly one `[1,A]` profiled classifier
-call. The report contains current game state, card-belief meanings, legal
+Boundary Catalogue Inspection resets one Game Seed, compiles one complete
+`step_selected` executable when the prefix is nonempty, and reuses it while
+advancing the causally ordered raw-JAXMARL transitions. It then builds the
+acting player's legal mask once and makes one separately compiled `[1,A]`
+profiled classifier call. The report contains current game state, authoritative
+card notes, legal
 action descriptions, retained rule evidence, classification masks, overflow,
-and measured phases. Card beliefs cover every valid card in every hand from
-the acting outer observer's exact variant relation. Marginal belief masks are
-presentation-only and never feed semantics. The report contains no replay
+and measured phases. Card notes cover every valid card in every hand from the
+acting outer observer's exact variant relation. Runtime classification and the
+profiler consume the same `[batch, variant, owner, hand slot, note]` masks;
+the profiler only OR-reduces active actor variants. The report contains no replay
 solve, search, hypothetical state, or candidate transition. Host-only physical
 card labels are display overlays and cannot affect classification.
 
@@ -171,7 +205,7 @@ JAXMARL outside the timer, and times one compiled batched `step_selected` call
 per synchronized turn. Completed lanes freeze while longer lanes continue.
 Compilation is reported separately and excluded from every Timed Turn.
 
-The structured schemas are `hsm-profiler-boundary-v3` and
+The structured schemas are `hsm-profiler-boundary-v4` and
 `hsm-profiler-selected-rollout-v2`. The installed command writes JSON only
 when `--json-output PATH` is supplied and always prints the human report.
 

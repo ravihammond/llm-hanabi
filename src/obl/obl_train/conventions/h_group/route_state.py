@@ -10,7 +10,9 @@ from .types import (
     MAX_CARDS,
     MAX_OBSERVER_VARIANTS,
     MAX_PREREQUISITES,
+    ROUTE_KIND_MASK,
     ROUTE_PRIORITY_TABLE,
+    SAVE_REASON_MASK,
     HSMState,
 )
 
@@ -24,6 +26,7 @@ class CurrentRoutes(NamedTuple):
     owner: jnp.ndarray
     candidate_card_id: jnp.ndarray
     identity_mask: jnp.ndarray
+    save_reasons: jnp.ndarray
 
 
 def card_owner_and_slot(hand_card_ids: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -76,7 +79,13 @@ def current_routes(summary: HSMState, variant_index: jnp.ndarray) -> CurrentRout
     card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
     safe_focus = jnp.clip(summary.route_focus_card_id, 0, MAX_CARDS - 1)
     final_owner = card_owner[batch[:, None], safe_focus]
-    current_kind = jnp.where(stage, kind, summary.route_final_kind).astype(jnp.int8)
+    final_kind = summary.route_final_kind & jnp.int8(ROUTE_KIND_MASK)
+    current_kind = jnp.where(stage, kind, final_kind).astype(jnp.int8)
+    save_reasons = jnp.where(
+        stage,
+        jnp.int8(0),
+        summary.route_final_kind & jnp.int8(SAVE_REASON_MASK),
+    )
     return CurrentRoutes(
         active,
         current_kind,
@@ -84,6 +93,7 @@ def current_routes(summary: HSMState, variant_index: jnp.ndarray) -> CurrentRout
         jnp.where(stage, owner, final_owner).astype(jnp.int8),
         jnp.where(stage, candidate, summary.route_focus_card_id).astype(jnp.int8),
         jnp.where(stage, required, summary.route_identity_mask),
+        save_reasons,
     )
 
 

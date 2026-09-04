@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 from time import perf_counter
-from typing import Any
+from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
@@ -18,12 +18,24 @@ from ..authority import _project_physical_truth
 from ..hierarchy import RuleKind
 from ..machine import HSM, _evaluate_actions_profiled
 from ..topology import Topology
-from ..types import NUM_IDENTITIES, HSMState, MeaningKind
+from ..types import NUM_IDENTITIES, CardNoteKind, HSMState
 from .configuration import ProfilerConfig
+from .execution import compile_selected_step
 from .report import BoundaryReport
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("Red", "Yellow", "Green", "White", "Blue")
+_CARD_NOTE_LABELS = (
+    (CardNoteKind.GROUNDED, "Grounded"),
+    (CardNoteKind.GOOD_TOUCH, "Good Touch"),
+    (CardNoteKind.PLAY, "Play"),
+    (CardNoteKind.PROMPT, "Prompt"),
+    (CardNoteKind.FINESSE, "Finesse"),
+    (CardNoteKind.FIVE_SAVE, "5 Save"),
+    (CardNoteKind.TWO_SAVE, "2 Save"),
+    (CardNoteKind.CRITICAL_SAVE, "Critical Save"),
+    (CardNoteKind.TRASH, "Trash"),
+)
 
 
 def _batch(value: Any) -> Any:
@@ -57,7 +69,7 @@ def _environment_actions(
 
 def _replay_prefix(
     environment: Any,
-    machine: HSM,
+    selected_step: Callable[..., Any],
     authority_state: Any,
     hsm_state: HSMState,
     actions: tuple[int, ...],
@@ -75,7 +87,7 @@ def _replay_prefix(
             authority_state,
             _environment_actions(environment, acting_roster, action_id),
         )
-        update = machine.step_selected(
+        update = selected_step(
             hsm_state,
             _batch(authority_state),
             _batch(after),
@@ -88,6 +100,64 @@ def _replay_prefix(
         if bool(done["__all__"]) and turn + 1 != len(actions):
             raise ValueError("preset action prefix continues after terminal")
     return authority_state, hsm_state, rng
+
+
+def _prepare_prefix(
+    environment: Any,
+    machine: HSM,
+    authority_state: Any,
+    hsm_state: HSMState,
+    actions: tuple[int, ...],
+    rng: jax.Array,
+) -> tuple[Any, HSMState, jax.Array, float, float]:
+    """Compile one selected step and execute the causal prefix warmly."""
+
+    if not actions:
+        return authority_state, hsm_state, rng, 0.0, 0.0
+    compilation_started = perf_counter()
+    selected_step = compile_selected_step(
+        machine, hsm_state, _batch(authority_state)
+    )
+    compilation = perf_counter() - compilation_started
+    replay_started = perf_counter()
+    authority_state, hsm_state, rng = _replay_prefix(
+        environment,
+        selected_step,
+        authority_state,
+        hsm_state,
+        actions,
+        rng,
+    )
+    return (
+        authority_state,
+        hsm_state,
+        rng,
+        compilation,
+        perf_counter() - replay_started,
+    )
+
+
+def _compile_and_run_catalogue(
+    topology: Topology,
+    hsm_state: HSMState,
+    authority_state: Any,
+    action_ids: jax.Array,
+    legal_mask: jax.Array,
+) -> tuple[Any, float, float]:
+    """Compile and execute the one full-action profiled catalogue."""
+
+    executable = jax.jit(partial(_evaluate_actions_profiled, topology=topology))
+    authority = _batch(authority_state)
+    started = perf_counter()
+    compiled = executable.lower(
+        hsm_state, authority, action_ids, legal_mask
+    ).compile()
+    compilation = perf_counter() - started
+    started = perf_counter()
+    profiled = jax.block_until_ready(
+        compiled(hsm_state, authority, action_ids, legal_mask)
+    )
+    return profiled, compilation, perf_counter() - started
 
 
 def _state_bytes(state: HSMState) -> int:
@@ -140,62 +210,35 @@ def _beliefs(
     environment: Any,
     authority_state: Any,
     hsm_state: HSMState,
-    acting_seat: int,
     evidence: Any,
 ) -> tuple[dict[str, Any], ...]:
-    """Project every modeled self-belief with a host-only truth overlay."""
+    """Format authoritative card notes with a host-only truth overlay."""
 
-    rank_five_mask = sum(1 << identity for identity in range(4, NUM_IDENTITIES, 5))
-    rank_two_mask = sum(1 << identity for identity in range(1, NUM_IDENTITIES, 5))
     physical_hands = _project_physical_truth(authority_state)
     rows = []
     for seat in range(environment.num_agents):
-        trash_mask = int(evidence.belief_trash_masks[0, seat])
-        critical_mask = int(evidence.belief_critical_masks[0, seat])
         for slot in range(environment.hand_size):
             card_id = int(hsm_state.hand_card_ids[0, seat, slot])
             if card_id < 0:
                 continue
-            mask = int(evidence.belief_identity_masks[0, seat, slot])
-            meanings = evidence.belief_reason_masks[0, seat, slot]
-            ready = int(meanings[int(MeaningKind.PLAY_READY)])
-            waiting = int(meanings[int(MeaningKind.PLAY_WAITING)])
-            save = int(meanings[int(MeaningKind.SAVE)])
-            five_save = save & rank_five_mask
-            two_save = save & rank_two_mask
-            critical_save = save & critical_mask
-            good_touch = int(meanings[int(MeaningKind.GOOD_TOUCH)])
-            play_save = ready | waiting | five_save | two_save | critical_save
-            good_touch = good_touch if good_touch & ~play_save else 0
-            explanation_masks = (
-                ("Ready to play", ready),
-                ("Waiting for earlier plays", waiting),
-                ("Could be saved because it may be a 5", five_save),
-                ("Could be saved because it may be a 2", two_save),
-                ("Could be saved because it may be critical", critical_save),
-                ("Could be prompted to play", int(meanings[int(MeaningKind.PROMPT)])),
-                (
-                    "Could be indirectly prompted to play",
-                    int(meanings[int(MeaningKind.FINESSE)]),
-                ),
-                ("Supported as a useful clue touch", good_touch),
-                ("Known to be useless if it is", mask & trash_mask),
+            masks = evidence.card_note_masks[0, seat, slot]
+            notes = tuple(
+                {
+                    "label": label,
+                    "identity_mask": int(masks[int(kind)]),
+                    "possibilities": _identity_text(int(masks[int(kind)])),
+                }
+                for kind, label in _CARD_NOTE_LABELS
+                if kind == CardNoteKind.GROUNDED or int(masks[int(kind)]) != 0
             )
             rows.append(
                 {
                     "seat": seat,
                     "hand_slot": slot,
-                    "slot": slot,
-                    "candidate_identity_mask": mask,
                     "physical": format_card_identity(
                         environment, physical_hands[seat, slot]
                     ),
-                    "possibilities": _identity_text(mask),
-                    "explanations": tuple(
-                        {"label": label, "possibilities": _identity_text(reason)}
-                        for label, reason in explanation_masks
-                        if reason
-                    ),
+                    "notes": notes,
                 }
             )
     return tuple(rows)
@@ -298,15 +341,12 @@ def _play_explanation(
     """Return uniform stored meanings for one play action."""
 
     slot = action_id - hand_size
-    meanings = evidence.belief_reason_masks[0, acting_seat, slot]
-    facts = tuple(
-        _status(label, bool(meanings[int(meaning)]))
-        for label, meaning in (
-            ("Direct", MeaningKind.PLAY_READY),
-            ("Prompt", MeaningKind.PROMPT),
-            ("Finesse", MeaningKind.FINESSE),
-            ("Good Touch", MeaningKind.GOOD_TOUCH),
-        )
+    notes = evidence.card_note_masks[0, acting_seat, slot]
+    facts = (
+        _status("Direct", bool(evidence.play_ready[0, acting_seat, slot])),
+        _status("Prompt", bool(notes[int(CardNoteKind.PROMPT)])),
+        _status("Finesse", bool(notes[int(CardNoteKind.FINESSE)])),
+        _status("Good Touch", bool(notes[int(CardNoteKind.GOOD_TOUCH)])),
     )
     return {"heading": "Meaning", "facts": facts}
 
@@ -464,8 +504,7 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
     hsm_state = machine.initialize(_batch(authority_state))
     jax.block_until_ready(hsm_state)
     initialization = perf_counter() - initialization_started
-    replay_started = perf_counter()
-    authority_state, hsm_state, _ = _replay_prefix(
+    authority_state, hsm_state, _, selected_compilation, replay = _prepare_prefix(
         environment,
         machine,
         authority_state,
@@ -473,21 +512,12 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         config.preset_actions,
         runtime_key_from_game_seed(game_seed),
     )
-    replay = perf_counter() - replay_started
     acting_seat, acting_roster, legal = _acting_legal(environment, authority_state)
     action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
     legal_mask = legal[None, :]
-    executable = jax.jit(partial(_evaluate_actions_profiled, topology=topology))
-    compilation_started = perf_counter()
-    compiled = executable.lower(
-        hsm_state, _batch(authority_state), action_ids, legal_mask
-    ).compile()
-    compilation = perf_counter() - compilation_started
-    call_started = perf_counter()
-    profiled = jax.block_until_ready(
-        compiled(hsm_state, _batch(authority_state), action_ids, legal_mask)
+    profiled, catalogue_compilation, hsm_call = _compile_and_run_catalogue(
+        topology, hsm_state, authority_state, action_ids, legal_mask
     )
-    hsm_call = perf_counter() - call_started
     projection_started = perf_counter()
     legal_host = np.asarray(legal, dtype=bool)
     names_by_seat = tuple(
@@ -511,9 +541,7 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         turn=config.turn,
         player_names=names_by_seat,
     )
-    beliefs = _beliefs(
-        environment, authority_state, hsm_state, acting_seat, profiled.evidence
-    )
+    beliefs = _beliefs(environment, authority_state, hsm_state, profiled.evidence)
     host_projection = perf_counter() - projection_started
     return BoundaryReport(
         run_seed=config.seed,
@@ -542,9 +570,10 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         hsm_call_count=1,
         timings={
             "initialization": initialization,
-            "compilation": compilation,
-            "replay": replay,
-            "hsm_call": hsm_call,
+            "selected_step_compilation": selected_compilation,
+            "prefix_replay": replay,
+            "catalogue_compilation": catalogue_compilation,
+            "catalogue_hsm_call": hsm_call,
             "host_projection": host_projection,
             "rendering": 0.0,
         },

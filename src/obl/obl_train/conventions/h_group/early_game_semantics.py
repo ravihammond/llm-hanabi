@@ -23,7 +23,7 @@ from .types import (
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
-    MeaningKind,
+    CardNoteKind,
     _PreAction,
     _SafeProjection,
 )
@@ -59,7 +59,7 @@ def _clue_geometry(
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
     hands = summary.hand_card_ids
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    domains = summary.identity_masks[batch, safe_cards]
+    domains = summary.subject_identity_masks[batch, safe_cards]
     support = (domains[..., None] & IDENTITY_BITS) != 0
     clue_axis = jnp.arange(NUM_CLUE_COMPONENTS, dtype=jnp.int32)
     clue_is_color = clue_axis < 5
@@ -107,7 +107,7 @@ def _clue_geometry(
     focus_card = jnp.take_along_axis(broadcast_hands, safe_focus[..., None], axis=3)[
         ..., 0
     ]
-    focus_domain = summary.identity_masks[
+    focus_domain = summary.subject_identity_masks[
         jnp.arange(summary.early_game.shape[0])[:, None, None],
         jnp.clip(focus_card, 0, MAX_CARDS - 1),
     ]
@@ -140,11 +140,8 @@ def _good_touch(
 ) -> tuple[jnp.ndarray, ...]:
     """Project every Early Game candidate through shared Good Touch logic."""
 
-    batch_size = summary.early_game.shape[0]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None]
     num_players = summary.hand_card_ids.shape[1]
-    safe_cards = jnp.clip(clues.hands, 0, MAX_CARDS - 1)
-    recipient = summary.belief_masks[batch, safe_cards]
+    recipient = summary.grounded_masks
     clue_mask = jnp.bitwise_or.reduce(
         jnp.where(
             jnp.where(
@@ -233,7 +230,7 @@ def _connection_meaning(
     finesse_card = jnp.take_along_axis(
         hands, jnp.clip(finesse_slot, 0, hand_size - 1)[..., None], axis=2
     )[..., 0]
-    finesse_domain = summary.identity_masks[
+    finesse_domain = summary.subject_identity_masks[
         jnp.arange(summary.early_game.shape[0])[:, None],
         jnp.clip(finesse_card, 0, MAX_CARDS - 1),
     ]
@@ -246,7 +243,7 @@ def _connection_meaning(
     between = (owner_distance[:, None, :] > 0) & (
         owner_distance[:, None, :] < target_distance[:, :, None]
     )
-    meanings = summary.meaning_masks[batch, safe_cards, int(MeaningKind.FINESSE)]
+    meanings = summary.card_notes.masks[..., int(CardNoteKind.FINESSE)]
     blocked = jnp.any((hands >= 0) & (meanings != 0), axis=2)
     finesse_owner = between[:, :, None, :] & ~blocked[:, None, None, :] & (
         finesse_slot[:, None, None, :] >= 0

@@ -8,10 +8,15 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM
+from obl.obl_train.conventions.h_group.authority import _project_safe_actions
 from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
-from obl.obl_train.conventions.h_group.perspective_state import project_variant_reasons
 from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import MeaningKind, RouteKind
+from obl.obl_train.conventions.h_group.types import (
+    ROUTE_KIND_MASK,
+    SAVE_TWO_FLAG,
+    CardNoteKind,
+    RouteKind,
+)
 
 
 def _card(identity: int) -> jax.Array:
@@ -210,7 +215,11 @@ def test_double_chop_twos_allow_clean_and_side_bad_saves(
     cathy_y2 = int(state.hand_card_ids[0, 2, 0])
     active_save = (
         (clue.next_state.route_variant_bits[0] != 0)
-        & (clue.next_state.route_final_kind[0] == int(RouteKind.SAVE))
+        & (
+            clue.next_state.route_final_kind[0] & ROUTE_KIND_MASK
+            == int(RouteKind.SAVE)
+        )
+        & (clue.next_state.route_final_kind[0] & SAVE_TWO_FLAG != 0)
         & (clue.next_state.route_focus_card_id[0] == cathy_y2)
     )
 
@@ -333,23 +342,181 @@ def test_playable_chop_clue_licenses_play_and_protects_against_discard() -> None
 
 
 @pytest.mark.jax
+def test_runtime_projection_exposes_grounded_good_touch_and_play_notes() -> None:
+    """One authoritative projection retains overlapping current card notes."""
+
+    authority = _boundary((0, 24, 23, 22, 21), fireworks=(0, 0, 0, 0, 0))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    after = _after_clue(authority, target=1, rank=0)
+    clue = machine.step_selected(
+        machine.initialize(authority),
+        authority,
+        after,
+        jnp.asarray([15], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    views, _ = _project_safe_actions(
+        clue.next_state,
+        after,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
+        topology,
+        variant_limit=2,
+    )
+    notes = views.card_notes.masks[0, 1, 1, 0]
+    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
+
+    assert views.card_notes.masks.shape == (1, 2, 2, 5, 9)
+    assert views.card_notes.play_ready.shape == (1, 2, 2, 5)
+    assert int(notes[int(CardNoteKind.GROUNDED)]) == rank_ones
+    assert int(notes[int(CardNoteKind.GOOD_TOUCH)]) == rank_ones
+    assert int(notes[int(CardNoteKind.PLAY)]) == rank_ones
+    assert int(notes[int(CardNoteKind.TRASH)]) == 0
+    assert int(views.card_notes.play_ready[0, 1, 1, 0]) == rank_ones
+
+
+@pytest.mark.jax
+def test_trash_is_relative_to_each_modeled_owner() -> None:
+    """One observer retains distinct known-duplicate facts for each owner."""
+
+    authority = _authority_boundary(
+        3,
+        {
+            0: (1, 6, 11, 16, 21),
+            1: (0, 2, 7, 12, 17),
+            2: (0, 0, 3, 8, 13),
+        },
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    rank_ones = jnp.asarray(
+        [identity % 5 == 0 for identity in range(25)], dtype=jnp.float32
+    )
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 2, :2].set(rank_ones),
+        ranks_revealed=authority.ranks_revealed.at[0, 2, :2, 0].set(1),
+    )
+    topology = Topology.standard(3)
+    machine = HSM(topology)
+    views, _ = _project_safe_actions(
+        machine.initialize(authority),
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=3,
+    )
+    red_one = 1 << 0
+    bob = views.card_notes.masks[0, 0, 1, 0]
+    cathy = views.card_notes.masks[0, 0, 2, 2]
+
+    assert int(bob[int(CardNoteKind.GROUNDED)]) & red_one
+    assert int(cathy[int(CardNoteKind.GROUNDED)]) & red_one
+    assert int(bob[int(CardNoteKind.TRASH)]) & red_one
+    assert not int(cathy[int(CardNoteKind.TRASH)]) & red_one
+
+
+@pytest.mark.jax
+def test_outside_observer_stores_recipient_self_good_touch_support() -> None:
+    """Cathy stores what Bob can infer, not Bob's visible physical identity."""
+
+    authority = _authority_boundary(
+        3,
+        {
+            0: (1, 6, 11, 16, 21),
+            1: (20, 2, 7, 12, 17),
+            2: (0, 5, 10, 15, 20),
+        },
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    topology = Topology.standard(3)
+    machine = HSM(topology)
+    after = _after_clue(authority, next_player=2, target=1, rank=0)
+    update = machine.step_selected(
+        machine.initialize(authority),
+        authority,
+        after,
+        jnp.asarray([20], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    views, _ = _project_safe_actions(
+        update.next_state,
+        after,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=3,
+    )
+    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
+    notes = views.card_notes.masks[0, 2, 1, 0]
+    focus = int(update.next_state.hand_card_ids[0, 1, 0])
+    fact = (update.next_state.good_touch_card_id[0] == focus) & (
+        update.next_state.good_touch_variant_bits[0] & jnp.uint32(1 << 2) != 0
+    )
+
+    assert update.follows.tolist() == [True]
+    assert int(notes[int(CardNoteKind.GROUNDED)]) == rank_ones
+    assert int(notes[int(CardNoteKind.GOOD_TOUCH)]) == rank_ones
+    assert int(notes[int(CardNoteKind.PLAY)]) == rank_ones
+    assert int(jnp.bitwise_or.reduce(update.next_state.good_touch_identity_mask[0, fact])) == rank_ones
+
+
+@pytest.mark.jax
+def test_outside_observer_stores_recipient_self_two_save_support() -> None:
+    """A visible 2 Save stores the recipient's full accepted identity class."""
+
+    authority = _authority_boundary(
+        2,
+        {0: (0, 5, 10, 15, 20), 1: (6, 2, 8, 14, 24)},
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    after = _after_clue(authority, target=1, rank=1)
+    update = machine.step_selected(
+        machine.initialize(authority),
+        authority,
+        after,
+        jnp.asarray([16], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    views, _ = _project_safe_actions(
+        update.next_state,
+        after,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=2,
+    )
+    rank_twos = sum(1 << identity for identity in range(1, 25, 5))
+
+    assert update.follows.tolist() == [True]
+    assert (
+        int(views.card_notes.masks[0, 0, 1, 0, int(CardNoteKind.TWO_SAVE)])
+        == rank_twos
+    )
+
+
+@pytest.mark.jax
 def test_selected_clue_splits_distinct_outer_play_and_save_meanings() -> None:
     """Bob retains separate guards when his focus may mean Play or 2 Save."""
 
     authority = _boundary((1, 24, 23, 22, 20), fireworks=(1, 0, 0, 0, 0))
     topology = Topology.standard(2)
     machine = HSM(topology)
+    after = _after_clue(authority, target=1, rank=1)
     clue = machine.step_selected(
         machine.initialize(authority),
         authority,
-        _after_clue(authority, target=1, rank=1),
+        after,
         jnp.asarray([16], dtype=jnp.int32),
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
     state = clue.next_state
     bob_variants = jnp.nonzero(state.variant_outer[0] == 1, size=2)[0]
-    reasons = project_variant_reasons(state)[0, bob_variants, 5]
     rank_twos = sum(1 << identity for identity in range(1, 25, 5))
 
     assert clue.follows.tolist() == [True]
@@ -358,11 +525,172 @@ def test_selected_clue_splits_distinct_outer_play_and_save_meanings() -> None:
         int(jnp.bitwise_or.reduce(state.variant_guard_masks[0, bob_variants, 0]))
         == rank_twos
     )
-    assert sorted(reasons[:, int(MeaningKind.PLAY_READY)].tolist()) == [0, 1 << 1]
-    assert sorted(reasons[:, int(MeaningKind.SAVE)].tolist()) == [
-        1 << 1,
-        rank_twos ^ (1 << 1),
+    views, _ = _project_safe_actions(
+        state,
+        after,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
+        topology,
+    )
+    note_masks = views.card_notes.masks[0, bob_variants, 1, 0]
+    assert sorted(
+        views.card_notes.play_ready[0, bob_variants, 1, 0].tolist()
+    ) == [0, 1 << 1]
+    assert int(
+        jnp.bitwise_or.reduce(note_masks[:, int(CardNoteKind.TWO_SAVE)])
+    ) == rank_twos ^ (1 << 1)
+
+
+@pytest.mark.jax
+def test_literal_clue_constraints_precede_semantic_focus_partitioning() -> None:
+    """Literal side-card restrictions reject a jointly impossible focus child."""
+
+    authority = _boundary((1, 11, 16, 22, 23), fireworks=(1, 0, 0, 0, 0))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    red_two = jnp.uint32(1 << 1)
+    yellow_two = jnp.uint32(1 << 6)
+    guards = state.variant_guard_masks[0, 1]
+    guards = guards.at[0].set(red_two | yellow_two)
+    guards = guards.at[1].set(red_two | jnp.uint32(1 << 2))
+    guards = guards.at[2].set(red_two | jnp.uint32(1 << 3))
+    state = state.replace(
+        variant_guard_masks=state.variant_guard_masks.at[0, 1].set(guards)
+    )
+
+    update = machine.step_selected(
+        state,
+        authority,
+        _after_clue(authority, target=1, rank=1),
+        jnp.asarray([16], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+    bob = jnp.nonzero(update.next_state.variant_outer[0] == 1, size=2)[0]
+
+    assert int(jnp.sum(update.next_state.variant_outer[0] == 1)) == 1
+    assert int(update.next_state.variant_guard_masks[0, bob[0], 0]) == int(yellow_two)
+    assert update.next_state.variant_guard_masks[0, bob[0], 1:3].tolist() == [
+        int(red_two),
+        int(red_two),
     ]
+
+
+@pytest.mark.jax
+def test_accepted_violating_clue_retracts_jointly_impossible_variant() -> None:
+    """Literal clue grounding applies even when no convention meaning follows."""
+
+    authority = _boundary((1, 6, 11, 24, 23), fireworks=(2, 2, 2, 2, 2))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    red_two = jnp.uint32(1 << 1)
+    guards = state.variant_guard_masks[0, 1]
+    guards = guards.at[0].set(red_two | jnp.uint32(1 << 2))
+    guards = guards.at[1].set(red_two | jnp.uint32(1 << 3))
+    guards = guards.at[2].set(red_two | jnp.uint32(1 << 4))
+    bob_bit = jnp.uint32(1 << 1)
+    state = state.replace(
+        variant_guard_masks=state.variant_guard_masks.at[0, 1].set(guards),
+        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(
+            state.hand_card_ids[0, 1, 0]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
+            red_two
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(
+            bob_bit
+        ),
+        route_variant_bits=state.route_variant_bits.at[0, 0].set(bob_bit),
+        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(
+            state.hand_card_ids[0, 1, 4]
+        ),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 23),
+        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
+    )
+
+    update = machine.step_selected(
+        state,
+        authority,
+        _after_clue(authority, target=1, rank=1),
+        jnp.asarray([16], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+
+    assert update.violations.tolist() == [True]
+    assert int(update.next_state.variant_outer[0, 1]) == -1
+    assert not bool(update.next_state.good_touch_variant_bits[0, 0] & bob_bit)
+    assert not bool(update.next_state.route_variant_bits[0, 0] & bob_bit)
+    assert not bool(update.next_state.capacity_overflow[0])
+
+
+@pytest.mark.jax
+def test_recipient_model_contradiction_does_not_delete_outside_observer() -> None:
+    """An impossible O/S meaning is not an O/O observer contradiction."""
+
+    authority = _boundary((1, 6, 11, 24, 23), fireworks=(2, 2, 2, 2, 2))
+    alternatives = ((1, 2), (1, 3), (1, 4))
+    knowledge = authority.card_knowledge
+    for slot, identities in enumerate(alternatives):
+        domain = sum(
+            (jax.nn.one_hot(identity, 25) for identity in identities),
+            jnp.zeros((25,)),
+        )
+        knowledge = knowledge.at[0, 1, slot].set(domain)
+    authority = authority.replace(card_knowledge=knowledge)
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+
+    update = machine.step_selected(
+        machine.initialize(authority),
+        authority,
+        _after_clue(authority, target=1, rank=1),
+        jnp.asarray([16], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+
+    assert int(update.next_state.variant_outer[0, 0]) == 0
+    assert int(update.next_state.variant_outer[0, 1]) == -1
+    assert not bool(update.next_state.capacity_overflow[0])
+
+
+@pytest.mark.jax
+def test_selected_reveal_retracts_variant_excluded_by_exact_grounding() -> None:
+    """Selected advancement checks public reveals before guard compaction."""
+
+    red_two = 1
+    red_five = 4
+    authority = _authority_boundary(
+        2,
+        {0: (red_two, red_two, red_two, 8, 9), 1: (10, 11, 12, 13, 14)},
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(authority)
+    guards = state.variant_guard_masks[0, 0]
+    guards = guards.at[0].set((1 << red_two) | (1 << red_five))
+    guards = guards.at[1:3].set(jnp.uint32(1 << red_two))
+    guards = guards.at[3:].set(jnp.uint32(0))
+    hand_ids = state.hand_card_ids.at[0, 0, 3:].set(jnp.int8(-1))
+    state = state.replace(
+        hand_card_ids=hand_ids,
+        variant_guard_masks=state.variant_guard_masks.at[0, 0].set(guards),
+    )
+
+    update = machine.step_selected(
+        state,
+        authority,
+        _after_discard(authority),
+        jnp.asarray([0], dtype=jnp.int32),
+        jnp.asarray([True]),
+        jnp.asarray([False]),
+    )
+
+    assert int(update.next_state.variant_outer[0, 0]) == -1
+    assert not bool(update.next_state.capacity_overflow[0])
 
 
 @pytest.mark.jax
@@ -531,7 +859,12 @@ def test_waiting_play_meaning_is_not_a_current_response() -> None:
         route_prerequisite_owners=state.route_prerequisite_owners.at[0, 0, 0].set(1),
         route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(1),
     )
-    reasons = project_variant_reasons(state)
+    views, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
+        topology,
+    )
 
     result = machine.evaluate_actions(
         state,
@@ -540,7 +873,8 @@ def test_waiting_play_meaning_is_not_a_current_response() -> None:
         jnp.asarray([[True]]),
     )
 
-    assert int(reasons[0, 0, 0, int(MeaningKind.PLAY_WAITING)]) == 1
+    assert int(views.card_notes.masks[0, 0, 0, 0, int(CardNoteKind.PLAY)]) == 1
+    assert int(views.card_notes.play_ready[0, 0, 0, 0]) == 0
     assert result.follows.tolist() == [[False]]
     assert result.violations.tolist() == [[True]]
 
@@ -568,6 +902,26 @@ def test_owner_known_dead_card_is_trash_and_may_be_discarded() -> None:
 
 
 @pytest.mark.jax
+def test_unclued_card_projects_current_known_useless_identities() -> None:
+    """Trash appears without requiring a prior clue or stored convention fact."""
+
+    authority = _boundary((24, 23, 22, 21, 19), fireworks=(1, 0, 0, 0, 0))
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    views, _ = _project_safe_actions(
+        machine.initialize(authority),
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        variant_limit=2,
+    )
+    notes = views.card_notes.masks[0, 0, 0, 0]
+
+    assert int(notes[int(CardNoteKind.GROUNDED)]) & 1
+    assert int(notes[int(CardNoteKind.TRASH)]) & 1
+
+
+@pytest.mark.jax
 def test_play_meaning_moves_stable_card_and_reclaims_compact_storage() -> None:
     """A licensed play resolves its Routes and removed-card Good Touch facts."""
 
@@ -583,8 +937,14 @@ def test_play_meaning_moves_stable_card_and_reclaims_compact_storage() -> None:
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    focus = topology.hand_size
-    observer_notes = project_variant_reasons(clue.next_state)[0, :2, focus]
+    views, _ = _project_safe_actions(
+        clue.next_state,
+        after_clue,
+        jnp.asarray([[topology.hand_size]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+    )
+    observer_notes = views.card_notes.play_ready[0, :2, 1, 0]
 
     play = machine.step_selected(
         clue.next_state,
@@ -595,10 +955,10 @@ def test_play_meaning_moves_stable_card_and_reclaims_compact_storage() -> None:
         jnp.asarray([False]),
     )
 
-    assert observer_notes[:, int(MeaningKind.PLAY_READY)].tolist() == [1, 1_082_401]
-    assert int(jnp.sum(clue.next_state.route_variant_bits != 0)) == 4
+    assert observer_notes.tolist() == [1_082_401, 1_082_401]
+    assert int(jnp.sum(clue.next_state.route_variant_bits != 0)) == 2
     assert play.follows.tolist() == [True]
     assert play.next_state.hand_card_ids[0, 1].tolist() == [6, 7, 8, 9, -1]
     assert not bool(jnp.any(play.next_state.route_variant_bits))
-    removed_fact = play.next_state.good_touch_card_id == focus
+    removed_fact = play.next_state.good_touch_card_id == topology.hand_size
     assert not bool(jnp.any(play.next_state.good_touch_variant_bits[removed_fact]))

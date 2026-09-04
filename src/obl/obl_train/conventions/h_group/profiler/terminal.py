@@ -77,9 +77,9 @@ def _style_content(content: str, *, section: str | None) -> str:
         return _ansi(content, "1;37")
     if set(content.strip()) == {"─"}:
         return _ansi(content, "34")
-    if section == "HSM CARD BELIEFS" and content.startswith("Hand: "):
+    if section == "BELIEF" and content.startswith("Hand: "):
         return _ansi(content, "1;37")
-    if section == "HSM CARD BELIEFS" and re.match(r"Card \d+ \(", content):
+    if section == "BELIEF" and re.match(r"Card \d+ \(", content):
         return _style_card_shorthand(_ansi(content, "1;37"))
     follow_marker = "\0HSM_FOLLOWS\0"
     violation_marker = "\0HSM_VIOLATES\0"

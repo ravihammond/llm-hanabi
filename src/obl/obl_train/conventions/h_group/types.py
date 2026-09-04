@@ -50,18 +50,28 @@ class RouteKind(IntEnum):
     FINESSE = 4
 
 
-class MeaningKind(IntEnum):
-    """Bounded reasons projected from facts and routes."""
+class CardNoteKind(IntEnum):
+    """Authoritative current card-note rows in public display order."""
 
-    PLAY_READY = 0
-    PLAY_WAITING = 1
-    SAVE = 2
-    GOOD_TOUCH = 3
-    PROMPT = 4
-    FINESSE = 5
+    GROUNDED = 0
+    GOOD_TOUCH = 1
+    PLAY = 2
+    PROMPT = 3
+    FINESSE = 4
+    FIVE_SAVE = 5
+    TWO_SAVE = 6
+    CRITICAL_SAVE = 7
+    TRASH = 8
 
 
-NUM_MEANINGS = len(MeaningKind)
+NUM_CARD_NOTES = len(CardNoteKind)
+ROUTE_KIND_MASK = 0b00000111
+SAVE_FIVE_FLAG = 0b00001000
+SAVE_TWO_FLAG = 0b00010000
+SAVE_CRITICAL_FLAG = 0b00100000
+SAVE_REASON_MASK = SAVE_FIVE_FLAG | SAVE_TWO_FLAG | SAVE_CRITICAL_FLAG
+assert max(RouteKind) <= ROUTE_KIND_MASK
+assert int(RouteKind.SAVE) | SAVE_REASON_MASK <= jnp.iinfo(jnp.int8).max
 ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3], dtype=jnp.int8)
 ROUTE_EXPECTS_PLAY_TABLE = jnp.asarray(
     [False, False, True, True, True], dtype=jnp.bool_
@@ -96,6 +106,35 @@ class HSMState:
 
 
 @struct.dataclass
+class _GroundingContext:
+    """Action-independent witnesses for the selected and observer frames."""
+
+    subject_domains: jax.Array
+    subject_valid: jax.Array
+    subject_capacities: jax.Array
+    subject_feasible: jax.Array
+    subject_matching: jax.Array
+    observer_domains: jax.Array
+    observer_valid: jax.Array
+    observer_capacities: jax.Array
+    observer_feasible: jax.Array
+    observer_matching: jax.Array
+    recipient_domains: jax.Array
+    recipient_valid: jax.Array
+    recipient_capacities: jax.Array
+    recipient_feasible: jax.Array
+    recipient_matching: jax.Array
+
+
+@struct.dataclass
+class _CardNoteProjection:
+    """Public card notes plus private route-readiness masks."""
+
+    masks: jax.Array
+    play_ready: jax.Array
+
+
+@struct.dataclass
 class _SafeProjection:
     """Grounded authority-safe facts for one observer/subject frame."""
 
@@ -104,10 +143,10 @@ class _SafeProjection:
     variant_index: jax.Array
     variant_active: jax.Array
     hand_card_ids: jax.Array
-    identity_masks: jax.Array
-    belief_masks: jax.Array
+    subject_identity_masks: jax.Array
+    grounded_masks: jax.Array
     gotten: jax.Array
-    meaning_masks: jax.Array
+    card_notes: _CardNoteProjection
     early_game: jax.Array
     route_slots_available: jax.Array
     good_touch_slots_available: jax.Array
@@ -115,8 +154,7 @@ class _SafeProjection:
     public_fireworks: jax.Array
     public_discards: jax.Array
     public_tokens: jax.Array
-    frame_copy_capacities: jax.Array
-    observer_copy_capacities: jax.Array
+    grounding: _GroundingContext
 
 
 @struct.dataclass

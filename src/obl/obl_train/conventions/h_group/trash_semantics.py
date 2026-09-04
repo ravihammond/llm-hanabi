@@ -39,22 +39,16 @@ def unreachable_identity_mask(
     )
 
 
-def known_duplicate_identity_mask(
-    summary: _SafeProjection,
-) -> jnp.ndarray:
-    """Pack identities represented by two exact, positively gotten live copies."""
-
-    return _known_duplicate_from_masks(summary, summary.identity_masks)
-
-
-def _known_duplicate_from_masks(
-    summary: _SafeProjection, known_masks: jnp.ndarray
+def known_duplicate_from_masks(
+    hand_card_ids: jnp.ndarray,
+    gotten: jnp.ndarray,
+    known_masks: jnp.ndarray,
 ) -> jnp.ndarray:
     """Pack duplicated gotten identities from one observer's current masks."""
 
     exact = (known_masks != 0) & (known_masks & (known_masks - jnp.uint32(1)) == 0)
-    card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
-    live_gotten = (card_owner >= 0) & summary.gotten & exact
+    card_owner, _ = card_owner_and_slot(hand_card_ids)
+    live_gotten = (card_owner >= 0) & gotten & exact
     copies = jnp.sum(
         live_gotten[:, :, None]
         & (known_masks[:, :, None] == IDENTITY_BITS[None, None, :]),
@@ -67,15 +61,32 @@ def _known_duplicate_from_masks(
     )
 
 
+def current_trash_identity_mask(
+    hand_card_ids: jnp.ndarray,
+    gotten: jnp.ndarray,
+    known_masks: jnp.ndarray,
+    fireworks: jnp.ndarray,
+    discards: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return current public-unreachable and observer-known duplicate identities."""
+
+    return unreachable_identity_mask(fireworks, discards) | known_duplicate_from_masks(
+        hand_card_ids, gotten, known_masks
+    )
+
+
 def trash_identity_mask(
     summary: _SafeProjection,
 ) -> jnp.ndarray:
     """Return packed unreachable and observer-known duplicate identities."""
 
-    return unreachable_identity_mask(
+    return current_trash_identity_mask(
+        summary.hand_card_ids,
+        summary.gotten,
+        summary.subject_identity_masks,
         summary.public_fireworks,
         summary.public_discards,
-    ) | known_duplicate_identity_mask(summary)
+    )
 
 
 def trash_identity_membership(

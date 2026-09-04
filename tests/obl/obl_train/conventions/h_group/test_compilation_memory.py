@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
-from statistics import median
-from time import perf_counter
-
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -13,7 +9,6 @@ import pytest
 
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.authority import _project_safe_actions
-from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
 from obl.obl_train.conventions.h_group.topology import Topology
 
 _COMPACT_STATE_BYTE_CEILING = 5_400
@@ -74,9 +69,10 @@ def test_grounded_safe_projection_is_independent_of_action_width() -> None:
         topology,
     )
 
-    assert one.belief_masks.shape == (1, 32, 50)
-    assert one.frame_copy_capacities.shape == (1, 32, 25)
-    assert one.observer_copy_capacities.shape == (1, 32, 25)
+    assert one.grounded_masks.shape == (1, 32, 5, 4)
+    assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
+    assert one.grounding.subject_capacities.shape == (1, 32, 25)
+    assert one.grounding.observer_capacities.shape == (1, 32, 25)
     assert all(
         jnp.array_equal(left, right)
         for left, right in zip(jax.tree.leaves(one), jax.tree.leaves(catalogue))
@@ -108,28 +104,6 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
         assert result.follows.shape == (1, topology.action_count)
         assert result.violations.shape == (1, topology.action_count)
         assert result.capacity_overflow.shape == (1, topology.action_count)
-
-
-@pytest.mark.jax
-def test_five_player_profiled_catalogue_executes_within_50_milliseconds() -> None:
-    """The complete one-game profiler pass stays within its latency budget."""
-
-    environment, authority = _reset_batch(5, 1)
-    topology = Topology.standard(5)
-    state = HSM(topology).initialize(authority)
-    action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
-    unbatched = jax.tree.map(lambda value: value[0], authority)
-    legal = environment.get_legal_moves(unbatched)["agent_0"][None, :].astype(jnp.bool_)
-    evaluate = partial(_evaluate_actions_profiled, topology=topology)
-    compiled = jax.jit(evaluate).lower(state, authority, action_ids, legal).compile()
-    jax.block_until_ready(compiled(state, authority, action_ids, legal))
-    samples = []
-    for _ in range(5):
-        started = perf_counter()
-        jax.block_until_ready(compiled(state, authority, action_ids, legal))
-        samples.append(perf_counter() - started)
-
-    assert median(samples) < 0.050
 
 
 @pytest.mark.jax

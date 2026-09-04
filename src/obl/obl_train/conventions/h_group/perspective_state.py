@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
-from .route_state import current_routes
 from .types import (
     MAX_CARDS,
     MAX_GOOD_TOUCH_FACTS,
     MAX_OBSERVER_VARIANTS,
-    NUM_MEANINGS,
     FULL_IDENTITY_MASK,
     HSMState,
-    MeaningKind,
-    RouteKind,
 )
 
 
@@ -234,65 +230,6 @@ def _variant_membership(
     return (bits[:, None, :] & variant_bits[None, :, None]) != 0
 
 
-def _card_reason(
-    active: jnp.ndarray,
-    card_ids: jnp.ndarray,
-    identity_masks: jnp.ndarray,
-) -> jnp.ndarray:
-    """Project route or fact masks onto Stable Card IDs."""
-
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-    owns_card = card_ids[:, None, :, None] == card_axis[None, None, None, :]
-    contributions = jnp.where(
-        active[..., None] & owns_card,
-        identity_masks[:, None, :, None],
-        jnp.uint32(0),
-    )
-    return jnp.bitwise_or.reduce(contributions, axis=2)
-
-
-def project_variant_reasons(
-    summary: HSMState, variant_limit: int = MAX_OBSERVER_VARIANTS
-) -> jnp.ndarray:
-    """Derive per-variant card meanings from compact facts and Routes."""
-
-    batch_size = summary.hand_card_ids.shape[0]
-    routes = current_routes(summary, jnp.zeros((batch_size,), dtype=jnp.int32))
-    active = _variant_membership(summary.route_variant_bits, variant_limit)
-    reasons = jnp.zeros(
-        (batch_size, variant_limit, MAX_CARDS, NUM_MEANINGS),
-        dtype=jnp.uint32,
-    )
-    mappings = (
-        (RouteKind.PLAY, MeaningKind.PLAY_READY),
-        (RouteKind.SAVE, MeaningKind.SAVE),
-        (RouteKind.PROMPT, MeaningKind.PROMPT),
-        (RouteKind.FINESSE, MeaningKind.FINESSE),
-    )
-    for route_kind, meaning_kind in mappings:
-        applies = active & (routes.kind[:, None, :] == int(route_kind))
-        masks = _card_reason(applies, routes.candidate_card_id, routes.identity_mask)
-        reasons = reasons.at[..., int(meaning_kind)].set(masks)
-    waiting = (
-        active
-        & (
-            summary.route_cursor[:, None, :]
-            < summary.route_prerequisite_count[:, None, :]
-        )
-        & (summary.route_final_kind[:, None, :] == int(RouteKind.PLAY))
-    )
-    waiting_masks = _card_reason(
-        waiting, summary.route_focus_card_id, summary.route_identity_mask
-    )
-    reasons = reasons.at[..., int(MeaningKind.PLAY_WAITING)].set(waiting_masks)
-    facts = _card_reason(
-        _variant_membership(summary.good_touch_variant_bits, variant_limit),
-        summary.good_touch_card_id,
-        summary.good_touch_identity_mask,
-    )
-    return reasons.at[..., int(MeaningKind.GOOD_TOUCH)].set(facts)
-
-
 def merge_variants(
     summary: HSMState, variant_limit: int = MAX_OBSERVER_VARIANTS
 ) -> HSMState:
@@ -374,6 +311,65 @@ def merge_variants(
         good_touch_variant_bits=(summary.good_touch_variant_bits & keep_bits[:, None]),
         route_variant_bits=summary.route_variant_bits & keep_bits[:, None],
     )
+
+
+def retain_variants(
+    summary: HSMState,
+    keep: jnp.ndarray,
+    variant_limit: int,
+) -> HSMState:
+    """Delete selected variants and all of their semantic memberships."""
+
+    full_keep = jnp.pad(
+        keep,
+        ((0, 0), (0, MAX_OBSERVER_VARIANTS - variant_limit)),
+        constant_values=True,
+    )
+    bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(MAX_OBSERVER_VARIANTS, dtype=jnp.uint32)
+    )
+    keep_bits = jnp.bitwise_or.reduce(
+        jnp.where(full_keep, bits[None, :], jnp.uint32(0)), axis=1
+    )
+    return summary.replace(
+        variant_outer=jnp.where(full_keep, summary.variant_outer, -1).astype(jnp.int8),
+        variant_guard_masks=jnp.where(
+            full_keep[..., None], summary.variant_guard_masks, jnp.uint32(0)
+        ),
+        variant_early_game=summary.variant_early_game & full_keep,
+        good_touch_variant_bits=summary.good_touch_variant_bits & keep_bits[:, None],
+        route_variant_bits=summary.route_variant_bits & keep_bits[:, None],
+    )
+
+
+def condition_revealed_variants(
+    summary: HSMState,
+    *,
+    actor: jnp.ndarray,
+    removed_slot: jnp.ndarray,
+    revealed_identity: jnp.ndarray,
+    accepted: jnp.ndarray,
+    observer_domains: jnp.ndarray,
+    variant_limit: int,
+) -> HSMState:
+    """Retract outer variants contradicted by an exact public reveal."""
+
+    hand_size = summary.variant_guard_masks.shape[2]
+    slot = jnp.clip(removed_slot.astype(jnp.int32), 0, hand_size - 1)
+    support = jnp.take_along_axis(
+        observer_domains[..., :hand_size], slot[:, None, None], axis=2
+    )[..., 0]
+    identity = jnp.clip(revealed_identity.astype(jnp.int32), 0, 24)
+    bit = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
+    outer = summary.variant_outer[:, :variant_limit]
+    applies = (
+        accepted[:, None]
+        & (removed_slot[:, None] >= 0)
+        & (revealed_identity[:, None] >= 0)
+        & (outer == actor[:, None])
+    )
+    keep = ~applies | ((support & bit[:, None]) != 0)
+    return retain_variants(summary, keep, variant_limit)
 
 
 def advance_variant_hands(

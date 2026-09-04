@@ -69,13 +69,21 @@ one synchronized duration per turn plus terminal scores. `--disable-hsm`
 preserves the authority path and call shape but returns only false masks; its
 timings are an instrumentation floor, not semantic performance.
 
-Boundary Catalogue Inspection advances the explicit prefix as real authority
-transitions and then makes one HSM call across the complete action width. Only
-legal actions are displayed. Its profiler-only projection retains beliefs and
-rule evidence from that same call without applying any candidate or running a
-second semantic evaluation. `False/False` is implicit unclassified, and
+Boundary Catalogue Inspection compiles `step_selected` once when the explicit
+prefix is nonempty, reuses that executable for every causal real transition,
+and reports selected-step compilation separately from warm prefix replay. It
+then separately compiles and runs one HSM call across the complete action
+width. Only legal actions are displayed. The `BELIEF` panel renders the core
+`Grounded`, `Good Touch`, `Play`, `Prompt`, `Finesse`, `5 Save`, `2 Save`,
+`Critical Save`, and `Trash` masks in that order. Structured note rows retain
+their numeric identity masks. No label is inferred by the host. `False/False`
+is implicit unclassified, and
 capacity overflow is displayed explicitly. There is no replay-history store,
 MCVP, or search inside the HSM.
+
+Boundary timing is split into initialization, selected-step compilation, warm
+prefix replay, catalogue compilation, catalogue HSM call, host projection, and
+rendering. Empty prefixes report zero selected-step compilation and replay.
 
 See [Selected Rollout Timing](hsm-profiler-selected-rollout-timing.md) and the
 [Preset Game Corpus](hsm-profiler-preset-game-corpus.md).

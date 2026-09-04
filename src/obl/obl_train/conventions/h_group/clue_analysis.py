@@ -24,7 +24,6 @@ from .types import (
     IDENTITY_COLORS,
     IDENTITY_RANKS,
     MAX_CARDS,
-    MAX_PREREQUISITES,
     NUM_IDENTITIES,
     ActionKind,
     _PreAction,
@@ -51,58 +50,6 @@ class ClueAnalysis:
     capacity_ok: jnp.ndarray
 
 
-def empty_clue_analysis(summary: _SafeProjection) -> ClueAnalysis:
-    """Return a cheap neutral analysis for homogeneous non-clue batches."""
-
-    batch_size = summary.early_game.shape[0]
-    hand_size = summary.hand_card_ids.shape[2]
-    lanes = (batch_size, NUM_IDENTITIES)
-    connections = (batch_size, 5)
-    prerequisites = connections + (MAX_PREREQUISITES,)
-    candidates = prerequisites + (hand_size,)
-    false = jnp.zeros((batch_size,), dtype=jnp.bool_)
-    good_touch = GoodTouchProjection(
-        follow=false,
-        violation=false,
-        focus_bad=false,
-        side_bad_by_card=jnp.zeros((batch_size, hand_size), dtype=jnp.bool_),
-        known_trash_by_card=jnp.zeros((batch_size, hand_size), dtype=jnp.bool_),
-        useful_identity_masks=jnp.zeros((batch_size, 2, hand_size), dtype=jnp.uint32),
-        source_accepted=false,
-    )
-    plan = ConnectionPlan(
-        identity=jnp.zeros(connections, dtype=jnp.int8),
-        identity_mask=jnp.zeros(connections, dtype=jnp.uint32),
-        valid=jnp.zeros(connections, dtype=jnp.bool_),
-        prerequisite_count=jnp.zeros(connections, dtype=jnp.int8),
-        prerequisite_masks=jnp.zeros(prerequisites, dtype=jnp.uint32),
-        candidate_card_ids=jnp.full(candidates, -1, dtype=jnp.int8),
-        candidate_counts=jnp.zeros(prerequisites, dtype=jnp.int8),
-        prerequisite_kinds=jnp.zeros(prerequisites, dtype=jnp.uint8),
-        prerequisite_owners=jnp.full(prerequisites, -1, dtype=jnp.int8),
-    )
-    save = SaveProjection(
-        valid=jnp.zeros(lanes, dtype=jnp.bool_),
-        supported=jnp.zeros(lanes, dtype=jnp.bool_),
-        protective=jnp.zeros(lanes, dtype=jnp.bool_),
-        five_save=jnp.zeros(lanes, dtype=jnp.bool_),
-        two_save=jnp.zeros(lanes, dtype=jnp.bool_),
-        critical_save=jnp.zeros(lanes, dtype=jnp.bool_),
-    )
-    return ClueAnalysis(
-        direct_play_lanes=jnp.zeros(lanes, dtype=jnp.bool_),
-        supported_focus_lanes=jnp.zeros(lanes, dtype=jnp.bool_),
-        connection_plan=plan,
-        connection_lanes=jnp.zeros(lanes, dtype=jnp.bool_),
-        good_touch=good_touch,
-        save=save,
-        side_bad_save_override=false,
-        effective_gtp_follow=false,
-        effective_gtp_violation=false,
-        capacity_ok=false,
-    )
-
-
 def direct_clue_routes(
     summary: _SafeProjection, pre: _PreAction
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
@@ -119,6 +66,28 @@ def direct_clue_routes(
     route_valid = is_clue[:, None] & focus_valid[:, None] & supported & playable
     recognized = jnp.any(supported, axis=1) & jnp.all(~supported | playable, axis=1)
     return route_valid, recognized & is_clue & focus_valid, supported
+
+
+def _good_touch_fact_count(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    good_touch: GoodTouchProjection,
+) -> jnp.ndarray:
+    """Return a safe upper bound on newly allocated Good Touch rows."""
+
+    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)
+    target = jnp.clip(
+        pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
+    )
+    cards = summary.hand_card_ids[batch, target]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    newly_touched = (
+        (cards >= 0)
+        & pre.touched_card_mask[batch[:, None], safe_cards]
+        & ~summary.gotten[batch[:, None], safe_cards]
+    )
+    useful = good_touch.useful_identity_masks[:, 0] != 0
+    return jnp.sum(newly_touched & useful, axis=1, dtype=jnp.int8)
 
 
 def _canonical_focus(
@@ -172,7 +141,7 @@ def _sibling_clue_pre(
     )
     sibling_is_color = ~pre.clue_is_color
     sibling_value = jnp.where(sibling_is_color, identity // 5, identity % 5)
-    support = (summary.identity_masks[:, :, None] & IDENTITY_BITS) != 0
+    support = (summary.subject_identity_masks[:, :, None] & IDENTITY_BITS) != 0
     matches = jnp.where(
         sibling_is_color[:, None],
         IDENTITY_COLORS[None, :] == sibling_value[:, None],
@@ -187,7 +156,7 @@ def _sibling_clue_pre(
     focus = _canonical_focus(summary, pre, touched)
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     safe_focus = jnp.clip(focus.astype(jnp.int32), 0, MAX_CARDS - 1)
-    focus_mask = summary.identity_masks[batch, safe_focus]
+    focus_mask = summary.subject_identity_masks[batch, safe_focus]
     action_kind = jnp.where(
         sibling_is_color,
         int(ActionKind.REVEAL_COLOR),
@@ -273,13 +242,19 @@ def analyze_clue(
     side_override = (
         exact_focus & urgent_save & side_bad & ~good_touch.focus_bad & ~clean_sibling
     )
+    save_slots = (
+        jnp.any(save.five_save, axis=1).astype(jnp.int8)
+        + jnp.any(save.two_save, axis=1).astype(jnp.int8)
+        + jnp.any(save.critical_save, axis=1).astype(jnp.int8)
+    )
     required_slots = (
         jnp.any(direct, axis=1).astype(jnp.int8)
         + unique_connection_count(plan)
-        + jnp.any(save.valid, axis=1).astype(jnp.int8)
+        + save_slots
     )
+    required_facts = _good_touch_fact_count(summary, pre, good_touch)
     capacity_ok = (required_slots <= summary.route_slots_available) & (
-        summary.good_touch_slots_available > 0
+        required_facts <= summary.good_touch_slots_available
     )
     return ClueAnalysis(
         direct_play_lanes=direct,

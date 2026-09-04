@@ -5,15 +5,13 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from .types import (
-    IDENTITY_BITS,
     MAX_CARDS,
-    NUM_IDENTITIES,
     ActionKind,
+    CardNoteKind,
     _PreAction,
     _SafeProjection,
 )
 from .route_state import card_owner_and_slot
-from .trash_semantics import trash_identity_membership
 
 
 def _known_trash_by_slot(
@@ -24,19 +22,14 @@ def _known_trash_by_slot(
     """Return grounded owner-self known-Trash truth for each hand slot."""
 
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    batch_index = batch.reshape((-1,) + (1,) * (hands.ndim - 1))
-    masks = summary.belief_masks[batch_index, safe_cards]
-    supported = (masks[..., None] & IDENTITY_BITS) != 0
-    trash = trash_identity_membership(summary)
-    query = trash.reshape(
-        (trash.shape[0],) + (1,) * (hands.ndim - 1) + (NUM_IDENTITIES,)
+    actor = jnp.clip(
+        pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
     )
-    return (
-        (hands >= 0)
-        & jnp.any(supported, axis=-1)
-        & jnp.all(~supported | query, axis=-1)
-    )
+    grounded = summary.grounded_masks[batch, actor]
+    trash = summary.card_notes.masks[
+        batch, actor, :, int(CardNoteKind.TRASH)
+    ]
+    return (hands >= 0) & (grounded != 0) & ((grounded & ~trash) == 0)
 
 
 def classify_discard(

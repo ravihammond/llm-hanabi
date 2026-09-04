@@ -6,7 +6,8 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .copy_grounding import domains_feasible, ground_domains
+from .card_notes import gather_card_values
+from .copy_grounding import repair_grounding
 from .route_state import card_owner_and_slot
 from .trash_semantics import trash_identity_mask
 from .types import (
@@ -17,6 +18,7 @@ from .types import (
     MAX_CARDS,
     NUM_IDENTITIES,
     ActionKind,
+    CardNoteKind,
     _PreAction,
     _SafeProjection,
 )
@@ -57,16 +59,23 @@ class GoodTouchProjection:
 class GoodTouchContext:
     """Reusable grounded facts for Good Touch and connections."""
 
-    actor_card_ids: jnp.ndarray
     actor_identity_domains: jnp.ndarray
-    actor_card_valid: jnp.ndarray
-    frame_identity_domains: jnp.ndarray
-    frame_card_valid: jnp.ndarray
-    frame_copy_capacities: jnp.ndarray
     base_feasible: jnp.ndarray
     actor_required_identity_mask: jnp.ndarray
     existing_gotten_counts: jnp.ndarray
     trash_identity_mask: jnp.ndarray
+
+
+@struct.dataclass
+class _ActorGrounding:
+    """Construction-only actor-first grounding and repair witness."""
+
+    card_ids: jnp.ndarray
+    identity_domains: jnp.ndarray
+    card_valid: jnp.ndarray
+    copy_capacities: jnp.ndarray
+    feasible: jnp.ndarray
+    matching: jnp.ndarray
 
 
 def _gather_hand(
@@ -80,38 +89,55 @@ def _gather_hand(
     return hand_card_ids[batch, safe_owner]
 
 
-def _gather_card_masks(masks: jnp.ndarray, cards: jnp.ndarray) -> jnp.ndarray:
+def _gather_stable_masks(masks: jnp.ndarray, cards: jnp.ndarray) -> jnp.ndarray:
     """Gather Stable Card masks for one batched hand."""
 
     batch = jnp.arange(masks.shape[0], dtype=jnp.int32)[:, None]
     return masks[batch, jnp.clip(cards, 0, MAX_CARDS - 1)]
 
 
-def _actor_frame(
-    summary: _SafeProjection,
-    pre: _PreAction,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Return actor-first current observer/subject domains and validity."""
+def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
+    """Repair the authority witness after actor-meaning restrictions."""
 
-    actor_cards = _gather_hand(summary.hand_card_ids, pre.actor)
-    actor_domains = _gather_card_masks(summary.identity_masks, actor_cards)
-    meanings = _gather_card_masks(summary.meaning_masks, actor_cards)
-    semantic_domain = jnp.bitwise_or.reduce(meanings, axis=-1)
+    grounding = summary.grounding
+    cards = _gather_hand(summary.hand_card_ids, pre.actor)
+    actor_domains = _gather_stable_masks(summary.subject_identity_masks, cards)
+    notes = gather_card_values(summary.hand_card_ids, summary.card_notes.masks, cards)
+    semantic_domain = jnp.bitwise_or.reduce(
+        notes[..., int(CardNoteKind.GOOD_TOUCH) : int(CardNoteKind.TRASH)], axis=-1
+    )
     actor_domains &= jnp.where(
         semantic_domain != 0, semantic_domain, FULL_IDENTITY_MASK
     )
-    outer_cards = _gather_hand(summary.hand_card_ids, summary.outer_observer)
-    outer_domains = _gather_card_masks(summary.identity_masks, outer_cards)
+    hand_size = cards.shape[-1]
     distinct = pre.actor != summary.outer_observer
-    domains = jnp.concatenate((actor_domains, outer_domains), axis=-1)
-    valid = jnp.concatenate(
-        (
-            actor_cards >= 0,
-            distinct[:, None] & (outer_cards >= 0),
-        ),
-        axis=-1,
+
+    def actor_first(value: jnp.ndarray) -> jnp.ndarray:
+        swapped = jnp.concatenate(
+            (value[..., hand_size:], value[..., :hand_size]), axis=-1
+        )
+        return jnp.where(distinct[:, None], swapped, value)
+
+    domains = actor_first(grounding.subject_domains)
+    valid = actor_first(grounding.subject_valid)
+    matching = actor_first(grounding.subject_matching)
+    domains = domains.at[..., :hand_size].set(actor_domains)
+    repaired = repair_grounding(
+        domains,
+        valid,
+        grounding.subject_capacities,
+        pre.active & grounding.subject_feasible,
+        matching,
+        max_repairs=hand_size,
     )
-    return actor_cards, domains, valid
+    return _ActorGrounding(
+        card_ids=cards,
+        identity_domains=repaired.identity_masks,
+        card_valid=valid,
+        copy_capacities=grounding.subject_capacities,
+        feasible=pre.active & repaired.feasible,
+        matching=repaired.matching,
+    )
 
 
 def selected_clue_geometry(
@@ -126,8 +152,8 @@ def selected_clue_geometry(
     )
     cards = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    source_domains = summary.identity_masks[batch[:, None], safe_cards]
-    recipient = summary.belief_masks[batch[:, None], safe_cards]
+    source_domains = summary.subject_identity_masks[batch[:, None], safe_cards]
+    recipient = summary.grounded_masks[batch, target]
     matches = jnp.where(
         pre.clue_is_color[:, None],
         IDENTITY_COLORS[None, :] == pre.clue_value[:, None],
@@ -166,14 +192,16 @@ def selected_clue_geometry(
 def _existing_gotten_counts(
     summary: _SafeProjection,
     pre: _PreAction,
-    context: GoodTouchContext,
+    grounding: _ActorGrounding,
 ) -> jnp.ndarray:
     """Return feasible identity support counts for already gotten cards."""
 
-    cards = context.actor_card_ids
+    cards = grounding.card_ids
+    hand_size = cards.shape[-1]
+    actor_domains = grounding.identity_domains[..., :hand_size]
     hidden_support = (
-        (context.actor_identity_domains[..., None] & IDENTITY_BITS) != 0
-    ) & context.base_feasible[:, None, None]
+        (actor_domains[..., None] & IDENTITY_BITS) != 0
+    ) & grounding.feasible[:, None, None]
     batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None]
     hidden_by_card = jnp.zeros(
         (summary.early_game.shape[0], MAX_CARDS, NUM_IDENTITIES), dtype=jnp.bool_
@@ -182,13 +210,15 @@ def _existing_gotten_counts(
         batch, jnp.where(cards >= 0, cards, MAX_CARDS)
     ].set(hidden_support, mode="drop")
     actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
-    exact_visible = (summary.identity_masks != 0) & (
-        summary.identity_masks & (summary.identity_masks - jnp.uint32(1)) == 0
+    exact_visible = (summary.subject_identity_masks != 0) & (
+        summary.subject_identity_masks
+        & (summary.subject_identity_masks - jnp.uint32(1))
+        == 0
     )
     card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
     visible_other = (card_owner >= 0) & (card_owner != actor[:, None]) & exact_visible
     visible_support = visible_other[:, :, None] & (
-        summary.identity_masks[:, :, None] == IDENTITY_BITS[None, None, :]
+        summary.subject_identity_masks[:, :, None] == IDENTITY_BITS[None, None, :]
     )
     support = hidden_by_card | visible_support
     counts = jnp.sum(
@@ -225,69 +255,78 @@ def _pack_membership(membership: jnp.ndarray) -> jnp.ndarray:
 
 
 def _required_actor_identities(
-    context: GoodTouchContext,
+    grounding: _ActorGrounding,
     actor_gotten: jnp.ndarray,
 ) -> jnp.ndarray:
     """Pack identities that some gotten actor card must contain."""
 
-    hand_size = context.actor_identity_domains.shape[-1]
-
-    def solve(_):
-        def check(identity, required):
-            bit = IDENTITY_BITS[identity]
-            restricted = jnp.where(
-                actor_gotten,
-                context.actor_identity_domains & ~bit,
-                context.actor_identity_domains,
-            )
-            frame = context.frame_identity_domains.at[:, :hand_size].set(restricted)
-            feasible = domains_feasible(
-                frame, context.frame_card_valid, context.frame_copy_capacities
-            )
-            proven = context.base_feasible & ~feasible
-            return required | jnp.where(proven, bit, jnp.uint32(0))
-
-        return jax.lax.fori_loop(
-            0,
-            NUM_IDENTITIES,
-            check,
-            jnp.zeros(context.base_feasible.shape, dtype=jnp.uint32),
-        )
-
-    return jax.lax.cond(
-        jnp.any(actor_gotten),
-        solve,
-        lambda _: jnp.zeros(context.base_feasible.shape, dtype=jnp.uint32),
-        operand=None,
+    hand_size = actor_gotten.shape[-1]
+    matching = grounding.matching[..., :hand_size]
+    assigned = jnp.where(actor_gotten, matching, jnp.int8(-1))
+    slots = jnp.arange(hand_size, dtype=jnp.int8)
+    earlier = slots[None, None, :] < slots[None, :, None]
+    repeated = jnp.any(
+        earlier & (assigned[:, :, None] == assigned[:, None, :]), axis=-1
+    )
+    query_valid = (assigned >= 0) & ~repeated
+    safe_query = jnp.clip(assigned.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    query_bits = jnp.left_shift(
+        jnp.uint32(1), safe_query.astype(jnp.uint32)
+    )
+    query_domains = jnp.broadcast_to(
+        grounding.identity_domains[:, None],
+        (grounding.identity_domains.shape[0], hand_size)
+        + grounding.identity_domains.shape[1:],
+    )
+    actor_domains = query_domains[..., :hand_size]
+    remove = query_valid[..., None] & actor_gotten[:, None, :]
+    actor_domains &= jnp.where(
+        remove, ~query_bits[..., None], jnp.bitwise_not(jnp.uint32(0))
+    )
+    query_domains = query_domains.at[..., :hand_size].set(actor_domains)
+    query_valid_cards = jnp.broadcast_to(
+        grounding.card_valid[:, None], query_domains.shape
+    )
+    query_capacities = jnp.broadcast_to(
+        grounding.copy_capacities[:, None],
+        query_domains.shape[:-1] + (NUM_IDENTITIES,),
+    )
+    query_feasible = jnp.broadcast_to(
+        grounding.feasible[:, None], query_valid.shape
+    )
+    query_matching = jnp.broadcast_to(
+        grounding.matching[:, None], query_domains.shape
+    )
+    repaired = repair_grounding(
+        query_domains,
+        query_valid_cards,
+        query_capacities,
+        query_feasible,
+        query_matching,
+        max_repairs=3,
+    )
+    proven = query_valid & grounding.feasible[:, None] & ~repaired.feasible
+    return jnp.bitwise_or.reduce(
+        jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1
     )
 
 
 def good_touch_context(summary: _SafeProjection, pre: _PreAction) -> GoodTouchContext:
     """Build reusable exact semantic facts for the current actor frame."""
 
-    cards, domains, valid = _actor_frame(summary, pre)
-    grounded = ground_domains(domains, valid, summary.frame_copy_capacities)
-    hand_size = cards.shape[-1]
-    actor_gotten = _gather_card_masks(summary.gotten, cards) & valid[..., :hand_size]
-    context = GoodTouchContext(
-        actor_card_ids=cards,
-        actor_identity_domains=grounded.identity_masks[..., :hand_size],
-        actor_card_valid=valid[..., :hand_size],
-        frame_identity_domains=grounded.identity_masks,
-        frame_card_valid=valid,
-        frame_copy_capacities=summary.frame_copy_capacities,
-        base_feasible=pre.active & grounded.feasible,
-        actor_required_identity_mask=jnp.zeros(
-            summary.early_game.shape, dtype=jnp.uint32
+    grounding = _actor_frame(summary, pre)
+    hand_size = grounding.card_ids.shape[-1]
+    actor_gotten = _gather_stable_masks(
+        summary.gotten, grounding.card_ids
+    ) & grounding.card_valid[..., :hand_size]
+    return GoodTouchContext(
+        actor_identity_domains=grounding.identity_domains[..., :hand_size],
+        base_feasible=grounding.feasible,
+        actor_required_identity_mask=_required_actor_identities(
+            grounding, actor_gotten
         ),
-        existing_gotten_counts=jnp.zeros(
-            (summary.early_game.shape[0], NUM_IDENTITIES), dtype=jnp.int8
-        ),
+        existing_gotten_counts=_existing_gotten_counts(summary, pre, grounding),
         trash_identity_mask=trash_identity_mask(summary),
-    )
-    return context.replace(
-        actor_required_identity_mask=_required_actor_identities(context, actor_gotten),
-        existing_gotten_counts=_existing_gotten_counts(summary, pre, context),
     )
 
 

@@ -1,30 +1,29 @@
-"""Exact fixed-shape grounding for Candidate Identity Masks."""
+"""Exact bit-packed grounding for Candidate Identity Masks."""
 
 from __future__ import annotations
 
+import math
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
-from flax import struct
 from jax import lax
 
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
     IDENTITY_COPY_COUNTS,
-    IDENTITY_INDEX,
     IDENTITY_RANKS,
     NUM_IDENTITIES,
 )
 
-_MATCH_BATCH_SIZE = 128
 
-
-@struct.dataclass
-class GroundedDomains:
-    """Exact marginal support of one capacitated assignment relation."""
+class GroundedDomains(NamedTuple):
+    """Exact support and one transient feasible matching."""
 
     identity_masks: jax.Array
     feasible: jax.Array
+    matching: jax.Array
 
 
 def public_copy_capacities(
@@ -38,240 +37,321 @@ def public_copy_capacities(
     return jnp.maximum(remaining, 0)
 
 
-def _identity_edges(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-) -> jax.Array:
-    """Return each valid card's available identity edges."""
-
-    return (
-        card_valid[:, None]
-        & (capacities[None, :] > 0)
-        & ((domains[:, None] & IDENTITY_BITS[None, :]) != 0)
-    )
-
-
 def _augment_matching(
-    compatible: jax.Array,
-    match_card_identity: jax.Array,
-    occupancy: jax.Array,
-    capacities: jax.Array,
-    start_card: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Find and apply one bounded capacitated augmenting path."""
-
-    card_count = compatible.shape[0]
-    card_axis = jnp.arange(card_count, dtype=jnp.int32)
-    frontier = card_axis == start_card
-    seen_cards = frontier
-    seen_identities = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.bool_)
-    parent_identity = jnp.full((card_count,), -1, dtype=jnp.int32)
-    identity_from_card = jnp.full((NUM_IDENTITIES,), -1, dtype=jnp.int32)
-    found_identity = jnp.asarray(-1, dtype=jnp.int32)
-
-    def expand(state):
-        depth, current, seen_card, seen_identity, parent, source, found = state
-        edges = current[:, None] & compatible & ~seen_identity[None, :]
-        new_identities = jnp.any(edges, axis=0)
-        source = jnp.where(new_identities, jnp.argmax(edges, axis=0), source)
-        available = new_identities & (occupancy < capacities)
-        has_available = jnp.any(available)
-        found = jnp.where((found < 0) & has_available, jnp.argmax(available), found)
-        occupied = new_identities[:, None] & (
-            IDENTITY_INDEX[:, None] == match_card_identity[None, :]
-        )
-        discovered = jnp.any(occupied, axis=0) & ~seen_card
-        parent = jnp.where(discovered, jnp.argmax(occupied, axis=0), parent)
-        return (
-            depth + 1,
-            discovered & ~has_available,
-            seen_card | discovered,
-            seen_identity | new_identities,
-            parent,
-            source,
-            found,
-        )
-
-    def can_expand(state):
-        depth, frontier_value, _, _, _, _, found = state
-        return (depth < card_count) & (found < 0) & jnp.any(frontier_value)
-
-    _, _, _, _, parent_identity, identity_from_card, found_identity = lax.while_loop(
-        can_expand,
-        expand,
-        (
-            jnp.int32(0),
-            frontier,
-            seen_cards,
-            seen_identities,
-            parent_identity,
-            identity_from_card,
-            found_identity,
-        ),
-    )
-
-    def flip(state):
-        depth, matching, identity = state
-        safe_identity = jnp.maximum(identity, 0)
-        card = identity_from_card[safe_identity]
-        safe_card = jnp.maximum(card, 0)
-        previous_identity = parent_identity[safe_card]
-        return depth + 1, matching.at[safe_card].set(identity), previous_identity
-
-    def can_flip(state):
-        depth, _, identity = state
-        return (depth < card_count) & (identity >= 0)
-
-    _, matching, _ = lax.while_loop(
-        can_flip, flip, (jnp.int32(0), match_card_identity, found_identity)
-    )
-    return matching, found_identity >= 0
-
-
-def _complete_matching(
     domains: jax.Array,
     card_valid: jax.Array,
     capacities: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return one complete identity matching and its compatibility graph."""
-
-    compatible = _identity_edges(domains, card_valid, capacities)
-    matching = jnp.full((domains.shape[0],), -1, dtype=jnp.int32)
-    occupancy = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8)
-    feasible = jnp.asarray(True, dtype=jnp.bool_)
-
-    def match_card(card, state):
-        def augment(value):
-            next_matching, found = _augment_matching(
-                compatible, value[0], value[1], capacities, card
-            )
-            next_occupancy = jnp.sum(
-                next_matching[:, None] == IDENTITY_INDEX[None, :],
-                axis=0,
-                dtype=jnp.int8,
-            )
-            return next_matching, next_occupancy, value[2] & found
-
-        return lax.cond(card_valid[card], augment, lambda value: value, state)
-
-    matching, occupancy, feasible = lax.fori_loop(
-        0, domains.shape[0], match_card, (matching, occupancy, feasible)
-    )
-    return matching, occupancy, feasible, compatible
-
-
-def _supported_identities(
-    compatible: jax.Array,
     matching: jax.Array,
-    occupancy: jax.Array,
+    loads: jax.Array,
+    spare_identities: jax.Array,
+    root: jax.Array,
+    active: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Apply one deterministic grouped-capacity augmenting path."""
+
+    card_count = domains.shape[0]
+    card_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
+    )
+    root_bit = jnp.left_shift(jnp.uint32(1), root.astype(jnp.uint32))
+    layers = jnp.zeros((card_count,), dtype=jnp.uint32)
+    initial = (
+        jnp.where(active, root_bit, jnp.uint32(0)),
+        jnp.where(active, root_bit, jnp.uint32(0)),
+        jnp.uint32(0),
+        jnp.int32(0),
+        jnp.int32(0),
+        layers,
+        jnp.asarray(False),
+    )
+
+    def expand(depth, state):
+        frontier, seen_cards, seen_ids, endpoint, end_depth, path, found = state
+        exploring = active & ~found & (frontier != 0)
+        path = path.at[depth].set(jnp.where(exploring, frontier, 0))
+        adjacent = jnp.bitwise_or.reduce(
+            jnp.where((frontier & card_bits) != 0, domains, jnp.uint32(0))
+        )
+        new_ids = jnp.where(exploring, adjacent & ~seen_ids, jnp.uint32(0))
+        free = new_ids & spare_identities
+        found_now = exploring & (free != 0)
+        free_index = jnp.argmax((free & IDENTITY_BITS) != 0).astype(jnp.int32)
+        safe_matching = jnp.clip(matching.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+        matched_bits = jnp.left_shift(jnp.uint32(1), safe_matching.astype(jnp.uint32))
+        discovered = (
+            card_valid
+            & (matching >= 0)
+            & ((matched_bits & new_ids) != 0)
+            & ((card_bits & seen_cards) == 0)
+        )
+        next_cards = jnp.bitwise_or.reduce(
+            jnp.where(discovered, card_bits, jnp.uint32(0))
+        )
+        return (
+            jnp.where(exploring & ~found_now, next_cards, jnp.uint32(0)),
+            seen_cards | jnp.where(exploring, next_cards, jnp.uint32(0)),
+            seen_ids | new_ids,
+            jnp.where(found_now, free_index, endpoint),
+            jnp.where(found_now, depth, end_depth),
+            path,
+            found | found_now,
+        )
+
+    _, _, _, endpoint, end_depth, layers, found = lax.fori_loop(
+        0, card_count, expand, initial
+    )
+
+    def flip(step, state):
+        current_matching, identity = state
+        use_step = found & (step <= end_depth)
+        depth = jnp.maximum(end_depth - step, 0)
+        safe_identity = jnp.clip(identity, 0, NUM_IDENTITIES - 1)
+        identity_bit = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
+        candidates = layers[depth] & jnp.bitwise_or.reduce(
+            jnp.where(
+                card_valid & ((domains & identity_bit) != 0),
+                card_bits,
+                jnp.uint32(0),
+            )
+        )
+        card = jnp.argmax((candidates & card_bits) != 0).astype(jnp.int32)
+        previous = current_matching[card].astype(jnp.int32)
+        changed = current_matching.at[card].set(identity.astype(jnp.int8))
+        return jnp.where(use_step, changed, current_matching), jnp.where(
+            use_step, previous, identity
+        )
+
+    matching, _ = lax.fori_loop(0, card_count, flip, (matching, endpoint))
+    safe_endpoint = jnp.clip(endpoint, 0, NUM_IDENTITIES - 1)
+    increment = jnp.where(found, jnp.int8(1), jnp.int8(0))
+    loads = loads.at[safe_endpoint].add(increment)
+    endpoint_bit = jnp.left_shift(
+        jnp.uint32(1), safe_endpoint.astype(jnp.uint32)
+    )
+    became_full = found & (loads[safe_endpoint] >= capacities[safe_endpoint])
+    spare_identities &= jnp.where(
+        became_full, ~endpoint_bit, jnp.bitwise_not(jnp.uint32(0))
+    )
+    return matching, loads, spare_identities, found
+
+
+def _supported_identity_masks(
+    domains: jax.Array,
+    card_valid: jax.Array,
     capacities: jax.Array,
+    matching: jax.Array,
+    loads: jax.Array,
     feasible: jax.Array,
 ) -> jax.Array:
-    """Return identity edges participating in a complete matching."""
+    """Return every edge belonging to a complete capacitated matching."""
 
-    card_count = compatible.shape[0]
-    safe_identity = jnp.maximum(matching, 0)
-    transitions = compatible[:, safe_identity] & (matching[None, :] >= 0)
-    reachable = transitions | jnp.eye(card_count, dtype=jnp.bool_)
+    card_count = domains.shape[0]
+    if card_count == 0:
+        return domains
+    card_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
+    )
+    safe_matching = jnp.clip(matching.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    matched_bits = jnp.left_shift(jnp.uint32(1), safe_matching.astype(jnp.uint32))
+    reach = jnp.where(card_valid, card_bits, jnp.uint32(0))
+
+    def add_edge(owner, current):
+        can_displace = card_valid & (matching[owner] >= 0) & (
+            (domains & matched_bits[owner]) != 0
+        )
+        return current | jnp.where(can_displace, card_bits[owner], jnp.uint32(0))
+
+    reach = lax.fori_loop(0, card_count, add_edge, reach)
 
     def close(pivot, current):
-        return current | (current[:, pivot, None] & current[pivot, None, :])
+        through_pivot = (current & card_bits[pivot]) != 0
+        return jnp.where(through_pivot, current | current[pivot], current)
 
-    reachable = lax.fori_loop(0, card_count, close, reachable)
-    available = occupancy < capacities
-    free_option = jnp.any(compatible & available[None, :], axis=1)
-    reaches_free = jnp.any(reachable & free_option[None, :], axis=1)
-    owners = matching[None, :] == IDENTITY_INDEX[:, None]
-    owner_proof = reaches_free[None, :] | reachable.T
-    replaceable = jnp.any(owner_proof[:, None, :] & owners[None, :, :], axis=2)
-    return (
-        compatible
-        & feasible
-        & (available[None, :] | replaceable | (matching[:, None] == IDENTITY_INDEX))
+    reach = lax.fori_loop(0, card_count, close, reach)
+    spare = jnp.bitwise_or.reduce(
+        jnp.where(loads < capacities, IDENTITY_BITS, jnp.uint32(0))
     )
-
-
-def _ground_one(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Ground one fixed-card assignment relation."""
-
-    matching, occupancy, feasible, compatible = _complete_matching(
-        domains, card_valid, capacities
+    free_cards = jnp.bitwise_or.reduce(
+        jnp.where(card_valid & ((domains & spare) != 0), card_bits, jnp.uint32(0))
     )
-    supported = _supported_identities(
-        compatible, matching, occupancy, capacities, feasible
-    )
-    masks = jnp.bitwise_or.reduce(
-        jnp.where(supported, IDENTITY_BITS[None, :], jnp.uint32(0)),
-        axis=1,
-    )
-    return jnp.where(card_valid & feasible, masks, jnp.uint32(0)), feasible
-
-
-def _feasible_one(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-) -> jax.Array:
-    """Test one fixed-card assignment relation."""
-
-    return _complete_matching(domains, card_valid, capacities)[2]
-
-
-def _homogeneous_grounding(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-) -> tuple[GroundedDomains, jax.Array]:
-    """Solve frames whose valid cards all share one domain."""
-
-    common = jnp.bitwise_or.reduce(
-        jnp.where(card_valid, domains, jnp.uint32(0)), axis=-1
-    )
-    homogeneous = jnp.all(~card_valid | (domains == common[..., None]), axis=-1)
-    members = (common[..., None] & IDENTITY_BITS) != 0
-    supported = jnp.bitwise_or.reduce(
-        jnp.where(members & (capacities > 0), IDENTITY_BITS, jnp.uint32(0)),
-        axis=-1,
-    )
-    available = jnp.sum(
-        jnp.where(members, capacities, jnp.int8(0)), axis=-1, dtype=jnp.int16
-    )
-    required = jnp.sum(card_valid, axis=-1, dtype=jnp.int16)
-    feasible = available >= required
-    masks = jnp.where(
-        card_valid & feasible[..., None], supported[..., None], jnp.uint32(0)
-    )
-    return GroundedDomains(masks, feasible), homogeneous
-
-
-def domains_feasible(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-) -> jax.Array:
-    """Return whether every valid card has a complete assignment."""
-
-    simple, homogeneous = _homogeneous_grounding(domains, card_valid, capacities)
-
-    def solve_exact(_):
-        card_count = domains.shape[-1]
-        flat_domains = domains.reshape((-1, card_count))
-        flat_valid = card_valid.reshape((-1, card_count))
-        flat_capacities = capacities.reshape((-1, NUM_IDENTITIES))
-        feasible = lax.map(
-            lambda frame: _feasible_one(*frame),
-            (flat_domains, flat_valid, flat_capacities),
-            batch_size=_MATCH_BATCH_SIZE,
+    reaches_free = jnp.bitwise_or.reduce(
+        jnp.where(
+            card_valid & ((reach & free_cards) != 0), card_bits, jnp.uint32(0)
         )
-        return feasible.reshape(domains.shape[:-1])
+    )
 
-    return lax.cond(
-        jnp.all(homogeneous), lambda _: simple.feasible, solve_exact, operand=None
+    def support(card, masks):
+        predecessors = jnp.bitwise_or.reduce(
+            jnp.where(
+                card_valid & ((reach & card_bits[card]) != 0),
+                card_bits,
+                jnp.uint32(0),
+            )
+        )
+        displaceable = predecessors | reaches_free
+        replaceable = jnp.bitwise_or.reduce(
+            jnp.where(
+                card_valid & (matching >= 0) & ((displaceable & card_bits) != 0),
+                matched_bits,
+                jnp.uint32(0),
+            )
+        )
+        supported = domains[card] & (spare | replaceable | matched_bits[card])
+        publish = feasible & card_valid[card]
+        return masks.at[card].set(jnp.where(publish, supported, jnp.uint32(0)))
+
+    return lax.fori_loop(
+        0, card_count, support, jnp.zeros((card_count,), dtype=jnp.uint32)
+    )
+
+
+def _ground_frame(
+    domains: jax.Array,
+    card_valid: jax.Array,
+    capacities: jax.Array,
+) -> GroundedDomains:
+    """Ground one jointly constrained hidden-card frame."""
+
+    card_count = domains.shape[0]
+    if card_count == 0:
+        return GroundedDomains(domains, jnp.asarray(True), jnp.zeros((0,), jnp.int8))
+    positive = jnp.bitwise_or.reduce(
+        jnp.where(capacities > 0, IDENTITY_BITS, jnp.uint32(0))
+    )
+    domains = jnp.where(card_valid, domains & positive, jnp.uint32(0))
+    matching = jnp.full((card_count,), -1, dtype=jnp.int8)
+    loads = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8)
+
+    def assign(card, state):
+        current, current_loads, spare, feasible = state
+        active = feasible & card_valid[card]
+        current, current_loads, spare, found = _augment_matching(
+            domains,
+            card_valid,
+            capacities,
+            current,
+            current_loads,
+            spare,
+            card,
+            active,
+        )
+        return current, current_loads, spare, feasible & (~card_valid[card] | found)
+
+    matching, loads, _, feasible = lax.fori_loop(
+        0, card_count, assign, (matching, loads, positive, jnp.asarray(True))
+    )
+    supported = _supported_identity_masks(
+        domains, card_valid, capacities, matching, loads, feasible
+    )
+    matching = jnp.where(feasible & card_valid, matching, jnp.int8(-1))
+    return GroundedDomains(supported, feasible, matching)
+
+
+def _repair_frame(
+    domains: jax.Array,
+    card_valid: jax.Array,
+    capacities: jax.Array,
+    base_feasible: jax.Array,
+    base_matching: jax.Array,
+    max_repairs: int,
+) -> GroundedDomains:
+    """Repair one matching after candidate edges have been deleted."""
+
+    card_count = domains.shape[0]
+    if card_count == 0:
+        return GroundedDomains(domains, base_feasible, jnp.zeros((0,), jnp.int8))
+    positive = jnp.bitwise_or.reduce(
+        jnp.where(capacities > 0, IDENTITY_BITS, jnp.uint32(0))
+    )
+    domains = jnp.where(card_valid, domains & positive, jnp.uint32(0))
+    safe_base = jnp.clip(base_matching.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    base_bits = jnp.left_shift(jnp.uint32(1), safe_base.astype(jnp.uint32))
+    retained = (
+        base_feasible
+        & card_valid
+        & (base_matching >= 0)
+        & (base_matching < NUM_IDENTITIES)
+        & ((domains & base_bits) != 0)
+    )
+    matching = jnp.where(retained, base_matching.astype(jnp.int8), jnp.int8(-1))
+    loads = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8)
+
+    def count(card, current):
+        identity = jnp.clip(matching[card].astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+        increment = jnp.where(matching[card] >= 0, jnp.int8(1), jnp.int8(0))
+        return current.at[identity].add(increment)
+
+    loads = lax.fori_loop(0, card_count, count, loads)
+    spare = jnp.bitwise_or.reduce(
+        jnp.where(loads < capacities, IDENTITY_BITS, jnp.uint32(0))
+    )
+
+    def repair(_, state):
+        current, current_loads, current_spare, feasible = state
+        unmatched = card_valid & (current < 0)
+        present = jnp.any(unmatched)
+        root = jnp.argmax(unmatched).astype(jnp.int32)
+        current, current_loads, current_spare, found = _augment_matching(
+            domains,
+            card_valid,
+            capacities,
+            current,
+            current_loads,
+            current_spare,
+            root,
+            feasible & present,
+        )
+        return (
+            current,
+            current_loads,
+            current_spare,
+            feasible & (~present | found),
+        )
+
+    matching, loads, _, feasible = lax.fori_loop(
+        0,
+        max_repairs,
+        repair,
+        (matching, loads, spare, base_feasible),
+    )
+    feasible &= ~jnp.any(card_valid & (matching < 0))
+    supported = _supported_identity_masks(
+        domains, card_valid, capacities, matching, loads, feasible
+    )
+    matching = jnp.where(feasible & card_valid, matching, jnp.int8(-1))
+    return GroundedDomains(supported, feasible, matching)
+
+
+def _flatten_inputs(
+    domains: jax.Array,
+    card_valid: jax.Array,
+    capacities: jax.Array,
+) -> tuple[tuple[int, ...], int, jax.Array, jax.Array, jax.Array]:
+    """Flatten independent leading coordinates into one frame axis."""
+
+    leading_shape = domains.shape[:-1]
+    card_count = domains.shape[-1]
+    frame_count = math.prod(leading_shape)
+    return (
+        leading_shape,
+        card_count,
+        domains.reshape((frame_count, card_count)),
+        card_valid.reshape((frame_count, card_count)),
+        capacities.reshape((frame_count, NUM_IDENTITIES)),
+    )
+
+
+def _reshape_result(
+    result: GroundedDomains,
+    leading_shape: tuple[int, ...],
+    card_count: int,
+) -> GroundedDomains:
+    """Restore independent leading coordinates after frame grounding."""
+
+    return GroundedDomains(
+        identity_masks=result.identity_masks.reshape((*leading_shape, card_count)),
+        feasible=result.feasible.reshape(leading_shape),
+        matching=result.matching.reshape((*leading_shape, card_count)),
     )
 
 
@@ -280,23 +360,46 @@ def ground_domains(
     card_valid: jax.Array,
     capacities: jax.Array,
 ) -> GroundedDomains:
-    """Return identities occurring in at least one complete assignment."""
+    """Ground jointly constrained card domains over all leading frames."""
 
-    simple, homogeneous = _homogeneous_grounding(domains, card_valid, capacities)
+    leading, card_count, flat_domains, flat_valid, flat_capacities = _flatten_inputs(
+        domains, card_valid, capacities
+    )
+    result = jax.vmap(_ground_frame)(flat_domains, flat_valid, flat_capacities)
+    return _reshape_result(result, leading, card_count)
 
-    def solve_exact(_):
-        card_count = domains.shape[-1]
-        flat_domains = domains.reshape((-1, card_count))
-        flat_valid = card_valid.reshape((-1, card_count))
-        flat_capacities = capacities.reshape((-1, NUM_IDENTITIES))
-        masks, feasible = lax.map(
-            lambda frame: _ground_one(*frame),
-            (flat_domains, flat_valid, flat_capacities),
-            batch_size=_MATCH_BATCH_SIZE,
+
+def repair_grounding(
+    domains: jax.Array,
+    card_valid: jax.Array,
+    capacities: jax.Array,
+    base_feasible: jax.Array,
+    base_matching: jax.Array,
+    *,
+    max_repairs: int,
+) -> GroundedDomains:
+    """Repair matching witnesses after domain edges are deleted."""
+
+    leading, card_count, flat_domains, flat_valid, flat_capacities = _flatten_inputs(
+        domains, card_valid, capacities
+    )
+    frame_count = math.prod(leading)
+    flat_feasible = base_feasible.reshape((frame_count,))
+    flat_matching = base_matching.reshape((frame_count, card_count))
+    result = jax.vmap(
+        lambda domain, valid, capacity, feasible, matching: _repair_frame(
+            domain,
+            valid,
+            capacity,
+            feasible,
+            matching,
+            max_repairs,
         )
-        return GroundedDomains(
-            identity_masks=masks.reshape(domains.shape),
-            feasible=feasible.reshape(domains.shape[:-1]),
-        )
-
-    return lax.cond(jnp.all(homogeneous), lambda _: simple, solve_exact, operand=None)
+    )(
+        flat_domains,
+        flat_valid,
+        flat_capacities,
+        flat_feasible,
+        flat_matching,
+    )
+    return _reshape_result(result, leading, card_count)

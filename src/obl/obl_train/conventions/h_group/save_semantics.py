@@ -27,6 +27,9 @@ class SaveProjection:
     valid: jnp.ndarray
     supported: jnp.ndarray
     protective: jnp.ndarray
+    five_class: jnp.ndarray
+    two_class: jnp.ndarray
+    critical_class: jnp.ndarray
     five_save: jnp.ndarray
     two_save: jnp.ndarray
     critical_save: jnp.ndarray
@@ -78,7 +81,9 @@ def _two_save_eligible(
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
     other_live = (card_owner >= 0) & (card_axis[None, :] != pre.focus_card_id[:, None])
-    support = summary.identity_masks[:, :, None] == identity_bits[None, None, :]
+    support = (
+        summary.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
+    )
     visible_other = other_live[:, :, None] & support
 
     hands = summary.hand_card_ids
@@ -145,6 +150,9 @@ def save_principle_lanes(
         valid=valid,
         supported=supported,
         protective=protective,
+        five_class=five_save & ~trash,
+        two_class=two_save & ~trash,
+        critical_class=critical,
         five_save=eligible & five_save,
         two_save=eligible & two_save,
         critical_save=eligible & critical,

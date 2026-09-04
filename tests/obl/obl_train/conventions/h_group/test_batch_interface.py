@@ -209,22 +209,46 @@ def test_live_high_variant_selects_the_exact_full_width_dispatch() -> None:
     keys = jax.random.split(jax.random.PRNGKey(13), 1)
     _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
     machine = HSM(topology)
-    state = machine.initialize(before)
-    state = state.replace(
-        variant_outer=state.variant_outer.at[0, 8].set(0),
-        variant_guard_masks=state.variant_guard_masks.at[0, 8].set(
-            state.variant_guard_masks[0, 0]
+    root_state = machine.initialize(before)
+    state = root_state.replace(
+        variant_outer=root_state.variant_outer.at[0, 10].set(0),
+        variant_guard_masks=root_state.variant_guard_masks.at[0, 10].set(
+            root_state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 8].set(True),
+        variant_early_game=root_state.variant_early_game.at[0, 10].set(True),
     )
     arguments = (state, before, after, selected, jnp.asarray([True]), dones["__all__"])
+    root_arguments = (
+        root_state,
+        before,
+        after,
+        selected,
+        jnp.asarray([True]),
+        dones["__all__"],
+    )
 
     tiered = machine.step_selected(*arguments)
     full = _step_selected_width(machine, *arguments, 32)
+    executable = jax.jit(machine.step_selected).lower(*root_arguments).compile()
+    compiled_root = executable(*root_arguments)
+    compiled_full = executable(*arguments)
 
     assert all(
         jnp.array_equal(observed, expected)
         for observed, expected in zip(jax.tree.leaves(tiered), jax.tree.leaves(full))
+    )
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(
+            jax.tree.leaves(compiled_root),
+            jax.tree.leaves(machine.step_selected(*root_arguments)),
+        )
+    )
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(
+            jax.tree.leaves(compiled_full), jax.tree.leaves(full)
+        )
     )
 
 

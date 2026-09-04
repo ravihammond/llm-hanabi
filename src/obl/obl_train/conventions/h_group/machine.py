@@ -16,7 +16,6 @@ from .authority import (
 )
 from .clue_analysis import ClueAnalysis, analyze_clue
 from .clue_update import apply_following_clue, prepare_following_clue_variants
-from .copy_grounding import public_copy_capacities
 from .discard_semantics import classify_discard
 from .early_game_semantics import early_alternative_exists
 from .good_touch_semantics import good_touch_context
@@ -24,6 +23,7 @@ from .hierarchy import RuleKind, empty_rule_bits, reduce_hierarchy
 from .perspective_state import (
     advance_variant_hands,
     clear_good_touch_cards,
+    condition_revealed_variants,
     merge_variants,
     restrict_variant_guards,
 )
@@ -31,7 +31,6 @@ from .play_semantics import play_reasons
 from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
 from .route_state import card_owner_and_slot
 from .topology import Topology
-from .trash_semantics import unreachable_identity_mask
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
@@ -39,10 +38,10 @@ from .types import (
     MAX_CARDS,
     MAX_OBSERVER_VARIANTS,
     ActionKind,
+    CardNoteKind,
     HSMClassification,
     HSMState,
     HSMUpdate,
-    MeaningKind,
     _PreAction,
     _SafeProjection,
 )
@@ -86,10 +85,8 @@ class _ProfilerEvidence(NamedTuple):
     five_save_meaning: jax.Array
     two_save_meaning: jax.Array
     critical_save_meaning: jax.Array
-    belief_identity_masks: jax.Array
-    belief_reason_masks: jax.Array
-    belief_trash_masks: jax.Array
-    belief_critical_masks: jax.Array
+    card_note_masks: jax.Array
+    play_ready: jax.Array
     capacity_overflow: jax.Array
 
 
@@ -103,6 +100,27 @@ class _ProfiledClassification(NamedTuple):
 def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection:
     """Broadcast only safe projections over the action axis."""
 
+    grounding = views.grounding
+
+    def empty(value: jax.Array) -> jax.Array:
+        return value[..., :0]
+
+    views = views.replace(
+        grounding=grounding.replace(
+            subject_domains=empty(grounding.subject_domains),
+            subject_valid=empty(grounding.subject_valid),
+            subject_capacities=empty(grounding.subject_capacities),
+            subject_matching=empty(grounding.subject_matching),
+            observer_domains=empty(grounding.observer_domains),
+            observer_valid=empty(grounding.observer_valid),
+            observer_capacities=empty(grounding.observer_capacities),
+            observer_matching=empty(grounding.observer_matching),
+            recipient_domains=empty(grounding.recipient_domains),
+            recipient_valid=empty(grounding.recipient_valid),
+            recipient_capacities=empty(grounding.recipient_capacities),
+            recipient_matching=empty(grounding.recipient_matching),
+        )
+    )
     batch_size, variant_count = views.variant_active.shape
 
     def flatten(value: jax.Array) -> jax.Array:
@@ -164,7 +182,7 @@ def _action_variant_arrays(
     )[..., 0]
     focus_card = jnp.where(focus_slot >= 0, focus_card, -1).astype(jnp.int8)
     identity = jnp.broadcast_to(
-        views.identity_masks[:, None],
+        views.subject_identity_masks[:, None],
         (batch_size, action_width, variants, MAX_CARDS),
     )
     focus_mask = jnp.take_along_axis(
@@ -253,19 +271,20 @@ def _response_rule_bits(
 ) -> tuple[jax.Array, jax.Array]:
     """Emit hard Prompt/Finesse response and Save-discard evidence."""
 
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)[:, None, None]
     hands = view.hand_card_ids
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    meanings = view.meaning_masks[batch, safe_cards]
-    prompt_cards = (hands >= 0) & (meanings[..., int(MeaningKind.PROMPT)] != 0)
-    finesse_cards = (hands >= 0) & (meanings[..., int(MeaningKind.FINESSE)] != 0)
-    save_cards = (hands >= 0) & (meanings[..., int(MeaningKind.SAVE)] != 0)
+    notes = view.card_notes.masks
+    prompt_cards = (hands >= 0) & (notes[..., int(CardNoteKind.PROMPT)] != 0)
+    finesse_cards = (hands >= 0) & (notes[..., int(CardNoteKind.FINESSE)] != 0)
+    protected_masks = jnp.bitwise_or.reduce(
+        notes[..., int(CardNoteKind.FIVE_SAVE) : int(CardNoteKind.TRASH)], axis=-1
+    )
+    protected_cards = (hands >= 0) & (protected_masks != 0)
     prompt = jnp.any(prompt_cards, axis=(1, 2))
     finesse = ~prompt & jnp.any(finesse_cards, axis=(1, 2))
     selected = hands == pre.card_id[:, None, None]
     selected_prompt = jnp.any(selected & prompt_cards, axis=(1, 2))
     selected_finesse = jnp.any(selected & finesse_cards, axis=(1, 2))
-    selected_save = jnp.any(selected & save_cards, axis=(1, 2))
+    selected_save = jnp.any(selected & protected_cards, axis=(1, 2))
     is_play = pre.action_kind == int(ActionKind.PLAY)
     is_discard = pre.action_kind == int(ActionKind.DISCARD)
     trash_exception = is_discard & known_trash
@@ -434,20 +453,12 @@ def _classify_action_matrix(
     boundary_pre = _boundary_pre(boundary_view, boundary_actor)
     boundary_context = good_touch_context(boundary_view, boundary_pre)
     pre = _build_pre(views, actions, legal_mask)
-    needs_early_check = jnp.any(
-        pre.active & (pre.action_kind == int(ActionKind.DISCARD)) & pre.view.early_game
-    )
-    alternatives = jax.lax.cond(
-        needs_early_check,
-        lambda _: early_alternative_exists(
-            boundary_view,
-            boundary_pre,
-            topology,
-            boundary_context,
-            views.variant_active.shape,
-        ),
-        lambda _: jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
-        operand=None,
+    alternatives = early_alternative_exists(
+        boundary_view,
+        boundary_pre,
+        topology,
+        boundary_context,
+        views.variant_active.shape,
     )
     qualifying = jnp.broadcast_to(alternatives[:, None], views.variant_active.shape)
     qualifying = jnp.broadcast_to(
@@ -497,50 +508,29 @@ def _variant_all(value: jax.Array, work: _ClassificationWork) -> jax.Array:
     )
 
 
-def _belief_evidence(views: _SafeProjection) -> tuple[jax.Array, ...]:
-    """Project all modeled self-beliefs across the acting observer's variants."""
+def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
+    """Marginalize the core notes over the acting observer's variants."""
 
-    batch_size, variants = views.variant_active.shape
-    hands = views.hand_card_ids
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None, None]
-    variant = jnp.arange(variants, dtype=jnp.int32)[None, :, None, None]
-    gathered_identities = views.belief_masks[batch, variant, safe_cards]
-    gathered_reasons = views.meaning_masks[batch, variant, safe_cards]
-    gathered_gotten = views.gotten[batch, variant, safe_cards]
-    valid = views.variant_active[..., None, None] & (hands >= 0)
-    belief_masks = jnp.bitwise_or.reduce(
-        jnp.where(valid, gathered_identities, jnp.uint32(0)), axis=1
+    active = views.variant_active & (
+        views.outer_observer == views.subject_player
     )
-    reason_masks = jnp.bitwise_or.reduce(
-        jnp.where(valid[..., None], gathered_reasons, jnp.uint32(0)), axis=1
+    notes = jnp.bitwise_or.reduce(
+        jnp.where(
+            active[..., None, None, None],
+            views.card_notes.masks,
+            jnp.uint32(0),
+        ),
+        axis=1,
     )
-    gotten_masks = jnp.any(valid & gathered_gotten, axis=1)
-    exact = (belief_masks != 0) & (belief_masks & (belief_masks - jnp.uint32(1)) == 0)
-    copies = jnp.sum(
-        gotten_masks[..., None]
-        & exact[..., None]
-        & (belief_masks[..., None] == IDENTITY_BITS),
-        axis=2,
+    ready = jnp.bitwise_or.reduce(
+        jnp.where(
+            active[..., None, None],
+            views.card_notes.play_ready,
+            jnp.uint32(0),
+        ),
+        axis=1,
     )
-    duplicate = jnp.bitwise_or.reduce(
-        jnp.where(copies >= 2, IDENTITY_BITS, jnp.uint32(0)), axis=2
-    )
-    fireworks = views.public_fireworks[:, 0]
-    discards = views.public_discards[:, 0]
-    trash = unreachable_identity_mask(fireworks, discards)[:, None] | duplicate
-    remaining = public_copy_capacities(fireworks, discards)
-    playable = fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
-    critical_membership = (
-        (remaining[:, None, :] == 1)
-        & (IDENTITY_RANKS[None, None, :] != 4)
-        & ~playable[:, None, :]
-        & ((trash[..., None] & IDENTITY_BITS) == 0)
-    )
-    critical = jnp.bitwise_or.reduce(
-        jnp.where(critical_membership, IDENTITY_BITS, jnp.uint32(0)), axis=2
-    )
-    return belief_masks, reason_masks, trash, critical
+    return notes, ready
 
 
 def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
@@ -569,9 +559,7 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
     finesse = jnp.any(plan_active & (plan.prerequisite_kinds == 4), axis=(1, 2))
     direct = jnp.any(variant.analysis.direct_play_lanes, axis=1)
     connected = jnp.any(variant.analysis.connection_lanes, axis=1)
-    belief_masks, reason_masks, belief_trash, belief_critical = _belief_evidence(
-        work.views
-    )
+    card_notes, play_ready = _profile_card_notes(work.views)
     del focus
     rule_shape = work.shape + (len(RuleKind),)
     active = variant.pre.active.reshape(work.shape)
@@ -597,10 +585,8 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
         _variant_any(jnp.any(variant.analysis.save.five_save, axis=1), work),
         _variant_any(jnp.any(variant.analysis.save.two_save, axis=1), work),
         _variant_any(jnp.any(variant.analysis.save.critical_save, axis=1), work),
-        belief_masks,
-        reason_masks,
-        belief_trash,
-        belief_critical,
+        card_notes,
+        play_ready,
         work.result.capacity_overflow,
     )
 
@@ -677,6 +663,7 @@ def _advance_variant_early_game(
 def _apply_following_views(
     state: HSMState,
     work: _ClassificationWork,
+    selected_accepted: jax.Array,
     selected_follows: jax.Array,
     topology: Topology,
 ) -> HSMState:
@@ -688,6 +675,7 @@ def _apply_following_views(
     flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
     valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
     flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
+    flat_accepted = selected_accepted[flat_batch] & valid_outer & flat_pre.active
     source = flat_pre.active & (
         flat_pre.view.outer_observer == flat_pre.view.subject_player
     )
@@ -698,8 +686,18 @@ def _apply_following_views(
     good_touch_trusted = jnp.all(~source | source_good_touch, axis=1)
     good_touch_trusted &= jnp.any(source, axis=1)
     follows = flat_follows.reshape(batch_size, variants)
-    prepared, memberships, filters = prepare_following_clue_variants(
-        state, flat_pre, work.variants.analysis, flat_follows, batch_size
+    grounding = jax.tree.map(
+        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
+        work.views.grounding,
+    )
+    prepared, memberships, filters, recipient_masks = prepare_following_clue_variants(
+        state,
+        flat_pre,
+        work.variants.analysis,
+        grounding,
+        flat_accepted,
+        flat_follows,
+        batch_size,
     )
     group_count = memberships.shape[2]
     flat_memberships = memberships.reshape(batch_size, -1)
@@ -721,6 +719,9 @@ def _apply_following_views(
         analysis = _gather_selected_variant(
             work.variants.analysis, parent, batch_size, variants
         )
+        recipient = _gather_selected_variant(
+            recipient_masks, parent, batch_size, variants
+        )
         return apply_following_clue(
             current,
             pre,
@@ -729,6 +730,7 @@ def _apply_following_views(
             flat_memberships[batch, safe_candidate],
             good_touch_trusted,
             filters[batch, parent, group],
+            recipient,
         )
 
     return jax.lax.fori_loop(0, MAX_OBSERVER_VARIANTS, apply, prepared)
@@ -826,21 +828,21 @@ def _step_selected_width(
         transition,
     )
     lifecycle = _advance_variant_early_game(lifecycle, work, transition.accepted)
-    following_clue = (
-        transition.accepted
-        & work.result.follows[:, 0]
-        & (selected_pre.action_kind >= int(ActionKind.REVEAL_COLOR))
-    )
-    semantic = jax.lax.cond(
-        jnp.any(following_clue),
-        lambda current: _apply_following_views(
-            current,
-            work,
-            work.result.follows[:, 0],
-            machine.topology,
-        ),
-        lambda current: current,
+    semantic = _apply_following_views(
         lifecycle,
+        work,
+        transition.accepted,
+        work.result.follows[:, 0],
+        machine.topology,
+    )
+    semantic = condition_revealed_variants(
+        semantic,
+        actor=actor,
+        removed_slot=transition.removed_slot,
+        revealed_identity=transition.revealed_identity,
+        accepted=transition.accepted,
+        observer_domains=work.views.grounding.observer_domains,
+        variant_limit=variant_limit,
     )
     allocation_failed = (
         (semantic.capacity_overflow & ~state.capacity_overflow)

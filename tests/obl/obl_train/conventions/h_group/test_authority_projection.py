@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -10,11 +12,49 @@ import pytest
 from llm_hanabi.game_seed import key_from_game_seed
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.authority import _project_safe_actions
+from obl.obl_train.conventions.h_group.copy_grounding import (
+    ground_domains,
+    repair_grounding,
+)
+from obl.obl_train.conventions.h_group.good_touch_semantics import good_touch_context
 from obl.obl_train.conventions.h_group.machine import (
+    _boundary_pre,
     _classify_action_matrix,
     _evaluate_actions_profiled,
 )
 from obl.obl_train.conventions.h_group.topology import Topology
+from obl.obl_train.conventions.h_group.types import CardNoteKind
+
+
+def _brute_required_identity_mask(
+    domains: list[int],
+    valid: list[bool],
+    capacities: list[int],
+    gotten: list[bool],
+) -> int:
+    """Enumerate complete assignments and intersect gotten-group identities."""
+
+    cards = [card for card, is_valid in enumerate(valid) if is_valid]
+    choices = [
+        [identity for identity in range(25) if domains[card] & (1 << identity)]
+        for card in cards
+    ]
+    required: set[int] | None = None
+    for assignment in itertools.product(*choices):
+        counts = [0] * 25
+        for identity in assignment:
+            counts[identity] += 1
+        if any(count > capacity for count, capacity in zip(counts, capacities)):
+            continue
+        present = {
+            identity
+            for card, identity in zip(cards, assignment)
+            if gotten[card]
+        }
+        required = present if required is None else required & present
+
+    assert required is not None, "test relation must have a complete assignment"
+    return sum(1 << identity for identity in required)
 
 
 def test_standard_topologies_have_exact_action_geometry() -> None:
@@ -35,6 +75,44 @@ def test_standard_topologies_have_exact_action_geometry() -> None:
         4: (4, 39, 38),
         5: (4, 49, 48),
     }
+
+
+@pytest.mark.parametrize("num_players", (2, 3, 4, 5))
+@pytest.mark.jax
+def test_every_topology_projects_all_observer_owner_frames(
+    num_players: int,
+) -> None:
+    """Every topology grounds its complete observer-by-owner frame grid."""
+
+    environment = jaxmarl.make(
+        "hanabi", num_agents=num_players, shuffle_player_order=False
+    )
+    _, authority = environment.reset(jax.random.PRNGKey(num_players))
+    authority = jax.tree.map(lambda value: value[None], authority)
+    topology = Topology.standard(num_players)
+    state = HSM(topology).initialize(authority)
+
+    views, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=num_players,
+    )
+
+    assert views.grounded_masks.shape == (
+        1,
+        num_players,
+        num_players,
+        topology.hand_size,
+    )
+    assert views.grounding.subject_domains.shape == (
+        1,
+        num_players,
+        2 * topology.hand_size,
+    )
+    assert views.variant_active.tolist() == [[True] * num_players]
 
 
 @pytest.mark.jax
@@ -140,12 +218,12 @@ def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None
 
     assert jnp.array_equal(first_actions.touched_slots, second_actions.touched_slots)
     assert (
-        first_views.identity_masks[0, 1, bob_card]
-        == second_views.identity_masks[0, 1, bob_card]
+        first_views.subject_identity_masks[0, 1, bob_card]
+        == second_views.subject_identity_masks[0, 1, bob_card]
     )
     assert (
-        first_views.identity_masks[0, 2, bob_card]
-        != second_views.identity_masks[0, 2, bob_card]
+        first_views.subject_identity_masks[0, 2, bob_card]
+        != second_views.subject_identity_masks[0, 2, bob_card]
     )
 
     first_work = _classify_action_matrix(
@@ -198,6 +276,122 @@ def test_selected_all_observer_projection_contains_each_outer_model_once() -> No
 
 
 @pytest.mark.jax
+def test_safe_projection_returns_batch_aligned_repairable_subject_witnesses() -> None:
+    """Subject frame witnesses can be repaired without reprojecting authority."""
+
+    environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
+    keys = jax.random.split(jax.random.PRNGKey(43), 2)
+    _, authority = jax.vmap(environment.reset)(keys)
+    authority = authority.replace(
+        cur_player_idx=jax.nn.one_hot(jnp.asarray([0, 1]), 3, dtype=jnp.float32)
+    )
+    topology = Topology.standard(3)
+    state = HSM(topology).initialize(authority)
+
+    views, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.zeros((2, 1), dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=3,
+    )
+
+    grounding = views.grounding
+    assert grounding.subject_domains.shape == (2, 3, 10)
+    assert grounding.subject_matching.shape == (2, 3, 10)
+    matched = grounding.subject_matching[..., 0].astype(jnp.int32)
+    matched_bit = jnp.left_shift(
+        jnp.uint32(1), jnp.maximum(matched, 0).astype(jnp.uint32)
+    )
+    restricted = grounding.subject_domains.at[..., 0].set(
+        grounding.subject_domains[..., 0] & ~matched_bit
+    )
+    repaired = repair_grounding(
+        restricted,
+        grounding.subject_valid,
+        grounding.subject_capacities,
+        grounding.subject_feasible,
+        grounding.subject_matching,
+        max_repairs=1,
+    )
+    fresh = ground_domains(
+        restricted,
+        grounding.subject_valid,
+        grounding.subject_capacities,
+    )
+
+    assert repaired.feasible.tolist() == fresh.feasible.tolist()
+    assert repaired.identity_masks.tolist() == fresh.identity_masks.tolist()
+
+    work = _classify_action_matrix(
+        state,
+        authority,
+        jnp.zeros((2, 1), dtype=jnp.int32),
+        jnp.ones((2, 1), dtype=jnp.bool_),
+        topology,
+        all_outer=True,
+        variant_limit=3,
+    )
+    action_grounding = work.variants.pre.view.grounding
+    assert action_grounding.subject_domains.shape == (6, 0)
+    assert action_grounding.subject_matching.shape == (6, 0)
+
+
+@pytest.mark.jax
+def test_required_actor_identities_match_complete_assignment_enumeration() -> None:
+    """Witness repair finds identities required only by gotten-card capacity."""
+
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(47))
+    red_or_yellow_one = (
+        jax.nn.one_hot(0, 25, dtype=jnp.float32)
+        + jax.nn.one_hot(5, 25, dtype=jnp.float32)
+    )
+    visible_hand = jax.nn.one_hot(
+        jnp.arange(20, 25), 25, dtype=jnp.float32
+    ).reshape(5, 5, 5)
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[1].set(visible_hand),
+        card_knowledge=authority.card_knowledge.at[0].set(
+            jnp.broadcast_to(red_or_yellow_one, (5, 25))
+        ),
+        ranks_revealed=authority.ranks_revealed.at[0, :, 0].set(1),
+    )
+    authority = jax.tree.map(lambda value: value[None], authority)
+    topology = Topology.standard(2)
+    state = HSM(topology).initialize(authority)
+    views, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=1,
+    )
+    view = jax.tree.map(lambda value: value[:, 0], views)
+    actor = jnp.zeros((1,), dtype=jnp.int8)
+    context = good_touch_context(view, _boundary_pre(view, actor))
+    grounding = view.grounding
+    actor_cards = view.hand_card_ids[0, 0]
+    actor_gotten = view.gotten[0, actor_cards]
+    frame_gotten = jnp.concatenate(
+        (actor_gotten, jnp.zeros_like(actor_gotten)), axis=0
+    )
+    expected = _brute_required_identity_mask(
+        [int(mask) for mask in grounding.subject_domains[0]],
+        [bool(value) for value in grounding.subject_valid[0]],
+        [int(value) for value in grounding.subject_capacities[0]],
+        [bool(value) for value in frame_gotten],
+    )
+    both_identities = (1 << 0) | (1 << 5)
+
+    assert grounding.subject_domains[0, :5].tolist() == [both_identities] * 5
+    assert expected == both_identities
+    assert int(context.actor_required_identity_mask[0]) == expected
+
+
+@pytest.mark.jax
 def test_profiler_marginal_uses_actor_guards_and_other_owner_beliefs() -> None:
     """Presentation projects exact actor variants without exposing other hands."""
 
@@ -219,9 +413,25 @@ def test_profiler_marginal_uses_actor_guards_and_other_owner_beliefs() -> None:
         jnp.asarray([[True]]),
         topology,
     )
+    views, _ = _project_safe_actions(
+        state,
+        authority,
+        jnp.asarray([[0]], dtype=jnp.int32),
+        topology,
+    )
+    expected = jnp.bitwise_or.reduce(
+        jnp.where(
+            views.variant_active[..., None, None, None],
+            views.card_notes.masks,
+            jnp.uint32(0),
+        ),
+        axis=1,
+    )
 
-    assert int(profiled.evidence.belief_identity_masks[0, 0, 0]) == red_or_blue_one
-    assert int(profiled.evidence.belief_identity_masks[0, 1, 0]) == (1 << 25) - 1
+    notes = profiled.evidence.card_note_masks
+    assert jnp.array_equal(notes, expected)
+    assert int(notes[0, 0, 0, int(CardNoteKind.GROUNDED)]) == red_or_blue_one
+    assert int(notes[0, 1, 0, int(CardNoteKind.GROUNDED)]) == (1 << 25) - 1
 
 
 @pytest.mark.jax
@@ -250,14 +460,13 @@ def test_every_observer_subject_frame_grounds_the_visible_unique_copy() -> None:
         )
         for observer in range(5):
             assert bool(views.variant_active[0, observer])
-            assert int(views.frame_copy_capacities[0, observer, 24]) == int(
+            assert int(views.grounding.subject_capacities[0, observer, 24]) == int(
                 holder in (observer, subject)
             )
-            assert int(views.observer_copy_capacities[0, observer, 24]) == int(
+            assert int(views.grounding.observer_capacities[0, observer, 24]) == int(
                 observer == holder
             )
             for modeled_owner in range(5):
-                cards = state.hand_card_ids[0, modeled_owner]
-                masks = views.belief_masks[0, observer, cards]
+                masks = views.grounded_masks[0, observer, modeled_owner]
                 expected = observer == holder or modeled_owner == holder
                 assert bool(jnp.all((masks & blue_five != 0) == expected))

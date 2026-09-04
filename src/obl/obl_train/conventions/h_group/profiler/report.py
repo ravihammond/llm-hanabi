@@ -60,7 +60,7 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
     """Return the versioned replacement JSON schema."""
 
     return {
-        "schema": "hsm-profiler-boundary-v3",
+        "schema": "hsm-profiler-boundary-v4",
         "workload": "boundary_inspection",
         "result": asdict(report),
     }

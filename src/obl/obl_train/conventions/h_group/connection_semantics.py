@@ -14,7 +14,7 @@ from .types import (
     NUM_IDENTITIES,
     _PreAction,
     _SafeProjection,
-    MeaningKind,
+    CardNoteKind,
     RouteKind,
 )
 from .topology import Topology
@@ -60,7 +60,7 @@ def _hand_facts(summary: _SafeProjection, pre: _PreAction) -> tuple[jnp.ndarray,
     valid = hands >= 0
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
     gotten = summary.gotten[batch, safe_cards]
-    domains = summary.identity_masks[batch, safe_cards]
+    domains = summary.subject_identity_masks[batch, safe_cards]
     return hands, valid, gotten, domains
 
 
@@ -158,10 +158,8 @@ def prompt_candidates(
 def _blocked_finesse_owners(summary: _SafeProjection) -> jnp.ndarray:
     """Mark players already carrying an unresolved Finesse obligation."""
 
-    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)[:, None, None]
     cards = summary.hand_card_ids
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    finesse = summary.meaning_masks[batch, safe_cards, int(MeaningKind.FINESSE)]
+    finesse = summary.card_notes.masks[..., int(CardNoteKind.FINESSE)]
     return jnp.any((cards >= 0) & (finesse != 0), axis=2)
 
 

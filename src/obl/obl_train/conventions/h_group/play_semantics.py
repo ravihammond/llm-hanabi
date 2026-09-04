@@ -7,12 +7,12 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from .card_notes import gather_card_values
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
     IDENTITY_RANKS,
-    MAX_CARDS,
-    MeaningKind,
+    CardNoteKind,
     _SafeProjection,
 )
 
@@ -34,15 +34,6 @@ class ResponsePriority(NamedTuple):
     finesse: jax.Array
 
 
-def _gather_cards(values: jax.Array, card_ids: jax.Array) -> jax.Array:
-    """Gather Stable Card-indexed values for fixed-shape card IDs."""
-
-    batch = jnp.arange(values.shape[0], dtype=jnp.int32).reshape(
-        (values.shape[0],) + (1,) * (card_ids.ndim - 1)
-    )
-    return values[batch, jnp.clip(card_ids, 0, MAX_CARDS - 1)]
-
-
 def _known_playable(view: _SafeProjection, masks: jax.Array) -> jax.Array:
     """Return whether every supported identity can play immediately."""
 
@@ -57,14 +48,17 @@ def _known_playable(view: _SafeProjection, masks: jax.Array) -> jax.Array:
 def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
     """Return belief- and convention-derived reasons for current cards."""
 
-    beliefs = _gather_cards(view.belief_masks, card_ids)
-    meanings = _gather_cards(view.meaning_masks, card_ids)
+    beliefs = gather_card_values(view.hand_card_ids, view.grounded_masks, card_ids)
+    notes = gather_card_values(view.hand_card_ids, view.card_notes.masks, card_ids)
+    ready = gather_card_values(
+        view.hand_card_ids, view.card_notes.play_ready, card_ids
+    )
     return PlayReasons(
         known_playable=_known_playable(view, beliefs),
-        direct=meanings[..., int(MeaningKind.PLAY_READY)] != 0,
-        prompt=meanings[..., int(MeaningKind.PROMPT)] != 0,
-        finesse=meanings[..., int(MeaningKind.FINESSE)] != 0,
-        good_touch=meanings[..., int(MeaningKind.GOOD_TOUCH)] != 0,
+        direct=ready != 0,
+        prompt=notes[..., int(CardNoteKind.PROMPT)] != 0,
+        finesse=notes[..., int(CardNoteKind.FINESSE)] != 0,
+        good_touch=notes[..., int(CardNoteKind.GOOD_TOUCH)] != 0,
     )
 
 
@@ -72,11 +66,13 @@ def response_priority(view: _SafeProjection) -> ResponsePriority:
     """Return the currently binding blind-response class."""
 
     hands = view.hand_card_ids
-    meanings = _gather_cards(view.meaning_masks, hands)
+    notes = view.card_notes.masks
     valid = hands >= 0
-    prompt = jnp.any(valid & (meanings[..., int(MeaningKind.PROMPT)] != 0), axis=(1, 2))
+    prompt = jnp.any(
+        valid & (notes[..., int(CardNoteKind.PROMPT)] != 0), axis=(1, 2)
+    )
     finesse = ~prompt & jnp.any(
-        valid & (meanings[..., int(MeaningKind.FINESSE)] != 0), axis=(1, 2)
+        valid & (notes[..., int(CardNoteKind.FINESSE)] != 0), axis=(1, 2)
     )
     return ResponsePriority(prompt, finesse)
 

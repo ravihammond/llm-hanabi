@@ -6,12 +6,16 @@ import io
 import re
 import sys
 from dataclasses import replace
+from typing import Any
 
+import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from llm_hanabi.game_seed import key_from_game_seed
+from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from obl.obl_train.conventions.h_group import HSM
+from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.profiler.command import main
 from obl.obl_train.conventions.h_group.profiler.configuration import ProfilerConfig
 from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
@@ -47,11 +51,11 @@ RUN CONTEXT
 ───────────
 Observer: Alice — seat 0 — Player 2
 
-HSM CARD BELIEFS
-────────────────
+BELIEF
+──────
 Hand: Alice
 Card 0 (R1):
-  Belief: R1,Y2,G3,W4,B5,R2,Y3,G4,W5,B1,R3,Y4,G5,W1,B2
+  Grounded: R1,Y2,G3,W4,B5,R2,Y3,G4,W5,B1,R3,Y4,G5,W1,B2
 
 ACTIONS
 ───────
@@ -80,6 +84,25 @@ def _boundary_config(*, num_players: int = 5) -> ProfilerConfig:
         preset_actions=(),
         json_output=None,
     )
+
+
+_CARD_NOTE_ORDER = (
+    "Grounded",
+    "Good Touch",
+    "Play",
+    "Prompt",
+    "Finesse",
+    "5 Save",
+    "2 Save",
+    "Critical Save",
+    "Trash",
+)
+
+
+def _note(belief: dict[str, Any], label: str) -> dict[str, Any]:
+    """Return one named authoritative note from a belief row."""
+
+    return next(note for note in belief["notes"] if note["label"] == label)
 
 
 def test_rollout_batch_width_cycles_committed_games_for_scale_checks() -> None:
@@ -124,13 +147,21 @@ def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_v3_retains_reader_coordinates_and_authority_hands() -> None:
+def test_boundary_v4_retains_reader_coordinates_and_authority_hands(
+    monkeypatch,
+) -> None:
     """The structured report keeps physical and roster coordinates separate."""
 
-    report = inspect_boundary(_boundary_config())
+    from obl.obl_train.conventions.h_group.profiler import inspection
+
+    def unexpected_compile(*_args, **_kwargs):
+        raise AssertionError("an empty prefix must not compile selected_step")
+
+    monkeypatch.setattr(inspection, "compile_selected_step", unexpected_compile)
+    report = inspection.inspect_boundary(_boundary_config())
     document = structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v3"
+    assert document["schema"] == "hsm-profiler-boundary-v4"
     assert (report.run_seed, report.game_index, report.game_seed) == (0, 0, 0)
     assert report.replay_boundary == 0
     assert report.played_actions == ()
@@ -160,8 +191,155 @@ def test_boundary_v3_retains_reader_coordinates_and_authority_hands() -> None:
         ("Y1", "B2", "Y3", "B3"),
         ("Y4", "R4", "G3", "B3"),
     )
-    assert all("explanations" in belief for belief in report.beliefs)
+    assert all(
+        set(belief) == {"seat", "hand_slot", "physical", "notes"}
+        for belief in report.beliefs
+    )
+    assert all(
+        set(note) == {"label", "identity_mask", "possibilities"}
+        and isinstance(note["identity_mask"], int)
+        for belief in report.beliefs
+        for note in belief["notes"]
+    )
+    assert all(belief["notes"][0]["label"] == "Grounded" for belief in report.beliefs)
+    assert document["result"]["beliefs"] == report.beliefs
+    assert all(
+        field not in belief
+        for belief in report.beliefs
+        for field in (
+            "slot",
+            "candidate_identity_mask",
+            "possibilities",
+            "explanations",
+        )
+    )
     assert all("explanations" in action for action in report.actions)
+    assert set(report.timings) == {
+        "initialization",
+        "selected_step_compilation",
+        "prefix_replay",
+        "catalogue_compilation",
+        "catalogue_hsm_call",
+        "host_projection",
+        "rendering",
+    }
+    assert report.timings["selected_step_compilation"] == 0.0
+    assert report.timings["prefix_replay"] == 0.0
+
+
+@pytest.mark.jax
+def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
+    monkeypatch,
+) -> None:
+    """One compiled selected step advances every action in the real prefix."""
+
+    from obl.obl_train.conventions.h_group.profiler import inspection
+
+    compile_count = 0
+    execution_count = 0
+    catalogue_count = 0
+    inputs = []
+    outputs = []
+    catalogue_shapes = []
+    compile_selected_step = inspection.compile_selected_step
+    compile_catalogue = inspection._compile_and_run_catalogue
+
+    def tracked_compile(*args, **kwargs):
+        nonlocal compile_count
+        compile_count += 1
+        selected_step = compile_selected_step(*args, **kwargs)
+
+        def tracked_step(*step_args, **step_kwargs):
+            nonlocal execution_count
+            execution_count += 1
+            inputs.append(step_args[:3])
+            result = selected_step(*step_args, **step_kwargs)
+            outputs.append(result.next_state)
+            return result
+
+        return tracked_step
+
+    def tracked_catalogue(*args, **kwargs):
+        nonlocal catalogue_count
+        catalogue_count += 1
+        catalogue_shapes.append((args[3].shape, args[4].shape))
+        return compile_catalogue(*args, **kwargs)
+
+    monkeypatch.setattr(inspection, "compile_selected_step", tracked_compile)
+    monkeypatch.setattr(inspection, "_compile_and_run_catalogue", tracked_catalogue)
+    report = inspection.inspect_boundary(
+        replace(_boundary_config(), turn=2, preset_actions=(28, 7))
+    )
+
+    assert compile_count == 1
+    assert execution_count == 2
+    assert catalogue_count == 1
+    assert catalogue_shapes == [((1, 49), (1, 49))]
+    assert [(int(before.turn[0]), int(after.turn[0])) for _, before, after in inputs] == [
+        (0, 1),
+        (1, 2),
+    ]
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(
+            jax.tree.leaves(inputs[1][0]), jax.tree.leaves(outputs[0])
+        )
+    )
+    assert report.played_actions == (28, 7)
+    assert report.replay_boundary == 2
+    assert report.timings["selected_step_compilation"] > 0.0
+    assert report.timings["prefix_replay"] > 0.0
+    assert report.hsm_call_count == 1
+    bob = {
+        belief["hand_slot"]: belief
+        for belief in report.beliefs
+        if belief["seat"] == 1
+    }
+    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
+    green_one = 1 << 10
+    assert _note(bob[2], "Grounded")["identity_mask"] == rank_ones
+    assert _note(bob[2], "Good Touch")["identity_mask"] == rank_ones ^ green_one
+    assert _note(bob[2], "Trash")["identity_mask"] == green_one
+    assert _note(bob[3], "Trash")["identity_mask"] == green_one
+    assert "Good Touch" not in {note["label"] for note in bob[3]["notes"]}
+
+
+@pytest.mark.jax
+def test_compiled_prefix_replay_matches_direct_selected_step() -> None:
+    """Compilation changes scheduling but not the real replay transition."""
+
+    from obl.obl_train.conventions.h_group.profiler.execution import (
+        compile_selected_step,
+    )
+    from obl.obl_train.conventions.h_group.profiler.inspection import _replay_prefix
+
+    environment = jaxmarl.make("hanabi", num_agents=5)
+    _, authority = environment.reset(key_from_game_seed(0))
+    topology = Topology.standard(5)
+    machine = HSM(topology)
+    batched_authority = jax.tree.map(lambda value: value[None], authority)
+    state = machine.initialize(batched_authority)
+    compiled = compile_selected_step(machine, state, batched_authority)
+    arguments = (
+        environment,
+        authority,
+        state,
+        (28,),
+        runtime_key_from_game_seed(0),
+    )
+    compiled_result = _replay_prefix(
+        arguments[0], compiled, *arguments[1:]
+    )
+    direct_result = _replay_prefix(
+        arguments[0], machine.step_selected, *arguments[1:]
+    )
+
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(
+            jax.tree.leaves(compiled_result), jax.tree.leaves(direct_result)
+        )
+    )
 
 
 @pytest.mark.jax
@@ -172,7 +350,7 @@ def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
     blue_five = 1 << 24
     masks_by_seat = {
         seat: [
-            belief["candidate_identity_mask"]
+            _note(belief, "Grounded")["identity_mask"]
             for belief in report.beliefs
             if belief["seat"] == seat
         ]
@@ -220,34 +398,30 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
 
 
 @pytest.mark.jax
-def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
+def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
     """Bob's same-call model renders every named hand in game-state order."""
 
     report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(19,)))
     output = render_boundary(report)
     labels = {
-        explanation["label"]
+        note["label"]
         for belief in report.beliefs
-        for explanation in belief["explanations"]
+        for note in belief["notes"]
     }
 
     assert report.observer_seat == 1
-    assert labels <= {
-        "Ready to play",
-        "Waiting for earlier plays",
-        "Could be saved because it may be a 5",
-        "Could be saved because it may be a 2",
-        "Could be saved because it may be critical",
-        "Could be prompted to play",
-        "Could be indirectly prompted to play",
-        "Supported as a useful clue touch",
-        "Known to be useless if it is",
-    }
-    assert "Ready to play" in labels
+    assert labels <= set(_CARD_NOTE_ORDER)
+    assert "Play" in labels
+    note_rank = {label: rank for rank, label in enumerate(_CARD_NOTE_ORDER)}
     assert all(
-        explanation["possibilities"]
+        [note_rank[note["label"]] for note in belief["notes"]]
+        == sorted(note_rank[note["label"]] for note in belief["notes"])
         for belief in report.beliefs
-        for explanation in belief["explanations"]
+    )
+    assert all(
+        note["possibilities"] and note["identity_mask"] > 0
+        for belief in report.beliefs
+        for note in belief["notes"]
     )
     assert [belief["seat"] for belief in report.beliefs] == [
         seat for seat in range(5) for _ in range(4)
@@ -261,9 +435,14 @@ def test_beliefs_render_nonempty_forward_meanings_with_old_labels() -> None:
         "Hand: Emily",
     ]
     assert "Perspective: Bob" in output
-    assert "  Ready to play: " in output
+    assert "  Grounded: " in output
+    assert "  Play: " in output
+    assert "Ready to play" not in output
+    assert "Known to be useless if it is" not in output
     by_coordinate = {
-        (belief["seat"], belief["slot"]): belief["candidate_identity_mask"]
+        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
+            "identity_mask"
+        ]
         for belief in report.beliefs
     }
     full = (1 << 25) - 1
@@ -286,6 +465,17 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
 
     report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(28,)))
     actions = {action["action_id"]: action for action in report.actions}
+    bob = {
+        belief["hand_slot"]: belief
+        for belief in report.beliefs
+        if belief["seat"] == 1
+    }
+    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
+
+    for slot in (2, 3):
+        assert _note(bob[slot], "Grounded")["identity_mask"] == rank_ones
+        assert _note(bob[slot], "Good Touch")["identity_mask"] == rank_ones
+    assert _note(bob[3], "Play")["identity_mask"] == rank_ones
     output = render_boundary(report)
 
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
@@ -383,19 +573,21 @@ def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
     report = inspect_boundary(config)
     actions = {action["action_id"]: action for action in report.actions}
     reasons = {
-        (belief["seat"], belief["slot"]): {
-            explanation["label"] for explanation in belief["explanations"]
+        (belief["seat"], belief["hand_slot"]): {
+            note["label"] for note in belief["notes"]
         }
         for belief in report.beliefs
     }
     beliefs = {
-        (belief["seat"], belief["slot"]): belief["candidate_identity_mask"]
+        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
+            "identity_mask"
+        ]
         for belief in report.beliefs
     }
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
 
-    assert reasons[(1, 2)] == {"Supported as a useful clue touch"}
-    assert reasons[(1, 3)] == {"Ready to play"}
+    assert reasons[(1, 2)] == {"Grounded", "Good Touch"}
+    assert reasons[(1, 3)] == {"Grounded", "Good Touch", "Play"}
     assert beliefs[(1, 2)] == rank_ones
     assert beliefs[(1, 3)] == rank_ones
     assert [actions[action_id]["follows"] for action_id in range(4, 8)] == [
@@ -540,18 +732,19 @@ def test_boundary_text_restores_full_context_and_keeps_compact_appendix() -> Non
         "HSM catalogue calls: 1",
     ]
     assert tuple(
-        line.split(":", maxsplit=1)[0] for line in appendix.splitlines()[4:10]
+        line.split(":", maxsplit=1)[0] for line in appendix.splitlines()[4:11]
     ) == (
         "Initialization time",
-        "Compilation time",
-        "Replay time",
-        "Timed HSM call",
+        "Selected-step compilation time",
+        "Warm prefix replay time",
+        "Catalogue compilation time",
+        "Catalogue HSM call time",
         "Host projection time",
         "Rendering time",
     )
     assert all(
         re.fullmatch(r"[^:]+: \d+\.\d{6} s", line)
-        for line in appendix.splitlines()[4:10]
+        for line in appendix.splitlines()[4:11]
     )
 
 
@@ -585,7 +778,7 @@ def test_terminal_presents_coloured_panels_and_width_safe_wrapping(
     assert "\x1b[2;37m(R1)\x1b[0m" not in output
     assert "\x1b[34m╰" in output
     assert max(map(len, plain.splitlines())) <= 79
-    assert "  Belief: R1,Y2,G3,W4,B5,R2,Y3,G4,W5,B1,R3,Y4,G5," in plain
+    assert "  Grounded: R1,Y2,G3,W4,B5,R2,Y3,G4,W5,B1,R3,Y4,G5," in plain
 
 
 @pytest.mark.parametrize(
@@ -639,7 +832,7 @@ def test_boundary_command_prints_forward_catalogue_without_search(capsys) -> Non
         "HANABI CONVENTION PROFILER",
         "RUN CONTEXT",
         "GAME STATE",
-        "HSM CARD BELIEFS",
+        "BELIEF",
         "ACTIONS",
         "TECHNICAL APPENDIX",
     ):
@@ -685,6 +878,7 @@ def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
     )
     result = document["result"]
 
+    assert document["schema"] == "hsm-profiler-selected-rollout-v2"
     assert result["hsm_enabled"] is True
     assert result["hsm_call_count"] == len(result["timed_turns"])
     assert result["hsm_call_count"] == max(

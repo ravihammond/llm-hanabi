@@ -7,7 +7,7 @@ from .report import BoundaryReport, RolloutReport
 MAJOR_REPORT_SECTIONS = (
     "RUN CONTEXT",
     "GAME STATE",
-    "HSM CARD BELIEFS",
+    "BELIEF",
     "ACTIONS",
     "TIMED TURNS",
     "TIMING SUMMARY",
@@ -63,15 +63,12 @@ def _belief_lines(report: BoundaryReport) -> list[str]:
         for belief in report.beliefs:
             if belief["seat"] != seat:
                 continue
-            lines.extend(
-                (
-                    f"Card {belief['slot']} ({belief['physical']}):",
-                    f"  Belief: {belief['possibilities']}",
-                )
+            lines.append(
+                f"Card {belief['hand_slot']} ({belief['physical']}):"
             )
             lines.extend(
-                f"  {explanation['label']}: {explanation['possibilities']}"
-                for explanation in belief.get("explanations", ())
+                f"  {note['label']}: {note['possibilities']}"
+                for note in belief["notes"]
             )
     return lines
 
@@ -128,8 +125,8 @@ def render_boundary(report: BoundaryReport) -> str:
         "──────────",
         *report.game_state_rows,
         "",
-        "HSM CARD BELIEFS",
-        "────────────────",
+        "BELIEF",
+        "──────",
         *beliefs,
         "",
         "ACTIONS",
@@ -143,9 +140,11 @@ def render_boundary(report: BoundaryReport) -> str:
         f"Existing capacity overflow: {report.existing_capacity_overflow}",
         f"HSM catalogue calls: {report.hsm_call_count}",
         f"Initialization time: {_seconds(timing['initialization'])}",
-        f"Compilation time: {_seconds(timing['compilation'])}",
-        f"Replay time: {_seconds(timing['replay'])}",
-        f"Timed HSM call: {_seconds(timing['hsm_call'])}",
+        "Selected-step compilation time: "
+        f"{_seconds(timing['selected_step_compilation'])}",
+        f"Warm prefix replay time: {_seconds(timing['prefix_replay'])}",
+        f"Catalogue compilation time: {_seconds(timing['catalogue_compilation'])}",
+        f"Catalogue HSM call time: {_seconds(timing['catalogue_hsm_call'])}",
         f"Host projection time: {_seconds(timing['host_projection'])}",
         f"Rendering time: {_seconds(timing.get('rendering', 0.0))}",
         "",

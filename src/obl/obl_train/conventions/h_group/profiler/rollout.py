@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from time import perf_counter
-from typing import Any, Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -14,9 +14,10 @@ from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
 
 from ..machine import HSM
 from ..topology import Topology
-from ..types import HSMState, HSMUpdate
+from ..types import HSMState
 from .configuration import ProfilerConfig
 from .corpus import load_corpus
+from .execution import compile_selected_step
 from .inspection import _state_bytes
 from .report import RolloutReport, structured_rollout
 from .text import render_rollout
@@ -68,38 +69,17 @@ def _environment_actions(
     }
 
 
-def _disabled_step(
-    state: HSMState,
-    authority_before: Any,
-    authority_after: Any,
-    selected: jax.Array,
-    selected_legal: jax.Array,
-    reset_mask: jax.Array,
-) -> HSMUpdate:
-    """Return same-shape inert outputs for the HSM-disabled executable."""
-
-    del authority_before, authority_after, selected, reset_mask
-    false = jnp.zeros_like(selected_legal)
-    return HSMUpdate(state, false, false, false)
-
-
 def _compile_step(
     machine: HSM,
     enabled: bool,
     state: HSMState,
     authority: Any,
-) -> tuple[Callable[..., HSMUpdate], float]:
+) -> tuple[Any, float]:
     """Compile one topology- and batch-width-specific selected executable."""
 
-    operation = machine.step_selected if enabled else _disabled_step
-    batch_size = state.hand_card_ids.shape[0]
-    selected = jnp.full((batch_size,), machine.topology.noop_action_id, jnp.int32)
-    false = jnp.zeros((batch_size,), dtype=jnp.bool_)
     started = perf_counter()
-    compiled = (
-        jax.jit(operation)
-        .lower(state, authority, authority, selected, false, false)
-        .compile()
+    compiled = compile_selected_step(
+        machine, state, authority, enabled=enabled
     )
     return compiled, perf_counter() - started
 
