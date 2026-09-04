@@ -156,8 +156,21 @@ def advance_route_lifecycle(
     action_kind: jnp.ndarray,
     card_id: jnp.ndarray,
     transition: _PublicTransition,
+    effective_indices: jnp.ndarray | None = None,
+    variant_active: jnp.ndarray | None = None,
 ) -> HSMState:
     """Advance, resolve, invalidate, or expire Routes from one public event."""
+
+    if effective_indices is not None and variant_active is not None:
+        return _advance_variant_routes(
+            summary,
+            actor,
+            action_kind,
+            card_id,
+            transition,
+            effective_indices,
+            variant_active,
+        )
 
     zero_variant = jnp.zeros((summary.hand_card_ids.shape[0],), dtype=jnp.int32)
     routes = current_routes(summary, zero_variant)
@@ -185,6 +198,113 @@ def advance_route_lifecycle(
     cursor = jnp.where(active & ~ended, cursor, summary.route_cursor)
     changed = summary.replace(route_candidate_indices=indices, route_cursor=cursor)
     return _clear_rows(changed, ended)
+
+
+def _effective_candidate_cards(
+    summary: HSMState, effective_indices: jnp.ndarray
+) -> jnp.ndarray:
+    """Gather current candidate Stable Card IDs for each observer variant."""
+
+    cursor = jnp.clip(
+        summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1
+    )
+    candidates = jnp.take_along_axis(
+        summary.route_candidate_card_ids, cursor[..., None, None], axis=2
+    )[..., 0, :]
+    candidates = jnp.broadcast_to(
+        candidates[:, None], effective_indices.shape + (candidates.shape[2],)
+    )
+    return jnp.take_along_axis(
+        candidates,
+        jnp.clip(effective_indices, 0, candidates.shape[3] - 1)[..., None],
+        axis=3,
+    )[..., 0]
+
+
+def _advance_variant_routes(
+    summary: HSMState,
+    actor: jnp.ndarray,
+    action_kind: jnp.ndarray,
+    card_id: jnp.ndarray,
+    transition: _PublicTransition,
+    effective_indices: jnp.ndarray,
+    variant_active: jnp.ndarray,
+) -> HSMState:
+    """Advance Route memberships using each variant's effective Prompt card."""
+
+    variants = jnp.arange(effective_indices.shape[1], dtype=jnp.uint32)
+    bits = jnp.left_shift(jnp.uint32(1), variants)
+    membership = (summary.route_variant_bits[:, None] & bits[None, :, None]) != 0
+    routes = current_routes(
+        summary, jnp.zeros((summary.hand_card_ids.shape[0],), dtype=jnp.int32)
+    )
+    selected = (action_kind[:, None, None] == int(ActionKind.PLAY)) & (
+        _effective_candidate_cards(summary, effective_indices)
+        == card_id[:, None, None]
+    )
+    applicable = (
+        membership
+        & variant_active[..., None]
+        & transition.accepted[:, None, None]
+        & (routes.owner[:, None] == actor[:, None, None])
+    )
+    safe_identity = jnp.clip(
+        transition.revealed_identity.astype(jnp.int32), 0, NUM_IDENTITIES - 1
+    )
+    revealed = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
+    matches = (routes.identity_mask[:, None] & revealed[:, None, None]) != 0
+    prompt = routes.kind[:, None] == int(RouteKind.PROMPT)
+    connection = routes.kind[:, None] >= int(RouteKind.PROMPT)
+    wrong = applicable & selected & prompt & transition.play_successful[:, None, None]
+    count = jnp.take_along_axis(
+        summary.route_candidate_counts,
+        jnp.clip(summary.route_cursor, 0, MAX_PREREQUISITES - 1)[..., None],
+        axis=2,
+    )[..., 0]
+    advance = wrong & ~matches & (effective_indices + 1 < count[:, None])
+    selected_save = applicable & (routes.kind[:, None] == int(RouteKind.SAVE)) & (
+        summary.route_focus_card_id[:, None] == card_id[:, None, None]
+    )
+    direct = applicable & (routes.kind[:, None] == int(RouteKind.PLAY)) & selected
+    bad = applicable & connection & selected & (
+        ~transition.play_successful[:, None, None]
+        | ((routes.kind[:, None] == int(RouteKind.FINESSE)) & ~matches)
+        | (prompt & ~matches & ~advance)
+    )
+    ended = selected_save | direct | bad | (applicable & connection & ~selected)
+    ended_bits = jnp.bitwise_or.reduce(
+        jnp.where(ended, bits[None, :, None], jnp.uint32(0)), axis=1
+    )
+    unprojectable = (
+        membership
+        & ~variant_active[..., None]
+        & transition.accepted[:, None, None]
+        & (routes.owner[:, None] == actor[:, None, None])
+    )
+    unprojectable_bits = jnp.bitwise_or.reduce(
+        jnp.where(unprojectable, bits[None, :, None], jnp.uint32(0)), axis=1
+    )
+    route_bits = summary.route_variant_bits & ~(ended_bits | unprojectable_bits)
+    next_index = jnp.max(
+        jnp.where(advance, effective_indices + 1, jnp.int8(0)), axis=1
+    )
+    cursor = jnp.clip(summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1)
+    positions = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int32)
+    update = jnp.any(advance, axis=1)[..., None] & (positions == cursor[..., None])
+    indices = jnp.where(
+        update,
+        jnp.maximum(summary.route_candidate_indices, next_index[..., None]),
+        summary.route_candidate_indices,
+    )
+    changed = summary.replace(
+        route_variant_bits=route_bits,
+        route_candidate_indices=indices.astype(jnp.int8),
+    )
+    public_cursor = _public_cursor(changed, transition.public_fireworks)
+    changed = changed.replace(
+        route_cursor=jnp.where(route_bits != 0, public_cursor, changed.route_cursor)
+    )
+    return _clear_rows(changed, route_bits == 0)
 
 
 def _remaining_candidate_exists(summary: HSMState) -> jnp.ndarray:

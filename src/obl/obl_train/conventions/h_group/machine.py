@@ -15,7 +15,12 @@ from .authority import (
     _project_safe_actions,
 )
 from .clue_analysis import ClueAnalysis, analyze_clue
-from .clue_update import apply_following_clue, prepare_following_clue_variants
+from .clue_update import (
+    apply_following_clue,
+    condition_clue_analysis,
+    prepare_following_clue_variants,
+    project_clue_promises,
+)
 from .discard_semantics import classify_discard
 from .early_game_semantics import early_alternative_exists
 from .good_touch_semantics import good_touch_context
@@ -25,6 +30,7 @@ from .perspective_state import (
     clear_good_touch_cards,
     condition_revealed_variants,
     merge_variants,
+    retain_variants,
     restrict_variant_guards,
 )
 from .play_semantics import play_reasons
@@ -39,6 +45,7 @@ from .types import (
     MAX_OBSERVER_VARIANTS,
     ActionKind,
     CardNoteKind,
+    _CluePromiseProjection,
     HSMClassification,
     HSMState,
     HSMUpdate,
@@ -52,6 +59,7 @@ class _VariantWork(NamedTuple):
 
     pre: _PreAction
     analysis: ClueAnalysis
+    clue_projection: _CluePromiseProjection
     rule_follows: jax.Array
     rule_violations: jax.Array
     known_trash: jax.Array
@@ -111,15 +119,34 @@ def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection
             subject_valid=empty(grounding.subject_valid),
             subject_capacities=empty(grounding.subject_capacities),
             subject_matching=empty(grounding.subject_matching),
+            subject_promised=empty(grounding.subject_promised),
+            subject_promise_capacities=empty(
+                grounding.subject_promise_capacities
+            ),
+            subject_promise_minimums=empty(grounding.subject_promise_minimums),
             observer_domains=empty(grounding.observer_domains),
             observer_valid=empty(grounding.observer_valid),
             observer_capacities=empty(grounding.observer_capacities),
             observer_matching=empty(grounding.observer_matching),
+            observer_promised=empty(grounding.observer_promised),
+            observer_promise_capacities=empty(
+                grounding.observer_promise_capacities
+            ),
+            observer_promise_minimums=empty(grounding.observer_promise_minimums),
             recipient_domains=empty(grounding.recipient_domains),
             recipient_valid=empty(grounding.recipient_valid),
             recipient_capacities=empty(grounding.recipient_capacities),
             recipient_matching=empty(grounding.recipient_matching),
+            recipient_promised=empty(grounding.recipient_promised),
+            recipient_promise_capacities=empty(
+                grounding.recipient_promise_capacities
+            ),
+            recipient_promise_minimums=empty(grounding.recipient_promise_minimums),
+            stable_promised=empty(grounding.stable_promised),
         )
+    )
+    views = views.replace(
+        effective_route_indices=empty(views.effective_route_indices)
     )
     batch_size, variant_count = views.variant_active.shape
 
@@ -473,15 +500,40 @@ def _classify_action_matrix(
         )
         return expanded.reshape((action_ids.size * variant_limit,) + value.shape[1:])
 
+    shape = action_ids.shape + (variant_limit,)
     context = jax.tree.map(expand, boundary_context)
     analysis = analyze_clue(pre.view, pre, topology, context)
+    source = pre.active & (
+        pre.view.outer_observer == pre.view.subject_player
+    )
+    source = source.reshape(shape)
+    source_accepted = analysis.good_touch.source_accepted.reshape(shape)
+    trusted = jnp.all(~source | source_accepted, axis=2) & jnp.any(source, axis=2)
+    trusted = jnp.broadcast_to(trusted[..., None], shape).reshape(-1)
+
+    def expand_view(value: jax.Array) -> jax.Array:
+        expanded = jnp.broadcast_to(
+            value[:, None], action_ids.shape + value.shape[1:]
+        )
+        return expanded.reshape(
+            (action_ids.size * variant_limit,) + value.shape[2:]
+        )
+
+    grounding = jax.tree.map(expand_view, views.grounding)
+    clue_projection = project_clue_promises(pre, analysis, grounding, trusted)
+    analysis = condition_clue_analysis(analysis, clue_projection)
     rule_follow, rule_violation, known_trash, chop = _variant_rules(
         pre.view, pre, analysis, qualifying
     )
     variants = _VariantWork(
-        pre, analysis, rule_follow, rule_violation, known_trash, chop
+        pre,
+        analysis,
+        clue_projection,
+        rule_follow,
+        rule_violation,
+        known_trash,
+        chop,
     )
-    shape = action_ids.shape + (variant_limit,)
     return _ClassificationWork(
         views, variants, shape, _reduce_variants(variants, shape)
     )
@@ -509,7 +561,7 @@ def _variant_all(value: jax.Array, work: _ClassificationWork) -> jax.Array:
 
 
 def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
-    """Marginalize the core notes over the acting observer's variants."""
+    """Marginalize trusted variants with existential and definite rules."""
 
     active = views.variant_active & (
         views.outer_observer == views.subject_player
@@ -521,6 +573,21 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
             jnp.uint32(0),
         ),
         axis=1,
+    )
+    grounded = views.literal_grounded_masks[:, 0]
+    definite_trash = jnp.bitwise_and.reduce(
+        jnp.where(
+            active[..., None, None],
+            views.card_notes.masks[..., int(CardNoteKind.TRASH)],
+            jnp.uint32((1 << 25) - 1),
+        ),
+        axis=1,
+    )
+    literal_trash = views.literal_trash_masks[:, 0]
+    any_active = jnp.any(active, axis=1)[:, None, None]
+    notes = notes.at[..., int(CardNoteKind.GROUNDED)].set(grounded)
+    notes = notes.at[..., int(CardNoteKind.TRASH)].set(
+        jnp.where(any_active, definite_trash, literal_trash)
     )
     ready = jnp.bitwise_or.reduce(
         jnp.where(
@@ -676,25 +743,15 @@ def _apply_following_views(
     valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
     flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
     flat_accepted = selected_accepted[flat_batch] & valid_outer & flat_pre.active
-    source = flat_pre.active & (
-        flat_pre.view.outer_observer == flat_pre.view.subject_player
-    )
-    source = source.reshape(batch_size, variants)
-    source_good_touch = work.variants.analysis.good_touch.source_accepted.reshape(
+    clue_projection = work.variants.clue_projection
+    good_touch_trusted = clue_projection.good_touch_trusted.reshape(
         batch_size, variants
-    )
-    good_touch_trusted = jnp.all(~source | source_good_touch, axis=1)
-    good_touch_trusted &= jnp.any(source, axis=1)
+    )[:, 0]
     follows = flat_follows.reshape(batch_size, variants)
-    grounding = jax.tree.map(
-        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
-        work.views.grounding,
-    )
     prepared, memberships, filters, recipient_masks = prepare_following_clue_variants(
         state,
         flat_pre,
-        work.variants.analysis,
-        grounding,
+        clue_projection,
         flat_accepted,
         flat_follows,
         batch_size,
@@ -746,9 +803,6 @@ def _select_lanes(
         return jnp.where(mask, left, right)
 
     return jax.tree.map(select, selected, otherwise)
-
-
-_FAST_VARIANT_LIMIT = 10
 
 
 def _advance_selected_registry(
@@ -820,12 +874,18 @@ def _step_selected_width(
         work.shape[2],
     )
     actor = selected_pre.actor.astype(jnp.int32)
+    live = state.variant_outer[:, :variant_limit] >= 0
+    working = retain_variants(
+        state, ~live | work.views.variant_live, variant_limit
+    )
     lifecycle = advance_route_lifecycle(
-        state,
+        working,
         selected_pre.actor,
         selected_pre.action_kind,
         selected_pre.card_id,
         transition,
+        work.views.effective_route_indices,
+        work.views.variant_active,
     )
     lifecycle = _advance_variant_early_game(lifecycle, work, transition.accepted)
     semantic = _apply_following_views(
@@ -908,21 +968,13 @@ class HSM:
     ) -> HSMUpdate:
         """Classify and apply the public portion of one selected transition."""
 
-        operands = (
+        return _step_selected_width(
+            self,
             state,
             authority_before,
             authority_after,
             selected_action_ids,
             selected_legal,
             reset_mask,
-        )
-
-        def run(values: tuple[object, ...], variant_limit: int) -> HSMUpdate:
-            return _step_selected_width(self, *values, variant_limit)
-
-        return jax.lax.cond(
-            jnp.any(state.variant_outer[:, _FAST_VARIANT_LIMIT:] >= 0),
-            lambda values: run(values, MAX_OBSERVER_VARIANTS),
-            lambda values: run(values, _FAST_VARIANT_LIMIT),
-            operands,
+            MAX_OBSERVER_VARIANTS,
         )

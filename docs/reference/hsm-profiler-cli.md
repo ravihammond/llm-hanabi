@@ -73,11 +73,13 @@ Boundary Catalogue Inspection compiles `step_selected` once when the explicit
 prefix is nonempty, reuses that executable for every causal real transition,
 and reports selected-step compilation separately from warm prefix replay. It
 then separately compiles and runs one HSM call across the complete action
-width. Only legal actions are displayed. The `BELIEF` panel renders the core
-`Grounded`, `Good Touch`, `Play`, `Prompt`, `Finesse`, `5 Save`, `2 Save`,
-`Critical Save`, and `Trash` masks in that order. Structured note rows retain
-their numeric identity masks. No label is inferred by the host. `False/False`
-is implicit unclassified, and
+width. Only legal actions are displayed. The `BELIEF` panel renders `Grounded`
+literal/copy support and then convention-conditioned `Posterior` for every
+valid card. Nonempty `Good Touch`, `Play`, `Prompt`, `Finesse`, `5 Save`,
+`2 Save`, `Critical Save`, and `Trash` masks follow in that order. Structured
+note rows retain their numeric identity masks; no label is inferred by the
+host. The boundary schema is `hsm-profiler-boundary-v5`, with no legacy alias.
+`False/False` is implicit unclassified, and
 capacity overflow is displayed explicitly. There is no replay-history store,
 MCVP, or search inside the HSM.
 

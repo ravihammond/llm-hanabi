@@ -5,7 +5,8 @@ batch-native, bounded forward classifier. [ADR 0025](../adr/0025-forward-hsm-rep
 as amended by [ADR 0026](../adr/0026-profiler-retains-forward-explanation-evidence.md)
 and [ADR 0027](../adr/0027-hsm-retains-bounded-observer-variants.md), governs
 this contract. [ADR 0028](../adr/0028-clue-giver-follow-trusts-conventional-meaning.md)
-further amends ADR 0027.
+and [ADR 0029](../adr/0029-hsm-separates-grounded-and-posterior-beliefs.md)
+further amend ADR 0027.
 
 ## Interface and shapes
 
@@ -60,7 +61,7 @@ Both true is invalid. An authority-illegal or masked action always returns
 state. A classification is advisory: it never changes authority legality,
 the selected action, reward, or environment transition.
 
-A play follows when the actor's grounded belief is entirely playable now or a
+A play follows when the actor's Posterior belief is entirely playable now or a
 ready Play, Prompt, or Finesse meaning licenses it. Good Touch alone records
 usefulness and does not license play. During Early Game, a non-Trash chop
 discard violates while any matching play or Play/Save clue resolves to final
@@ -81,15 +82,16 @@ Follow regardless of those alternatives.
 Raw authority access is centralized in `authority.py`. Literal owner
 knowledge, positive clue touches, tokens, fireworks, discards, current card
 owner/slot, and current Route projections are derived at the call boundary and
-are not duplicated in persistent state. No Source or dense persistent
-literal/meaning table remains.
+are not duplicated in persistent state. Grounded and Posterior masks and their
+matching witnesses are transient. No Source, dense persistent literal/meaning
+table, possible-world table, matching cache, or card-correlation matrix remains.
 
 For a legal real action, `step_selected` reuses the selected actor analysis.
 Public hand compaction, clue knowledge, draw, fireworks, discards, and existing
 Route lifecycle advance regardless of classification. A clue giver's final
 Follow makes the clue's conventional meaning trusted. Other observers retain
-locally grounded meanings from that clue; inability to prove the giver's facts
-from hidden self-knowledge is not a veto. A grounded contradiction retains only
+the meanings with a local joint witness; inability to prove the giver's facts
+from hidden self-knowledge is not a veto. A local contradiction retains only
 literal clue facts. Only an accepted current non-Trash chop discard ends an
 Observer Variant's Early Game; known-Trash and clued-card discards preserve it.
 Illegal lanes retain their current state. A terminal auto-reset lane is
@@ -137,34 +139,49 @@ reuse a compiled executable across topologies.
 
 ## Batched capacitated grounding
 
-The public runtime remains batch-native. Authority projection constructs joint
-hidden-card domains with shape `[batch, variants, owners, 2 * hand_size]`,
-flattens only the independent game, observer-variant, and modeled-owner axes,
-and applies one single-frame kernel with `jax.vmap`. Results are reshaped back
-to `[batch, variants, owners, ...]`. Hidden cards stay together inside each
-frame because copy capacities couple their assignments.
+The public runtime remains batch-native. Authority projection first constructs
+literal frames by independent game, outer player, and modeled owner. One
+capacitated matching pass produces Grounded support from literal positive and
+negative clues, public facts, and physical copy capacities only. It then
+repairs each transient witness under the corresponding Observer Variant's
+trusted meanings to produce Posterior support. Hidden cards stay together
+inside each frame because both physical copies and promises couple assignments.
+
+Within one variant, all accepted Good Touch, focused Play or Save, active Prompt
+or Finesse, and waiting Route obligations are conjunctive. A promised useful
+card consumes a second capacity of one for its identity. Alternatives remain
+separate variants and never reserve identities across variants.
 
 Training therefore continues passing one array of games; it never invokes the
 HSM once per game. On multiple devices the existing `pmap` first shards the
-outer batch, and grounding vectorizes the local games, variants, and owners on
+outer batch, and grounding vectorizes local games and independent frames on
 each device. Grounding runs once before candidate actions acquire an action
-axis, and matching witnesses remain transient within that HSM call.
+axis, and matching witnesses remain transient within that HSM call. Every call
+uses the fixed stored width of 32 variants; inactive rows are masked and no
+batch-global 10/32 dispatch changes the operation graph.
 
 ## Authoritative card notes
 
 One observer-relative projection produces all runtime and profiler card notes
-with shape `[batch, variant, owner, hand slot, 9]`. For current Grounded
-possibilities `G`, stored accepted Good Touch support `S`, and current
-known-useless identities `T`, it defines `Good Touch = G & S & ~T` and
-`Trash = G & T`. Remaining Grounded identities are intentionally unlabelled.
-Trash is therefore available on unclued or newly drawn cards, while Good Touch
-is recalculated at every boundary.
+with shape `[batch, variant, owner, hand slot, 10]`. `Grounded` is physical
+support `G`; `Posterior` is the subset `P` appearing in some complete joint
+assignment for that variant. Positive meanings are their stored support
+intersected with `P`. Public or literal Trash is `G` intersected with current
+known-useless identities. Convention Trash is an otherwise eligible promised
+identity in `G` but not `P`; it does not include alternatives rejected only by
+the same focus card's Play meaning.
 
-The public note order is Grounded, Good Touch, Play, Prompt, Finesse, 5 Save,
-2 Save, Critical Save, and Trash. Public Play combines ready and waiting
-routes; private `play_ready` alone licenses an immediate route-based play.
-Save provenance is packed into the existing Route kind byte, so this projection
-adds no persistent HSM state.
+Profiler aggregation preserves the trusted disjunction. It unions Posterior
+and every positive meaning over surviving variants, but reports
+convention-derived Trash only when every surviving variant establishes it.
+Public or literal Trash remains independently reportable. Grounded is projected
+from literal frames even when convention variants are refuted.
+
+The public note order is Grounded, Posterior, Good Touch, Play, Prompt,
+Finesse, 5 Save, 2 Save, Critical Save, and Trash. All ten rows are represented
+for every valid card; the human report omits empty optional rows. Public Play
+combines ready and waiting Routes; private `play_ready` alone licenses an
+immediate route-based play. This projection adds no persistent HSM state.
 
 ## Training integration
 
@@ -195,19 +212,22 @@ card notes, legal
 action descriptions, retained rule evidence, classification masks, overflow,
 and measured phases. Card notes cover every valid card in every hand from the
 acting outer observer's exact variant relation. Runtime classification and the
-profiler consume the same `[batch, variant, owner, hand slot, note]` masks;
-the profiler only OR-reduces active actor variants. The report contains no replay
-solve, search, hypothetical state, or candidate transition. Host-only physical
-card labels are display overlays and cannot affect classification.
+profiler consume the same `[batch, variant, owner, hand slot, note]` masks. The
+profiler uses the existential/definite aggregation rules above; it performs no
+second belief solve. The report contains no replay solve, search, hypothetical
+state, or candidate transition. Host-only physical card labels are display
+overlays and cannot affect classification.
 
 Selected Rollout Timing loads complete committed histories, steps raw
 JAXMARL outside the timer, and times one compiled batched `step_selected` call
 per synchronized turn. Completed lanes freeze while longer lanes continue.
 Compilation is reported separately and excluded from every Timed Turn.
 
-The structured schemas are `hsm-profiler-boundary-v4` and
+The structured schemas are `hsm-profiler-boundary-v5` and
 `hsm-profiler-selected-rollout-v2`. The installed command writes JSON only
 when `--json-output PATH` is supplied and always prints the human report.
+Boundary v5 redefines Grounded and adds Posterior without a compatibility alias
+or legacy boundary-schema path.
 
 ## Exactness boundary
 
@@ -216,6 +236,12 @@ exact public copy capacities and Hall feasibility. Semantically distinct
 guards are never approximated by merging equal marginals. Equal guarded
 relations may converge and reclaim their slot. If another exact distinction
 cannot fit within 32 rows, Capacity Overflow applies instead of approximation.
+
+Each surviving Observer Variant is one trusted conjunction. The complete set
+is a disjunction: any joint witness supports a Posterior or positive-note
+identity, while convention Trash must hold in all survivors. Variants are
+removed only by observer-safe literal, public, copy-capacity, or trusted-joint
+contradictions; they are never ranked or voted on.
 
 The HSM trusts the raw authority inputs supplied at its interface. Correct
 Game Seed layout, seat mapping, action legality, terminal chronology, and
@@ -237,3 +263,9 @@ for 5p batch widths 1, 2, 10, and 1,024 were 2.578, 5.182, 26.893, and
 game-turns/s). Every measured run had zero overflow, exactly one HSM call per
 timed turn, and fixed 5,013-byte per-game persistent state. Measurement details
 and peak RSS are in the [timing contract](hsm-profiler-selected-rollout-timing.md).
+
+These CPU measurements do not establish the desired sub-10-ms synchronized
+turn for `B=1024`. That goal requires a named accelerator, software stack,
+percentile, warm-up/sample protocol, and peak-memory ceiling. Fixed-width JAX
+control flow guarantees a static operation graph, not identical wall-clock
+duration for every turn.

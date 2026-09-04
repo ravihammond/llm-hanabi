@@ -367,7 +367,7 @@ def test_runtime_projection_exposes_grounded_good_touch_and_play_notes() -> None
     notes = views.card_notes.masks[0, 1, 1, 0]
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
 
-    assert views.card_notes.masks.shape == (1, 2, 2, 5, 9)
+    assert views.card_notes.masks.shape == (1, 2, 2, 5, 10)
     assert views.card_notes.play_ready.shape == (1, 2, 2, 5)
     assert int(notes[int(CardNoteKind.GROUNDED)]) == rank_ones
     assert int(notes[int(CardNoteKind.GOOD_TOUCH)]) == rank_ones
@@ -810,11 +810,11 @@ def test_non_chop_discards_preserve_early_game(
 def test_prompt_can_be_proven_across_multiple_hidden_candidates() -> None:
     """Copy capacity can prove a Prompt without identifying its exact slot."""
 
-    authority = _boundary((2, 24, 23, 22, 21), fireworks=(1, 0, 0, 0, 0))
-    red_or_yellow_two = _card(1) + _card(6)
+    authority = _boundary((2, 6, 11, 22, 21), fireworks=(1, 0, 0, 0, 0))
+    required_two = _card(1) + _card(6) + _card(11)
     authority = authority.replace(
         card_knowledge=authority.card_knowledge.at[0, 0, :3].set(
-            jnp.broadcast_to(red_or_yellow_two.reshape(25), (3, 25))
+            jnp.broadcast_to(required_two.reshape(25), (3, 25))
         )
     )
     machine = HSM(Topology.standard(2))
@@ -839,14 +839,14 @@ def test_prompt_can_be_proven_across_multiple_hidden_candidates() -> None:
 def test_waiting_play_meaning_is_not_a_current_response() -> None:
     """PLAY_WAITING remains invalid until its public prerequisites complete."""
 
-    authority = _boundary((24, 23, 22, 21, 19), fireworks=(0, 0, 0, 0, 0))
+    authority = _boundary((0, 23, 22, 21, 19), fireworks=(0, 0, 0, 0, 0))
     topology = Topology.standard(2)
     machine = HSM(topology)
     state = machine.initialize(authority)
     state = state.replace(
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set(1),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 1),
         route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
         route_candidate_card_ids=state.route_candidate_card_ids.at[0, 0, 0, 0].set(5),
         route_candidate_counts=state.route_candidate_counts.at[0, 0, 0].set(1),
@@ -873,7 +873,7 @@ def test_waiting_play_meaning_is_not_a_current_response() -> None:
         jnp.asarray([[True]]),
     )
 
-    assert int(views.card_notes.masks[0, 0, 0, 0, int(CardNoteKind.PLAY)]) == 1
+    assert int(views.card_notes.masks[0, 0, 0, 0, int(CardNoteKind.PLAY)]) == 1 << 1
     assert int(views.card_notes.play_ready[0, 0, 0, 0]) == 0
     assert result.follows.tolist() == [[False]]
     assert result.violations.tolist() == [[True]]

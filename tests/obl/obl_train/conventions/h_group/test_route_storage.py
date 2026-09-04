@@ -203,9 +203,11 @@ def test_prompt_and_finesse_project_to_distinct_authoritative_lanes() -> None:
 
     state = _insert_play_route(_state(), 1, 1, int(RouteKind.PROMPT))
     state = _insert_play_route(state, 1 << 5, 1, int(RouteKind.FINESSE))
+    domains = jnp.full((1, 1, 2, 5), (1 << 25) - 1, dtype=jnp.uint32)
     notes = project_card_notes(
         state,
-        grounded_masks=jnp.full((1, 1, 2, 5), (1 << 25) - 1, dtype=jnp.uint32),
+        grounded_masks=domains,
+        posterior_masks=domains,
         trash_identity_masks=jnp.zeros((1, 1, 2), dtype=jnp.uint32),
         hand_card_ids=state.hand_card_ids[:, None],
         active=jnp.asarray([[True]]),
@@ -486,3 +488,50 @@ def test_wrong_successful_prompt_advances_to_the_next_candidate() -> None:
     assert int(advanced.route_variant_bits[0, 0]) == 1
     assert int(routes.candidate_card_id[0, 0]) == 1
     assert int(routes.priority[0, 0]) == 4
+
+
+@pytest.mark.jax
+def test_effective_prompt_candidate_advances_only_supporting_membership() -> None:
+    """Variant-specific Prompt skipping retains only the selected meaning."""
+
+    base = _state()
+    state = _connection_route(base, (0, 1)).replace(
+        variant_outer=base.variant_outer.at[0, 1].set(0),
+        route_variant_bits=jnp.asarray([[3, 0]], dtype=jnp.uint32),
+    )
+    effective = jnp.zeros((1, 2, 2), dtype=jnp.int8).at[0, 1, 0].set(1)
+    advanced = advance_route_lifecycle(
+        state,
+        jnp.asarray([0]),
+        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([1]),
+        _transition(revealed=0, successful=True, fireworks=1),
+        effective,
+        jnp.asarray([[True, True]]),
+    )
+
+    assert int(advanced.route_variant_bits[0, 0]) == 2
+    assert int(advanced.route_cursor[0, 0]) == 1
+
+
+@pytest.mark.jax
+def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
+    """A shared Prompt row never mutates beneath an inactive variant."""
+
+    base = _state()
+    state = _connection_route(base, (0, 1)).replace(
+        variant_outer=base.variant_outer.at[0, 1].set(0),
+        route_variant_bits=jnp.asarray([[3, 0]], dtype=jnp.uint32),
+    )
+    advanced = advance_route_lifecycle(
+        state,
+        jnp.asarray([0]),
+        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([0]),
+        _transition(revealed=1, successful=True, fireworks=0),
+        jnp.zeros((1, 2, 2), dtype=jnp.int8),
+        jnp.asarray([[True, False]]),
+    )
+
+    assert int(advanced.route_variant_bits[0, 0]) == 1
+    assert int(advanced.route_candidate_indices[0, 0, 0]) == 1

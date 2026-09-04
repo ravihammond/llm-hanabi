@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .card_notes import gather_card_values
 from .copy_grounding import repair_grounding
 from .route_state import card_owner_and_slot
 from .trash_semantics import trash_identity_mask
@@ -18,7 +17,6 @@ from .types import (
     MAX_CARDS,
     NUM_IDENTITIES,
     ActionKind,
-    CardNoteKind,
     _PreAction,
     _SafeProjection,
 )
@@ -74,6 +72,9 @@ class _ActorGrounding:
     identity_domains: jnp.ndarray
     card_valid: jnp.ndarray
     copy_capacities: jnp.ndarray
+    promised: jnp.ndarray
+    promise_capacities: jnp.ndarray
+    promise_minimums: jnp.ndarray
     feasible: jnp.ndarray
     matching: jnp.ndarray
 
@@ -97,18 +98,10 @@ def _gather_stable_masks(masks: jnp.ndarray, cards: jnp.ndarray) -> jnp.ndarray:
 
 
 def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
-    """Repair the authority witness after actor-meaning restrictions."""
+    """Put the shared Posterior witness in actor-first order."""
 
     grounding = summary.grounding
     cards = _gather_hand(summary.hand_card_ids, pre.actor)
-    actor_domains = _gather_stable_masks(summary.subject_identity_masks, cards)
-    notes = gather_card_values(summary.hand_card_ids, summary.card_notes.masks, cards)
-    semantic_domain = jnp.bitwise_or.reduce(
-        notes[..., int(CardNoteKind.GOOD_TOUCH) : int(CardNoteKind.TRASH)], axis=-1
-    )
-    actor_domains &= jnp.where(
-        semantic_domain != 0, semantic_domain, FULL_IDENTITY_MASK
-    )
     hand_size = cards.shape[-1]
     distinct = pre.actor != summary.outer_observer
 
@@ -121,22 +114,16 @@ def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
     domains = actor_first(grounding.subject_domains)
     valid = actor_first(grounding.subject_valid)
     matching = actor_first(grounding.subject_matching)
-    domains = domains.at[..., :hand_size].set(actor_domains)
-    repaired = repair_grounding(
-        domains,
-        valid,
-        grounding.subject_capacities,
-        pre.active & grounding.subject_feasible,
-        matching,
-        max_repairs=hand_size,
-    )
     return _ActorGrounding(
         card_ids=cards,
-        identity_domains=repaired.identity_masks,
+        identity_domains=domains,
         card_valid=valid,
         copy_capacities=grounding.subject_capacities,
-        feasible=pre.active & repaired.feasible,
-        matching=repaired.matching,
+        promised=actor_first(grounding.subject_promised),
+        promise_capacities=grounding.subject_promise_capacities,
+        promise_minimums=grounding.subject_promise_minimums,
+        feasible=pre.active & grounding.subject_feasible,
+        matching=matching,
     )
 
 
@@ -153,7 +140,7 @@ def selected_clue_geometry(
     cards = summary.hand_card_ids[batch, target]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
     source_domains = summary.subject_identity_masks[batch[:, None], safe_cards]
-    recipient = summary.grounded_masks[batch, target]
+    recipient = summary.posterior_masks[batch, target]
     matches = jnp.where(
         pre.clue_is_color[:, None],
         IDENTITY_COLORS[None, :] == pre.clue_value[:, None],
@@ -297,6 +284,15 @@ def _required_actor_identities(
     query_matching = jnp.broadcast_to(
         grounding.matching[:, None], query_domains.shape
     )
+    query_promised = jnp.broadcast_to(
+        grounding.promised[:, None], query_domains.shape
+    )
+    query_promise_capacities = jnp.broadcast_to(
+        grounding.promise_capacities[:, None], query_capacities.shape
+    )
+    query_promise_minimums = jnp.broadcast_to(
+        grounding.promise_minimums[:, None], query_capacities.shape
+    )
     repaired = repair_grounding(
         query_domains,
         query_valid_cards,
@@ -304,6 +300,9 @@ def _required_actor_identities(
         query_feasible,
         query_matching,
         max_repairs=3,
+        promised=query_promised,
+        promise_capacities=query_promise_capacities,
+        promise_minimums=query_promise_minimums,
     )
     proven = query_valid & grounding.feasible[:, None] & ~repaired.feasible
     return jnp.bitwise_or.reduce(

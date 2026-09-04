@@ -7,8 +7,8 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .card_notes import project_card_notes
-from .copy_grounding import ground_domains, public_copy_capacities
+from .belief_projection import project_beliefs, scatter_hand_values
+from .copy_grounding import public_copy_capacities
 from .perspective_state import (
     empty_good_touch_facts,
     initialize_variants,
@@ -16,7 +16,6 @@ from .perspective_state import (
 from .route_state import effective_gotten
 from .route_store import empty_routes
 from .topology import Topology
-from .trash_semantics import unreachable_identity_mask
 from .types import (
     IDENTITY_BITS,
     MAX_CARDS,
@@ -24,7 +23,6 @@ from .types import (
     NUM_IDENTITIES,
     ActionKind,
     HSMState,
-    _GroundingContext,
     _PublicTransition,
     _SafeProjection,
 )
@@ -89,22 +87,6 @@ def _initialize_state(
     )
 
 
-def _scatter_hand_values(
-    hand_card_ids: jax.Array,
-    values: jax.Array,
-    *,
-    fill: int | bool,
-) -> jax.Array:
-    """Scatter current hand-slot values onto the Stable Card axis."""
-
-    batch_size = hand_card_ids.shape[0]
-    cards = hand_card_ids.reshape(batch_size, -1)
-    flat_values = values.reshape(batch_size, -1)
-    result = jnp.full((batch_size, MAX_CARDS), fill, dtype=values.dtype)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    return result.at[batch, cards].set(flat_values, mode="drop")
-
-
 def _current_hand_facts(
     state: HSMState, authority_state: object
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -115,318 +97,20 @@ def _current_hand_facts(
         (authority_state.colors_revealed != 0) | (authority_state.ranks_revealed != 0),
         axis=-1,
     )
-    gotten = _scatter_hand_values(state.hand_card_ids, revealed, fill=False)
+    gotten = scatter_hand_values(state.hand_card_ids, revealed, fill=False)
     physical = _pack_identities(authority_state.player_hands)
     return owner_domains, gotten, physical
 
 
-class _GroundedViews(NamedTuple):
-    """Grounded modeled hands and retained frame witnesses."""
+def _broadcast_literal_fallbacks(
+    beliefs: object, batch_size: int, variant_limit: int
+) -> tuple[jax.Array, jax.Array]:
+    """Broadcast variant-free literal beliefs over transient variant rows."""
 
-    subject_identity_masks: jax.Array
-    owner_identity_masks: jax.Array
-    owner_feasible: jax.Array
-    trash_identity_masks: jax.Array
-    grounding: _GroundingContext
-
-
-class _FrameGrid(NamedTuple):
-    """Independent observer-variant/modeled-owner assignment frames."""
-
-    domains: jax.Array
-    valid: jax.Array
-    capacities: jax.Array
-    outer_cards: jax.Array
-    owner_cards: jax.Array
-    distinct: jax.Array
-
-
-def _physical_counts_by_owner(physical_domains: jax.Array) -> jax.Array:
-    """Count exact physical hand identities per owner."""
-
-    membership = physical_domains[..., None] == IDENTITY_BITS
-    return jnp.sum(membership, axis=2, dtype=jnp.int8)
-
-
-def _gather_view_values(values: jax.Array, cards: jax.Array) -> jax.Array:
-    """Gather Stable Card values for a batch/variant card grid."""
-
-    batch_size, variant_count = values.shape[:2]
-    batch = jnp.arange(batch_size, dtype=jnp.int32).reshape(
-        (batch_size, 1) + (1,) * (cards.ndim - 2)
-    )
-    variant = jnp.arange(variant_count, dtype=jnp.int32).reshape(
-        (1, variant_count) + (1,) * (cards.ndim - 2)
-    )
-    gathered = values[batch, variant, jnp.clip(cards, 0, MAX_CARDS - 1)]
-    return jnp.where(cards >= 0, gathered, jnp.zeros((), values.dtype))
-
-
-def _exact_gotten_counts(
-    domains: jax.Array, gotten: jax.Array
-) -> jax.Array:
-    """Count exact gotten identities along the final card axis."""
-
-    exact = (domains != 0) & (domains & (domains - jnp.uint32(1)) == 0)
-    membership = gotten[..., None] & exact[..., None] & (
-        domains[..., None] == IDENTITY_BITS
-    )
-    return jnp.sum(membership, axis=-2, dtype=jnp.int8)
-
-
-def _owner_trash_masks(
-    state: HSMState,
-    grid: _FrameGrid,
-    grounded_masks: jax.Array,
-    physical_domains: jax.Array,
-    gotten: jax.Array,
-    fireworks: jax.Array,
-    discards: jax.Array,
-) -> jax.Array:
-    """Return known-useless identities for every O/S relation."""
-
-    batch_size, variant_count, num_players = grid.owner_cards.shape[:3]
-    hand_size = grid.owner_cards.shape[-1]
-    all_cards = jnp.broadcast_to(
-        state.hand_card_ids[:, None], grid.owner_cards.shape
-    )
-    hand_gotten = _gather_view_values(gotten, all_cards)
-    physical = jnp.broadcast_to(
-        physical_domains[:, None], grid.owner_cards.shape
-    )
-    visible_by_owner = _exact_gotten_counts(physical, hand_gotten)
-    total_visible = jnp.sum(visible_by_owner, axis=2, dtype=jnp.int8)
-    outer = state.variant_outer[:, :variant_count]
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, num_players - 1)
-    outer_visible = _gather_frame(visible_by_owner, safe_outer)
-    visible = total_visible[:, :, None] - outer_visible[:, :, None]
-    visible -= jnp.where(grid.distinct[..., None], visible_by_owner, jnp.int8(0))
-
-    outer_gotten = _gather_view_values(gotten, grid.outer_cards)
-    owner_gotten = _gather_view_values(gotten, grid.owner_cards)
-    outer_hidden = _exact_gotten_counts(
-        grounded_masks[..., :hand_size],
-        jnp.broadcast_to(
-            outer_gotten[:, :, None], grid.owner_cards.shape
-        ),
-    )
-    owner_hidden = _exact_gotten_counts(
-        grounded_masks[..., hand_size:], owner_gotten
-    )
-    counts = visible + outer_hidden + jnp.where(
-        grid.distinct[..., None], owner_hidden, jnp.int8(0)
-    )
-    duplicate = jnp.bitwise_or.reduce(
-        jnp.where(counts >= 2, IDENTITY_BITS, jnp.uint32(0)), axis=-1
-    )
-    unreachable = unreachable_identity_mask(fireworks, discards)
-    return duplicate | unreachable[:, None, None]
-
-
-def _scatter_view_cards(
-    result: jax.Array,
-    card_ids: jax.Array,
-    values: jax.Array,
-) -> jax.Array:
-    """Scatter batched variant card rows onto Stable Card IDs once."""
-
-    batch_size, variant_count = card_ids.shape[:2]
-    row_count = batch_size * variant_count
-    cards = card_ids.reshape(row_count, -1)
-    flat_values = values.reshape(row_count, -1)
-    valid = cards >= 0
-    cards = jnp.where(valid, cards, MAX_CARDS)
-    flat_values = jnp.where(valid, flat_values, jnp.zeros((), values.dtype))
-    rows = jnp.arange(row_count, dtype=jnp.int32)[:, None]
-    scattered = (
-        result.reshape(row_count, MAX_CARDS)
-        .at[rows, cards]
-        .set(flat_values, mode="drop")
-    )
-    return scattered.reshape(result.shape)
-
-
-def _safe_frame_grid(
-    state: HSMState,
-    owner_domains: jax.Array,
-    physical_counts: jax.Array,
-    public_capacities: jax.Array,
-    variant_limit: int,
-) -> _FrameGrid:
-    """Build the complete ``[batch, variant, owner, 2 * hand]`` grid."""
-
-    batch_size, num_players, hand_size = state.hand_card_ids.shape
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    outer = state.variant_outer[:, :variant_limit]
-    stored = outer >= 0
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, num_players - 1)
-    outer_cards = state.hand_card_ids[batch, safe_outer]
-    owner_cards = jnp.broadcast_to(
-        state.hand_card_ids[:, None],
-        (batch_size, variant_limit, num_players, hand_size),
-    )
-    modeled = jnp.broadcast_to(
-        owner_domains[:, None], owner_cards.shape
-    )
-    guarded = jnp.broadcast_to(
-        state.variant_guard_masks[:, :variant_limit, None, :], owner_cards.shape
-    )
-    owners = jnp.arange(num_players, dtype=jnp.int8)[None, None, :]
-    distinct = outer[:, :, None] != owners
-    domains = jnp.concatenate(
-        (guarded, modeled), axis=-1
-    )
-    valid = jnp.concatenate(
-        (
-            jnp.broadcast_to(
-                stored[:, :, None, None] & (outer_cards[:, :, None, :] >= 0),
-                owner_cards.shape,
-            ),
-            stored[:, :, None, None] & distinct[..., None] & (owner_cards >= 0),
-        ),
-        axis=-1,
-    )
-    outer_counts = physical_counts[batch, safe_outer]
-    owner_counts = physical_counts[:, None]
-    visible = (
-        jnp.sum(physical_counts, axis=1, dtype=jnp.int8)[:, None, None, :]
-        - outer_counts[:, :, None, :]
-    )
-    visible -= jnp.where(distinct[..., None], owner_counts, jnp.int8(0))
-    capacities = jnp.maximum(
-        public_capacities[:, None, None, :] - visible, jnp.int8(0)
-    )
-    return _FrameGrid(domains, valid, capacities, outer_cards, owner_cards, distinct)
-
-
-def _gather_frame(values: jax.Array, owner: jax.Array) -> jax.Array:
-    """Gather one modeled-owner frame for every batch/variant coordinate."""
-
-    batch_size, variant_count = values.shape[:2]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    variant = jnp.arange(variant_count, dtype=jnp.int32)[None, :]
-    selected = (
-        jnp.broadcast_to(owner[:, None], (batch_size, variant_count))
-        if owner.ndim == 1
-        else owner
-    )
-    return values[batch, variant, selected]
-
-
-def _ground_safe_views(
-    state: HSMState,
-    owner_domains: jax.Array,
-    physical_domains: jax.Array,
-    public_capacities: jax.Array,
-    gotten: jax.Array,
-    fireworks: jax.Array,
-    discards: jax.Array,
-    subject: jax.Array,
-    recipient: jax.Array,
-    variant_limit: int,
-) -> _GroundedViews:
-    """Ground one flattened batch of all independent owner frames."""
-
-    batch_size, num_players, hand_size = state.hand_card_ids.shape
-    physical_counts = _physical_counts_by_owner(physical_domains)
-    grid = _safe_frame_grid(
-        state,
-        owner_domains,
-        physical_counts,
-        public_capacities,
-        variant_limit,
-    )
-    grounded = ground_domains(grid.domains, grid.valid, grid.capacities)
-    owner_hands = jnp.where(
-        grid.distinct[..., None],
-        grounded.identity_masks[..., hand_size:],
-        grounded.identity_masks[..., :hand_size],
-    )
-    physical_by_card = _scatter_hand_values(
-        state.hand_card_ids, physical_domains, fill=0
-    )
-    physical_stable = jnp.broadcast_to(
-        physical_by_card[:, None], (batch_size, variant_limit, MAX_CARDS)
-    )
-    selected_masks = _gather_frame(grounded.identity_masks, subject)
-    outer = state.variant_outer[:, :variant_limit]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, num_players - 1)
-    observer_masks = _gather_frame(grounded.identity_masks, safe_outer)
-    modeled_cards = state.hand_card_ids[jnp.arange(batch_size), subject]
-    modeled_cards = jnp.broadcast_to(modeled_cards[:, None], grid.outer_cards.shape)
-    distinct = outer != subject[:, None]
-    identities = _scatter_view_cards(
-        physical_stable,
-        grid.outer_cards,
-        selected_masks[..., :hand_size],
-    )
-    identities = _scatter_view_cards(
-        identities,
-        jnp.where(distinct[..., None], modeled_cards, jnp.int8(-1)),
-        selected_masks[..., hand_size:],
-    )
-    trash = _owner_trash_masks(
-        state,
-        grid,
-        grounded.identity_masks,
-        physical_domains,
-        gotten,
-        fireworks,
-        discards,
-    )
-    context = _GroundingContext(
-        subject_domains=selected_masks,
-        subject_valid=_gather_frame(grid.valid, subject),
-        subject_capacities=_gather_frame(grid.capacities, subject),
-        subject_feasible=_gather_frame(grounded.feasible, subject),
-        subject_matching=_gather_frame(grounded.matching, subject),
-        observer_domains=observer_masks,
-        observer_valid=_gather_frame(grid.valid, safe_outer),
-        observer_capacities=_gather_frame(grid.capacities, safe_outer),
-        observer_feasible=_gather_frame(grounded.feasible, safe_outer),
-        observer_matching=_gather_frame(grounded.matching, safe_outer),
-        recipient_domains=_gather_frame(grounded.identity_masks, recipient),
-        recipient_valid=_gather_frame(grid.valid, recipient),
-        recipient_capacities=_gather_frame(grid.capacities, recipient),
-        recipient_feasible=_gather_frame(grounded.feasible, recipient),
-        recipient_matching=_gather_frame(grounded.matching, recipient),
-    )
-    return _GroundedViews(
-        identities,
-        owner_hands,
-        grounded.feasible,
-        trash,
-        context,
-    )
-
-
-def _mask_grounding(
-    grounding: _GroundingContext, active: jax.Array
-) -> _GroundingContext:
-    """Clear transient witness rows that are not safe active variants."""
-
-    def mask(value: jax.Array, fill: int | bool = 0) -> jax.Array:
-        enabled = active.reshape(active.shape + (1,) * (value.ndim - active.ndim))
-        return jnp.where(enabled, value, jnp.asarray(fill, dtype=value.dtype))
-
-    return grounding.replace(
-        subject_domains=mask(grounding.subject_domains),
-        subject_valid=mask(grounding.subject_valid),
-        subject_capacities=mask(grounding.subject_capacities),
-        subject_feasible=grounding.subject_feasible & active,
-        subject_matching=mask(grounding.subject_matching, -1),
-        observer_domains=mask(grounding.observer_domains),
-        observer_valid=mask(grounding.observer_valid),
-        observer_capacities=mask(grounding.observer_capacities),
-        observer_feasible=grounding.observer_feasible & active,
-        observer_matching=mask(grounding.observer_matching, -1),
-        recipient_domains=mask(grounding.recipient_domains),
-        recipient_valid=mask(grounding.recipient_valid),
-        recipient_capacities=mask(grounding.recipient_capacities),
-        recipient_feasible=grounding.recipient_feasible & active,
-        recipient_matching=mask(grounding.recipient_matching, -1),
-    )
+    shape = (batch_size, variant_limit) + beliefs.literal_grounded_masks.shape[1:]
+    grounded = jnp.broadcast_to(beliefs.literal_grounded_masks[:, None], shape)
+    trash = jnp.broadcast_to(beliefs.literal_trash_masks[:, None], shape)
+    return grounded, trash
 
 
 def _project_safe_views(
@@ -438,7 +122,7 @@ def _project_safe_views(
     all_outer: bool,
     variant_limit: int,
 ) -> _SafeProjection:
-    """Build grounded observer variants without exposing raw authority."""
+    """Build exact observer variants without exposing raw authority."""
 
     owner_domains, owner_gotten, physical = _current_hand_facts(state, authority_state)
     batch_size = state.hand_card_ids.shape[0]
@@ -449,11 +133,12 @@ def _project_safe_views(
         .astype(jnp.int8)
     )
     gotten = effective_gotten(state, owner_gotten, variant_limit)
-    grounded = _ground_safe_views(
+    beliefs = project_beliefs(
         state,
         owner_domains,
         physical,
         public_copy_capacities(public_fireworks, public_discards),
+        owner_gotten,
         gotten,
         public_fireworks,
         public_discards,
@@ -462,22 +147,22 @@ def _project_safe_views(
         variant_limit,
     )
     outer = state.variant_outer[:, :variant_limit]
-    active = (
-        (outer >= 0)
-        & grounded.grounding.subject_feasible
-        & grounded.grounding.observer_feasible
-    )
+    live = beliefs.variant_feasible
+    active = live & beliefs.grounding.subject_feasible
     if not all_outer:
+        live &= outer == subject[:, None]
         active &= outer == subject[:, None]
-    grounding = _mask_grounding(grounded.grounding, active)
-    identity_masks = jnp.where(
-        active[..., None], grounded.subject_identity_masks, 0
+    literal_active = (outer >= 0) & (all_outer | (outer == subject[:, None]))
+    identity_masks = jnp.where(active[..., None], beliefs.subject_identity_masks, 0)
+    grounded_masks = jnp.where(
+        literal_active[..., None, None], beliefs.grounded_masks, 0
     )
-    owner_active = active[..., None] & grounded.owner_feasible
-    owner_masks = jnp.where(
-        owner_active[..., None], grounded.owner_identity_masks, 0
+    posterior_masks = jnp.where(
+        active[..., None, None], beliefs.posterior_masks, 0
     )
-    trash_masks = jnp.where(owner_active, grounded.trash_identity_masks, 0)
+    literal_grounded, literal_trash = _broadcast_literal_fallbacks(
+        beliefs, batch_size, variant_limit
+    )
     gotten = jnp.where(active[..., None], gotten, False)
     hand_card_ids = jnp.broadcast_to(
         state.hand_card_ids[:, None],
@@ -487,13 +172,12 @@ def _project_safe_views(
     discards = jnp.broadcast_to(
         public_discards[:, None, :], outer.shape + (NUM_IDENTITIES,)
     )
-    card_notes = project_card_notes(
-        state,
-        grounded_masks=owner_masks,
-        trash_identity_masks=trash_masks,
-        hand_card_ids=hand_card_ids,
-        active=owner_active,
-        variant_limit=variant_limit,
+    note_active = literal_active[..., None, None, None]
+    card_notes = beliefs.card_notes.replace(
+        masks=jnp.where(note_active, beliefs.card_notes.masks, jnp.uint32(0)),
+        play_ready=jnp.where(
+            active[..., None, None], beliefs.card_notes.play_ready, jnp.uint32(0)
+        ),
     )
     variants = jnp.broadcast_to(
         jnp.arange(variant_limit, dtype=jnp.int8)[None, :], outer.shape
@@ -503,10 +187,15 @@ def _project_safe_views(
         outer_observer=outer,
         subject_player=jnp.broadcast_to(subject[:, None], outer.shape),
         variant_index=variants,
+        variant_live=live,
         variant_active=active,
         hand_card_ids=hand_card_ids,
         subject_identity_masks=identity_masks,
-        grounded_masks=owner_masks,
+        grounded_masks=grounded_masks,
+        posterior_masks=posterior_masks,
+        literal_grounded_masks=literal_grounded,
+        literal_trash_masks=literal_trash,
+        effective_route_indices=beliefs.effective_route_indices,
         gotten=gotten,
         card_notes=card_notes,
         early_game=state.variant_early_game[:, :variant_limit],
@@ -520,7 +209,7 @@ def _project_safe_views(
         public_fireworks=fireworks,
         public_discards=discards,
         public_tokens=jnp.broadcast_to(public_tokens[:, None], outer.shape),
-        grounding=grounding,
+        grounding=beliefs.grounding,
     )
 
 

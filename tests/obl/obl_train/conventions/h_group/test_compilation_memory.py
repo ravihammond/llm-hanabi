@@ -47,11 +47,13 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
 
     assert observed == list(_EXPECTED_STATE_BYTES.values())
     assert max(observed) <= _COMPACT_STATE_BYTE_CEILING
+    assert "posterior_masks" not in state.__dataclass_fields__
+    assert "matching" not in state.__dataclass_fields__
 
 
 @pytest.mark.jax
-def test_grounded_safe_projection_is_independent_of_action_width() -> None:
-    """Grounded belief storage has no candidate-action coordinate."""
+def test_grounded_and_posterior_safe_projection_are_independent_of_action_width() -> None:
+    """Both belief stages have no candidate-action coordinate."""
 
     _, authority = _reset_batch(5, 1)
     topology = Topology.standard(5)
@@ -70,7 +72,8 @@ def test_grounded_safe_projection_is_independent_of_action_width() -> None:
     )
 
     assert one.grounded_masks.shape == (1, 32, 5, 4)
-    assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
+    assert one.posterior_masks.shape == (1, 32, 5, 4)
+    assert one.card_notes.masks.shape == (1, 32, 5, 4, 10)
     assert one.grounding.subject_capacities.shape == (1, 32, 25)
     assert one.grounding.observer_capacities.shape == (1, 32, 25)
     assert all(
@@ -135,6 +138,9 @@ def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
     )
 
     assert memory is not None
+    assert memory.generated_code_size_in_bytes >= 0
+    assert memory.argument_size_in_bytes >= 0
+    assert memory.alias_size_in_bytes >= 0
     assert memory.temp_size_in_bytes <= _TRANSIENT_BATCH_BYTE_CEILING
     assert result.follows.shape == (batch_size,)
     assert result.violations.shape == (batch_size,)

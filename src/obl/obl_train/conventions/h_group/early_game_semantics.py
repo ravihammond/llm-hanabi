@@ -141,7 +141,7 @@ def _good_touch(
     """Project every Early Game candidate through shared Good Touch logic."""
 
     num_players = summary.hand_card_ids.shape[1]
-    recipient = summary.grounded_masks
+    recipient = summary.posterior_masks
     clue_mask = jnp.bitwise_or.reduce(
         jnp.where(
             jnp.where(

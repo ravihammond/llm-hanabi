@@ -8,7 +8,6 @@ import jaxmarl
 import pytest
 
 from obl.obl_train.conventions.h_group import HSM, HSMClassification, HSMUpdate
-from obl.obl_train.conventions.h_group.machine import _step_selected_width
 from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.types import RouteKind
 
@@ -196,8 +195,8 @@ def test_selected_batch_advances_one_real_state_per_game() -> None:
 
 
 @pytest.mark.jax
-def test_live_high_variant_selects_the_exact_full_width_dispatch() -> None:
-    """The fast tier falls back to all 32 rows when a high row is live."""
+def test_selected_step_uses_one_full_width_compiled_path() -> None:
+    """One compiled path handles root-only and high-index live variants."""
 
     topology = Topology.standard(2)
     environment, before = _reset_batch(2, 1)
@@ -227,16 +226,12 @@ def test_live_high_variant_selects_the_exact_full_width_dispatch() -> None:
         dones["__all__"],
     )
 
-    tiered = machine.step_selected(*arguments)
-    full = _step_selected_width(machine, *arguments, 32)
+    traced = jax.make_jaxpr(machine.step_selected)(*root_arguments)
     executable = jax.jit(machine.step_selected).lower(*root_arguments).compile()
     compiled_root = executable(*root_arguments)
-    compiled_full = executable(*arguments)
+    compiled_high = executable(*arguments)
 
-    assert all(
-        jnp.array_equal(observed, expected)
-        for observed, expected in zip(jax.tree.leaves(tiered), jax.tree.leaves(full))
-    )
+    assert "cond" not in {equation.primitive.name for equation in traced.jaxpr.eqns}
     assert all(
         jnp.array_equal(observed, expected)
         for observed, expected in zip(
@@ -247,7 +242,8 @@ def test_live_high_variant_selects_the_exact_full_width_dispatch() -> None:
     assert all(
         jnp.array_equal(observed, expected)
         for observed, expected in zip(
-            jax.tree.leaves(compiled_full), jax.tree.leaves(full)
+            jax.tree.leaves(compiled_high),
+            jax.tree.leaves(machine.step_selected(*arguments)),
         )
     )
 

@@ -54,14 +54,15 @@ class CardNoteKind(IntEnum):
     """Authoritative current card-note rows in public display order."""
 
     GROUNDED = 0
-    GOOD_TOUCH = 1
-    PLAY = 2
-    PROMPT = 3
-    FINESSE = 4
-    FIVE_SAVE = 5
-    TWO_SAVE = 6
-    CRITICAL_SAVE = 7
-    TRASH = 8
+    POSTERIOR = 1
+    GOOD_TOUCH = 2
+    PLAY = 3
+    PROMPT = 4
+    FINESSE = 5
+    FIVE_SAVE = 6
+    TWO_SAVE = 7
+    CRITICAL_SAVE = 8
+    TRASH = 9
 
 
 NUM_CARD_NOTES = len(CardNoteKind)
@@ -114,16 +115,42 @@ class _GroundingContext:
     subject_capacities: jax.Array
     subject_feasible: jax.Array
     subject_matching: jax.Array
+    subject_promised: jax.Array
+    subject_promise_capacities: jax.Array
+    subject_promise_minimums: jax.Array
     observer_domains: jax.Array
     observer_valid: jax.Array
     observer_capacities: jax.Array
     observer_feasible: jax.Array
     observer_matching: jax.Array
+    observer_promised: jax.Array
+    observer_promise_capacities: jax.Array
+    observer_promise_minimums: jax.Array
     recipient_domains: jax.Array
     recipient_valid: jax.Array
     recipient_capacities: jax.Array
     recipient_feasible: jax.Array
     recipient_matching: jax.Array
+    recipient_promised: jax.Array
+    recipient_promise_capacities: jax.Array
+    recipient_promise_minimums: jax.Array
+    stable_promised: jax.Array
+
+
+@struct.dataclass
+class _CluePromiseProjection:
+    """Reusable literal and semantic child feasibility for one clue."""
+
+    guards: jax.Array
+    valid: jax.Array
+    identity_filters: jax.Array
+    literal_guards: jax.Array
+    literal_feasible: jax.Array
+    observer_applies: jax.Array
+    recipient_masks: jax.Array
+    recipient_feasible: jax.Array
+    good_touch_trusted: jax.Array
+    good_touch_feasible: jax.Array
 
 
 @struct.dataclass
@@ -135,16 +162,48 @@ class _CardNoteProjection:
 
 
 @struct.dataclass
+class _PromiseProjection:
+    """Transient per-card constraints compiled from trusted semantics."""
+
+    local_masks: jax.Array
+    promised: jax.Array
+    prompt_eligible_masks: jax.Array
+    promise_minimums: jax.Array
+    reason_masks: jax.Array
+    play_ready_masks: jax.Array
+
+
+@struct.dataclass
+class _BeliefProjection:
+    """Literal and convention-conditioned beliefs for safe observer views."""
+
+    subject_identity_masks: jax.Array
+    grounded_masks: jax.Array
+    posterior_masks: jax.Array
+    literal_grounded_masks: jax.Array
+    literal_trash_masks: jax.Array
+    effective_route_indices: jax.Array
+    card_notes: _CardNoteProjection
+    variant_feasible: jax.Array
+    grounding: _GroundingContext
+
+
+@struct.dataclass
 class _SafeProjection:
     """Grounded authority-safe facts for one observer/subject frame."""
 
     outer_observer: jax.Array
     subject_player: jax.Array
     variant_index: jax.Array
+    variant_live: jax.Array
     variant_active: jax.Array
     hand_card_ids: jax.Array
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
+    posterior_masks: jax.Array
+    literal_grounded_masks: jax.Array
+    literal_trash_masks: jax.Array
+    effective_route_indices: jax.Array
     gotten: jax.Array
     card_notes: _CardNoteProjection
     early_game: jax.Array

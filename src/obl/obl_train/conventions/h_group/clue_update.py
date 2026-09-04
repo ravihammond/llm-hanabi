@@ -13,6 +13,7 @@ from .perspective_state import (
     retain_variants,
     split_all_variants_with_membership,
 )
+from .promise_constraints import apply_prompt_group
 from .route_state import card_owner_and_slot
 from .route_store import insert_route
 from .types import (
@@ -27,8 +28,10 @@ from .types import (
     SAVE_CRITICAL_FLAG,
     SAVE_FIVE_FLAG,
     SAVE_TWO_FLAG,
+    CardNoteKind,
     HSMState,
     RouteKind,
+    _CluePromiseProjection,
     _GroundingContext,
     _PreAction,
 )
@@ -206,16 +209,12 @@ def _insert_good_touch_facts(
     """Insert useful new touches using modeled-owner self-belief masks."""
 
     batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    target = jnp.clip(
-        pre.target_player.astype(jnp.int32), 0, pre.view.hand_card_ids.shape[1] - 1
-    )
+    max_player = pre.view.hand_card_ids.shape[1] - 1
+    target = jnp.clip(pre.target_player.astype(jnp.int32), 0, max_player)
     cards = pre.view.hand_card_ids[batch, target]
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    newly_touched = (
-        (cards >= 0)
-        & pre.touched_card_mask[batch[:, None], safe_cards]
-        & ~pre.view.gotten[batch[:, None], safe_cards]
-    )
+    touched = pre.touched_card_mask[batch[:, None], safe_cards]
+    newly_touched = (cards >= 0) & touched & ~pre.view.gotten[batch[:, None], safe_cards]
     useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
     useful = jnp.where(
         cards == pre.focus_card_id[:, None],
@@ -354,6 +353,7 @@ def _semantic_partitions(
         group_masks,
         jnp.where(first[None, :], FULL_IDENTITY_MASK, jnp.uint32(0)),
     )
+    meanings = jnp.where(valid, group_masks, jnp.uint32(0))
     guards = jnp.full(
         (pre.active.shape[0], MAX_SEMANTIC_GROUPS, pre.view.hand_card_ids.shape[2]),
         FULL_IDENTITY_MASK,
@@ -363,7 +363,7 @@ def _semantic_partitions(
     guards = guards.at[
         batch[:, None], group, jnp.clip(focus_slot, 0, guards.shape[2] - 1)[:, None]
     ].set(filters)
-    return guards, valid, filters
+    return guards, valid, filters, meanings
 
 
 def _apply_identity_group(
@@ -483,6 +483,9 @@ def _literal_clue_grounding(
         pre.active & grounding.observer_feasible,
         grounding.observer_matching,
         max_repairs=hand_size,
+        promised=grounding.observer_promised,
+        promise_capacities=grounding.observer_promise_capacities,
+        promise_minimums=grounding.observer_promise_minimums,
     )
     guards = jnp.where(
         applies[:, None],
@@ -523,6 +526,9 @@ def _literal_recipient_grounding(
         pre.active & grounding.recipient_feasible,
         grounding.recipient_matching,
         max_repairs=hand_size,
+        promised=grounding.recipient_promised,
+        promise_capacities=grounding.recipient_promise_capacities,
+        promise_minimums=grounding.recipient_promise_minimums,
     )
     recipient = jnp.where(
         same[:, None],
@@ -532,81 +538,366 @@ def _literal_recipient_grounding(
     return repaired, recipient
 
 
-def _repair_partition_validity(
-    grounding: _GroundingContext,
-    literal: GroundedDomains,
-    partition_guards: jnp.ndarray,
-    partition_valid: jnp.ndarray,
-) -> jnp.ndarray:
-    """Repair independent semantic groups from the literal O/O witness."""
+def _connection_promises(
+    analysis: ClueAnalysis, identity_filters: jnp.ndarray
+) -> tuple[jnp.ndarray, ...]:
+    """Select each semantic group's installed Route prerequisites."""
 
-    group_count = partition_guards.shape[1]
-    hand_size = partition_guards.shape[2]
-    candidates = jnp.broadcast_to(
-        literal.identity_masks[:, None],
-        (literal.identity_masks.shape[0], group_count)
-        + literal.identity_masks.shape[1:],
+    plan = analysis.connection_plan
+    belongs = (
+        plan.valid[:, None]
+        & ((plan.identity_mask[:, None] & identity_filters[..., None]) != 0)
     )
-    candidates = candidates.at[..., :hand_size].set(
-        candidates[..., :hand_size] & partition_guards
+    lane = jnp.argmax(belongs, axis=2)
+    row = jnp.arange(identity_filters.shape[0], dtype=jnp.int32)[:, None]
+    cards = plan.candidate_card_ids[row, lane]
+    masks = plan.prerequisite_masks[row, lane]
+    kinds = plan.prerequisite_kinds[row, lane]
+    positions = jnp.arange(masks.shape[2], dtype=jnp.int8)
+    counts = plan.prerequisite_count[row, lane]
+    valid = jnp.any(belongs, axis=2)[..., None] & (positions < counts[..., None])
+    return cards, masks, kinds, plan.candidate_counts[row, lane], valid
+
+
+def _recipient_frame_cards(
+    pre: _PreAction, valid: jnp.ndarray, groups: int
+) -> jnp.ndarray:
+    """Return Stable Card IDs aligned with recipient grounding frames."""
+
+    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
+    max_player = pre.view.hand_card_ids.shape[1] - 1
+    outer = jnp.clip(pre.view.outer_observer.astype(jnp.int32), 0, max_player)
+    target = jnp.clip(pre.target_player.astype(jnp.int32), 0, max_player)
+    cards = jnp.concatenate(
+        (pre.view.hand_card_ids[batch, outer], pre.view.hand_card_ids[batch, target]),
+        axis=1,
     )
-    valid = jnp.broadcast_to(grounding.observer_valid[:, None], candidates.shape)
+    cards = jnp.where(valid, cards, jnp.int8(-1))
+    return jnp.broadcast_to(
+        cards[:, None], (cards.shape[0], groups, cards.shape[1])
+    )
+
+
+def _add_connection_promises(
+    pre: _PreAction,
+    cards: jnp.ndarray,
+    masks: jnp.ndarray,
+    kinds: jnp.ndarray,
+    counts: jnp.ndarray,
+    valid: jnp.ndarray,
+    frame_cards: jnp.ndarray,
+    local: jnp.ndarray,
+    promised: jnp.ndarray,
+    eligible: jnp.ndarray,
+    minimums: jnp.ndarray,
+    promise_capacities: jnp.ndarray,
+    existing_promised: jnp.ndarray,
+) -> tuple[jnp.ndarray, ...]:
+    """Overlay exact Finesses and complete Prompt candidate groups."""
+
+    rows, groups, stage_count, candidate_count = cards.shape
+    row = jnp.arange(rows, dtype=jnp.int32)[:, None, None, None]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    visible_domains = pre.view.subject_identity_masks[row, safe_cards]
+    in_frame = jnp.any(
+        frame_cards[..., None, :, None] == cards[..., None, :], axis=3
+    )
+    candidate_axis = jnp.arange(candidate_count, dtype=jnp.int8)
+    candidate_valid = valid[..., None] & (candidate_axis < counts[..., None])
+    visible = candidate_valid & ~in_frame
+    exact = (visible_domains != 0) & (
+        visible_domains & (visible_domains - jnp.uint32(1)) == 0
+    )
+    supports = (visible_domains & masks[..., None]) != 0
+    stable_promised = jnp.broadcast_to(
+        existing_promised[:, None, None], (rows, groups, stage_count, MAX_CARDS)
+    )
+    already = jnp.take_along_axis(
+        stable_promised, safe_cards, axis=3
+    )
+    feasible = jnp.ones((rows, groups), dtype=jnp.bool_)
+    loads = jnp.zeros((rows, groups, NUM_IDENTITIES), dtype=jnp.int8)
+
+    def apply(position: int, carry: tuple[jnp.ndarray, ...]):
+        local, promised, eligible, minimums, loads, feasible = carry
+        active = valid[:, :, position]
+        required = masks[:, :, position]
+        finesse = active & (kinds[:, :, position] == int(RouteKind.FINESSE))
+        prompt = active & (kinds[:, :, position] == int(RouteKind.PROMPT))
+        fine_card = cards[:, :, position, 0]
+        fine_match = frame_cards == fine_card[..., None]
+        fine_applies = finesse[..., None] & fine_match
+        local &= jnp.where(fine_applies, required[..., None], FULL_IDENTITY_MASK)
+        promised |= fine_applies
+        base_minimums = minimums
+        promised, eligible, minimums = apply_prompt_group(
+            promised,
+            eligible,
+            minimums,
+            frame_cards,
+            cards[:, :, position],
+            candidate_valid[:, :, position],
+            required,
+            prompt,
+        )
+        fine_visible = finesse & visible[:, :, position, 0]
+        fine_ok = exact[:, :, position, 0] & supports[:, :, position, 0]
+        feasible &= ~fine_visible | fine_ok
+        prompt_match = prompt & jnp.any(
+            visible[:, :, position] & exact[:, :, position] & supports[:, :, position],
+            axis=2,
+        )
+        has_frame = jnp.any(
+            candidate_valid[:, :, position] & in_frame[:, :, position], axis=2
+        )
+        feasible &= ~prompt | has_frame | prompt_match
+        restore = prompt_match[..., None] & (
+            (required[..., None] & IDENTITY_BITS) != 0
+        )
+        minimums = jnp.where(restore, base_minimums, minimums)
+        fine_new = fine_visible & fine_ok & ~already[:, :, position, 0]
+        prompt_old = jnp.any(
+            visible[:, :, position] & exact[:, :, position]
+            & supports[:, :, position] & already[:, :, position], axis=2
+        )
+        prompt_new = prompt_match & ~prompt_old
+        load_mask = jnp.where(fine_new | prompt_new, required, jnp.uint32(0))
+        loads += ((load_mask[..., None] & IDENTITY_BITS) != 0).astype(jnp.int8)
+        return local, promised, eligible, minimums, loads, feasible
+
+    carry = (local, promised, eligible, minimums, loads, feasible)
+    local, promised, eligible, minimums, loads, feasible = jax.lax.fori_loop(
+        0, stage_count, apply, carry
+    )
+    feasible &= jnp.all(loads <= promise_capacities, axis=2)
+    capacities = jnp.maximum(promise_capacities - loads, jnp.int8(0))
+    local &= jnp.where(promised, eligible, FULL_IDENTITY_MASK)
+    return local, promised, capacities, minimums, feasible
+
+
+def _prospective_promise_validity(
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    grounding: _GroundingContext,
+    recipient: GroundedDomains,
+    recipient_masks: jnp.ndarray,
+    identity_filters: jnp.ndarray,
+    good_touch_trusted: jnp.ndarray,
+) -> jnp.ndarray:
+    """Check each clue meaning with focus and side promises together."""
+
+    rows, groups = identity_filters.shape
+    hand_size = recipient_masks.shape[1]
+    batch = jnp.arange(rows, dtype=jnp.int32)
+    target = jnp.clip(
+        pre.target_player.astype(jnp.int32), 0, pre.view.hand_card_ids.shape[1] - 1
+    )
+    cards = pre.view.hand_card_ids[batch, target]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    newly_touched = (
+        (cards >= 0)
+        & pre.touched_card_mask[batch[:, None], safe_cards]
+        & ~pre.view.gotten[batch[:, None], safe_cards]
+    )
+    useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
+    side_promised = newly_touched & (useful != 0) & good_touch_trusted[:, None]
+    focus = cards == pre.focus_card_id[:, None]
+    has_meaning = identity_filters != 0
+    target_promised = side_promised[:, None] | (focus[:, None] & has_meaning[..., None])
+    target_local = jnp.where(side_promised[:, None], useful[:, None], FULL_IDENTITY_MASK)
+    target_local &= jnp.where(
+        focus[:, None] & has_meaning[..., None],
+        identity_filters[..., None],
+        FULL_IDENTITY_MASK,
+    )
+    frame_shape = (rows, groups, 2 * hand_size)
+    local = jnp.full(frame_shape, FULL_IDENTITY_MASK, dtype=jnp.uint32)
+    eligible = jnp.full(frame_shape, FULL_IDENTITY_MASK, dtype=jnp.uint32)
+    promised = jnp.broadcast_to(grounding.recipient_promised[:, None], frame_shape)
+    minimums = jnp.broadcast_to(
+        grounding.recipient_promise_minimums[:, None],
+        (rows, groups, NUM_IDENTITIES),
+    )
+    same = pre.target_player == pre.view.outer_observer
+    slots = jnp.arange(hand_size, dtype=jnp.int32)[None] + jnp.where(
+        same[:, None], 0, hand_size
+    )
+    group = jnp.arange(groups, dtype=jnp.int32)[None, :, None]
+    row = batch[:, None, None]
+    frame_slots = slots[:, None, :]
+    local = local.at[row, group, frame_slots].set(target_local)
+    promised = promised.at[row, group, frame_slots].set(
+        promised[row, group, frame_slots] | target_promised
+    )
+    connection = _connection_promises(analysis, identity_filters)
+    promise_capacities = jnp.broadcast_to(
+        grounding.recipient_promise_capacities[:, None],
+        (rows, groups, NUM_IDENTITIES),
+    )
+    frame_cards = _recipient_frame_cards(
+        pre, grounding.recipient_valid, groups
+    )
+    (
+        local,
+        promised,
+        promise_capacities,
+        minimums,
+        connection_feasible,
+    ) = (
+        _add_connection_promises(
+            pre,
+            *connection,
+            frame_cards,
+            local,
+            promised,
+            eligible,
+            minimums,
+            promise_capacities,
+            grounding.stable_promised,
+        )
+    )
+    domains = recipient.identity_masks[:, None] & local
+    valid = jnp.broadcast_to(grounding.recipient_valid[:, None], frame_shape)
     capacities = jnp.broadcast_to(
-        grounding.observer_capacities[:, None],
-        candidates.shape[:-1] + (NUM_IDENTITIES,),
+        grounding.recipient_capacities[:, None],
+        (rows, groups, NUM_IDENTITIES),
     )
-    feasible = jnp.broadcast_to(literal.feasible[:, None], partition_valid.shape)
-    matching = jnp.broadcast_to(literal.matching[:, None], candidates.shape)
     repaired = repair_grounding(
-        candidates,
+        domains,
         valid,
         capacities,
-        feasible,
-        matching,
-        max_repairs=1,
+        jnp.broadcast_to(recipient.feasible[:, None], (rows, groups)),
+        jnp.broadcast_to(recipient.matching[:, None], frame_shape),
+        max_repairs=2 * hand_size,
+        promised=promised,
+        promise_capacities=promise_capacities,
+        promise_minimums=minimums,
     )
-    return partition_valid & literal.feasible[:, None] & repaired.feasible
+    return connection_feasible & repaired.feasible
+
+
+def project_clue_promises(
+    pre: _PreAction,
+    analysis: ClueAnalysis,
+    grounding: _GroundingContext,
+    good_touch_trusted: jnp.ndarray,
+) -> _CluePromiseProjection:
+    """Project one hypothetical clue into exact feasible child meanings."""
+
+    guards, valid, filters, _ = _semantic_partitions(pre, analysis, pre.active)
+    literal, literal_guards, observer_applies = _literal_clue_grounding(
+        pre, grounding, pre.active
+    )
+    recipient, recipient_masks = _literal_recipient_grounding(
+        pre, grounding, pre.active
+    )
+    guards &= literal_guards[:, None]
+    valid &= literal.feasible[:, None]
+    promise_filters = jnp.concatenate(
+        (filters, jnp.zeros((filters.shape[0], 1), dtype=jnp.uint32)), axis=1
+    )
+    promise_feasible = _prospective_promise_validity(
+        pre,
+        analysis,
+        grounding,
+        recipient,
+        recipient_masks,
+        promise_filters,
+        good_touch_trusted,
+    )
+    valid &= promise_feasible[:, :MAX_SEMANTIC_GROUPS]
+    valid &= recipient.feasible[:, None]
+    return _CluePromiseProjection(
+        guards,
+        valid,
+        filters,
+        literal_guards,
+        literal.feasible,
+        observer_applies,
+        recipient_masks,
+        recipient.feasible,
+        good_touch_trusted,
+        promise_feasible[:, -1] & recipient.feasible,
+    )
+
+
+def condition_clue_analysis(
+    analysis: ClueAnalysis, projection: _CluePromiseProjection
+) -> ClueAnalysis:
+    """Remove semantic lanes without an exact feasible child witness."""
+
+    supported = jnp.bitwise_or.reduce(
+        jnp.where(projection.valid, projection.identity_filters, jnp.uint32(0)),
+        axis=1,
+    )
+    allowed = (supported[:, None] & IDENTITY_BITS) != 0
+    plan = analysis.connection_plan
+    plan = plan.replace(
+        valid=plan.valid & ((plan.identity_mask & supported[:, None]) != 0)
+    )
+    save = analysis.save.replace(
+        valid=analysis.save.valid & allowed,
+        protective=analysis.save.protective & allowed,
+        five_class=analysis.save.five_class & allowed,
+        two_class=analysis.save.two_class & allowed,
+        critical_class=analysis.save.critical_class & allowed,
+        five_save=analysis.save.five_save & allowed,
+        two_save=analysis.save.two_save & allowed,
+        critical_save=analysis.save.critical_save & allowed,
+    )
+    good_touch_failed = (
+        analysis.effective_gtp_follow & ~projection.good_touch_feasible
+    )
+    return analysis.replace(
+        direct_play_lanes=analysis.direct_play_lanes & allowed,
+        connection_plan=plan,
+        connection_lanes=analysis.connection_lanes & allowed,
+        save=save,
+        effective_gtp_follow=(
+            analysis.effective_gtp_follow & projection.good_touch_feasible
+        ),
+        effective_gtp_violation=(
+            analysis.effective_gtp_violation | good_touch_failed
+        ),
+    )
 
 
 def prepare_following_clue_variants(
     summary: HSMState,
     pre: _PreAction,
-    analysis: ClueAnalysis,
-    grounding: _GroundingContext,
+    projection: _CluePromiseProjection,
     accepted: jnp.ndarray,
     follows: jnp.ndarray,
     batch_size: int,
 ) -> tuple[HSMState, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Partition every following parent with one atomic vector allocation."""
+    """Commit the exact child meanings projected during classification."""
 
     accepted_clue = accepted & pre.active & (pre.action_kind >= 2)
     participates = follows & accepted_clue
-    guards, valid, filters = _semantic_partitions(pre, analysis, participates)
-    literal, literal_guards, observer_applies = _literal_clue_grounding(
-        pre, grounding, accepted
-    )
-    recipient, recipient_masks = _literal_recipient_grounding(
-        pre, grounding, accepted
-    )
-    guards &= literal_guards[:, None, :]
-    valid = _repair_partition_validity(grounding, literal, guards, valid)
-    valid &= recipient.feasible[:, None]
+    guards = projection.guards
+    valid = projection.valid
     variants = pre.active.shape[0] // batch_size
     guard_rows = guards.reshape(
         batch_size, variants, MAX_SEMANTIC_GROUPS, guards.shape[2]
     )
     valid_rows = valid.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
-    filter_rows = filters.reshape(batch_size, variants, MAX_SEMANTIC_GROUPS)
-    literal_rows = (literal.feasible & recipient.feasible).reshape(
+    filter_rows = projection.identity_filters.reshape(
+        batch_size, variants, MAX_SEMANTIC_GROUPS
+    )
+    literal_rows = (
+        projection.literal_feasible & projection.recipient_feasible
+    ).reshape(batch_size, variants)
+    accepted_rows = accepted_clue.reshape(batch_size, variants)
+    observer_rows = projection.observer_applies.reshape(batch_size, variants)
+    observer_feasible_rows = projection.literal_feasible.reshape(
         batch_size, variants
     )
-    accepted_rows = accepted_clue.reshape(batch_size, variants)
-    observer_rows = observer_applies.reshape(batch_size, variants)
-    observer_feasible_rows = literal.feasible.reshape(batch_size, variants)
     keep_rows = ~accepted_rows | ~observer_rows | observer_feasible_rows
     summary = retain_variants(summary, keep_rows, variants)
     participates_rows = participates.reshape(batch_size, variants)
-    literal_guard_rows = literal_guards.reshape(batch_size, variants, -1)
+    literal_guard_rows = projection.literal_guards.reshape(
+        batch_size, variants, -1
+    )
     current_guards = summary.variant_guard_masks[:, :variants]
     conditioned_guards = jnp.where(
         (observer_rows & literal_rows)[..., None],
@@ -626,7 +917,9 @@ def prepare_following_clue_variants(
         selected_parents=selected_rows,
     )
     recipient_masks = jnp.where(
-        recipient.feasible[:, None], recipient_masks, jnp.uint32(0)
+        projection.recipient_feasible[:, None],
+        projection.recipient_masks,
+        jnp.uint32(0),
     )
     return split_state, memberships, filter_rows, recipient_masks
 

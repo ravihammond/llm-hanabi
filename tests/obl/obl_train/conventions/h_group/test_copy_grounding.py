@@ -26,9 +26,15 @@ def _oracle(
     domains: tuple[int, ...],
     valid: tuple[bool, ...],
     capacities: tuple[int, ...],
+    promised: tuple[bool, ...] | None = None,
+    promise_capacities: tuple[int, ...] | None = None,
+    promise_minimums: tuple[int, ...] | None = None,
 ) -> tuple[bool, list[int]]:
     """Enumerate one tiny assignment relation independently for tests."""
 
+    promised = promised or (False,) * len(domains)
+    promise_capacities = promise_capacities or (1,) * 25
+    promise_minimums = promise_minimums or (0,) * 25
     rows = [index for index, is_valid in enumerate(valid) if is_valid]
     options = [
         [identity for identity in range(25) if domains[row] & (1 << identity)]
@@ -37,7 +43,23 @@ def _oracle(
     solutions = []
     for assignment in itertools.product(*options):
         counts = [assignment.count(identity) for identity in range(25)]
-        if all(count <= capacity for count, capacity in zip(counts, capacities)):
+        promise_counts = [
+            sum(
+                identity == assigned and promised[row]
+                for row, assigned in zip(rows, assignment)
+            )
+            for identity in range(25)
+        ]
+        physical_ok = all(
+            count <= capacity for count, capacity in zip(counts, capacities)
+        )
+        promise_ok = all(
+            minimum <= count <= capacity
+            for count, minimum, capacity in zip(
+                promise_counts, promise_minimums, promise_capacities
+            )
+        )
+        if physical_ok and promise_ok:
             solutions.append(assignment)
     masks = [0] * len(domains)
     for assignment in solutions:
@@ -149,6 +171,262 @@ def test_repair_grounding_rebuilds_loads_after_assigned_edges_are_deleted() -> N
     assert bool(repaired.feasible)
     assert repaired.matching.tolist() == [1, 0]
     assert repaired.identity_masks.tolist() == [_mask(1), _mask(0)]
+
+
+@pytest.mark.jax
+def test_promise_capacity_propagates_exact_and_ambiguous_promises() -> None:
+    """Promise capacity removes only identities without a joint witness."""
+
+    valid = jnp.asarray([True, True])
+    promised = jnp.asarray([True, True])
+    promise_capacities = jnp.ones((25,), dtype=jnp.int8)
+    physical_capacities = jnp.zeros((25,), dtype=jnp.int8).at[:2].set(2)
+    exact_domains = jnp.asarray([_mask(0), _mask(0, 1)], dtype=jnp.uint32)
+    literal = ground_domains(exact_domains, valid, physical_capacities)
+
+    exact = repair_grounding(
+        exact_domains,
+        valid,
+        physical_capacities,
+        literal.feasible,
+        literal.matching,
+        promised=promised,
+        promise_capacities=promise_capacities,
+        max_repairs=2,
+    )
+
+    assert bool(exact.feasible)
+    assert exact.identity_masks.tolist() == [_mask(0), _mask(1)]
+
+    blue_four, blue_five = 23, 24
+    ambiguous_domain = _mask(blue_four, blue_five)
+    ambiguous = ground_domains(
+        jnp.full((2,), ambiguous_domain, dtype=jnp.uint32),
+        valid,
+        jnp.zeros((25,), dtype=jnp.int8).at[blue_four:].set(1),
+        promised=promised,
+        promise_capacities=promise_capacities,
+    )
+
+    assert bool(ambiguous.feasible)
+    assert ambiguous.identity_masks.tolist() == [ambiguous_domain, ambiguous_domain]
+
+
+@pytest.mark.jax
+def test_promise_minimum_preserves_group_alternatives_and_repairs_exactly() -> None:
+    """A Prompt lower bound keeps alternatives until another card is excluded."""
+
+    question, first_other, second_other = 0, 1, 2
+    domains = jnp.asarray(
+        [_mask(question, first_other), _mask(question, second_other)],
+        dtype=jnp.uint32,
+    )
+    valid = jnp.asarray([True, True])
+    capacities = jnp.zeros((25,), dtype=jnp.int8).at[:3].set(1)
+    promised = jnp.asarray([True, True])
+    promise_capacities = jnp.ones((25,), dtype=jnp.int8)
+    promise_minimums = jnp.zeros((25,), dtype=jnp.int8).at[question].set(1)
+
+    ambiguous = ground_domains(
+        domains,
+        valid,
+        capacities,
+        promised=promised,
+        promise_capacities=promise_capacities,
+        promise_minimums=promise_minimums,
+    )
+    expected = _oracle(
+        tuple(map(int, domains)),
+        (True, True),
+        tuple(map(int, capacities)),
+        (True, True),
+        tuple(map(int, promise_capacities)),
+        tuple(map(int, promise_minimums)),
+    )
+
+    assert bool(ambiguous.feasible) is expected[0]
+    assert ambiguous.identity_masks.tolist() == expected[1] == domains.tolist()
+
+    restricted = domains.at[0].set(_mask(first_other))
+    repaired = repair_grounding(
+        restricted,
+        valid,
+        capacities,
+        ambiguous.feasible,
+        ambiguous.matching,
+        promised=promised,
+        promise_capacities=promise_capacities,
+        promise_minimums=promise_minimums,
+        max_repairs=2,
+    )
+    expected = _oracle(
+        tuple(map(int, restricted)),
+        (True, True),
+        tuple(map(int, capacities)),
+        (True, True),
+        tuple(map(int, promise_capacities)),
+        tuple(map(int, promise_minimums)),
+    )
+
+    assert bool(repaired.feasible) is expected[0]
+    assert repaired.identity_masks.tolist() == expected[1] == [
+        _mask(first_other),
+        _mask(question),
+    ]
+
+
+@pytest.mark.jax
+def test_promise_capacity_does_not_consume_unpromised_physical_copies() -> None:
+    """An unpromised card may share an identity with one useful promise."""
+
+    grounded = ground_domains(
+        jnp.asarray([_mask(0), _mask(0)], dtype=jnp.uint32),
+        jnp.asarray([True, True]),
+        jnp.zeros((25,), dtype=jnp.int8).at[0].set(2),
+        promised=jnp.asarray([True, False]),
+        promise_capacities=jnp.ones((25,), dtype=jnp.int8),
+    )
+
+    assert bool(grounded.feasible)
+    assert grounded.identity_masks.tolist() == [_mask(0), _mask(0)]
+
+
+@pytest.mark.jax
+def test_promise_capacity_rejects_an_infeasible_network() -> None:
+    """Two exact useful promises cannot consume one promise slot."""
+
+    grounded = ground_domains(
+        jnp.asarray([_mask(0), _mask(0)], dtype=jnp.uint32),
+        jnp.asarray([True, True]),
+        jnp.zeros((25,), dtype=jnp.int8).at[0].set(2),
+        promised=jnp.asarray([True, True]),
+        promise_capacities=jnp.ones((25,), dtype=jnp.int8),
+    )
+
+    assert not bool(grounded.feasible)
+    assert grounded.identity_masks.tolist() == [0, 0]
+    assert grounded.matching.tolist() == [-1, -1]
+
+
+@pytest.mark.jax
+def test_promise_grounding_matches_independent_assignment_oracle() -> None:
+    """Typed promise marginals equal explicit complete assignments."""
+
+    cases = [
+        (domains, promised)
+        for domains in itertools.product(range(1, 8), repeat=3)
+        for promised in itertools.product((False, True), repeat=3)
+    ]
+    capacities = (2, 2, 2) + (0,) * 22
+    promise_capacities = (1, 1, 1) + (0,) * 22
+    expected = [
+        _oracle(
+            domains,
+            (True, True, True),
+            capacities,
+            promised,
+            promise_capacities,
+        )
+        for domains, promised in cases
+    ]
+
+    grounded = ground_domains(
+        jnp.asarray([domains for domains, _ in cases], dtype=jnp.uint32),
+        jnp.ones((len(cases), 3), dtype=jnp.bool_),
+        jnp.asarray([capacities] * len(cases), dtype=jnp.int8),
+        promised=jnp.asarray([promised for _, promised in cases]),
+        promise_capacities=jnp.asarray(
+            [promise_capacities] * len(cases), dtype=jnp.int8
+        ),
+    )
+
+    assert grounded.feasible.tolist() == [feasible for feasible, _ in expected]
+    assert grounded.identity_masks.tolist() == [masks for _, masks in expected]
+
+
+@pytest.mark.jax
+def test_promise_repair_matches_fresh_grounding_across_leading_axes() -> None:
+    """Witness repair preserves exact batch and variant marginals."""
+
+    domains = jnp.asarray(
+        [
+            [[_mask(0), _mask(0, 1)], [_mask(1, 2), _mask(1, 2)]],
+            [[_mask(2, 3), _mask(2, 3)], [_mask(3), _mask(3, 4)]],
+        ],
+        dtype=jnp.uint32,
+    )
+    valid = jnp.ones(domains.shape, dtype=jnp.bool_)
+    capacities = jnp.full((2, 2, 25), 2, dtype=jnp.int8)
+    promised = jnp.ones(domains.shape, dtype=jnp.bool_)
+    promise_capacities = jnp.ones((2, 2, 25), dtype=jnp.int8)
+    literal = ground_domains(domains, valid, capacities)
+
+    repaired = repair_grounding(
+        domains,
+        valid,
+        capacities,
+        literal.feasible,
+        literal.matching,
+        promised=promised,
+        promise_capacities=promise_capacities,
+        max_repairs=2,
+    )
+    fresh = ground_domains(
+        domains,
+        valid,
+        capacities,
+        promised=promised,
+        promise_capacities=promise_capacities,
+    )
+
+    assert repaired.feasible.tolist() == fresh.feasible.tolist()
+    assert repaired.identity_masks.tolist() == fresh.identity_masks.tolist()
+    assert repaired.identity_masks.shape == domains.shape
+
+
+@pytest.mark.jax
+def test_promise_grounding_has_identical_eager_and_compiled_results() -> None:
+    """JIT preserves promise support and repaired witnesses."""
+
+    domains = jnp.asarray([_mask(0), _mask(0, 1)], dtype=jnp.uint32)
+    valid = jnp.asarray([True, True])
+    capacities = jnp.zeros((25,), dtype=jnp.int8).at[:2].set(2)
+    promised = jnp.asarray([True, True])
+    promise_capacities = jnp.ones((25,), dtype=jnp.int8)
+    promise_minimums = jnp.zeros((25,), dtype=jnp.int8).at[0].set(1)
+    literal = ground_domains(domains, valid, capacities)
+    kwargs = {
+        "promised": promised,
+        "promise_capacities": promise_capacities,
+        "promise_minimums": promise_minimums,
+    }
+
+    eager = ground_domains(domains, valid, capacities, **kwargs)
+    compiled = jax.jit(ground_domains)(domains, valid, capacities, **kwargs)
+    eager_repair = repair_grounding(
+        domains,
+        valid,
+        capacities,
+        literal.feasible,
+        literal.matching,
+        max_repairs=2,
+        **kwargs,
+    )
+    compiled_repair = jax.jit(repair_grounding, static_argnames=("max_repairs",))(
+        domains,
+        valid,
+        capacities,
+        literal.feasible,
+        literal.matching,
+        max_repairs=2,
+        **kwargs,
+    )
+
+    for actual, expected in zip(
+        jax.tree_util.tree_leaves((compiled, compiled_repair)),
+        jax.tree_util.tree_leaves((eager, eager_repair)),
+    ):
+        assert actual.tolist() == expected.tolist()
 
 
 @pytest.mark.jax
