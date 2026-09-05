@@ -12,7 +12,11 @@ import jaxmarl
 import numpy as np
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.hanabi_render import format_card_identity, format_profiler_game_state
+from obl.obl_train.hanabi_render import (
+    format_card_identity,
+    format_profiler_game_state,
+    iter_seats,
+)
 
 from ..authority import _project_physical_truth
 from ..hierarchy import RuleKind
@@ -288,8 +292,7 @@ def _physical_turn_order(
     """Return display names in physical play order from the reset starter."""
 
     return tuple(
-        names_by_seat[(first_seat + offset) % len(names_by_seat)]
-        for offset in range(len(names_by_seat))
+        names_by_seat[seat] for seat in iter_seats(len(names_by_seat), first_seat)
     )
 
 
@@ -540,6 +543,7 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         authority_state,
         turn=config.turn,
         player_names=names_by_seat,
+        first_seat=acting_seat,
     )
     beliefs = _beliefs(environment, authority_state, hsm_state, profiled.evidence)
     host_projection = perf_counter() - projection_started

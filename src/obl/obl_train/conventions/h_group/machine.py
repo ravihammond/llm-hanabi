@@ -583,6 +583,15 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
         ),
         axis=1,
     )
+    support = jnp.where(
+        active[..., None, None], views.semantic_identity_masks, jnp.uint32(0)
+    )
+    possible = jnp.bitwise_or.reduce(support, axis=1)
+    possibly_useful = jnp.bitwise_or.reduce(
+        support & ~views.card_notes.masks[..., int(CardNoteKind.TRASH)], axis=1
+    )
+    # An impossible identity supplies no counterexample to conditional Trash.
+    definite_trash |= possible & ~possibly_useful
     literal_trash = views.literal_trash_masks[:, 0]
     any_active = jnp.any(active, axis=1)[:, None, None]
     notes = notes.at[..., int(CardNoteKind.GROUNDED)].set(grounded)

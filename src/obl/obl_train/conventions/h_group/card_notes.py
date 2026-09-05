@@ -388,6 +388,7 @@ def condition_card_notes(
     trash_identity_masks: jax.Array,
     active: jax.Array,
     prompt_reason_masks: jax.Array | None = None,
+    duplicate_identity_masks: jax.Array | None = None,
 ) -> _CardNoteProjection:
     """Condition raw meanings and derive card-specific Trash."""
 
@@ -398,6 +399,8 @@ def condition_card_notes(
         eligible & ~semantic_identity_masks & ~physical_trash,
         jnp.uint32(0),
     )
+    if duplicate_identity_masks is not None:
+        convention_trash |= grounded_masks & duplicate_identity_masks
     convention_enabled = active[..., None, None]
     reasons = jnp.where(
         convention_enabled,

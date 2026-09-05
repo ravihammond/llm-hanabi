@@ -6,9 +6,10 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
+from .card_notes import gather_card_values
 from .copy_grounding import repair_grounding
 from .route_state import card_owner_and_slot
-from .trash_semantics import trash_identity_mask
+from .trash_semantics import known_trash_by_slot, trash_identity_mask
 from .types import (
     FULL_IDENTITY_MASK,
     IDENTITY_BITS,
@@ -350,7 +351,9 @@ def project_good_touch(
         (existing_counts.shape[0],) + (1,) * lead_dims + (NUM_IDENTITIES,)
     )
     trash = trash.reshape((trash.shape[0],) + (1,) * lead_dims + (1,))
-    known_trash = (recipient_domains != 0) & (recipient_domains & ~trash == 0)
+    known_trash = gather_card_values(
+        summary.hand_card_ids, known_trash_by_slot(summary), geometry.card_ids
+    )
     bad_masks = source_domains & (trash | source_duplicates)
     outside_useful = source_domains & ~trash & ~source_duplicates
     recipient_support = (recipient_domains[..., None] & IDENTITY_BITS) != 0

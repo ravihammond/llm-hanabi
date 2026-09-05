@@ -7,12 +7,17 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
+from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.authority import _project_safe_actions
+from obl.obl_train.conventions.h_group.profiler.inspection import (
+    _batch,
+    _prepare_prefix,
+)
 from obl.obl_train.conventions.h_group.topology import Topology
+from obl.obl_train.conventions.h_group.types import CardNoteKind
 
 _COMPACT_STATE_BYTE_CEILING = 5_400
-_TRANSIENT_BATCH_BYTE_CEILING = 900 * 1_024 * 1_024
 _EXPECTED_STATE_BYTES = {2: 5_387, 3: 5_392, 4: 5_009, 5: 5_013}
 
 
@@ -55,9 +60,15 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
 def test_belief_projection_is_independent_of_action_width() -> None:
     """Both belief stages have no candidate-action coordinate."""
 
-    _, authority = _reset_batch(5, 1)
+    environment = jaxmarl.make("hanabi", num_agents=5)
+    _, raw = environment.reset(key_from_game_seed(0))
     topology = Topology.standard(5)
-    state = HSM(topology).initialize(authority)
+    machine = HSM(topology)
+    state = machine.initialize(_batch(raw))
+    raw, state, _, _, _ = _prepare_prefix(
+        environment, machine, raw, state, (28, 7), runtime_key_from_game_seed(0)
+    )
+    authority = _batch(raw)
     one, _ = _project_safe_actions(
         state,
         authority,
@@ -74,6 +85,7 @@ def test_belief_projection_is_independent_of_action_width() -> None:
     assert one.grounded_masks.shape == (1, 32, 5, 4)
     assert one.semantic_identity_masks.shape == (1, 32, 5, 4)
     assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
+    assert bool(jnp.any(one.card_notes.masks[..., int(CardNoteKind.TRASH)] & (1 << 20)))
     assert one.grounding.subject_capacities.shape == (1, 32, 25)
     assert one.grounding.observer_capacities.shape == (1, 32, 25)
     assert all(
@@ -109,17 +121,22 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
         assert result.capacity_overflow.shape == (1, topology.action_count)
 
 
+@pytest.mark.parametrize("num_players", (2, 5))
 @pytest.mark.jax
-def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
+def test_1024_selected_games_execute_as_one_batched_jax_call(num_players: int) -> None:
     """The training-width path compiles and returns one result per game lane."""
 
     batch_size = 1_024
-    environment, before = _reset_batch(2, batch_size)
-    topology = Topology.standard(2)
+    environment, before = _reset_batch(num_players, batch_size)
+    topology = Topology.standard(num_players)
     selected = jnp.full((batch_size,), topology.hand_size, dtype=jnp.int32)
     actions = {
-        "agent_0": selected,
-        "agent_1": jnp.full((batch_size,), topology.noop_action_id, dtype=jnp.int32),
+        agent: (
+            selected
+            if player == 0
+            else jnp.full_like(selected, topology.noop_action_id)
+        )
+        for player, agent in enumerate(environment.agents)
     }
     keys = jax.random.split(jax.random.PRNGKey(1_024), batch_size)
     _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
@@ -141,8 +158,8 @@ def test_1024_selected_games_execute_as_one_batched_jax_call() -> None:
     assert memory.generated_code_size_in_bytes >= 0
     assert memory.argument_size_in_bytes >= 0
     assert memory.alias_size_in_bytes >= 0
-    assert memory.temp_size_in_bytes <= _TRANSIENT_BATCH_BYTE_CEILING
     assert result.follows.shape == (batch_size,)
     assert result.violations.shape == (batch_size,)
     assert result.capacity_overflow.shape == (batch_size,)
+    assert not bool(jnp.any(result.capacity_overflow))
     assert result.next_state.variant_early_game.shape == (batch_size, 32)

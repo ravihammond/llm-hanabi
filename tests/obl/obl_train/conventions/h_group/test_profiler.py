@@ -302,6 +302,10 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     assert _note(bob[2], "Trash")["identity_mask"] == green_one
     assert _note(bob[3], "Trash")["identity_mask"] == green_one
     assert "Good Touch" not in {note["label"] for note in bob[3]["notes"]}
+    for belief in report.beliefs:
+        if belief["seat"] != 1:
+            grounded = _note(belief, "Grounded")["identity_mask"]
+            assert _note(belief, "Trash")["identity_mask"] == grounded & (green_one | (1 << 20))
 
 
 @pytest.mark.jax
@@ -348,6 +352,10 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
             "Trash": bob_trash,
         },
     }
+    for coordinate, notes in beliefs.items():
+        if coordinate not in expected:
+            redundant = bob_trash if coordinate[0] == 1 else bob_trash | (1 << 20)
+            expected[coordinate] = {"Trash": notes["Grounded"] & redundant or None}
     bad_grounded = [
         coordinate
         for coordinate, order in labels.items()
@@ -506,11 +514,17 @@ def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
     ]
     headings = [line for line in output.splitlines() if line.startswith("Hand: ")]
     assert headings == [
-        "Hand: Alice",
         "Hand: Bob <- current player",
         "Hand: Cathy",
         "Hand: Donald",
         "Hand: Emily",
+        "Hand: Alice",
+    ]
+    assert [
+        line.split(" — ")[0] for line in report.game_state_rows if " — Player " in line
+    ] == [
+        line.removeprefix("Hand: ").removesuffix(" <- current player")
+        for line in headings
     ]
     assert "Perspective: Bob" in output
     assert "  Grounded: " in output

@@ -68,6 +68,11 @@ discard violates while any matching play or Play/Save clue resolves to final
 Follow across the actor's variants. A deduced known-Trash discard remains a
 Follow regardless of those alternatives.
 
+A card is known Trash when its nonempty semantic support is entirely contained
+in its Trash mask. Discard rules and the Good Touch known-Trash exception share
+this predicate. The clue exception uses the recipient's pre-clue knowledge;
+a proposed clue cannot create the redundancy that excuses its own bad touch.
+
 ## Forward state advancement
 
 `HSMState` contains bounded current facts rather than a history:
@@ -152,6 +157,16 @@ or Finesse, and waiting Route obligations are conjunctive. A promised useful
 card consumes a second capacity of one for its identity. Alternatives remain
 separate variants and never reserve identities across variants.
 
+The same support calculation also derives duplicate Trash for unpromised
+cards. For each supported identity, it asks whether the card can supply an
+additional useful copy while preserving existing promises, physical-copy
+capacities, useful-copy capacities, and Prompt minimums. Supported identities
+without that additional-usefulness support are redundant. This includes exact
+deductions from correlated ambiguous cards and excludes the card itself as a
+supporting useful copy. Both masks reuse the existing matching and residual
+reachability; no additional solve, reachability pass, observer variant, or
+candidate-action search is introduced.
+
 Training therefore continues passing one array of games; it never invokes the
 HSM once per game. On multiple devices the existing `pmap` first shards the
 outer batch, and grounding vectorizes local games and independent frames on
@@ -167,15 +182,22 @@ with shape `[batch, variant, owner, hand slot, 9]`. `Grounded` is physical
 support `G`. Positive meanings are their stored masks intersected with the
 internal identities supported by a complete joint assignment for that variant.
 Public or literal Trash is `G` intersected with current known-useless
-identities. Convention Trash is an otherwise eligible promised identity in `G`
-but absent from semantic support; it does not include alternatives rejected
-only by the same focus card's Play meaning.
+identities. Convention Trash retains otherwise eligible promised identities in
+`G` but absent from semantic support; it does not include alternatives rejected
+only by the same focus card's Play meaning. It also includes supported duplicate
+identities of unpromised cards, including untouched cards. These deductions
+leave `G` unchanged and use only observer-safe knowledge about each modeled
+owner. Current hands and trusted meanings determine the masks afresh, so a
+supporting card's departure or invalidated promise can remove redundancy.
 
 Profiler aggregation preserves the trusted disjunction. It unions every
-positive meaning over surviving variants, but reports convention-derived Trash
-only when every surviving variant establishes it.
-Public or literal Trash remains independently reportable. Grounded is projected
-from literal frames even when convention variants are refuted.
+positive meaning over surviving variants. It retains the definite intersection
+of Trash and adds each supported identity that is redundant in every surviving
+variant where it is possible. An impossible alternative does not defeat that
+conditional deduction, but a useful alternative does. An identity unsupported
+in every variant gains no new duplicate deduction. Public or literal Trash
+remains independently reportable. Grounded is projected from literal frames
+even when convention variants are refuted.
 
 The public note order is Grounded, Good Touch, Play, Prompt, Finesse, 5 Save,
 2 Save, Critical Save, and Trash. All nine rows are represented
@@ -239,9 +261,10 @@ cannot fit within 32 rows, Capacity Overflow applies instead of approximation.
 
 Each surviving Observer Variant is one trusted conjunction. The complete set
 is a disjunction: any joint witness may support a positive-note identity, while
-convention Trash must hold in all survivors. Variants are
-removed only by observer-safe literal, public, copy-capacity, or trusted-joint
-contradictions; they are never ranked or voted on.
+duplicate Trash must hold in all survivors that support the target identity.
+Existing promised-identity exclusions remain definite across all survivors.
+Variants are removed only by observer-safe literal, public, copy-capacity, or
+trusted-joint contradictions; they are never ranked or voted on.
 
 The HSM trusts the raw authority inputs supplied at its interface. Correct
 Game Seed layout, seat mapping, action legality, terminal chronology, and

@@ -436,6 +436,7 @@ def _repair_semantic_support(
         promised=promised,
         promise_capacities=capacities,
         promise_minimums=minimums,
+        project_duplicate_trash=True,
     )
     return semantic_support, promised, capacities, minimums
 
@@ -484,12 +485,8 @@ def project_beliefs(
     grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
     conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
     grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
-    conditioned = jnp.where(
-        semantic_support.feasible[..., None], conditioned, jnp.uint32(0)
-    )
-    observer_feasible = _gather_owner(
-        semantic_support.feasible, jnp.clip(outer, 0)
-    )
+    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
+    observer_feasible = _gather_owner(semantic_support.feasible, jnp.clip(outer, 0))
     feasible = stored & observer_feasible
     active = feasible[..., None] & semantic_support.feasible
     effective_indices = effective_route_indices(state, conditioned, variant_limit)
@@ -497,6 +494,9 @@ def project_beliefs(
         raw,
         grounded_masks=grounded,
         semantic_identity_masks=conditioned,
+        duplicate_identity_masks=_owner_hand_masks(
+            grid, semantic_support.duplicate_identity_masks, hand_size
+        ),
         trash_identity_masks=trash,
         active=active,
         prompt_reason_masks=_prompt_reason_masks(

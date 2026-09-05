@@ -22,6 +22,87 @@ def _mask(*identities: int) -> int:
     return sum(1 << identity for identity in identities)
 
 
+@pytest.mark.jax
+def test_ambiguous_secured_cards_make_an_unpromised_copy_trash() -> None:
+    """Two distinct useful twos cover both colors without knowing their order."""
+
+    red_two, yellow_two = 1, 6
+    pair = _mask(red_two, yellow_two)
+    domains = jnp.full((3,), pair, dtype=jnp.uint32)
+    capacities = jnp.zeros((25,), dtype=jnp.int8)
+    capacities = capacities.at[jnp.asarray([red_two, yellow_two])].set(2)
+
+    result = ground_domains(
+        domains,
+        jnp.ones((3,), dtype=jnp.bool_),
+        capacities,
+        promised=jnp.asarray([True, True, False]),
+        project_duplicate_trash=True,
+    )
+
+    assert bool(result.feasible)
+    assert result.identity_masks.tolist() == [pair, pair, pair]
+    assert result.duplicate_identity_masks.tolist() == [0, 0, pair]
+
+
+@pytest.mark.jax
+def test_duplicate_trash_respects_capacities_minimums_and_leading_axes() -> None:
+    """Exact copies and Prompt obligations agree with independent assignments."""
+
+    generator = random.Random(23)
+    cases = [
+        (
+            tuple(generator.randrange(1, 16) for _ in range(4)),
+            tuple(generator.choice((False, True)) for _ in range(4)),
+            tuple(generator.randrange(1, 4) for _ in range(4)) + (0,) * 21,
+            tuple(generator.choice((False, True)) for _ in range(4)),
+            tuple(generator.choice((0, 1, 1, 1)) for _ in range(4)) + (0,) * 21,
+            tuple(generator.choice((0, 0, 0, 1)) for _ in range(4)) + (0,) * 21,
+        )
+        for _ in range(512)
+    ]
+    expected = [_oracle(*case) for case in cases]
+    arrays = [
+        jnp.asarray([case[column] for case in cases], dtype=dtype).reshape(8, 64, -1)
+        for column, dtype in enumerate(
+            (jnp.uint32, jnp.bool_, jnp.int8, jnp.bool_, jnp.int8, jnp.int8)
+        )
+    ]
+    domains, valid, capacities, promised, upper, minimums = arrays
+    kwargs = dict(
+        promised=promised,
+        promise_capacities=upper,
+        promise_minimums=minimums,
+        project_duplicate_trash=True,
+    )
+    eager = ground_domains(domains, valid, capacities, **kwargs)
+    compiled = jax.jit(ground_domains, static_argnames=("project_duplicate_trash",))(
+        domains, valid, capacities, **kwargs
+    )
+    literal = ground_domains(domains, valid, capacities)
+    repaired = jax.jit(
+        repair_grounding, static_argnames=("max_repairs", "project_duplicate_trash")
+    )(
+        domains,
+        valid,
+        capacities,
+        literal.feasible,
+        literal.matching,
+        max_repairs=4,
+        **kwargs,
+    )
+
+    assert literal.duplicate_identity_masks is None
+    for result in (eager, compiled, repaired):
+        assert result.feasible.reshape(-1).tolist() == [row[0] for row in expected]
+        assert result.identity_masks.reshape(-1, 4).tolist() == [
+            row[1] for row in expected
+        ]
+        assert result.duplicate_identity_masks.reshape(-1, 4).tolist() == [
+            row[2] for row in expected
+        ]
+
+
 def _oracle(
     domains: tuple[int, ...],
     valid: tuple[bool, ...],
@@ -29,7 +110,7 @@ def _oracle(
     promised: tuple[bool, ...] | None = None,
     promise_capacities: tuple[int, ...] | None = None,
     promise_minimums: tuple[int, ...] | None = None,
-) -> tuple[bool, list[int]]:
+) -> tuple[bool, list[int], list[int]]:
     """Enumerate one tiny assignment relation independently for tests."""
 
     promised = promised or (False,) * len(domains)
@@ -62,10 +143,18 @@ def _oracle(
         if physical_ok and promise_ok:
             solutions.append(assignment)
     masks = [0] * len(domains)
+    useful = [0] * len(domains)
     for assignment in solutions:
+        secured = {
+            identity for row, identity in zip(rows, assignment) if promised[row]
+        }
         for row, identity in zip(rows, assignment):
             masks[row] |= 1 << identity
-    return bool(solutions), masks
+            if promised[row] or (
+                identity not in secured and promise_capacities[identity] > 0
+            ):
+                useful[row] |= 1 << identity
+    return bool(solutions), masks, [mask & ~live for mask, live in zip(masks, useful)]
 
 
 @pytest.mark.jax
@@ -95,11 +184,13 @@ def test_ground_domains_treats_an_empty_frame_as_feasible() -> None:
         jnp.zeros((0,), dtype=jnp.uint32),
         jnp.zeros((0,), dtype=jnp.bool_),
         jnp.zeros((25,), dtype=jnp.int8),
+        project_duplicate_trash=True,
     )
 
     assert bool(grounded.feasible)
     assert grounded.identity_masks.tolist() == []
     assert grounded.matching.tolist() == []
+    assert grounded.duplicate_identity_masks.tolist() == []
 
 
 @pytest.mark.jax
@@ -338,11 +429,13 @@ def test_promise_grounding_matches_independent_assignment_oracle() -> None:
         promise_capacities=jnp.asarray(
             [promise_capacities] * len(cases), dtype=jnp.int8
         ),
+        project_duplicate_trash=True,
     )
 
-    assert grounded.feasible.tolist() == [feasible for feasible, _ in expected]
-    assert grounded.identity_masks.tolist() == [masks for _, masks in expected]
+    assert grounded.feasible.tolist() == [row[0] for row in expected]
+    assert grounded.identity_masks.tolist() == [row[1] for row in expected]
 
+    assert grounded.duplicate_identity_masks.tolist() == [row[2] for row in expected]
 
 @pytest.mark.jax
 def test_promise_repair_matches_fresh_grounding_across_leading_axes() -> None:
@@ -625,8 +718,8 @@ def test_ground_domains_matches_every_three_card_unit_capacity_relation() -> Non
         jnp.asarray(full_capacities, dtype=jnp.int8),
     )
 
-    assert grounded.feasible.tolist() == [feasible for feasible, _ in expected]
-    assert grounded.identity_masks.tolist() == [masks for _, masks in expected]
+    assert grounded.feasible.tolist() == [row[0] for row in expected]
+    assert grounded.identity_masks.tolist() == [row[1] for row in expected]
 
 
 @pytest.mark.jax
@@ -674,8 +767,8 @@ def test_ground_domains_matches_random_tractable_relations() -> None:
         jnp.asarray([case[2] for case in raw_cases], dtype=jnp.int8),
     )
 
-    assert grounded.feasible.tolist() == [feasible for feasible, _ in expected]
-    assert grounded.identity_masks.tolist() == [masks for _, masks in expected]
+    assert grounded.feasible.tolist() == [row[0] for row in expected]
+    assert grounded.identity_masks.tolist() == [row[1] for row in expected]
 
 
 @pytest.mark.jax

@@ -8,9 +8,22 @@ from .types import (
     IDENTITY_BITS,
     IDENTITY_COPY_COUNTS,
     NUM_IDENTITIES,
+    CardNoteKind,
     _SafeProjection,
 )
 from .route_state import card_owner_and_slot
+
+
+def known_trash_by_slot(summary: _SafeProjection) -> jnp.ndarray:
+    """Return whether every supported identity of each live card is Trash."""
+
+    support = summary.semantic_identity_masks
+    trash = summary.card_notes.masks[..., int(CardNoteKind.TRASH)]
+    return (
+        (summary.hand_card_ids >= 0)
+        & (support != 0)
+        & ((support & ~trash) == 0)
+    )
 
 
 def unreachable_identity_mask(

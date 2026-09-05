@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from obl.obl_train.hanabi_render import iter_seats
+
 from .report import BoundaryReport, RolloutReport
 
 MAJOR_REPORT_SECTIONS = (
@@ -57,7 +59,8 @@ def _belief_lines(report: BoundaryReport) -> list[str]:
     """Render flat modeled-hand rows in the same order as GAME STATE."""
 
     lines = [f"Perspective: {report.player_names_by_seat[report.observer_seat]}"]
-    for seat, player_name in enumerate(report.player_names_by_seat):
+    for seat in iter_seats(report.num_players, report.acting_seat):
+        player_name = report.player_names_by_seat[seat]
         marker = " <- current player" if seat == report.acting_seat else ""
         lines.extend(("", f"Hand: {player_name}{marker}", ""))
         for belief in report.beliefs:

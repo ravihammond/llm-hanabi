@@ -357,6 +357,59 @@ def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None
 
 
 @pytest.mark.jax
+def test_hidden_secured_donor_cannot_leak_into_owner_relative_trash() -> None:
+    """Bob's hidden donor changes Alice's Cathy model, but not Bob's model."""
+
+    environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(75))
+    identities = jnp.asarray([[1, 6, 11, 16, 21], [0, 2, 7, 12, 17], [0, 3, 8, 13, 18]])
+    hands = jax.nn.one_hot(identities, 25).reshape(3, 5, 5, 5)
+    rank_ones = (jnp.arange(25) % 5 == 0).astype(jnp.float32)
+    first = authority.replace(
+        player_hands=hands,
+        card_knowledge=authority.card_knowledge.at[1, 0].set(rank_ones),
+        ranks_revealed=authority.ranks_revealed.at[1, 0, 0].set(1),
+    )
+    second = first.replace(
+        player_hands=hands.at[1, 0].set(jax.nn.one_hot(20, 25).reshape(5, 5))
+    )
+    boundaries = jax.tree.map(
+        lambda left, right: jnp.stack((left, right)), first, second
+    )
+    topology = Topology.standard(3)
+    state = HSM(topology).initialize(boundaries)
+    red_one, blue_one = 1, 1 << 20
+    pair = red_one | blue_one
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[:, 0].set(
+            state.hand_card_ids[:, 1, 0]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[:, 0].set(pair),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[:, 0].set(7),
+    )
+
+    views, _ = _project_safe_actions(
+        state,
+        boundaries,
+        jnp.zeros((2, 1), dtype=jnp.int32),
+        topology,
+        all_outer=True,
+        variant_limit=3,
+    )
+    trash = views.card_notes.masks[..., CardNoteKind.TRASH]
+
+    assert bool(jnp.all(views.variant_active[:, :3]))
+    # Bob cannot distinguish the two donors, including when modeling Cathy.
+    assert jnp.array_equal(trash[0, 1], trash[1, 1])
+    assert trash[:, 1, 2, 0].tolist() == [0, 0]
+    assert (views.semantic_identity_masks[:, 1, 2, 0] & pair).tolist() == [pair, pair]
+    # Alice sees the donor, so Cathy's unknown card duplicates its visible identity.
+    assert trash[:, 0, 2, 0].tolist() == [red_one, blue_one]
+    # The useful donor never establishes its own redundancy.
+    assert trash[:, 1, 1, 0].tolist() == [0, 0]
+
+
+@pytest.mark.jax
 def test_selected_all_observer_projection_contains_each_outer_model_once() -> None:
     """One selected projection contains actor and non-actor outer models."""
 
@@ -590,6 +643,150 @@ def test_trusted_variants_union_support_and_intersect_convention_trash() -> None
     )
     assert int(notes[0, 0, 1, int(CardNoteKind.GOOD_TOUCH)]) == blue_four_five
     assert int(notes[0, 0, 1, int(CardNoteKind.TRASH)] & (1 << 23)) == 0
+    assert int(notes[0, 0, 2, int(CardNoteKind.TRASH)]) == 1 << 23
+
+
+@pytest.mark.parametrize(
+    ("first_supports_red", "second_supports_red", "expected_trash"),
+    ((True, False, 1), (True, True, 0), (False, False, 0)),
+    ids=("duplicate-or-impossible", "duplicate-or-useful", "always-impossible"),
+)
+@pytest.mark.jax
+def test_duplicate_trash_is_certain_where_the_identity_is_possible(
+    first_supports_red: bool, second_supports_red: bool, expected_trash: int
+) -> None:
+    """Only a useful supported alternative can defeat conditional Trash."""
+
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(59))
+    visible = jax.nn.one_hot(jnp.asarray([1, 6, 11, 16, 21]), 25).reshape(5, 5, 5)
+    authority = authority.replace(player_hands=authority.player_hands.at[1].set(visible))
+    authority = jax.tree.map(lambda value: value[None], authority)
+    topology = Topology.standard(2)
+    state = HSM(topology).initialize(authority)
+    red_one, yellow_one, white_one = 1, 1 << 5, 1 << 15
+    guards = state.variant_guard_masks.at[0, 2].set(state.variant_guard_masks[0, 0])
+    guards = guards.at[0, 0, 1].set(white_one | (red_one if first_supports_red else 0))
+    guards = guards.at[0, 2, 1].set(white_one | (red_one if second_supports_red else 0))
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 2].set(0),
+        variant_guard_masks=guards,
+        variant_early_game=state.variant_early_game.at[0, 2].set(True),
+        good_touch_card_id=state.good_touch_card_id.at[0, :2].set(0),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
+            jnp.asarray([red_one, yellow_one], dtype=jnp.uint32)
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(
+            jnp.asarray([1, 4], dtype=jnp.uint32)
+        ),
+    )
+
+    views, _ = _project_safe_actions(
+        state, authority, jnp.asarray([[0]]), topology, variant_limit=3
+    )
+    notes, _ = _profile_card_notes(views)
+
+    assert bool(views.variant_active[0, 0]) and bool(views.variant_active[0, 2])
+    assert int(notes[0, 0, 1, CardNoteKind.TRASH]) == expected_trash
+    assert int(notes[0, 0, 1, CardNoteKind.GROUNDED]) & red_one
+
+
+@pytest.mark.parametrize("known_before", (False, True))
+@pytest.mark.jax
+def test_good_touch_uses_pre_clue_recipient_trash_knowledge(known_before: bool) -> None:
+    """A clue cannot excuse its own bad touch by revealing a side card as trash."""
+
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(72))
+    identities = jnp.asarray([[6, 7, 12, 17, 22], [1, 0, 13, 18, 23]])
+    hands = jax.nn.one_hot(identities, 25).reshape(2, 5, 5, 5)
+    side = jax.nn.one_hot(0, 25)
+    if not known_before:
+        side += jax.nn.one_hot(10, 25)
+    authority = authority.replace(
+        player_hands=hands,
+        fireworks=authority.fireworks.at[0, 0].set(1),
+        card_knowledge=authority.card_knowledge.at[1, 1].set(side),
+    )
+    authority = jax.tree.map(lambda value: value[None], authority)
+    machine = HSM(Topology.standard(2))
+    state = machine.initialize(authority)
+
+    result = jax.jit(machine.evaluate_actions)(
+        state, authority, jnp.asarray([[10]]), jnp.asarray([[True]])
+    )
+
+    assert result.follows.tolist() == [[known_before]]
+    assert result.violations.tolist() == [[not known_before]]
+    assert result.capacity_overflow.tolist() == [[False]]
+
+
+@pytest.mark.parametrize("mixed_support", (False, True))
+@pytest.mark.jax
+def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
+    mixed_support: bool,
+) -> None:
+    """Only entirely redundant cards are known Trash, and lost donors free copies."""
+
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(73))
+    identities = jnp.asarray([[0, 0, 6, 12, 18], [1, 7, 13, 19, 21]])
+    hands = jax.nn.one_hot(identities, 25).reshape(2, 5, 5, 5)
+    target = jax.nn.one_hot(0, 25)
+    if mixed_support:
+        target += jax.nn.one_hot(20, 25)
+    knowledge = authority.card_knowledge.at[0, 0].set(
+        (jnp.arange(25) % 5 == 0).astype(jnp.float32)
+    ).at[0, 1].set(target)
+    authority = authority.replace(
+        player_hands=hands,
+        info_tokens=authority.info_tokens.at[-1].set(0),
+        card_knowledge=knowledge,
+        ranks_revealed=authority.ranks_revealed.at[0, 0, 0].set(1),
+    )
+    before = jax.tree.map(lambda value: value[None], authority)
+    topology = Topology.standard(2)
+    machine = HSM(topology)
+    state = machine.initialize(before)
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(0),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
+    )
+    actions = {"agent_0": jnp.asarray(0), "agent_1": jnp.asarray(topology.noop_action_id)}
+    _, after, _, _, _ = environment.step_env(jax.random.PRNGKey(74), authority, actions)
+    after = jax.tree.map(lambda value: value[None], after)
+
+    classification = jax.jit(machine.evaluate_actions)(
+        state, before, jnp.asarray([[1]]), jnp.asarray([[True]])
+    )
+    step_selected = jax.jit(machine.step_selected)
+    update = step_selected(
+        state, before, after, jnp.asarray([0]), jnp.asarray([True]), jnp.asarray([False])
+    )
+    views, _ = _project_safe_actions(
+        update.next_state, after, jnp.asarray([[0]]), topology, all_outer=True
+    )
+
+    assert classification.follows.tolist() == [[not mixed_support]]
+    assert classification.violations.tolist() == [[mixed_support]]
+    assert int(update.next_state.hand_card_ids[0, 0, 0]) == 1
+    assert int(views.card_notes.masks[0, 0, 0, 0, CardNoteKind.TRASH]) == 0
+    assert int(views.semantic_identity_masks[0, 0, 0, 0]) & 1
+
+    actions["agent_0"] = jnp.asarray(1)
+    _, after_target, _, _, _ = environment.step_env(
+        jax.random.PRNGKey(74), authority, actions
+    )
+    target_update = step_selected(
+        state, before, jax.tree.map(lambda value: value[None], after_target),
+        jnp.asarray([1]), jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert bool(target_update.next_state.variant_early_game[0, 0]) is not mixed_support
+
+    retracted = state.replace(good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits))
+    views, _ = _project_safe_actions(retracted, before, jnp.asarray([[1]]), topology)
+    assert int(views.card_notes.masks[0, 0, 0, 1, CardNoteKind.TRASH]) == 0
 
 
 @pytest.mark.jax

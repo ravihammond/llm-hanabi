@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, Sequence
 
 import numpy as np
+
+
+def iter_seats(num_players: int, first_seat: int = 0) -> Iterator[int]:
+    """Yield physical seats in circular play order from the requested seat.
+
+    Args:
+        num_players: Number of physical seats in the game.
+        first_seat: Physical seat to display first.
+
+    Yields:
+        Each physical seat exactly once in play order.
+    """
+    for offset in range(num_players):
+        yield (first_seat + offset) % num_players
 
 
 class PlainCompactTheme:
@@ -103,6 +118,7 @@ def format_profiler_game_state(
     *,
     turn: int,
     player_names: Sequence[str],
+    first_seat: int = 0,
     theme: Any | None = None,
 ) -> tuple[str, ...]:
     """Render the profiler's deliberately minimal authority snapshot.
@@ -112,6 +128,7 @@ def format_profiler_game_state(
         state: Synchronized raw JAXMARL state at the inspected boundary.
         turn: Authority turn displayed in the snapshot.
         player_names: Stable names in physical seat order.
+        first_seat: Physical seat to display first, defaulting to seat zero.
         theme: Optional presentation theme with compact-renderer hooks.
 
     Returns:
@@ -128,6 +145,7 @@ def format_profiler_game_state(
             state,
             render_theme,
             player_names=player_names,
+            first_seat=first_seat,
         ),
     )
 
@@ -183,12 +201,13 @@ def _format_hand_lines(
     theme: Any,
     *,
     player_names: Sequence[str] | None,
+    first_seat: int = 0,
 ) -> tuple[str, ...]:
     rows: list[str] = []
     hands = np.asarray(state.player_hands)
     current_seat = int(np.flatnonzero(np.asarray(state.cur_player_idx))[0])
     seat_order = np.asarray(state.seat_order)
-    for seat in range(int(env.num_agents)):
+    for seat in iter_seats(int(env.num_agents), first_seat):
         player = int(seat_order[seat])
         name = (
             f"{player_names[seat]} — "

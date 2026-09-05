@@ -268,10 +268,15 @@ notes and action classifications; it is not a displayed belief.
 _Avoid_: Public card note, probability distribution, independent filtering
 
 **Convention Trash**:
-A promised identity excluded from a card's semantic support by every surviving
-trusted Observer Variant, although it remains Grounded for that card. It is
-reported together with independently known public or literal Trash.
-_Avoid_: Identity excluded only by one variant, non-focus Play alternative
+A Grounded identity made redundant by trusted convention meanings. It includes
+otherwise eligible promised identities excluded from semantic support and
+supported identities of unpromised cards that cannot supply an additional
+useful copy in any compatible joint assignment. Duplicate deductions include
+correlated ambiguous cards and hold in every surviving Observer Variant where
+the target identity is supported. A card never makes itself redundant; an
+alternative excluded only by its own Play meaning is not Trash. These notes
+leave Grounded unchanged and accompany public or literal Trash.
+_Avoid_: Identity useful in another surviving variant, own-Play-only exclusion
 
 **Route**:
 A bounded current Save, Play, Prompt, or Finesse prescription with a stable
