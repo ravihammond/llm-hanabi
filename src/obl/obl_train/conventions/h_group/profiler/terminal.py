@@ -11,6 +11,13 @@ from typing import Any
 from .text import MAJOR_REPORT_SECTIONS
 
 ANSI_RESET = "\033[0m"
+_CARD_CODES = {
+    "R": "1;31",
+    "Y": "1;33",
+    "G": "1;32",
+    "W": "1;97",
+    "B": "1;34",
+}
 
 
 def _presentation_enabled(stream: Any) -> bool:
@@ -36,17 +43,30 @@ def _ansi(text: str, code: str) -> str:
 
 
 def _style_card_shorthand(content: str) -> str:
-    codes = {"R": "1;31", "Y": "1;33", "G": "1;32", "W": "1;97", "B": "1;34"}
-    styled = re.sub(
-        r"(?<![A-Za-z0-9])([RYGWB])([0-5])(?![0-9])",
-        lambda match: _ansi(match.group(0), codes[match.group(1)]),
+    """Apply consistent suit colours to card and knowledge shorthand.
+
+    Args:
+        content: Report text containing card identities or literal knowledge.
+
+    Returns:
+        Text with ANSI suit colours applied to recognized shorthand.
+    """
+
+    def style_match(match: re.Match[str]) -> str:
+        """Style one identity, possibility sequence, or colour hint."""
+        symbols, suffix = match.groups()
+        # Keep a complete identity's rank in the same colour as its suit.
+        if len(symbols) == len(suffix) == 1 and suffix != "X":
+            return _ansi(match.group(0), _CARD_CODES[symbols])
+        return (
+            "".join(_ansi(symbol, _CARD_CODES[symbol]) for symbol in symbols) + suffix
+        )
+
+    return re.sub(
+        r"(?<![A-Za-z0-9])([RYGWB]+)([0-5]+|X(?=\|))(?![A-Za-z0-9])",
+        style_match,
         content,
     )
-    knowledge = "RYGWB12345"
-    if knowledge in styled:
-        colored = "".join(_ansi(symbol, codes[symbol]) for symbol in "RYGWB")
-        styled = styled.replace(knowledge, colored + "12345")
-    return styled
 
 
 def _style_content(content: str, *, section: str | None) -> str:

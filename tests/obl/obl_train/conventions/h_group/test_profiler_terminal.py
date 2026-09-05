@@ -1,0 +1,61 @@
+"""Regression coverage for profiler knowledge colours."""
+
+import io
+import re
+import sys
+
+import pytest
+
+from obl.obl_train.conventions.h_group.profiler.terminal import present
+
+_ALL_COLOURS = (
+    ("31", "R"),
+    ("33", "Y"),
+    ("32", "G"),
+    ("97", "W"),
+    ("34", "B"),
+)
+
+
+@pytest.mark.parametrize(
+    ("knowledge", "expected"),
+    (
+        ("XX|RYGWB12345", _ALL_COLOURS),
+        ("XX|RYGWB2345", _ALL_COLOURS),
+        ("X1|RYGWB1", _ALL_COLOURS),
+        ("XX|RGWB12345", (("31", "R"), ("32", "G"), ("97", "W"), ("34", "B"))),
+        ("RX|R12345", (("31", "R"), ("31", "R"))),
+        ("YX|Y12345", (("33", "Y"), ("33", "Y"))),
+        ("GX|G12345", (("32", "G"), ("32", "G"))),
+        ("WX|W12345", (("97", "W"), ("97", "W"))),
+        ("BX|B12345", (("34", "B"), ("34", "B"))),
+        ("Y3|Y3", (("33", "Y3"), ("33", "Y3"))),
+        ("XX|B1", (("34", "B1"),)),
+        ("XX|", ()),
+    ),
+)
+def test_terminal_colours_knowledge_consistently(
+    monkeypatch: pytest.MonkeyPatch,
+    knowledge: str,
+    expected: tuple[tuple[str, str], ...],
+) -> None:
+    """Literal hints and possibilities retain suit colours after clues."""
+    stream = io.StringIO()
+    monkeypatch.setattr(stream, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    row = f"  0 W3 || {knowledge}"
+
+    present(f"GAME STATE\n──────────\n{row}\n", success=True)
+
+    rendered_row = next(
+        line for line in stream.getvalue().splitlines() if "|| " in line
+    )
+    suffix = rendered_row.split("|| ", maxsplit=1)[1]
+    assert (
+        tuple(re.findall(r"\x1b\[1;(\d+)m([RYGWB][0-5]?)\x1b\[0m", suffix)) == expected
+    )
+    assert re.sub(r"\x1b\[[0-9;]*m", "", suffix) == knowledge
+    assert "\x1b[1;97mW3\x1b[0m" in rendered_row
