@@ -24,7 +24,7 @@ class PlayReasons(NamedTuple):
     direct: jax.Array
     prompt: jax.Array
     finesse: jax.Array
-    good_touch: jax.Array
+    good_touch_playable: jax.Array
 
 
 class ResponsePriority(NamedTuple):
@@ -52,15 +52,15 @@ def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
         view.hand_card_ids, view.semantic_identity_masks, card_ids
     )
     notes = gather_card_values(view.hand_card_ids, view.card_notes.masks, card_ids)
-    ready = gather_card_values(
-        view.hand_card_ids, view.card_notes.play_ready, card_ids
-    )
+    ready = gather_card_values(view.hand_card_ids, view.card_notes.play_ready, card_ids)
     return PlayReasons(
         known_playable=_known_playable(view, beliefs),
         direct=ready != 0,
         prompt=notes[..., int(CardNoteKind.PROMPT)] != 0,
         finesse=notes[..., int(CardNoteKind.FINESSE)] != 0,
-        good_touch=notes[..., int(CardNoteKind.GOOD_TOUCH)] != 0,
+        good_touch_playable=_known_playable(
+            view, notes[..., int(CardNoteKind.GOOD_TOUCH)]
+        ),
     )
 
 
@@ -70,13 +70,17 @@ def response_priority(view: _SafeProjection) -> ResponsePriority:
     hands = view.hand_card_ids
     notes = view.card_notes.masks
     valid = hands >= 0
-    prompt = jnp.any(
-        valid & (notes[..., int(CardNoteKind.PROMPT)] != 0), axis=(1, 2)
-    )
+    prompt = jnp.any(valid & (notes[..., int(CardNoteKind.PROMPT)] != 0), axis=(1, 2))
     finesse = ~prompt & jnp.any(
         valid & (notes[..., int(CardNoteKind.FINESSE)] != 0), axis=(1, 2)
     )
     return ResponsePriority(prompt, finesse)
+
+
+def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
+    """Return whether an ordinary play has an established justification."""
+
+    return reasons.direct | reasons.good_touch_playable | reasons.known_playable
 
 
 def candidate_play_results(
@@ -90,13 +94,12 @@ def candidate_play_results(
     reasons = play_reasons(view, cards)
     priority = response_priority(view)
     valid = cards >= 0
-    play = valid & (reasons.known_playable | reasons.direct)
+    ordinary = ordinary_play_supported(reasons)
+    play = valid & ordinary
     prompt = valid & priority.prompt[:, None] & reasons.prompt
     finesse = valid & priority.finesse[:, None] & reasons.finesse
     follows = jnp.stack((play, prompt, finesse), axis=2)
-    supported = (
-        reasons.known_playable | reasons.direct | reasons.prompt | reasons.finesse
-    )
+    supported = ordinary | reasons.prompt | reasons.finesse
     violations = valid & (
         ~supported
         | (priority.prompt[:, None] & ~reasons.prompt)

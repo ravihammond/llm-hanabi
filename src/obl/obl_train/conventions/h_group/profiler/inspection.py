@@ -119,9 +119,7 @@ def _prepare_prefix(
     if not actions:
         return authority_state, hsm_state, rng, 0.0, 0.0
     compilation_started = perf_counter()
-    selected_step = compile_selected_step(
-        machine, hsm_state, _batch(authority_state)
-    )
+    selected_step = compile_selected_step(machine, hsm_state, _batch(authority_state))
     compilation = perf_counter() - compilation_started
     replay_started = perf_counter()
     authority_state, hsm_state, rng = _replay_prefix(
@@ -153,9 +151,7 @@ def _compile_and_run_catalogue(
     executable = jax.jit(partial(_evaluate_actions_profiled, topology=topology))
     authority = _batch(authority_state)
     started = perf_counter()
-    compiled = executable.lower(
-        hsm_state, authority, action_ids, legal_mask
-    ).compile()
+    compiled = executable.lower(hsm_state, authority, action_ids, legal_mask).compile()
     compilation = perf_counter() - started
     started = perf_counter()
     profiled = jax.block_until_ready(
@@ -341,7 +337,7 @@ def _discard_explanations(
 def _play_explanation(
     action_id: int, evidence: Any, acting_seat: int, hand_size: int
 ) -> dict[str, Any]:
-    """Return uniform stored meanings for one play action."""
+    """Explain a play using current meanings and accepted Good Touch evidence."""
 
     slot = action_id - hand_size
     notes = evidence.card_note_masks[0, acting_seat, slot]
@@ -349,7 +345,7 @@ def _play_explanation(
         _status("Direct", bool(evidence.play_ready[0, acting_seat, slot])),
         _status("Prompt", bool(notes[int(CardNoteKind.PROMPT)])),
         _status("Finesse", bool(notes[int(CardNoteKind.FINESSE)])),
-        _status("Good Touch", bool(notes[int(CardNoteKind.GOOD_TOUCH)])),
+        _status("Good Touch", bool(evidence.good_touch_playable[0, action_id])),
     )
     return {"heading": "Meaning", "facts": facts}
 
@@ -376,12 +372,39 @@ def _action_explanations(
             (_play_explanation(action_id, evidence, acting_seat, topology.hand_size),),
             (),
         )
+    return _clue_explanations(
+        action_id, evidence, rule_follows, acting_seat, topology, authority_hands
+    )
+
+
+def _clue_focus(
+    action_id: int,
+    evidence: Any,
+    acting_seat: int,
+    topology: Topology,
+    authority_hands: tuple[dict[str, Any], ...],
+) -> dict[str, str]:
+    """Describe the retained clue focus using the physical truth overlay."""
+
     color_start = 2 * topology.hand_size
     rank_start = color_start + 5 * (topology.num_players - 1)
     base = color_start if action_id < rank_start else rank_start
     recipient = (acting_seat + (action_id - base) // 5 + 1) % topology.num_players
     focus_slot = int(evidence.focus_slot[0, action_id])
     physical = authority_hands[recipient]["cards"][focus_slot]["physical_identity"]
+    return {"label": f"Card {focus_slot} ({physical})"}
+
+
+def _clue_explanations(
+    action_id: int,
+    evidence: Any,
+    rule_follows: tuple[bool, ...],
+    acting_seat: int,
+    topology: Topology,
+    authority_hands: tuple[dict[str, Any], ...],
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    """Project retained clue meanings, connections, and principle checks."""
+
     relationships = tuple(
         _status(label, bool(getattr(evidence, field)[0, action_id]))
         for label, field in (
@@ -393,7 +416,11 @@ def _action_explanations(
     explanations = (
         {
             "heading": "Focus",
-            "facts": ({"label": f"Card {focus_slot} ({physical})"},),
+            "facts": (
+                _clue_focus(
+                    action_id, evidence, acting_seat, topology, authority_hands
+                ),
+            ),
         },
         {
             "heading": "Meaning",
@@ -447,51 +474,72 @@ def _action_rows(
     for action_id in action_ids:
         if not legal_host[action_id]:
             continue
-        rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
-        rule_violations = tuple(map(bool, evidence.rule_violations[0, action_id]))
-        explanations, relationships = _action_explanations(
-            action_id,
-            evidence,
-            rule_follows,
-            rule_violations,
-            acting_seat=acting_seat,
-            topology=topology,
-            authority_hands=authority_hands,
-        )
         rows.append(
-            {
-                "action_id": action_id,
-                "description": action_description(
-                    action_id,
-                    acting_seat=acting_seat,
-                    topology=topology,
-                    player_names_by_seat=names_by_seat,
-                ),
-                "follows": bool(result.follows[0, action_id]),
-                "violations": bool(result.violations[0, action_id]),
-                "capacity_overflow": bool(evidence.capacity_overflow[0, action_id]),
-                "rule_follows": rule_follows,
-                "rule_violations": rule_violations,
-                "known_trash": bool(evidence.known_trash[0, action_id]),
-                "chop": bool(evidence.chop[0, action_id]),
-                "focus_card_id": int(evidence.focus_card_id[0, action_id]),
-                "focus_slot": int(evidence.focus_slot[0, action_id]),
-                "direct_route": bool(evidence.direct_route[0, action_id]),
-                "prompt_route": bool(evidence.prompt_route[0, action_id]),
-                "finesse_route": bool(evidence.finesse_route[0, action_id]),
-                "good_touch": bool(evidence.good_touch[0, action_id]),
-                "save_principle": bool(evidence.save_principle[0, action_id]),
-                "play_meaning": bool(evidence.play_meaning[0, action_id]),
-                "five_save_meaning": bool(evidence.five_save_meaning[0, action_id]),
-                "two_save_meaning": bool(evidence.two_save_meaning[0, action_id]),
-                "critical_save_meaning": bool(
-                    evidence.critical_save_meaning[0, action_id]
-                ),
-                "explanations": explanations,
-                "relationships": relationships,
-            }
+            _action_row(
+                action_id,
+                result,
+                evidence,
+                acting_seat=acting_seat,
+                topology=topology,
+                names_by_seat=names_by_seat,
+                authority_hands=authority_hands,
+            )
         )
     return tuple(rows)
+
+
+def _action_row(
+    action_id: int,
+    result: Any,
+    evidence: Any,
+    *,
+    acting_seat: int,
+    topology: Topology,
+    names_by_seat: tuple[str, ...],
+    authority_hands: tuple[dict[str, Any], ...],
+) -> dict[str, Any]:
+    """Build one legal action row from classification and retained evidence."""
+
+    rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
+    rule_violations = tuple(map(bool, evidence.rule_violations[0, action_id]))
+    explanations, relationships = _action_explanations(
+        action_id,
+        evidence,
+        rule_follows,
+        rule_violations,
+        acting_seat=acting_seat,
+        topology=topology,
+        authority_hands=authority_hands,
+    )
+    return {
+        "action_id": action_id,
+        "description": action_description(
+            action_id,
+            acting_seat=acting_seat,
+            topology=topology,
+            player_names_by_seat=names_by_seat,
+        ),
+        "follows": bool(result.follows[0, action_id]),
+        "violations": bool(result.violations[0, action_id]),
+        "capacity_overflow": bool(evidence.capacity_overflow[0, action_id]),
+        "rule_follows": rule_follows,
+        "rule_violations": rule_violations,
+        "known_trash": bool(evidence.known_trash[0, action_id]),
+        "chop": bool(evidence.chop[0, action_id]),
+        "focus_card_id": int(evidence.focus_card_id[0, action_id]),
+        "focus_slot": int(evidence.focus_slot[0, action_id]),
+        "direct_route": bool(evidence.direct_route[0, action_id]),
+        "prompt_route": bool(evidence.prompt_route[0, action_id]),
+        "finesse_route": bool(evidence.finesse_route[0, action_id]),
+        "good_touch": bool(evidence.good_touch[0, action_id]),
+        "save_principle": bool(evidence.save_principle[0, action_id]),
+        "play_meaning": bool(evidence.play_meaning[0, action_id]),
+        "five_save_meaning": bool(evidence.five_save_meaning[0, action_id]),
+        "two_save_meaning": bool(evidence.two_save_meaning[0, action_id]),
+        "critical_save_meaning": bool(evidence.critical_save_meaning[0, action_id]),
+        "explanations": explanations,
+        "relationships": relationships,
+    }
 
 
 def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
@@ -521,8 +569,45 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
     profiled, catalogue_compilation, hsm_call = _compile_and_run_catalogue(
         topology, hsm_state, authority_state, action_ids, legal_mask
     )
+    projection, host_projection = _project_boundary(
+        config,
+        topology,
+        environment,
+        authority_state,
+        hsm_state,
+        profiled,
+        legal,
+        first_seat,
+        acting_seat,
+    )
+    timings = {
+        "initialization": initialization,
+        "selected_step_compilation": selected_compilation,
+        "prefix_replay": replay,
+        "catalogue_compilation": catalogue_compilation,
+        "catalogue_hsm_call": hsm_call,
+        "host_projection": host_projection,
+        "rendering": 0.0,
+    }
+    return _boundary_report(
+        config, topology, hsm_state, acting_seat, acting_roster, projection, timings
+    )
+
+
+def _project_boundary(
+    config: ProfilerConfig,
+    topology: Topology,
+    environment: Any,
+    authority_state: Any,
+    hsm_state: HSMState,
+    profiled: Any,
+    legal: jax.Array,
+    first_seat: int,
+    acting_seat: int,
+) -> tuple[dict[str, Any], float]:
+    """Project catalogue evidence and authority facts into host report fields."""
+
     projection_started = perf_counter()
-    legal_host = np.asarray(legal, dtype=bool)
     names_by_seat = tuple(
         _PLAYER_NAMES[(seat - first_seat) % config.num_players]
         for seat in range(config.num_players)
@@ -546,11 +631,35 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         first_seat=acting_seat,
     )
     beliefs = _beliefs(environment, authority_state, hsm_state, profiled.evidence)
-    host_projection = perf_counter() - projection_started
+    fields = {
+        "player_names_by_seat": names_by_seat,
+        "physical_turn_order": _physical_turn_order(names_by_seat, first_seat),
+        "roster_player_by_seat": roster_by_seat,
+        "players": players,
+        "authority_hands": authority_hands,
+        "game_state_rows": rows,
+        "beliefs": beliefs,
+        "actions": actions,
+        "legal_action_count": int(np.asarray(legal, dtype=bool).sum()),
+    }
+    return fields, perf_counter() - projection_started
+
+
+def _boundary_report(
+    config: ProfilerConfig,
+    topology: Topology,
+    hsm_state: HSMState,
+    acting_seat: int,
+    acting_roster: int,
+    projection: dict[str, Any],
+    timings: dict[str, float],
+) -> BoundaryReport:
+    """Combine projected host fields with run metadata and measured timings."""
+
     return BoundaryReport(
         run_seed=config.seed,
         game_index=config.game_index,
-        game_seed=game_seed,
+        game_seed=config.seed + config.game_index,
         replay_boundary=config.turn,
         num_players=topology.num_players,
         hand_size=topology.hand_size,
@@ -560,25 +669,9 @@ def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
         observer_seat=acting_seat,
         acting_seat=acting_seat,
         acting_roster_player=acting_roster,
-        player_names_by_seat=names_by_seat,
-        physical_turn_order=_physical_turn_order(names_by_seat, first_seat),
-        roster_player_by_seat=roster_by_seat,
-        players=players,
-        authority_hands=authority_hands,
-        game_state_rows=rows,
-        beliefs=beliefs,
-        actions=actions,
         hsm_state_bytes=_state_bytes(hsm_state),
         existing_capacity_overflow=bool(hsm_state.capacity_overflow[0]),
-        legal_action_count=int(legal_host.sum()),
         hsm_call_count=1,
-        timings={
-            "initialization": initialization,
-            "selected_step_compilation": selected_compilation,
-            "prefix_replay": replay,
-            "catalogue_compilation": catalogue_compilation,
-            "catalogue_hsm_call": hsm_call,
-            "host_projection": host_projection,
-            "rendering": 0.0,
-        },
+        timings=timings,
+        **projection,
     )
