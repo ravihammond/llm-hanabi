@@ -7,6 +7,8 @@ from flax import struct
 
 from .copy_grounding import public_copy_capacities
 from .good_touch_semantics import GoodTouchProjection
+from .route_state import card_owner_and_slot
+from .trash_semantics import trash_identity_membership
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
@@ -16,8 +18,6 @@ from .types import (
     _PreAction,
     _SafeProjection,
 )
-from .route_state import card_owner_and_slot
-from .trash_semantics import trash_identity_membership
 
 
 @struct.dataclass
@@ -81,9 +81,7 @@ def _two_save_eligible(
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
     other_live = (card_owner >= 0) & (card_axis[None, :] != pre.focus_card_id[:, None])
-    support = (
-        summary.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
-    )
+    support = summary.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
     visible_other = other_live[:, :, None] & support
 
     hands = summary.hand_card_ids
@@ -112,6 +110,7 @@ def save_principle_lanes(
     pre: _PreAction,
     play_lanes: jnp.ndarray,
     good_touch: GoodTouchProjection,
+    delayed_play_lanes: jnp.ndarray,
 ) -> SaveProjection:
     """Classify complete per-identity Save Principle support."""
 
@@ -133,6 +132,7 @@ def save_principle_lanes(
         (IDENTITY_RANKS == 1)
         & (remaining == 2)
         & (heights < 1)
+        & ~delayed_play_lanes
         & _two_save_eligible(summary, pre, IDENTITY_BITS)
         & (pre.action_kind[:, None] == int(ActionKind.REVEAL_RANK))
         & (pre.clue_value[:, None] == 1)

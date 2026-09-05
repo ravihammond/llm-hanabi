@@ -19,19 +19,19 @@ from .good_touch_semantics import (
     project_good_touch,
     selected_clue_geometry,
 )
+from .play_semantics import established_two_play_lanes
+from .route_state import card_owner_and_slot
+from .save_semantics import SaveProjection, save_principle_lanes
+from .topology import Topology
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
     IDENTITY_RANKS,
     MAX_CARDS,
-    NUM_IDENTITIES,
     ActionKind,
     _PreAction,
     _SafeProjection,
 )
-from .save_semantics import SaveProjection, save_principle_lanes
-from .topology import Topology
-from .route_state import card_owner_and_slot
 
 
 @struct.dataclass
@@ -198,6 +198,51 @@ def _projection_at(
     return jax.tree_util.tree_map(lambda value: value[:, candidate], projection)
 
 
+def _clue_meanings(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    topology: Topology,
+    context: GoodTouchContext,
+    good_touch: GoodTouchProjection,
+    delayed_play_lanes: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray, ConnectionPlan, jnp.ndarray, SaveProjection]:
+    """Return direct, connected, and Save meanings for one literal clue."""
+
+    direct, _, supported = direct_clue_routes(summary, pre)
+    plan = connection_plan(summary, pre, topology, context)
+    connections = expand_connection_lanes(plan)
+    save = save_principle_lanes(
+        summary, pre, direct | connections, good_touch, delayed_play_lanes
+    )
+    return direct, supported, plan, connections, save
+
+
+def _clue_capacity_available(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    direct: jnp.ndarray,
+    plan: ConnectionPlan,
+    good_touch: GoodTouchProjection,
+    save: SaveProjection,
+) -> jnp.ndarray:
+    """Return whether all new clue meanings fit the available storage."""
+
+    save_slots = (
+        jnp.any(save.five_save, axis=1).astype(jnp.int8)
+        + jnp.any(save.two_save, axis=1).astype(jnp.int8)
+        + jnp.any(save.critical_save, axis=1).astype(jnp.int8)
+    )
+    required_slots = (
+        jnp.any(direct, axis=1).astype(jnp.int8)
+        + unique_connection_count(plan)
+        + save_slots
+    )
+    required_facts = _good_touch_fact_count(summary, pre, good_touch)
+    return (required_slots <= summary.route_slots_available) & (
+        required_facts <= summary.good_touch_slots_available
+    )
+
+
 def analyze_clue(
     summary: _SafeProjection,
     pre: _PreAction,
@@ -214,22 +259,12 @@ def analyze_clue(
     paired_good_touch = project_good_touch(summary, pre, geometry, context)
     good_touch = _projection_at(paired_good_touch, 0)
     sibling_good_touch = _projection_at(paired_good_touch, 1)
-    direct, _, supported = direct_clue_routes(summary, pre)
-    plan = connection_plan(summary, pre, topology, context)
-    connections = expand_connection_lanes(plan)
-    save = save_principle_lanes(
-        summary,
-        pre,
-        direct | connections,
-        good_touch,
+    delayed_play_lanes = established_two_play_lanes(summary, pre, context)
+    direct, supported, plan, connections, save = _clue_meanings(
+        summary, pre, topology, context, good_touch, delayed_play_lanes
     )
-    sibling_direct, _, _ = direct_clue_routes(summary, sibling_pre)
-    sibling_plan = connection_plan(summary, sibling_pre, topology, context)
-    sibling_save = save_principle_lanes(
-        summary,
-        sibling_pre,
-        sibling_direct | expand_connection_lanes(sibling_plan),
-        sibling_good_touch,
+    _, _, _, _, sibling_save = _clue_meanings(
+        summary, sibling_pre, topology, context, sibling_good_touch, delayed_play_lanes
     )
     urgent_save = jnp.any(save.valid, axis=1)
     same_protection = jnp.any(save.valid & sibling_save.valid, axis=1)
@@ -242,20 +277,7 @@ def analyze_clue(
     side_override = (
         exact_focus & urgent_save & side_bad & ~good_touch.focus_bad & ~clean_sibling
     )
-    save_slots = (
-        jnp.any(save.five_save, axis=1).astype(jnp.int8)
-        + jnp.any(save.two_save, axis=1).astype(jnp.int8)
-        + jnp.any(save.critical_save, axis=1).astype(jnp.int8)
-    )
-    required_slots = (
-        jnp.any(direct, axis=1).astype(jnp.int8)
-        + unique_connection_count(plan)
-        + save_slots
-    )
-    required_facts = _good_touch_fact_count(summary, pre, good_touch)
-    capacity_ok = (required_slots <= summary.route_slots_available) & (
-        required_facts <= summary.good_touch_slots_available
-    )
+    capacity_ok = _clue_capacity_available(summary, pre, direct, plan, good_touch, save)
     return ClueAnalysis(
         direct_play_lanes=direct,
         supported_focus_lanes=supported,

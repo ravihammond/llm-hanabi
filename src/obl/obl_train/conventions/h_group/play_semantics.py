@@ -8,11 +8,14 @@ import jax
 import jax.numpy as jnp
 
 from .card_notes import gather_card_values
+from .good_touch_semantics import GoodTouchContext
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
     IDENTITY_RANKS,
+    MAX_CARDS,
     CardNoteKind,
+    _PreAction,
     _SafeProjection,
 )
 
@@ -81,6 +84,51 @@ def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
     """Return whether an ordinary play has an established justification."""
 
     return reasons.direct | reasons.good_touch_playable | reasons.known_playable
+
+
+def established_two_play_lanes(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    context: GoodTouchContext,
+) -> jax.Array:
+    """Return rank-two identities with an established playable predecessor."""
+
+    hands = summary.hand_card_ids
+    cards = hands.reshape(hands.shape[0], -1)
+    batch = jnp.arange(cards.shape[0], dtype=jnp.int32)[:, None]
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    gotten = (cards >= 0) & summary.gotten[batch, safe_cards]
+    domains = summary.subject_identity_masks[batch, safe_cards]
+    ready = ordinary_play_supported(play_reasons(summary, cards))
+    membership = (domains[..., None] & IDENTITY_BITS) != 0
+    exact_ready = jnp.any(
+        gotten[..., None] & ready[..., None] & (domains[..., None] == IDENTITY_BITS),
+        axis=1,
+    )
+    owners = jnp.repeat(jnp.arange(hands.shape[1]), hands.shape[2])
+    actor_cards = owners[None, :] == pre.actor[:, None]
+    actor_options = gotten[..., None] & actor_cards[..., None] & membership
+    actor_required = (
+        context.actor_required_identity_mask[:, None] & IDENTITY_BITS
+    ) != 0
+    # Reuse the collective identity proof only when every witness can play.
+    actor_ready = (
+        actor_required
+        & jnp.any(actor_options, axis=1)
+        & jnp.all(~actor_options | ready[..., None], axis=1)
+    )
+    ready_ones = (
+        (exact_ready | actor_ready)
+        & (IDENTITY_RANKS == 0)
+        & (summary.public_fireworks[:, IDENTITY_COLORS] == 0)
+    )
+    predecessor_mask = jnp.bitwise_or.reduce(
+        jnp.where(ready_ones, IDENTITY_BITS, jnp.uint32(0)),
+        axis=1,
+    )
+    # Each rank-two identity immediately follows its same-color rank one.
+    successor_mask = predecessor_mask << jnp.uint32(1)
+    return (successor_mask[:, None] & IDENTITY_BITS) != 0
 
 
 def candidate_play_results(
