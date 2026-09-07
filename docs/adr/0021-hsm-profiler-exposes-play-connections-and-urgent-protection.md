@@ -19,6 +19,13 @@ distinguish direct Play, Prompt, Finesse, Good Touch, Save Principle, and
 supported focused-save meanings. Those facts come from the authoritative
 action-local solve and do not create another evaluation pathway.
 
+Under the forward classifier, BELIEF includes retained waiting meanings while
+play-action explanations use current readiness. Direct clue evidence includes
+delayed connections supplied entirely by established plays; connections that
+also require a new Prompt report Prompt. Direct evidence for a play action
+still requires current Play readiness. The existing mechanism labels and
+boundary schema remain unchanged.
+
 Save Principle represents urgent protection under the Level-1 hierarchy. Good
 Touch independently evaluates newly touched cards; Save Principle does not
 erase a Good Touch violation, and the hierarchy remains violation-winning.

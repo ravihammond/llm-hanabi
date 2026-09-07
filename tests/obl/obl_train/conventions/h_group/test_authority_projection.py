@@ -58,110 +58,6 @@ def _brute_required_identity_mask(
     return sum(1 << identity for identity in required)
 
 
-def _prompt_projection_case(force_first: bool) -> tuple[object, object, Topology]:
-    """Build a two-candidate R1 Prompt with optional first-card exclusion."""
-
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
-    _, authority = environment.reset(jax.random.PRNGKey(63))
-    own_domains = authority.card_knowledge.at[0, 0].set(
-        jax.nn.one_hot(0, 25) + jax.nn.one_hot(20, 25)
-    ).at[0, 1].set(jax.nn.one_hot(0, 25) + jax.nn.one_hot(10, 25))
-    visible = jnp.stack(
-        tuple(
-            jax.nn.one_hot(identity, 25, dtype=jnp.float32).reshape(5, 5)
-            for identity in (1, 6, 11, 16, 21)
-        )
-    )
-    authority = authority.replace(
-        card_knowledge=own_domains,
-        player_hands=authority.player_hands.at[1].set(visible),
-    )
-    authority = jax.tree.map(lambda value: value[None], authority)
-    topology = Topology.standard(2)
-    state = HSM(topology).initialize(authority)
-    state = state.replace(
-        route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
-        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(5),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 1),
-        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
-        route_candidate_card_ids=state.route_candidate_card_ids.at[0, 0, 0, :2].set(
-            jnp.asarray([0, 1], dtype=jnp.int8)
-        ),
-        route_candidate_counts=state.route_candidate_counts.at[0, 0, 0].set(2),
-        route_prerequisite_identity_masks=(
-            state.route_prerequisite_identity_masks.at[0, 0, 0].set(1)
-        ),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
-            int(RouteKind.PROMPT)
-        ),
-        route_prerequisite_owners=state.route_prerequisite_owners.at[0, 0, 0].set(0),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(1),
-    )
-    if force_first:
-        state = state.replace(
-            route_variant_bits=state.route_variant_bits.at[0, 1].set(1),
-            route_focus_card_id=state.route_focus_card_id.at[0, 1].set(0),
-            route_identity_mask=state.route_identity_mask.at[0, 1].set(1 << 20),
-            route_final_kind=state.route_final_kind.at[0, 1].set(
-                int(RouteKind.PLAY)
-            ),
-        )
-    return state, authority, topology
-
-
-def _future_prompt_reuse_case() -> tuple[object, object, Topology]:
-    """Build a trusted R3 clue that reuses a waiting R2 Prompt promise."""
-
-    environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
-    _, authority = environment.reset(jax.random.PRNGKey(64))
-    identities = (
-        (24, 6, 12, 18, 9),
-        (0, 1, 13, 19, 20),
-        (2, 7, 14, 21, 23),
-    )
-    hands = jax.nn.one_hot(
-        jnp.asarray(identities), 25, dtype=jnp.float32
-    ).reshape(3, 5, 5, 5)
-    players = jnp.asarray([1, 1, 2])
-    slots = jnp.asarray([0, 1, 0])
-    ranks = jnp.asarray([0, 1, 2])
-    identity_ranks = jnp.arange(25) % 5
-    rank_masks = (identity_ranks[None] == ranks[:, None]).astype(jnp.float32)
-    authority = authority.replace(
-        player_hands=hands,
-        card_knowledge=authority.card_knowledge.at[players, slots].set(rank_masks),
-        ranks_revealed=authority.ranks_revealed.at[players, slots, ranks].set(1),
-    )
-    authority = jax.tree.map(lambda value: value[None], authority)
-    topology = Topology.standard(3)
-    state = HSM(topology).initialize(authority)
-    bob_r1, bob_r2 = state.hand_card_ids[0, 1, :2]
-    cathy_r3 = state.hand_card_ids[0, 2, 0]
-    state = state.replace(
-        route_variant_bits=state.route_variant_bits.at[0, 0].set(1 << 2),
-        route_focus_card_id=state.route_focus_card_id.at[0, 0].set(cathy_r3),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 2),
-        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
-        route_candidate_card_ids=state.route_candidate_card_ids.at[
-            0, 0, :2, 0
-        ].set(jnp.asarray([bob_r1, bob_r2], dtype=jnp.int8)),
-        route_candidate_counts=state.route_candidate_counts.at[0, 0, :2].set(1),
-        route_prerequisite_identity_masks=(
-            state.route_prerequisite_identity_masks.at[0, 0, :2].set(
-                jnp.asarray([1 << 0, 1 << 1], dtype=jnp.uint32)
-            )
-        ),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[
-            0, 0, :2
-        ].set(int(RouteKind.PROMPT)),
-        route_prerequisite_owners=state.route_prerequisite_owners.at[
-            0, 0, :2
-        ].set(1),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(2),
-    )
-    return state, authority, topology
-
-
 def test_standard_topologies_have_exact_action_geometry() -> None:
     """Each player count has its own standard hand and action axes."""
 
@@ -290,9 +186,8 @@ def test_hidden_own_physical_identity_cannot_change_classification() -> None:
     )
 
 
-@pytest.mark.jax
-def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None:
-    """Bob's Cathy-model is invariant while Cathy's permitted view can change."""
+def _nested_same_touch_boundaries() -> tuple[object, ...]:
+    """Build two boundaries that differ only in Bob's hidden rank-one suit."""
 
     environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
     _, authority = environment.reset(jax.random.PRNGKey(31))
@@ -312,6 +207,15 @@ def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None
     topology = Topology.standard(3)
     machine = HSM(topology)
     state = machine.initialize(first)
+    return state, first, second, topology
+
+
+@pytest.mark.jax
+def test_outer_guard_blocks_same_touch_identity_leak_into_nested_model() -> None:
+    """Bob's Cathy-model is invariant while Cathy's permitted view can change."""
+
+    state, first, second, topology = _nested_same_touch_boundaries()
+
     rank_one_to_bob = jnp.asarray([[25]], dtype=jnp.int32)
     first_views, first_actions = _project_safe_actions(
         state, first, rank_one_to_bob, topology, all_outer=True
@@ -433,9 +337,8 @@ def test_selected_all_observer_projection_contains_each_outer_model_once() -> No
     assert not bool(jnp.any(active[3:]))
 
 
-@pytest.mark.jax
-def test_safe_projection_returns_batch_aligned_repairable_subject_witnesses() -> None:
-    """Subject frame witnesses can be repaired without reprojecting authority."""
+def _batched_subject_witness_case() -> tuple[object, ...]:
+    """Build two games with different acting players for witness projection."""
 
     environment = jaxmarl.make("hanabi", num_agents=3, shuffle_player_order=False)
     keys = jax.random.split(jax.random.PRNGKey(43), 2)
@@ -445,6 +348,14 @@ def test_safe_projection_returns_batch_aligned_repairable_subject_witnesses() ->
     )
     topology = Topology.standard(3)
     state = HSM(topology).initialize(authority)
+    return state, authority, topology
+
+
+@pytest.mark.jax
+def test_safe_projection_returns_batch_aligned_repairable_subject_witnesses() -> None:
+    """Subject frame witnesses can be repaired without reprojecting authority."""
+
+    state, authority, topology = _batched_subject_witness_case()
 
     views, _ = _project_safe_actions(
         state,
@@ -646,9 +557,47 @@ def test_trusted_variants_union_support_and_intersect_convention_trash() -> None
     assert int(notes[0, 0, 2, int(CardNoteKind.TRASH)]) == 1 << 23
 
 
+def _conditional_duplicate_case(
+    first_supports_red: bool, second_supports_red: bool
+) -> tuple[object, object, Topology]:
+    """Make target R2 impossible only when two other cards consume both copies."""
+
+    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    _, authority = environment.reset(jax.random.PRNGKey(59))
+    visible = jax.nn.one_hot(jnp.asarray([6, 11, 16, 21, 23]), 25).reshape(5, 5, 5)
+    target = jax.nn.one_hot(1, 25) + jax.nn.one_hot(15, 25)
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[1].set(visible),
+        card_knowledge=authority.card_knowledge.at[0, 1].set(target),
+    )
+    authority = jax.tree.map(lambda value: value[None], authority)
+    topology = Topology.standard(2)
+    state = HSM(topology).initialize(authority)
+    red_two, yellow_one, yellow_three = 1 << 1, 1 << 5, 1 << 7
+    guards = state.variant_guard_masks.at[0, 2].set(state.variant_guard_masks[0, 0])
+    guards = guards.at[0, 0, 2].set(yellow_three if first_supports_red else red_two)
+    guards = guards.at[0, 2, 2].set(yellow_three if second_supports_red else red_two)
+    state = state.replace(
+        variant_outer=state.variant_outer.at[0, 2].set(0),
+        variant_guard_masks=guards,
+        variant_early_game=state.variant_early_game.at[0, 2].set(True),
+        good_touch_card_id=state.good_touch_card_id.at[0, :2].set(0),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
+            jnp.asarray(
+                [red_two, yellow_one if second_supports_red else red_two],
+                dtype=jnp.uint32,
+            )
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(
+            jnp.asarray([1, 4], dtype=jnp.uint32)
+        ),
+    )
+    return state, authority, topology
+
+
 @pytest.mark.parametrize(
     ("first_supports_red", "second_supports_red", "expected_trash"),
-    ((True, False, 1), (True, True, 0), (False, False, 0)),
+    ((True, False, 1 << 1), (True, True, 0), (False, False, 0)),
     ids=("duplicate-or-impossible", "duplicate-or-useful", "always-impossible"),
 )
 @pytest.mark.jax
@@ -657,38 +606,20 @@ def test_duplicate_trash_is_certain_where_the_identity_is_possible(
 ) -> None:
     """Only a useful supported alternative can defeat conditional Trash."""
 
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
-    _, authority = environment.reset(jax.random.PRNGKey(59))
-    visible = jax.nn.one_hot(jnp.asarray([1, 6, 11, 16, 21]), 25).reshape(5, 5, 5)
-    authority = authority.replace(player_hands=authority.player_hands.at[1].set(visible))
-    authority = jax.tree.map(lambda value: value[None], authority)
-    topology = Topology.standard(2)
-    state = HSM(topology).initialize(authority)
-    red_one, yellow_one, white_one = 1, 1 << 5, 1 << 15
-    guards = state.variant_guard_masks.at[0, 2].set(state.variant_guard_masks[0, 0])
-    guards = guards.at[0, 0, 1].set(white_one | (red_one if first_supports_red else 0))
-    guards = guards.at[0, 2, 1].set(white_one | (red_one if second_supports_red else 0))
-    state = state.replace(
-        variant_outer=state.variant_outer.at[0, 2].set(0),
-        variant_guard_masks=guards,
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
-        good_touch_card_id=state.good_touch_card_id.at[0, :2].set(0),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
-            jnp.asarray([red_one, yellow_one], dtype=jnp.uint32)
-        ),
-        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(
-            jnp.asarray([1, 4], dtype=jnp.uint32)
-        ),
+    state, authority, topology = _conditional_duplicate_case(
+        first_supports_red, second_supports_red
     )
-
     views, _ = _project_safe_actions(
         state, authority, jnp.asarray([[0]]), topology, variant_limit=3
     )
     notes, _ = _profile_card_notes(views)
 
     assert bool(views.variant_active[0, 0]) and bool(views.variant_active[0, 2])
+    assert (
+        (views.semantic_identity_masks[0, [0, 2], 0, 1] & (1 << 1)) != 0
+    ).tolist() == [first_supports_red, second_supports_red]
     assert int(notes[0, 0, 1, CardNoteKind.TRASH]) == expected_trash
-    assert int(notes[0, 0, 1, CardNoteKind.GROUNDED]) & red_one
+    assert int(notes[0, 0, 1, CardNoteKind.GROUNDED]) == (1 << 1) | (1 << 15)
 
 
 @pytest.mark.parametrize("known_before", (False, True))
@@ -721,12 +652,8 @@ def test_good_touch_uses_pre_clue_recipient_trash_knowledge(known_before: bool) 
     assert result.capacity_overflow.tolist() == [[False]]
 
 
-@pytest.mark.parametrize("mixed_support", (False, True))
-@pytest.mark.jax
-def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
-    mixed_support: bool,
-) -> None:
-    """Only entirely redundant cards are known Trash, and lost donors free copies."""
+def _duplicate_discard_case(mixed_support: bool) -> tuple[object, ...]:
+    """Build a secured R1 donor and a possible duplicate discard target."""
 
     environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
     _, authority = environment.reset(jax.random.PRNGKey(73))
@@ -753,6 +680,20 @@ def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(1),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
     )
+    return environment, authority, before, topology, machine, state
+
+
+@pytest.mark.parametrize("mixed_support", (False, True))
+@pytest.mark.jax
+def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
+    mixed_support: bool,
+) -> None:
+    """Only entirely redundant cards are known Trash, and lost donors free copies."""
+
+    environment, authority, before, topology, machine, state = (
+        _duplicate_discard_case(mixed_support)
+    )
+
     actions = {"agent_0": jnp.asarray(0), "agent_1": jnp.asarray(topology.noop_action_id)}
     _, after, _, _, _ = environment.step_env(jax.random.PRNGKey(74), authority, actions)
     after = jax.tree.map(lambda value: value[None], after)
@@ -787,75 +728,6 @@ def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
     retracted = state.replace(good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits))
     views, _ = _project_safe_actions(retracted, before, jnp.asarray([[1]]), topology)
     assert int(views.card_notes.masks[0, 0, 0, 1, CardNoteKind.TRASH]) == 0
-
-
-@pytest.mark.jax
-def test_prompt_preserves_the_ordered_candidate_disjunction() -> None:
-    """A Prompt requires one q without forcing its first candidate to q."""
-
-    state, authority, topology = _prompt_projection_case(False)
-    views, _ = _project_safe_actions(
-        state, authority, jnp.asarray([[0]]), topology, variant_limit=1
-    )
-
-    first = (1 << 0) | (1 << 20)
-    second = (1 << 0) | (1 << 10)
-    assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == [first, second]
-    assert int(views.card_notes.masks[0, 0, 0, 0, CardNoteKind.PROMPT]) == 1
-    assert int(views.card_notes.masks[0, 0, 0, 1, CardNoteKind.PROMPT]) == 0
-
-
-@pytest.mark.jax
-def test_later_promise_redirects_the_current_prompt_candidate() -> None:
-    """A later exact promise selects the first remaining q-capable candidate."""
-
-    state, authority, topology = _prompt_projection_case(True)
-    views, _ = _project_safe_actions(
-        state, authority, jnp.asarray([[0]]), topology, variant_limit=1
-    )
-
-    assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == [1 << 20, 1]
-    prompt = views.card_notes.masks[0, 0, 0, :2, CardNoteKind.PROMPT]
-    assert prompt.tolist() == [0, 1]
-
-
-@pytest.mark.jax
-def test_future_prompt_is_not_charged_twice_by_a_prospective_clue() -> None:
-    """A trusted connection may reuse a waiting visible Prompt promise."""
-
-    state, authority, topology = _future_prompt_reuse_case()
-    action = jnp.asarray([[15]], dtype=jnp.int32)
-    legal = jnp.asarray([[True]])
-    views, _ = _project_safe_actions(
-        state,
-        authority,
-        action,
-        topology,
-        all_outer=True,
-        variant_limit=3,
-    )
-    bob_r2 = int(state.hand_card_ids[0, 1, 1])
-
-    assert int(views.card_notes.masks[0, 2, 1, 1, CardNoteKind.PROMPT]) == 0
-    assert bool(views.grounding.stable_promised[0, 2, bob_r2])
-    assert int(views.grounding.recipient_promise_capacities[0, 2, 1]) == 0
-
-    work = _classify_action_matrix(
-        state,
-        authority,
-        action,
-        legal,
-        topology,
-        all_outer=True,
-        variant_limit=3,
-    )
-    plan = work.variants.analysis.connection_plan
-    cathy_supports_r3 = plan.valid[2] & (plan.identity_mask[2] == 1 << 2)
-
-    assert work.result.follows.tolist() == [[True]]
-    assert work.result.violations.tolist() == [[False]]
-    assert work.result.capacity_overflow.tolist() == [[False]]
-    assert bool(jnp.any(cathy_supports_r3))
 
 
 @pytest.mark.jax

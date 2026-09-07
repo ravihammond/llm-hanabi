@@ -23,6 +23,8 @@ from .types import (
     NUM_IDENTITIES,
     ActionKind,
     HSMState,
+    _BeliefProjection,
+    _CardNoteProjection,
     _PublicTransition,
     _SafeProjection,
 )
@@ -113,6 +115,82 @@ def _broadcast_literal_fallbacks(
     return grounded, trash
 
 
+def _public_card_counts(authority_state: object) -> tuple[jax.Array, jax.Array]:
+    """Return public firework heights and discarded identity counts."""
+
+    fireworks = jnp.sum(authority_state.fireworks, axis=-1).astype(jnp.int8)
+    discards = (
+        jnp.sum(authority_state.discard_pile, axis=1)
+        .reshape(fireworks.shape[0], NUM_IDENTITIES)
+        .astype(jnp.int8)
+    )
+    return fireworks, discards
+
+
+def _masked_card_notes(
+    notes: _CardNoteProjection, active: jax.Array, literal_active: jax.Array
+) -> _CardNoteProjection:
+    """Keep literal notes available while masking inactive semantic readiness."""
+
+    return notes.replace(
+        masks=jnp.where(literal_active[..., None, None, None], notes.masks, 0),
+        ready_masks=jnp.where(active[..., None, None, None], notes.ready_masks, 0),
+        redundancy_possible_masks=jnp.where(
+            active[..., None, None], notes.redundancy_possible_masks, 0
+        ),
+        redundancy_useful_masks=jnp.where(
+            active[..., None, None], notes.redundancy_useful_masks, 0
+        ),
+    )
+
+
+def _variant_belief_fields(
+    state: HSMState,
+    beliefs: _BeliefProjection,
+    gotten: jax.Array,
+    subject: jax.Array,
+    all_outer: bool,
+    variant_limit: int,
+) -> dict[str, object]:
+    """Mask observer-relative belief fields for the requested subject views."""
+
+    outer = state.variant_outer[:, :variant_limit]
+    selected = all_outer | (outer == subject[:, None])
+    live = beliefs.variant_feasible & selected
+    active = live & beliefs.grounding.subject_feasible
+    literal_active = (outer >= 0) & selected
+    literal_grounded, literal_trash = _broadcast_literal_fallbacks(
+        beliefs, state.hand_card_ids.shape[0], variant_limit
+    )
+    return dict(
+        outer_observer=outer,
+        subject_player=jnp.broadcast_to(subject[:, None], outer.shape),
+        variant_index=jnp.broadcast_to(
+            jnp.arange(variant_limit, dtype=jnp.int8)[None, :], outer.shape
+        ),
+        variant_live=live,
+        variant_active=active,
+        hand_card_ids=jnp.broadcast_to(
+            state.hand_card_ids[:, None], outer.shape + state.hand_card_ids.shape[1:]
+        ),
+        subject_identity_masks=jnp.where(
+            active[..., None], beliefs.subject_identity_masks, 0
+        ),
+        grounded_masks=jnp.where(
+            literal_active[..., None, None], beliefs.grounded_masks, 0
+        ),
+        semantic_identity_masks=jnp.where(
+            active[..., None, None], beliefs.semantic_identity_masks, 0
+        ),
+        literal_grounded_masks=literal_grounded,
+        literal_trash_masks=literal_trash,
+        effective_route_indices=beliefs.effective_route_indices,
+        gotten=jnp.where(active[..., None], gotten, False),
+        card_notes=_masked_card_notes(beliefs.card_notes, active, literal_active),
+        grounding=beliefs.grounding,
+    )
+
+
 def _project_safe_views(
     state: HSMState,
     authority_state: object,
@@ -125,13 +203,7 @@ def _project_safe_views(
     """Build exact observer variants without exposing raw authority."""
 
     owner_domains, owner_gotten, physical = _current_hand_facts(state, authority_state)
-    batch_size = state.hand_card_ids.shape[0]
-    public_fireworks = jnp.sum(authority_state.fireworks, axis=-1).astype(jnp.int8)
-    public_discards = (
-        jnp.sum(authority_state.discard_pile, axis=1)
-        .reshape(batch_size, NUM_IDENTITIES)
-        .astype(jnp.int8)
-    )
+    public_fireworks, public_discards = _public_card_counts(authority_state)
     gotten = effective_gotten(state, owner_gotten, variant_limit)
     beliefs = project_beliefs(
         state,
@@ -146,71 +218,53 @@ def _project_safe_views(
         recipient,
         variant_limit,
     )
-    outer = state.variant_outer[:, :variant_limit]
-    live = beliefs.variant_feasible
-    active = live & beliefs.grounding.subject_feasible
-    if not all_outer:
-        live &= outer == subject[:, None]
-        active &= outer == subject[:, None]
-    literal_active = (outer >= 0) & (all_outer | (outer == subject[:, None]))
-    identity_masks = jnp.where(active[..., None], beliefs.subject_identity_masks, 0)
-    grounded_masks = jnp.where(
-        literal_active[..., None, None], beliefs.grounded_masks, 0
-    )
-    semantic_identity_masks = jnp.where(
-        active[..., None, None], beliefs.semantic_identity_masks, 0
-    )
-    literal_grounded, literal_trash = _broadcast_literal_fallbacks(
-        beliefs, batch_size, variant_limit
-    )
-    gotten = jnp.where(active[..., None], gotten, False)
-    hand_card_ids = jnp.broadcast_to(
-        state.hand_card_ids[:, None],
-        (batch_size, variant_limit) + state.hand_card_ids.shape[1:],
-    )
-    fireworks = jnp.broadcast_to(public_fireworks[:, None, :], outer.shape + (5,))
-    discards = jnp.broadcast_to(
-        public_discards[:, None, :], outer.shape + (NUM_IDENTITIES,)
-    )
-    note_active = literal_active[..., None, None, None]
-    card_notes = beliefs.card_notes.replace(
-        masks=jnp.where(note_active, beliefs.card_notes.masks, jnp.uint32(0)),
-        play_ready=jnp.where(
-            active[..., None, None], beliefs.card_notes.play_ready, jnp.uint32(0)
-        ),
-    )
-    variants = jnp.broadcast_to(
-        jnp.arange(variant_limit, dtype=jnp.int8)[None, :], outer.shape
-    )
+    shape = state.variant_outer[:, :variant_limit].shape
     public_tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(jnp.int8)
     return _SafeProjection(
-        outer_observer=outer,
-        subject_player=jnp.broadcast_to(subject[:, None], outer.shape),
-        variant_index=variants,
-        variant_live=live,
-        variant_active=active,
-        hand_card_ids=hand_card_ids,
-        subject_identity_masks=identity_masks,
-        grounded_masks=grounded_masks,
-        semantic_identity_masks=semantic_identity_masks,
-        literal_grounded_masks=literal_grounded,
-        literal_trash_masks=literal_trash,
-        effective_route_indices=beliefs.effective_route_indices,
-        gotten=gotten,
-        card_notes=card_notes,
+        **_variant_belief_fields(
+            state, beliefs, gotten, subject, all_outer, variant_limit
+        ),
         early_game=state.variant_early_game[:, :variant_limit],
         route_slots_available=jnp.broadcast_to(
-            jnp.sum(state.route_variant_bits == 0, axis=1)[:, None], outer.shape
+            jnp.sum(state.route_variant_bits == 0, axis=1)[:, None], shape
         ),
         good_touch_slots_available=jnp.broadcast_to(
-            jnp.sum(state.good_touch_variant_bits == 0, axis=1)[:, None], outer.shape
+            jnp.sum(state.good_touch_variant_bits == 0, axis=1)[:, None], shape
         ),
-        capacity_overflow=jnp.broadcast_to(state.capacity_overflow[:, None], outer.shape),
-        public_fireworks=fireworks,
-        public_discards=discards,
-        public_tokens=jnp.broadcast_to(public_tokens[:, None], outer.shape),
-        grounding=beliefs.grounding,
+        capacity_overflow=jnp.broadcast_to(state.capacity_overflow[:, None], shape),
+        public_fireworks=jnp.broadcast_to(public_fireworks[:, None], shape + (5,)),
+        public_discards=jnp.broadcast_to(
+            public_discards[:, None], shape + (NUM_IDENTITIES,)
+        ),
+        public_tokens=jnp.broadcast_to(public_tokens[:, None], shape),
     )
+
+
+def _clue_touch_facts(
+    state: HSMState,
+    authority_state: object,
+    target: jax.Array,
+    clue_value: jax.Array,
+    is_color: jax.Array,
+    is_clue: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Project public clue touches into hand slots and Stable Card IDs."""
+
+    batch_size, action_width = target.shape
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    target_hands = authority_state.player_hands[batch, jnp.clip(target, 0)]
+    identities = jnp.argmax(
+        target_hands.reshape(target_hands.shape[:-2] + (NUM_IDENTITIES,)), axis=-1
+    )
+    attributes = jnp.where(is_color[..., None], identities // 5, identities % 5)
+    touched_slots = is_clue[..., None] & (attributes == clue_value[..., None])
+    target_cards = state.hand_card_ids[batch, jnp.clip(target, 0)]
+    touched = jnp.zeros((batch_size, action_width, MAX_CARDS), dtype=jnp.bool_)
+    action_axis = jnp.arange(action_width, dtype=jnp.int32)[None, :, None]
+    touched = touched.at[batch[..., None], action_axis, target_cards].set(
+        touched_slots, mode="drop"
+    )
+    return target_cards, touched_slots, touched
 
 
 def _decode_actions(
@@ -221,7 +275,7 @@ def _decode_actions(
 ) -> _ActionFacts:
     """Decode public action and clue-touch geometry at one boundary."""
 
-    batch_size, action_width = action_ids.shape
+    batch_size = action_ids.shape[0]
     actor_row = jnp.argmax(authority_state.cur_player_idx, axis=1).astype(jnp.int8)
     actor = jnp.broadcast_to(actor_row[:, None], action_ids.shape)
     color_start = 2 * topology.hand_size
@@ -246,19 +300,8 @@ def _decode_actions(
     target = (actor + clue_local // 5 + 1) % topology.num_players
     target = jnp.where(is_color | is_rank, target, -1).astype(jnp.int8)
     clue_value = jnp.where(is_color | is_rank, clue_local % 5, -1).astype(jnp.int8)
-    target_hands = authority_state.player_hands[batch, jnp.clip(target, 0)]
-    identities = jnp.argmax(
-        target_hands.reshape(target_hands.shape[:-2] + (NUM_IDENTITIES,)), axis=-1
-    )
-    attributes = jnp.where(is_color[..., None], identities // 5, identities % 5)
-    touched_slots = (is_color | is_rank)[..., None] & (
-        attributes == clue_value[..., None]
-    )
-    target_cards = state.hand_card_ids[batch, jnp.clip(target, 0)]
-    touched = jnp.zeros((batch_size, action_width, MAX_CARDS), dtype=jnp.bool_)
-    action_axis = jnp.arange(action_width, dtype=jnp.int32)[None, :, None]
-    touched = touched.at[batch[..., None], action_axis, target_cards].set(
-        touched_slots, mode="drop"
+    target_cards, touched_slots, touched = _clue_touch_facts(
+        state, authority_state, target, clue_value, is_color, is_color | is_rank
     )
     return _ActionFacts(
         actor,
@@ -371,10 +414,7 @@ def _project_public_transition(
     next_hands = _advance_hand_ids(state, actor, slot, drawn, accepted & card_action)
     before_score = jnp.sum(authority_before.fireworks, axis=(1, 2))
     after_score = jnp.sum(authority_after.fireworks, axis=(1, 2))
-    batch_size = selected_action_ids.shape[0]
-    discards = jnp.sum(authority_after.discard_pile, axis=1).reshape(
-        batch_size, NUM_IDENTITIES
-    )
+    fireworks, discards = _public_card_counts(authority_after)
     return _PublicTransition(
         accepted,
         jnp.argmax(authority_after.cur_player_idx, axis=1).astype(jnp.int8),
@@ -382,8 +422,8 @@ def _project_public_transition(
         _pack_identities(authority_after.card_knowledge),
         removed_id,
         jnp.where(card_action, slot, -1).astype(jnp.int8),
-        jnp.sum(authority_after.fireworks, axis=-1).astype(jnp.int8),
-        discards.astype(jnp.int8),
+        fireworks,
+        discards,
         jnp.sum(authority_after.info_tokens, axis=1).astype(jnp.int8),
         authority_after.terminal,
         revealed,

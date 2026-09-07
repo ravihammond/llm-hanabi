@@ -268,15 +268,18 @@ notes and action classifications; it is not a displayed belief.
 _Avoid_: Public card note, probability distribution, independent filtering
 
 **Convention Trash**:
-A Grounded identity made redundant by trusted convention meanings. It includes
-otherwise eligible promised identities excluded from semantic support and
-supported identities of unpromised cards that cannot supply an additional
-useful copy in any compatible joint assignment. Duplicate deductions include
-correlated ambiguous cards and hold in every surviving Observer Variant where
-the target identity is supported. A card never makes itself redundant; an
-alternative excluded only by its own Play meaning is not Trash. These notes
-leave Grounded unchanged and accompany public or literal Trash.
-_Avoid_: Identity useful in another surviving variant, own-Play-only exclusion
+A Grounded identity made redundant by other cards' trusted promises. A paired
+comparison omits the target's own convention restrictions and asks whether it
+can be an ordinary physical copy and whether it can supply an additional
+useful copy. Convention Trash contains identities possible in the first
+comparison but unsupported in the second across surviving Observer Variants.
+The comparison preserves physical capacities, other cards' promises, and
+unrelated Prompt groups, including correlations between ambiguous cards. A
+card never makes itself redundant; its own Play, Prompt, Finesse, Save, or Good
+Touch identification alone cannot create Trash. Comparison support is
+transient, leaves Grounded and actual meanings unchanged, and cannot prune
+Observer Variants. These notes accompany public or literal Trash.
+_Avoid_: Semantic exclusion, identity useful in another comparison variant
 
 **Route**:
 A bounded current Save, Play, Prompt, or Finesse prescription with a stable
@@ -309,12 +312,18 @@ when the current route and Trash conditions justify it.
 _Avoid_: Generic clue usefulness, combined Good Touch exception
 
 **Play Connection**:
-The bounded ordered prerequisites currently retained for a Play route.
+The bounded ordered prerequisites currently retained for a Play route. Each
+prerequisite is an established Play dependency, a Prompt, or a Finesse.
+Established dependencies follow from the modeled owner's knowledge before the
+new clue and create no new Prompt obligation. Successful intermediate plays
+advance the connection; only completion of the final focus completes its Route.
 _Avoid_: Historical explanation tree, connector guess
 
 **Prompt**:
-A Play route whose current obligation is assigned to the unique owner of
-qualifying already-clued connector candidates.
+A retained Play Connection obligation assigned to the unique owner of
+qualifying already-clued connector candidates. It communicates a play that
+the owner would otherwise hold. Waiting candidates retain their meanings;
+only the current stage's effective candidate supplies an actionable response.
 _Avoid_: Possible-owner Prompt, search branch
 
 **Finesse**:
@@ -324,6 +333,8 @@ _Avoid_: Generic play order, hypothetical candidate state
 
 **Connection Candidate**:
 A current card that could satisfy one Prompt or Finesse prerequisite.
+Participation in a Prompt group does not force every candidate to the required
+identity. Readiness determines which candidate the owner should try next.
 _Avoid_: Whole Play Connection, possible-world row
 
 **Minimum Clue Value Principle (MCVP)**:

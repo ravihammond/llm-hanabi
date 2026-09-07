@@ -14,7 +14,9 @@ from .types import (
     IDENTITY_COLORS,
     IDENTITY_RANKS,
     MAX_CARDS,
+    NUM_IDENTITIES,
     CardNoteKind,
+    RouteKind,
     _PreAction,
     _SafeProjection,
 )
@@ -55,28 +57,29 @@ def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
         view.hand_card_ids, view.semantic_identity_masks, card_ids
     )
     notes = gather_card_values(view.hand_card_ids, view.card_notes.masks, card_ids)
-    ready = gather_card_values(view.hand_card_ids, view.card_notes.play_ready, card_ids)
+    ready = gather_card_values(
+        view.hand_card_ids, view.card_notes.ready_masks, card_ids
+    )
     return PlayReasons(
         known_playable=_known_playable(view, beliefs),
-        direct=ready != 0,
-        prompt=notes[..., int(CardNoteKind.PROMPT)] != 0,
-        finesse=notes[..., int(CardNoteKind.FINESSE)] != 0,
+        direct=ready[..., 0] != 0,
+        prompt=ready[..., 1] != 0,
+        finesse=ready[..., 2] != 0,
         good_touch_playable=_known_playable(
             view, notes[..., int(CardNoteKind.GOOD_TOUCH)]
         ),
     )
 
 
-def response_priority(view: _SafeProjection) -> ResponsePriority:
-    """Return the currently binding blind-response class."""
+def response_priority(view: _SafeProjection, actor: jax.Array) -> ResponsePriority:
+    """Return the response required from each acting player."""
 
-    hands = view.hand_card_ids
-    notes = view.card_notes.masks
-    valid = hands >= 0
-    prompt = jnp.any(valid & (notes[..., int(CardNoteKind.PROMPT)] != 0), axis=(1, 2))
-    finesse = ~prompt & jnp.any(
-        valid & (notes[..., int(CardNoteKind.FINESSE)] != 0), axis=(1, 2)
-    )
+    rows = jnp.arange(actor.shape[0])
+    ready = view.card_notes.ready_masks[rows, actor]
+    prompt_lane = int(RouteKind.PROMPT) - int(RouteKind.PLAY)
+    finesse_lane = int(RouteKind.FINESSE) - int(RouteKind.PLAY)
+    prompt = jnp.any(ready[..., prompt_lane] != 0, axis=-1)
+    finesse = ~prompt & jnp.any(ready[..., finesse_lane] != 0, axis=-1)
     return ResponsePriority(prompt, finesse)
 
 
@@ -86,12 +89,21 @@ def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
     return reasons.direct | reasons.good_touch_playable | reasons.known_playable
 
 
-def established_two_play_lanes(
+class EstablishedPlayProof(NamedTuple):
+    """Owner guarantees and card eligibility for established Play dependencies."""
+
+    ready: jax.Array
+    retained: jax.Array
+    retained_card_masks: jax.Array
+
+
+def _owner_play_membership(
     summary: _SafeProjection,
     pre: _PreAction,
     context: GoodTouchContext,
+    eligible: jax.Array,
 ) -> jax.Array:
-    """Return rank-two identities with an established playable predecessor."""
+    """Prove owner identity guarantees with a supplied card-identity eligibility."""
 
     hands = summary.hand_card_ids
     cards = hands.reshape(hands.shape[0], -1)
@@ -99,34 +111,64 @@ def established_two_play_lanes(
     safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
     gotten = (cards >= 0) & summary.gotten[batch, safe_cards]
     domains = summary.subject_identity_masks[batch, safe_cards]
-    ready = ordinary_play_supported(play_reasons(summary, cards))
     membership = (domains[..., None] & IDENTITY_BITS) != 0
-    exact_ready = jnp.any(
-        gotten[..., None] & ready[..., None] & (domains[..., None] == IDENTITY_BITS),
-        axis=1,
-    )
+    exact = gotten[..., None] & eligible & (domains[..., None] == IDENTITY_BITS)
+    exact = jnp.any(exact.reshape(hands.shape + (NUM_IDENTITIES,)), axis=2)
     owners = jnp.repeat(jnp.arange(hands.shape[1]), hands.shape[2])
     actor_cards = owners[None, :] == pre.actor[:, None]
     actor_options = gotten[..., None] & actor_cards[..., None] & membership
-    actor_required = (
-        context.actor_required_identity_mask[:, None] & IDENTITY_BITS
-    ) != 0
-    # Reuse the collective identity proof only when every witness can play.
-    actor_ready = (
-        actor_required
+    required = (context.actor_required_identity_mask[:, None] & IDENTITY_BITS) != 0
+    # Every possible hidden supplier must carry the relevant play evidence;
+    # a single visible or independently identified card suffices otherwise.
+    actor_proven = (
+        required
         & jnp.any(actor_options, axis=1)
-        & jnp.all(~actor_options | ready[..., None], axis=1)
+        & jnp.all(~actor_options | eligible, axis=1)
+    )
+    actor_owner = jnp.arange(hands.shape[1])[None, :] == pre.actor[:, None]
+    return exact | (actor_owner[..., None] & actor_proven[:, None])
+
+
+def established_play_membership(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    context: GoodTouchContext,
+) -> EstablishedPlayProof:
+    """Separate ready ordinary plays from established waiting Play meanings."""
+
+    cards = summary.hand_card_ids.reshape(summary.hand_card_ids.shape[0], -1)
+    ready = ordinary_play_supported(play_reasons(summary, cards))
+    ready = jnp.broadcast_to(ready[..., None], ready.shape + (NUM_IDENTITIES,))
+    notes = gather_card_values(summary.hand_card_ids, summary.card_notes.masks, cards)
+    play_masks = notes[..., int(CardNoteKind.PLAY)]
+    retained = ready | ((play_masks[..., None] & IDENTITY_BITS) != 0)
+    return EstablishedPlayProof(
+        ready=_owner_play_membership(summary, pre, context, ready),
+        retained=_owner_play_membership(summary, pre, context, retained),
+        retained_card_masks=jnp.bitwise_or.reduce(
+            jnp.where(retained, IDENTITY_BITS, jnp.uint32(0)), axis=-1
+        ).reshape(summary.hand_card_ids.shape),
+    )
+
+
+def established_two_play_lanes(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    context: GoodTouchContext,
+) -> jax.Array:
+    """Return rank-two identities with an established playable predecessor."""
+
+    established = jnp.any(
+        established_play_membership(summary, pre, context).ready, axis=1
     )
     ready_ones = (
-        (exact_ready | actor_ready)
+        established
         & (IDENTITY_RANKS == 0)
         & (summary.public_fireworks[:, IDENTITY_COLORS] == 0)
     )
     predecessor_mask = jnp.bitwise_or.reduce(
-        jnp.where(ready_ones, IDENTITY_BITS, jnp.uint32(0)),
-        axis=1,
+        jnp.where(ready_ones, IDENTITY_BITS, jnp.uint32(0)), axis=1
     )
-    # Each rank-two identity immediately follows its same-color rank one.
     successor_mask = predecessor_mask << jnp.uint32(1)
     return (successor_mask[:, None] & IDENTITY_BITS) != 0
 
@@ -140,7 +182,7 @@ def candidate_play_results(
     safe_actor = jnp.clip(actor.astype(jnp.int32), 0, view.hand_card_ids.shape[1] - 1)
     cards = view.hand_card_ids[batch, safe_actor]
     reasons = play_reasons(view, cards)
-    priority = response_priority(view)
+    priority = response_priority(view, actor)
     valid = cards >= 0
     ordinary = ordinary_play_supported(reasons)
     play = valid & ordinary

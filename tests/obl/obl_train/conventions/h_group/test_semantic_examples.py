@@ -215,10 +215,7 @@ def test_double_chop_twos_allow_clean_and_side_bad_saves(
     cathy_y2 = int(state.hand_card_ids[0, 2, 0])
     active_save = (
         (clue.next_state.route_variant_bits[0] != 0)
-        & (
-            clue.next_state.route_final_kind[0] & ROUTE_KIND_MASK
-            == int(RouteKind.SAVE)
-        )
+        & (clue.next_state.route_final_kind[0] & ROUTE_KIND_MASK == int(RouteKind.SAVE))
         & (clue.next_state.route_final_kind[0] & SAVE_TWO_FLAG != 0)
         & (clue.next_state.route_focus_card_id[0] == cathy_y2)
     )
@@ -367,13 +364,13 @@ def test_runtime_projection_exposes_grounded_good_touch_and_play_notes() -> None
     notes = views.card_notes.masks[0, 1, 1, 0]
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
 
-    assert views.card_notes.masks.shape == (1, 2, 2, 5, 10)
-    assert views.card_notes.play_ready.shape == (1, 2, 2, 5)
+    assert views.card_notes.masks.shape == (1, 2, 2, 5, 9)
+    assert views.card_notes.ready_masks[..., 0].shape == (1, 2, 2, 5)
     assert int(notes[int(CardNoteKind.GROUNDED)]) == rank_ones
     assert int(notes[int(CardNoteKind.GOOD_TOUCH)]) == rank_ones
     assert int(notes[int(CardNoteKind.PLAY)]) == rank_ones
     assert int(notes[int(CardNoteKind.TRASH)]) == 0
-    assert int(views.card_notes.play_ready[0, 1, 1, 0]) == rank_ones
+    assert int(views.card_notes.ready_masks[0, 1, 1, 0, 0]) == rank_ones
 
 
 @pytest.mark.jax
@@ -459,7 +456,10 @@ def test_outside_observer_stores_recipient_self_good_touch_support() -> None:
     assert int(notes[int(CardNoteKind.GROUNDED)]) == rank_ones
     assert int(notes[int(CardNoteKind.GOOD_TOUCH)]) == rank_ones
     assert int(notes[int(CardNoteKind.PLAY)]) == rank_ones
-    assert int(jnp.bitwise_or.reduce(update.next_state.good_touch_identity_mask[0, fact])) == rank_ones
+    assert (
+        int(jnp.bitwise_or.reduce(update.next_state.good_touch_identity_mask[0, fact]))
+        == rank_ones
+    )
 
 
 @pytest.mark.jax
@@ -494,8 +494,7 @@ def test_outside_observer_stores_recipient_self_two_save_support() -> None:
 
     assert update.follows.tolist() == [True]
     assert (
-        int(views.card_notes.masks[0, 0, 1, 0, int(CardNoteKind.TWO_SAVE)])
-        == rank_twos
+        int(views.card_notes.masks[0, 0, 1, 0, int(CardNoteKind.TWO_SAVE)]) == rank_twos
     )
 
 
@@ -532,9 +531,10 @@ def test_selected_clue_splits_distinct_outer_play_and_save_meanings() -> None:
         topology,
     )
     note_masks = views.card_notes.masks[0, bob_variants, 1, 0]
-    assert sorted(
-        views.card_notes.play_ready[0, bob_variants, 1, 0].tolist()
-    ) == [0, 1 << 1]
+    assert sorted(views.card_notes.ready_masks[0, bob_variants, 1, 0, 0].tolist()) == [
+        0,
+        1 << 1,
+    ]
     assert int(
         jnp.bitwise_or.reduce(note_masks[:, int(CardNoteKind.TWO_SAVE)])
     ) == rank_twos ^ (1 << 1)
@@ -595,12 +595,8 @@ def test_accepted_violating_clue_retracts_jointly_impossible_variant() -> None:
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(
             state.hand_card_ids[0, 1, 0]
         ),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
-            red_two
-        ),
-        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(
-            bob_bit
-        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(red_two),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(bob_bit),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(bob_bit),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(
             state.hand_card_ids[0, 1, 4]
@@ -874,7 +870,7 @@ def test_waiting_play_meaning_is_not_a_current_response() -> None:
     )
 
     assert int(views.card_notes.masks[0, 0, 0, 0, int(CardNoteKind.PLAY)]) == 1 << 1
-    assert int(views.card_notes.play_ready[0, 0, 0, 0]) == 0
+    assert int(views.card_notes.ready_masks[0, 0, 0, 0, 0]) == 0
     assert result.follows.tolist() == [[False]]
     assert result.violations.tolist() == [[True]]
 
@@ -944,7 +940,7 @@ def test_play_meaning_moves_stable_card_and_reclaims_compact_storage() -> None:
         topology,
         all_outer=True,
     )
-    observer_notes = views.card_notes.play_ready[0, :2, 1, 0]
+    observer_notes = views.card_notes.ready_masks[0, :2, 1, 0, 0]
 
     play = machine.step_selected(
         clue.next_state,

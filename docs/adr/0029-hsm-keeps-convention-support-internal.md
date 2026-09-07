@@ -27,21 +27,41 @@ witness assigns them different identities. An additional unpromised card is
 redundant if it is R2 or Y2, even though neither supporting card is individually
 identified.
 
-Convention Trash retains otherwise eligible promised identities excluded by
-every surviving variant; alternatives excluded only by a focus card's own Play
-meaning are not Trash. It also includes supported identities of unpromised
-cards that cannot supply an additional useful copy while preserving all
-existing promises. The matching support calculation derives this difference
-from its existing residual reachability, including physical capacities, useful
-copy capacities, and Prompt minimums. No additional solve or reachability pass
-is required, and a useful supporting card never makes itself redundant.
+Convention Trash is established by other cards' useful promises. For each
+target, a comparison reconstructs literal domains and retained records while
+omitting the target's local Good Touch, Play, Save, and Finesse restrictions
+and semantic guard component. It preserves other cards' records, guards,
+useful-promise status, public facts, and physical capacities.
 
-Duplicate Trash is definite conditional on the target identity: it must be
-redundant in every surviving variant where that identity is supported. A
-variant where it is impossible does not defeat the deduction; one where it is
-useful does. An identity impossible in every variant gains no new duplicate
-deduction. These masks use the same observer-safe frames as semantic support,
-leave Grounded unchanged, and are recomputed when cards or meanings change.
+A Prompt group containing the target contributes neither its minimum nor its
+eligibility restrictions to this comparison; other candidates retain their
+usefulness. Remaining groups are recompiled from records because overlapping
+minimums combine through a maximum. Unrelated groups remain enforced, and
+promoting the target cannot make it satisfy their obligations.
+
+The shared matching implementation computes target support twice: as an
+ordinary physical copy and as an additional useful copy. Convention Trash is
+the first support minus the second. Starting from literal domains, rather than
+already narrowed semantic marginals, removes consequences of the target's own
+meaning consistently for direct Play, Prompt, and Finesse. A supporting card
+never makes itself redundant; physical impossibility alone establishes no
+duplicate deduction.
+
+Across surviving variants, union ordinary comparison support and union useful
+comparison support before taking their difference. An impossible comparison
+variant contributes no counterexample; a possible useful variant vetoes Trash.
+An identity impossible in every comparison gains no duplicate deduction.
+Public or literal Trash remains independently reportable. Comparison masks
+leave Grounded and actual positive meanings unchanged, cannot prune Observer
+Variants, and are recomputed when cards or meanings change.
+
+This decision amends its original otherwise-eligible baseline and prohibition
+on additional matching passes. Paired comparisons add bounded transient work
+through the existing matching implementation. A fixed loop over hand slots
+can batch both comparison lanes without per-identity solves or persistent
+matching state. Runtime and peak memory must be measured; the extra work is
+not assumed negligible. The profiler still makes one classification call and
+does not perform its own belief calculation.
 
 Grounded masks, semantic support, matching witnesses, and correlation
 constraints are transient outputs of one authority-safe projection. Runtime

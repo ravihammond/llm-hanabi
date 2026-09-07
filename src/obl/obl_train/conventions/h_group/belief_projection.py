@@ -8,45 +8,33 @@ import jax
 import jax.numpy as jnp
 
 from .card_notes import (
-    _prompt_reason_masks,
     compile_promises,
     condition_card_notes,
-    effective_route_indices,
 )
-from .copy_grounding import ground_domains, repair_grounding
+from .copy_grounding import GroundedDomains, ground_domains, repair_grounding
+from .promise_frames import AssignmentFrames, _conditioned_frames, _gather_owner
+from .redundancy import project_redundancy
+from .route_projection import project_routes
 from .trash_semantics import unreachable_identity_mask
 from .types import (
-    FULL_IDENTITY_MASK,
     IDENTITY_BITS,
     MAX_CARDS,
-    NUM_IDENTITIES,
     HSMState,
     _BeliefProjection,
+    _CardNoteProjection,
     _GroundingContext,
     _PromiseProjection,
 )
 
 
-class _LiteralFrames(NamedTuple):
-    """Distinct observer/owner physical assignment frames."""
+class _OwnerBeliefs(NamedTuple):
+    """Owner-relative support, concrete notes, and effective Route cursors."""
 
-    domains: jax.Array
-    valid: jax.Array
-    capacities: jax.Array
-    outer_cards: jax.Array
-    owner_cards: jax.Array
-    distinct: jax.Array
-
-
-class _VariantFrames(NamedTuple):
-    """Literal frames gathered for each trusted observer variant."""
-
-    domains: jax.Array
-    valid: jax.Array
-    capacities: jax.Array
-    outer_cards: jax.Array
-    owner_cards: jax.Array
-    distinct: jax.Array
+    grounded: jax.Array
+    semantic: jax.Array
+    feasible: jax.Array
+    notes: _CardNoteProjection
+    effective_indices: jax.Array
 
 
 def scatter_hand_values(
@@ -77,7 +65,7 @@ def _literal_frame_grid(
     owner_domains: jax.Array,
     physical_domains: jax.Array,
     public_capacities: jax.Array,
-) -> _LiteralFrames:
+) -> AssignmentFrames:
     """Build each distinct ``[observer, modeled owner]`` frame once."""
 
     batch_size, num_players, hand_size = state.hand_card_ids.shape
@@ -97,10 +85,8 @@ def _literal_frame_grid(
     visible = jnp.sum(counts, axis=1, dtype=jnp.int8)[:, None, None]
     visible -= counts[:, :, None]
     visible -= jnp.where(distinct[..., None], counts[:, None], jnp.int8(0))
-    capacities = jnp.maximum(
-        public_capacities[:, None, None] - visible, jnp.int8(0)
-    )
-    return _LiteralFrames(
+    capacities = jnp.maximum(public_capacities[:, None, None] - visible, jnp.int8(0))
+    return AssignmentFrames(
         domains, valid, capacities, outer_cards, owner_cards, distinct
     )
 
@@ -113,24 +99,10 @@ def _gather_outer(values: jax.Array, outer: jax.Array) -> jax.Array:
     return values[batch, safe]
 
 
-def _gather_owner(values: jax.Array, owner: jax.Array) -> jax.Array:
-    """Gather one modeled-owner frame for each batch/variant coordinate."""
-
-    batch_size, variant_count = values.shape[:2]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    variant = jnp.arange(variant_count, dtype=jnp.int32)[None, :]
-    selected = (
-        jnp.broadcast_to(owner[:, None], (batch_size, variant_count))
-        if owner.ndim == 1
-        else owner
-    )
-    return values[batch, variant, selected]
-
-
-def _variant_frames(frames: _LiteralFrames, outer: jax.Array) -> _VariantFrames:
+def _variant_frames(frames: AssignmentFrames, outer: jax.Array) -> AssignmentFrames:
     """Gather literal frame data for every semantic variant."""
 
-    return _VariantFrames(*(_gather_outer(value, outer) for value in frames))
+    return AssignmentFrames(*(_gather_outer(value, outer) for value in frames))
 
 
 def _gather_view_values(values: jax.Array, cards: jax.Array) -> jax.Array:
@@ -151,15 +123,15 @@ def _exact_gotten_counts(domains: jax.Array, gotten: jax.Array) -> jax.Array:
     """Count exact gotten identities along the final card axis."""
 
     exact = (domains != 0) & (domains & (domains - jnp.uint32(1)) == 0)
-    membership = gotten[..., None] & exact[..., None] & (
-        domains[..., None] == IDENTITY_BITS
+    membership = (
+        gotten[..., None] & exact[..., None] & (domains[..., None] == IDENTITY_BITS)
     )
     return jnp.sum(membership, axis=-2, dtype=jnp.int8)
 
 
 def _owner_trash_masks(
     state: HSMState,
-    grid: _VariantFrames,
+    grid: AssignmentFrames,
     grounded_masks: jax.Array,
     physical_domains: jax.Array,
     gotten: jax.Array,
@@ -169,7 +141,7 @@ def _owner_trash_masks(
 ) -> jax.Array:
     """Return physically established Trash identities for each frame."""
 
-    batch_size, variant_count, num_players = grid.owner_cards.shape[:3]
+    num_players = grid.owner_cards.shape[2]
     hand_size = grid.owner_cards.shape[-1]
     all_cards = jnp.broadcast_to(state.hand_card_ids[:, None], grid.owner_cards.shape)
     hand_gotten = _gather_view_values(gotten, all_cards)
@@ -186,11 +158,11 @@ def _owner_trash_masks(
         grounded_masks[..., :hand_size],
         outer_gotten,
     )
-    owner_hidden = _exact_gotten_counts(
-        grounded_masks[..., hand_size:], owner_gotten
-    )
-    counts = visible + outer_hidden + jnp.where(
-        grid.distinct[..., None], owner_hidden, jnp.int8(0)
+    owner_hidden = _exact_gotten_counts(grounded_masks[..., hand_size:], owner_gotten)
+    counts = (
+        visible
+        + outer_hidden
+        + jnp.where(grid.distinct[..., None], owner_hidden, jnp.int8(0))
     )
     duplicate = jnp.bitwise_or.reduce(
         jnp.where(counts >= 2, IDENTITY_BITS, jnp.uint32(0)), axis=-1
@@ -199,7 +171,7 @@ def _owner_trash_masks(
 
 
 def _owner_hand_masks(
-    grid: _VariantFrames, identity_masks: jax.Array, hand_size: int
+    grid: AssignmentFrames, identity_masks: jax.Array, hand_size: int
 ) -> jax.Array:
     """Select each modeled owner's own-hand half from joint frames."""
 
@@ -207,84 +179,6 @@ def _owner_hand_masks(
         grid.distinct[..., None],
         identity_masks[..., hand_size:],
         identity_masks[..., :hand_size],
-    )
-
-
-def _promise_capacity(
-    raw: _PromiseProjection,
-    physical_domains: jax.Array,
-    outer: jax.Array,
-    distinct: jax.Array,
-    unreachable: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Consume capacity for exact promised cards visible outside each frame."""
-
-    exact = physical_domains[..., None] == IDENTITY_BITS
-    counts = jnp.sum(
-        raw.promised[..., None] & exact[:, None], axis=3, dtype=jnp.int8
-    )
-    total = jnp.sum(counts, axis=2, dtype=jnp.int8)
-    outer_counts = _gather_owner(counts, outer)
-    visible = total[:, :, None] - outer_counts[:, :, None]
-    visible -= jnp.where(distinct[..., None], counts, jnp.int8(0))
-    physical_allowed = (raw.local_masks & physical_domains[:, None]) != 0
-    useful = (physical_domains[:, None] & unreachable[:, None, None, None]) == 0
-    invalid = raw.promised & ~(physical_allowed & useful)
-    invalid_by_owner = jnp.any(invalid, axis=3).astype(jnp.int8)
-    visible_invalid = jnp.sum(invalid_by_owner, axis=2, dtype=jnp.int8)
-    visible_invalid = visible_invalid[:, :, None] - _gather_owner(
-        invalid_by_owner, outer
-    )[:, :, None]
-    visible_invalid -= jnp.where(distinct, invalid_by_owner, jnp.int8(0))
-    feasible = jnp.all(visible <= 1, axis=3) & (visible_invalid == 0)
-    capacity = jnp.maximum(jnp.int8(1) - visible, jnp.int8(0))
-    return capacity, feasible, visible
-
-
-def _conditioned_frames(
-    state: HSMState,
-    grid: _VariantFrames,
-    literal: object,
-    raw: _PromiseProjection,
-    trash: jax.Array,
-    physical_domains: jax.Array,
-    unreachable: jax.Array,
-) -> tuple[jax.Array, ...]:
-    """Build local semantic domains and joint useful-promise capacities."""
-
-    batch_size, variants, owners = grid.owner_cards.shape[:3]
-    hand_size = grid.owner_cards.shape[-1]
-    outer = state.variant_outer[:, :variants]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    variant = jnp.arange(variants, dtype=jnp.int32)[None, :]
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, owners - 1)
-    outer_local = raw.local_masks[batch, variant, safe_outer]
-    outer_local &= state.variant_guard_masks[:, :variants]
-    outer_local = jnp.broadcast_to(
-        outer_local[:, :, None], grid.outer_cards.shape
-    )
-    local = jnp.concatenate((outer_local, raw.local_masks), axis=-1)
-    outer_promised = raw.promised[batch, variant, safe_outer]
-    outer_promised = jnp.broadcast_to(
-        outer_promised[:, :, None], grid.outer_cards.shape
-    )
-    promised = jnp.concatenate((outer_promised, raw.promised), axis=-1)
-    eligible = literal.identity_masks & local
-    domains = eligible & jnp.where(
-        promised, ~trash[..., None], jnp.bitwise_not(jnp.uint32(0))
-    )
-    promise_capacities, visible_feasible, visible = _promise_capacity(
-        raw, physical_domains, safe_outer, grid.distinct, unreachable
-    )
-    promise_minimums = jnp.maximum(
-        raw.promise_minimums[:, :, None] - visible, jnp.int8(0)
-    )
-    return (
-        domains,
-        promised,
-        promise_capacities,
-        promise_minimums,
-        visible_feasible,
     )
 
 
@@ -301,15 +195,15 @@ def _scatter_view_cards(
     cards = jnp.where(valid, cards, MAX_CARDS)
     flat_values = jnp.where(valid, flat_values, jnp.zeros((), values.dtype))
     row = jnp.arange(rows, dtype=jnp.int32)[:, None]
-    scattered = result.reshape(rows, MAX_CARDS).at[row, cards].set(
-        flat_values, mode="drop"
+    scattered = (
+        result.reshape(rows, MAX_CARDS).at[row, cards].set(flat_values, mode="drop")
     )
     return scattered.reshape(result.shape)
 
 
 def _stable_subject_masks(
     state: HSMState,
-    grid: _VariantFrames,
+    grid: AssignmentFrames,
     identity_masks: jax.Array,
     physical_domains: jax.Array,
     subject: jax.Array,
@@ -321,7 +215,9 @@ def _stable_subject_masks(
     selected = _gather_owner(identity_masks, subject)
     physical = scatter_hand_values(state.hand_card_ids, physical_domains, fill=0)
     result = jnp.broadcast_to(physical[:, None], (batch_size, variants, MAX_CARDS))
-    result = _scatter_view_cards(result, grid.outer_cards[:, :, 0], selected[..., :hand_size])
+    result = _scatter_view_cards(
+        result, grid.outer_cards[:, :, 0], selected[..., :hand_size]
+    )
     modeled = state.hand_card_ids[jnp.arange(batch_size), subject]
     modeled = jnp.broadcast_to(modeled[:, None], grid.outer_cards[:, :, 0].shape)
     distinct = state.variant_outer[:, :variants] != subject[:, None]
@@ -334,8 +230,8 @@ def _stable_subject_masks(
 
 def _grounding_context(
     state: HSMState,
-    grid: _VariantFrames,
-    semantic_support: object,
+    grid: AssignmentFrames,
+    semantic_support: GroundedDomains,
     promised: jax.Array,
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
@@ -364,9 +260,7 @@ def _grounding_context(
     subject_values = gather(subject)
     observer_values = gather(safe_outer)
     recipient_values = gather(recipient)
-    hands = jnp.broadcast_to(
-        state.hand_card_ids[:, None], raw_promised.shape
-    )
+    hands = jnp.broadcast_to(state.hand_card_ids[:, None], raw_promised.shape)
     stable_promised = _scatter_view_cards(
         jnp.zeros(outer.shape + (MAX_CARDS,), dtype=jnp.bool_),
         hands,
@@ -379,8 +273,8 @@ def _grounding_context(
 
 def _literal_fallback(
     state: HSMState,
-    frames: _LiteralFrames,
-    literal_distinct: object,
+    frames: AssignmentFrames,
+    literal_distinct: GroundedDomains,
     physical_domains: jax.Array,
     literal_gotten: jax.Array,
     fireworks: jax.Array,
@@ -391,9 +285,7 @@ def _literal_fallback(
 
     outer = subject[:, None]
     grid = _variant_frames(frames, outer)
-    literal = jax.tree.map(
-        lambda value: _gather_outer(value, outer), literal_distinct
-    )
+    literal = jax.tree.map(lambda value: _gather_outer(value, outer), literal_distinct)
     hand_size = state.hand_card_ids.shape[2]
     grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)[:, 0]
     trash = _owner_trash_masks(
@@ -411,14 +303,14 @@ def _literal_fallback(
 
 def _repair_semantic_support(
     state: HSMState,
-    grid: _VariantFrames,
-    literal: object,
+    grid: AssignmentFrames,
+    literal: GroundedDomains,
     raw: _PromiseProjection,
     trash: jax.Array,
     physical_domains: jax.Array,
     unreachable: jax.Array,
     outer: jax.Array,
-) -> tuple[object, jax.Array, jax.Array, jax.Array]:
+) -> tuple[GroundedDomains, jax.Array, jax.Array, jax.Array]:
     """Repair one trusted variant relation from its literal witness."""
 
     domains, promised, capacities, minimums, visible = _conditioned_frames(
@@ -436,9 +328,116 @@ def _repair_semantic_support(
         promised=promised,
         promise_capacities=capacities,
         promise_minimums=minimums,
-        project_duplicate_trash=True,
     )
     return semantic_support, promised, capacities, minimums
+
+
+def _project_owner_beliefs(
+    state: HSMState,
+    grid: AssignmentFrames,
+    literal: GroundedDomains,
+    semantic_support: GroundedDomains,
+    raw: _PromiseProjection,
+    trash: jax.Array,
+    outer: jax.Array,
+    redundancy: tuple[jax.Array, jax.Array],
+) -> _OwnerBeliefs:
+    """Condition owner masks and project retained Routes exactly once."""
+
+    stored = outer >= 0
+    hand_size = state.hand_card_ids.shape[2]
+    grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
+    conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
+    grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
+    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
+    observer_feasible = _gather_owner(semantic_support.feasible, jnp.clip(outer, 0))
+    feasible = stored & observer_feasible
+    active = feasible[..., None] & semantic_support.feasible
+    routes = project_routes(state, conditioned)
+    notes = condition_card_notes(
+        raw,
+        grounded_masks=grounded,
+        semantic_identity_masks=conditioned,
+        redundancy_masks=redundancy,
+        trash_identity_masks=trash,
+        active=active,
+        routes=routes,
+    )
+    return _OwnerBeliefs(
+        grounded, conditioned, feasible, notes, routes.effective_indices
+    )
+
+
+def _assemble_beliefs(
+    state: HSMState,
+    grid: AssignmentFrames,
+    semantic_support: GroundedDomains,
+    constraints: tuple[jax.Array, jax.Array, jax.Array],
+    raw: _PromiseProjection,
+    owner: _OwnerBeliefs,
+    fallback: tuple[jax.Array, jax.Array],
+    physical_domains: jax.Array,
+    subject: jax.Array,
+    recipient: jax.Array,
+) -> _BeliefProjection:
+    """Collect owner notes, literal fallback, and reusable subject witnesses."""
+
+    return _BeliefProjection(
+        subject_identity_masks=_stable_subject_masks(
+            state, grid, semantic_support.identity_masks, physical_domains, subject
+        ),
+        grounded_masks=owner.grounded,
+        semantic_identity_masks=owner.semantic,
+        literal_grounded_masks=fallback[0],
+        literal_trash_masks=fallback[1],
+        effective_route_indices=owner.effective_indices,
+        card_notes=owner.notes,
+        variant_feasible=owner.feasible,
+        grounding=_grounding_context(
+            state,
+            grid,
+            semantic_support,
+            *constraints,
+            raw.promised,
+            subject,
+            recipient,
+        ),
+    )
+
+
+def _project_convention_beliefs(
+    state: HSMState,
+    grid: AssignmentFrames,
+    literal: GroundedDomains,
+    physical_domains: jax.Array,
+    gotten: jax.Array,
+    fireworks: jax.Array,
+    discards: jax.Array,
+) -> tuple[_PromiseProjection, GroundedDomains, tuple[jax.Array, ...], _OwnerBeliefs]:
+    """Derive trusted support and owner notes from complete literal frames."""
+
+    variant_limit = literal.identity_masks.shape[1]
+    outer = state.variant_outer[:, :variant_limit]
+    raw = compile_promises(state, variant_limit)
+    trash = _owner_trash_masks(
+        state,
+        grid,
+        literal.identity_masks,
+        physical_domains,
+        gotten,
+        outer,
+        fireworks,
+        discards,
+    )
+    unreachable = unreachable_identity_mask(fireworks, discards)
+    semantic_support, *constraints = _repair_semantic_support(
+        state, grid, literal, raw, trash, physical_domains, unreachable, outer
+    )
+    redundancy = project_redundancy(state, grid, literal, physical_domains, unreachable)
+    owner = _project_owner_beliefs(
+        state, grid, literal, semantic_support, raw, trash, outer, redundancy
+    )
+    return raw, semantic_support, tuple(constraints), owner
 
 
 def project_beliefs(
@@ -463,47 +462,10 @@ def project_beliefs(
     outer = state.variant_outer[:, :variant_limit]
     grid = _variant_frames(frames, outer)
     literal = jax.tree.map(lambda value: _gather_outer(value, outer), literal_distinct)
-    raw = compile_promises(state, variant_limit)
-    trash = _owner_trash_masks(
-        state,
-        grid,
-        literal.identity_masks,
-        physical_domains,
-        gotten,
-        outer,
-        fireworks,
-        discards,
+    raw, semantic_support, constraints, owner = _project_convention_beliefs(
+        state, grid, literal, physical_domains, gotten, fireworks, discards
     )
-    unreachable = unreachable_identity_mask(fireworks, discards)
-    stored = outer >= 0
-    semantic_support, promised, promise_capacities, promise_minimums = (
-        _repair_semantic_support(
-            state, grid, literal, raw, trash, physical_domains, unreachable, outer
-        )
-    )
-    hand_size = state.hand_card_ids.shape[2]
-    grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
-    conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
-    grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
-    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
-    observer_feasible = _gather_owner(semantic_support.feasible, jnp.clip(outer, 0))
-    feasible = stored & observer_feasible
-    active = feasible[..., None] & semantic_support.feasible
-    effective_indices = effective_route_indices(state, conditioned, variant_limit)
-    notes = condition_card_notes(
-        raw,
-        grounded_masks=grounded,
-        semantic_identity_masks=conditioned,
-        duplicate_identity_masks=_owner_hand_masks(
-            grid, semantic_support.duplicate_identity_masks, hand_size
-        ),
-        trash_identity_masks=trash,
-        active=active,
-        prompt_reason_masks=_prompt_reason_masks(
-            state, effective_indices, variant_limit
-        ),
-    )
-    literal_grounded_masks, literal_trash_masks = _literal_fallback(
+    fallback = _literal_fallback(
         state,
         frames,
         literal_distinct,
@@ -513,30 +475,15 @@ def project_beliefs(
         discards,
         subject,
     )
-    return _BeliefProjection(
-        subject_identity_masks=_stable_subject_masks(
-            state,
-            grid,
-            semantic_support.identity_masks,
-            physical_domains,
-            subject,
-        ),
-        grounded_masks=grounded,
-        semantic_identity_masks=conditioned,
-        literal_grounded_masks=literal_grounded_masks,
-        literal_trash_masks=literal_trash_masks,
-        effective_route_indices=effective_indices,
-        card_notes=notes,
-        variant_feasible=feasible,
-        grounding=_grounding_context(
-            state,
-            grid,
-            semantic_support,
-            promised,
-            promise_capacities,
-            promise_minimums,
-            raw.promised,
-            subject,
-            recipient,
-        ),
+    return _assemble_beliefs(
+        state,
+        grid,
+        semantic_support,
+        constraints,
+        raw,
+        owner,
+        fallback,
+        physical_domains,
+        subject,
+        recipient,
     )

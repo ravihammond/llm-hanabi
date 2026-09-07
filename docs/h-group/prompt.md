@@ -35,6 +35,8 @@ Cathy (Player 2):
 
 - We call this move a _Prompt_ because it is "prompting" a player to play a card that they would have otherwise held on to for a while longer.
 - In this way, clues can deliver messages to a different player than the person who actually received the clue.
+- A card whose owner already knows to play it is an established play dependency. A later clue can depend on that play without assigning the card a new _Prompt_. What matters is the owner's knowledge before the later clue, not another player's ability to see the card.
+- A prompted card can be waiting for an earlier connecting card to play. Its _Prompt_ note exists while waiting, but the note does not authorize a premature play. Only the appropriate current response is actionable, and one player's response does not impose an obligation on another player.
 - If a player is _Prompted_ and there are multiple cards in the hand that the _Prompt_ could apply to, they should play the leftmost.
 - In the example below:
   - Bob is _Prompted_ for a red 3 in the exact same way as the previous example.

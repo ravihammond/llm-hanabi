@@ -154,10 +154,12 @@ class _CluePromiseProjection:
 
 @struct.dataclass
 class _CardNoteProjection:
-    """Public card notes plus private route-readiness masks."""
+    """Public notes with private response readiness and redundancy evidence."""
 
     masks: jax.Array
-    play_ready: jax.Array
+    ready_masks: jax.Array
+    redundancy_possible_masks: jax.Array
+    redundancy_useful_masks: jax.Array
 
 
 @struct.dataclass

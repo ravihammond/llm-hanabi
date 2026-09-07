@@ -5,14 +5,18 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import struct
 
-from .connection_semantics import prompt_candidates
+from .connection_semantics import prerequisite_identities, resolve_prerequisites
 from .copy_grounding import public_copy_capacities
 from .good_touch_semantics import (
     GoodTouchClueGeometry,
     GoodTouchContext,
     project_good_touch,
 )
-from .play_semantics import candidate_play_results, response_priority
+from .play_semantics import (
+    candidate_play_results,
+    established_two_play_lanes,
+    response_priority,
+)
 from .topology import Topology
 from .trash_semantics import trash_identity_membership
 from .types import (
@@ -22,8 +26,6 @@ from .types import (
     IDENTITY_RANKS,
     MAX_CARDS,
     MAX_PREREQUISITES,
-    NUM_IDENTITIES,
-    CardNoteKind,
     _PreAction,
     _SafeProjection,
 )
@@ -49,32 +51,15 @@ class EarlyClueTensor:
     clue_value: jnp.ndarray
 
 
-def _clue_geometry(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    topology: Topology,
-) -> EarlyClueTensor:
-    """Derive clue touches and canonical focus for every possible clue."""
+def _focus_geometry(
+    hands: jnp.ndarray,
+    gotten: jnp.ndarray,
+    touched: jnp.ndarray,
+) -> tuple[jnp.ndarray, ...]:
+    """Select newly touched cards, chop, and focus for the clue tensor."""
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
-    hands = summary.hand_card_ids
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    domains = summary.subject_identity_masks[batch, safe_cards]
-    support = (domains[..., None] & IDENTITY_BITS) != 0
-    clue_axis = jnp.arange(NUM_CLUE_COMPONENTS, dtype=jnp.int32)
-    clue_is_color = clue_axis < 5
-    clue_value = clue_axis % 5
-    matches = jnp.where(
-        clue_is_color[:, None],
-        IDENTITY_COLORS[None, :] == clue_value[:, None],
-        IDENTITY_RANKS[None, :] == clue_value[:, None],
-    )
-    touched = jnp.any(
-        support[:, :, :, None, :] & matches[None, None, None, :, :], axis=4
-    ).swapaxes(2, 3)
-    gotten = summary.gotten[batch, safe_cards]
     newly_touched = touched & ~gotten[:, :, None, :]
-    hand_size = summary.hand_card_ids.shape[2]
+    hand_size = hands.shape[2]
     slots = jnp.arange(hand_size, dtype=jnp.int32)
     hand_valid = hands >= 0
     chop_slot = jnp.min(
@@ -107,6 +92,36 @@ def _clue_geometry(
     focus_card = jnp.take_along_axis(broadcast_hands, safe_focus[..., None], axis=3)[
         ..., 0
     ]
+    return newly_touched, chop_slot, focus_slot, focus_card
+
+
+def _clue_geometry(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    topology: Topology,
+) -> EarlyClueTensor:
+    """Derive clue touches and canonical focus for every possible clue."""
+
+    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
+    hands = summary.hand_card_ids
+    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
+    domains = summary.subject_identity_masks[batch, safe_cards]
+    support = (domains[..., None] & IDENTITY_BITS) != 0
+    clue_axis = jnp.arange(NUM_CLUE_COMPONENTS, dtype=jnp.int32)
+    clue_is_color = clue_axis < 5
+    clue_value = clue_axis % 5
+    matches = jnp.where(
+        clue_is_color[:, None],
+        IDENTITY_COLORS[None, :] == clue_value[:, None],
+        IDENTITY_RANKS[None, :] == clue_value[:, None],
+    )
+    touched = jnp.any(
+        support[:, :, :, None, :] & matches[None, None, None, :, :], axis=4
+    ).swapaxes(2, 3)
+    gotten = summary.gotten[batch, safe_cards]
+    newly_touched, chop_slot, focus_slot, focus_card = _focus_geometry(
+        hands, gotten, touched
+    )
     focus_domain = summary.subject_identity_masks[
         jnp.arange(summary.early_game.shape[0])[:, None, None],
         jnp.clip(focus_card, 0, MAX_CARDS - 1),
@@ -132,16 +147,9 @@ def _clue_geometry(
     )
 
 
-def _good_touch(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    clues: EarlyClueTensor,
-    context: GoodTouchContext,
-) -> tuple[jnp.ndarray, ...]:
-    """Project every Early Game candidate through shared Good Touch logic."""
+def _literal_clue_restriction(clues: EarlyClueTensor) -> jnp.ndarray:
+    """Pack positive and negative literal restrictions for each clue."""
 
-    num_players = summary.hand_card_ids.shape[1]
-    recipient = summary.semantic_identity_masks
     clue_mask = jnp.bitwise_or.reduce(
         jnp.where(
             jnp.where(
@@ -154,11 +162,24 @@ def _good_touch(
         ),
         axis=1,
     )
-    restriction = jnp.where(
+    return jnp.where(
         clues.touched,
         clue_mask[None, None, :, None],
         FULL_IDENTITY_MASK ^ clue_mask[None, None, :, None],
     )
+
+
+def _good_touch(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    clues: EarlyClueTensor,
+    context: GoodTouchContext,
+) -> tuple[jnp.ndarray, ...]:
+    """Project every Early Game candidate through shared Good Touch logic."""
+
+    num_players = summary.hand_card_ids.shape[1]
+    recipient = summary.semantic_identity_masks
+    restriction = _literal_clue_restriction(clues)
     candidate_shape = clues.touched.shape
     card_ids = jnp.broadcast_to(clues.hands[:, :, None, :], candidate_shape)
     source_domains = jnp.broadcast_to(
@@ -195,63 +216,16 @@ def _connection_meaning(
     topology: Topology,
     context: GoodTouchContext,
 ) -> jnp.ndarray:
-    """Recognize a complete Prompt/Finesse chain without creating routes."""
+    """Recognize complete connections with the selected-clue prerequisite resolver."""
 
-    colors = focus_identity // 5
-    ranks = focus_identity % 5
-    heights = jnp.take_along_axis(
-        summary.public_fireworks[:, None, :], colors.astype(jnp.int32), axis=2
-    )
-    gap = ranks - heights
-    q_axis = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int32)
-    required_identity = colors[..., None] * 5 + heights[..., None] + q_axis
-    required_bits = jnp.left_shift(
-        jnp.uint32(1),
-        jnp.clip(required_identity, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
-    )
-    needed = q_axis[None, None, None, :] < gap[..., None]
-
-    num_players = summary.hand_card_ids.shape[1]
-    hand_size = summary.hand_card_ids.shape[2]
-    hands = summary.hand_card_ids
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
+    gap, required_bits, needed = prerequisite_identities(summary, focus_identity)
     focus_ids = jnp.broadcast_to(clues.focus_card_id[..., None], required_bits.shape)
-    prompt_facts = prompt_candidates(
-        summary, pre, required_bits, focus_ids, topology, context
+    targets = jnp.broadcast_to(
+        jnp.arange(summary.hand_card_ids.shape[1])[None, :, None], focus_identity.shape
     )
-    prompt, prompt_owner_count = prompt_facts[:2]
-
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None, None]
-    effective = summary.gotten[batch, safe_cards]
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    finesse_slot = jnp.max(
-        jnp.where((hands >= 0) & ~effective, slots[None, None, :], -1), axis=2
+    plan = resolve_prerequisites(
+        summary, pre, required_bits, focus_ids, targets, topology, context
     )
-    finesse_card = jnp.take_along_axis(
-        hands, jnp.clip(finesse_slot, 0, hand_size - 1)[..., None], axis=2
-    )[..., 0]
-    finesse_domain = summary.subject_identity_masks[
-        jnp.arange(summary.early_game.shape[0])[:, None],
-        jnp.clip(finesse_card, 0, MAX_CARDS - 1),
-    ]
-    owner_distance = (
-        jnp.arange(num_players)[None, :] - pre.actor[:, None]
-    ) % topology.num_players
-    target_distance = (
-        jnp.arange(num_players)[None, :] - pre.actor[:, None]
-    ) % topology.num_players
-    between = (owner_distance[:, None, :] > 0) & (
-        owner_distance[:, None, :] < target_distance[:, :, None]
-    )
-    meanings = summary.card_notes.masks[..., int(CardNoteKind.FINESSE)]
-    blocked = jnp.any((hands >= 0) & (meanings != 0), axis=2)
-    finesse_owner = between[:, :, None, :] & ~blocked[:, None, None, :] & (
-        finesse_slot[:, None, None, :] >= 0
-    ) & (finesse_domain[:, None, None, :] & required_bits[..., 0, None]) != 0 & (
-        prompt_owner_count[..., 0, None] == 0
-    )
-    finesse = jnp.sum(finesse_owner, axis=3) == 1
-    found = prompt.at[..., 0].set(prompt[..., 0] | finesse)
     trash = jnp.take_along_axis(
         trash_identity_membership(summary)[:, None, :],
         focus_identity.astype(jnp.int32),
@@ -261,13 +235,61 @@ def _connection_meaning(
         (gap > 0)
         & (gap <= MAX_PREREQUISITES)
         & ~trash
-        & jnp.all(~needed | found, axis=3)
+        & jnp.all(~needed | plan.found, axis=-1)
     )
+
+
+def _two_save_copy_eligibility(
+    summary: _SafeProjection,
+    clues: EarlyClueTensor,
+    focus_identity: jnp.ndarray,
+) -> jnp.ndarray:
+    """Recognize single visible copies and the documented double-chop exception."""
+
+    support = (clues.hand_domains[..., None] & IDENTITY_BITS) != 0
+    exact = (clues.hand_domains != 0) & (
+        clues.hand_domains & (clues.hand_domains - jnp.uint32(1)) == 0
+    )
+    visible_count = jnp.sum(support & exact[..., None], axis=(1, 2), dtype=jnp.int8)
+    chop_domains = jnp.take_along_axis(
+        clues.hand_domains,
+        jnp.clip(clues.chop_slot, 0, summary.hand_card_ids.shape[2] - 1)[..., None],
+        axis=2,
+    )[..., 0]
+    chop_support = (chop_domains[..., None] & IDENTITY_BITS) != 0
+    chop_count = jnp.sum(chop_support, axis=1, dtype=jnp.int8)
+    focus_visible_count = jnp.take_along_axis(
+        visible_count[:, None, :], focus_identity.astype(jnp.int32), axis=2
+    )
+    focus_chop_count = jnp.take_along_axis(
+        chop_count[:, None, :], focus_identity.astype(jnp.int32), axis=2
+    )
+    return (focus_visible_count <= 1) | (
+        (focus_visible_count == 2) & (focus_chop_count == 2)
+    )
+
+
+def _chop_protection_allowed(
+    clues: EarlyClueTensor,
+    focus_good: jnp.ndarray,
+    known_trash: jnp.ndarray,
+) -> jnp.ndarray:
+    """Require a newly protected useful chop and no recipient Trash option."""
+
+    slot = jnp.arange(clues.hands.shape[2], dtype=jnp.int32)
+    focus_new = jnp.any(
+        clues.newly_touched
+        & (slot[None, None, None, :] == clues.focus_slot[..., None]),
+        axis=3,
+    )
+    focus_on_chop = clues.focus_slot == clues.chop_slot[:, :, None]
+    recipient_trash = jnp.any(known_trash, axis=3)
+    return focus_new & focus_on_chop & focus_good & ~recipient_trash
 
 
 def _save_meaning(
     summary: _SafeProjection,
-    pre: _PreAction,
+    delayed_play_lanes: jnp.ndarray,
     clues: EarlyClueTensor,
     focus_identity: jnp.ndarray,
     play: jnp.ndarray,
@@ -295,26 +317,9 @@ def _save_meaning(
         & (ranks == 4)
         & ~ready
     )
-    support = (clues.hand_domains[..., None] & IDENTITY_BITS) != 0
-    exact = (clues.hand_domains != 0) & (
-        clues.hand_domains & (clues.hand_domains - jnp.uint32(1)) == 0
-    )
-    visible_count = jnp.sum(support & exact[..., None], axis=(1, 2), dtype=jnp.int8)
-    chop_domains = jnp.take_along_axis(
-        clues.hand_domains,
-        jnp.clip(clues.chop_slot, 0, summary.hand_card_ids.shape[2] - 1)[..., None],
-        axis=2,
-    )[..., 0]
-    chop_support = (chop_domains[..., None] & IDENTITY_BITS) != 0
-    chop_count = jnp.sum(chop_support, axis=1, dtype=jnp.int8)
-    focus_visible_count = jnp.take_along_axis(
-        visible_count[:, None, :], focus_identity.astype(jnp.int32), axis=2
-    )
-    focus_chop_count = jnp.take_along_axis(
-        chop_count[:, None, :], focus_identity.astype(jnp.int32), axis=2
-    )
-    two_eligible = (focus_visible_count <= 1) | (
-        (focus_visible_count == 2) & (focus_chop_count == 2)
+    two_eligible = _two_save_copy_eligibility(summary, clues, focus_identity)
+    two_eligible &= ~jnp.take_along_axis(
+        delayed_play_lanes[:, None, :], focus_identity, axis=2
     )
     two = (
         ~clues.clue_is_color[None, None, :]
@@ -330,16 +335,31 @@ def _save_meaning(
         axis=2,
     )
     critical = (remaining == 1) & (ranks != 4) & ~ready & ~trash
-    slot = jnp.arange(summary.hand_card_ids.shape[2], dtype=jnp.int32)
-    focus_new = jnp.any(
-        clues.newly_touched
-        & (slot[None, None, None, :] == clues.focus_slot[..., None]),
-        axis=3,
-    )
-    focus_on_chop = clues.focus_slot == clues.chop_slot[:, :, None]
-    recipient_trash = jnp.any(known_trash, axis=3)
-    base = focus_new & focus_on_chop & focus_good & ~recipient_trash
+    base = _chop_protection_allowed(clues, focus_good, known_trash)
     return base & ~trash & (play | five | two | critical)
+
+
+def _side_save_override(
+    clues: EarlyClueTensor,
+    focus_identity: jnp.ndarray,
+    save: jnp.ndarray,
+    good: jnp.ndarray,
+    bad: jnp.ndarray,
+    focus_good: jnp.ndarray,
+) -> jnp.ndarray:
+    """Allow unavoidable side Bad Touch only without a clean sibling Save."""
+
+    sibling_index = jnp.where(
+        clues.clue_is_color[None, None, :], 5 + focus_identity % 5, focus_identity // 5
+    ).astype(jnp.int32)
+    sibling_focus = jnp.take_along_axis(clues.focus_card_id, sibling_index, axis=2)
+    sibling_save = jnp.take_along_axis(save, sibling_index, axis=2)
+    sibling_good = jnp.take_along_axis(good, sibling_index, axis=2)
+    exact_focus = (clues.focus_domain != 0) & (
+        clues.focus_domain & (clues.focus_domain - jnp.uint32(1)) == 0
+    )
+    clean_sibling = (sibling_focus == clues.focus_card_id) & sibling_save & sibling_good
+    return exact_focus & save & bad & focus_good & ~clean_sibling
 
 
 def _candidate_clue_results(
@@ -364,20 +384,13 @@ def _candidate_clue_results(
     )
     good, bad, focus_good, known_trash = _good_touch(summary, pre, clues, context)
     play = direct | connection
+    delayed = established_two_play_lanes(summary, pre, context)
     save = _save_meaning(
-        summary, pre, clues, focus_identity, play, focus_good, known_trash
+        summary, delayed, clues, focus_identity, play, focus_good, known_trash
     )
-    sibling_index = jnp.where(
-        clues.clue_is_color[None, None, :], 5 + ranks, colors
-    ).astype(jnp.int32)
-    sibling_focus = jnp.take_along_axis(clues.focus_card_id, sibling_index, axis=2)
-    sibling_save = jnp.take_along_axis(save, sibling_index, axis=2)
-    sibling_good = jnp.take_along_axis(good, sibling_index, axis=2)
-    exact_focus = (clues.focus_domain != 0) & (
-        clues.focus_domain & (clues.focus_domain - jnp.uint32(1)) == 0
+    side_override = _side_save_override(
+        clues, focus_identity, save, good, bad, focus_good
     )
-    clean_sibling = (sibling_focus == clues.focus_card_id) & sibling_save & sibling_good
-    side_override = exact_focus & save & bad & focus_good & ~clean_sibling
     route_need = (
         direct.astype(jnp.int8) + connection.astype(jnp.int8) + save.astype(jnp.int8)
     )
@@ -385,7 +398,7 @@ def _candidate_clue_results(
         route_need <= summary.route_slots_available[:, None, None]
     )
     legal = clues.valid & (summary.public_tokens > 0)[:, None, None]
-    response = response_priority(summary)
+    response = response_priority(summary, pre.actor)
     response_violation = (response.prompt | response.finesse)[:, None, None]
     recognized = play | save
     violations = (

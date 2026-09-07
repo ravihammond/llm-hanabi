@@ -17,6 +17,7 @@ def apply_prompt_group(
     candidate_valid: jax.Array,
     required_mask: jax.Array,
     active: jax.Array,
+    omitted_card_ids: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Conjoin one Prompt group without expanding its candidate disjunction."""
 
@@ -25,8 +26,20 @@ def apply_prompt_group(
         & candidate_valid[..., None, :],
         axis=-1,
     )
+    omitted = jnp.zeros_like(candidate)
+    if omitted_card_ids is not None:
+        omitted = (frame_cards == omitted_card_ids[..., None]) & (
+            omitted_card_ids[..., None] >= 0
+        )
+    # Omitting the group's obligation preserves other candidates' usefulness.
+    promised |= active[..., None] & candidate & ~omitted
+    if omitted_card_ids is not None:
+        contains_target = jnp.any(
+            (candidate_cards == omitted_card_ids[..., None]) & candidate_valid,
+            axis=-1,
+        )
+        active &= ~(contains_target & (omitted_card_ids >= 0))
     applies = active[..., None]
-    promised |= applies & candidate
     allowed = jnp.where(
         candidate,
         FULL_IDENTITY_MASK,

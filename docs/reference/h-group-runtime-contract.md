@@ -63,7 +63,10 @@ the selected action, reward, or environment transition.
 
 A play follows when the actor's internal semantic support is entirely playable
 now or a ready Play, Prompt, or Finesse meaning licenses it. Good Touch records
-usefulness and does not license play. During Early Game, a non-Trash chop
+usefulness; it independently establishes a play only when all supported
+identities are playable now. Prompt and Finesse response priority uses only
+the acting player's ready responses. A waiting meaning or another player's
+response cannot impose an immediate obligation on the actor. During Early Game, a non-Trash chop
 discard violates while any matching play or Play/Save clue resolves to final
 Follow across the actor's variants. A deduced known-Trash discard remains a
 Follow regardless of those alternatives.
@@ -102,6 +105,23 @@ Observer Variant's Early Game; known-Trash and clued-card discards preserve it.
 Illegal lanes retain their current state. A terminal auto-reset lane is
 initialized directly from its returned reset authority state. Lanes are
 independent.
+
+Each connection prerequisite retains its established Play, Prompt, or Finesse
+role. An established Play requires evidence from the modeled owner's knowledge
+or accepted meanings before the clue, including an independently playable
+Good Touch card. The giver seeing an exact physical card is insufficient.
+An established dependency creates no Prompt minimum and does not demand a
+new Prompt response when its owner takes an unrelated action.
+An accepted waiting Play remains established for later connections. Established
+candidate groups retain only cards with their own pre-clue Play evidence;
+the ready-predecessor check for a 2 Save still requires current readiness.
+
+Successful intermediate plays advance the connection from actual fireworks;
+they do not complete the final focus. A required card's loss still retracts
+unsupported connections. Retained waiting stages survive unrelated actions
+before their responses become due. Prospective clue interpretation, installed
+promises, Early Game recognition, and lifecycle use the same prerequisite
+semantics.
 
 No replay history or search exists in the runtime HSM. There are no archive
 generations, replay checkpoints, retrospective solves, feasible-world tables,
@@ -157,21 +177,40 @@ or Finesse, and waiting Route obligations are conjunctive. A promised useful
 card consumes a second capacity of one for its identity. Alternatives remain
 separate variants and never reserve identities across variants.
 
-The same support calculation also derives duplicate Trash for unpromised
-cards. For each supported identity, it asks whether the card can supply an
-additional useful copy while preserving existing promises, physical-copy
-capacities, useful-copy capacities, and Prompt minimums. Supported identities
-without that additional-usefulness support are redundant. This includes exact
-deductions from correlated ambiguous cards and excludes the card itself as a
-supporting useful copy. Both masks reuse the existing matching and residual
-reachability; no additional solve, reachability pass, observer variant, or
-candidate-action search is introduced.
+Duplicate Trash uses paired comparisons through the same matching
+implementation. For each target, construct comparison constraints from literal
+support and retained records, omitting the target's own local Good Touch,
+Play, Save, Finesse, and semantic guard restrictions. Other cards retain their
+records, guards, and usefulness. Physical capacities and public facts remain
+in force. Already narrowed semantic marginals cannot supply comparison inputs,
+because they include consequences of the target's own meaning.
+
+Prompt groups containing the target contribute neither their minimum nor their
+eligibility restrictions; their other candidates retain their usefulness.
+Recompile the remaining groups from records instead of decrementing aggregate
+minimums. Unrelated groups remain enforced, and the promoted target cannot
+satisfy their obligations merely by becoming a new useful copy.
+
+Compare the target's supported identities as an ordinary physical copy with
+its support as an additional useful copy. The first support minus the second
+is duplicate Trash. This preserves deductions from correlated ambiguous cards
+and makes direct Play, Prompt, and Finesse identification behave consistently.
+A card cannot establish its own redundancy, and physical impossibility alone
+creates no duplicate deduction. Comparison masks cannot prune actual variants
+or replace actual semantic support.
+
+The comparisons add bounded matching work. A fixed loop over hand slots can
+batch the two comparison lanes, reuse transient matching witnesses for repair,
+and avoid per-identity solves. This explicitly amends ADR 0029's former
+no-additional-pass requirement. No matching cache, observer variant, or
+candidate-action search is introduced; runtime and peak memory must be measured.
 
 Training therefore continues passing one array of games; it never invokes the
 HSM once per game. On multiple devices the existing `pmap` first shards the
 outer batch, and grounding vectorizes local games and independent frames on
-each device. Grounding runs once before candidate actions acquire an action
-axis, and matching witnesses remain transient within that HSM call. Every call
+each device. Belief projection, including redundancy comparisons, occurs before
+candidate actions acquire an action axis; matching witnesses remain transient
+within that HSM call. Every call
 uses the fixed stored width of 32 variants; inactive rows are masked and no
 batch-global 10/32 dispatch changes the operation graph.
 
@@ -182,28 +221,33 @@ with shape `[batch, variant, owner, hand slot, 9]`. `Grounded` is physical
 support `G`. Positive meanings are their stored masks intersected with the
 internal identities supported by a complete joint assignment for that variant.
 Public or literal Trash is `G` intersected with current known-useless
-identities. Convention Trash retains otherwise eligible promised identities in
-`G` but absent from semantic support; it does not include alternatives rejected
-only by the same focus card's Play meaning. It also includes supported duplicate
-identities of unpromised cards, including untouched cards. These deductions
-leave `G` unchanged and use only observer-safe knowledge about each modeled
+identities. Convention Trash uses the ordinary-versus-useful comparison above
+for both promised and unpromised cards, including untouched cards. Exclusion
+by a card's own meaning alone is insufficient. These deductions leave `G`
+unchanged and use only observer-safe knowledge about each modeled
 owner. Current hands and trusted meanings determine the masks afresh, so a
 supporting card's departure or invalidated promise can remove redundancy.
 
 Profiler aggregation preserves the trusted disjunction. It unions every
-positive meaning over surviving variants. It retains the definite intersection
-of Trash and adds each supported identity that is redundant in every surviving
-variant where it is possible. An impossible alternative does not defeat that
-conditional deduction, but a useful alternative does. An identity unsupported
-in every variant gains no new duplicate deduction. Public or literal Trash
+positive meaning over surviving variants. For duplicate Trash, it unions the
+ordinary comparison support and subtracts the union of useful comparison
+support. Possibility here comes from the comparison, not actual semantic
+support. An impossible alternative does not defeat that conditional deduction,
+but a useful alternative does. An identity unsupported in every comparison
+variant gains no new duplicate deduction. Public or literal Trash
 remains independently reportable. Grounded is projected from literal frames
 even when convention variants are refuted.
 
 The public note order is Grounded, Good Touch, Play, Prompt, Finesse, 5 Save,
 2 Save, Critical Save, and Trash. All nine rows are represented
-for every valid card; the human report omits empty optional rows. Public Play
-combines ready and waiting Routes; private `play_ready` alone licenses an
-immediate route-based play. This projection adds no persistent HSM state.
+for every valid card; the human report omits empty optional rows. Play, Prompt,
+and Finesse notes retain waiting meanings. A separate private readiness
+projection has Play, Prompt, and Finesse lanes; only ready responses license
+an immediate route-based play. Several Prompt candidates may retain meaning
+without each being identified as the required card. Only the current stage's
+effective candidate is actionable; a successful off-suit attempt can advance
+to the next candidate. Inactive variants and literal fallback views clear
+readiness. This projection adds no persistent HSM state or public Waiting field.
 
 ## Training integration
 
@@ -240,6 +284,12 @@ second belief solve. The report contains no replay solve, search, hypothetical
 state, or candidate transition. Host-only physical card labels are display
 overlays and cannot affect classification.
 
+BELIEF uses retained meanings; play-action explanations use actionable
+responses. The existing clue mechanism labels remain Direct, Prompt, and
+Finesse. Direct clue evidence includes delayed connections supplied entirely
+by established plays; a mixed established-Play/Prompt connection reports
+Prompt. Direct evidence for a play action still requires current Play readiness.
+
 Selected Rollout Timing loads complete committed histories, steps raw
 JAXMARL outside the timer, and times one compiled batched `step_selected` call
 per synchronized turn. Completed lanes freeze while longer lanes continue.
@@ -261,8 +311,8 @@ cannot fit within 32 rows, Capacity Overflow applies instead of approximation.
 
 Each surviving Observer Variant is one trusted conjunction. The complete set
 is a disjunction: any joint witness may support a positive-note identity, while
-duplicate Trash must hold in all survivors that support the target identity.
-Existing promised-identity exclusions remain definite across all survivors.
+duplicate Trash must hold in all survivors whose ordinary comparison supports
+the target identity. Actual semantic exclusion alone is not duplicate evidence.
 Variants are removed only by observer-safe literal, public, copy-capacity, or
 trusted-joint contradictions; they are never ranked or voted on.
 
@@ -280,12 +330,31 @@ for the seed-parity and terminal-tail rules.
 The bounded persistent state per lane is 5,387 bytes (2p), 5,392 bytes (3p),
 5,009 bytes (4p), and 5,013 bytes (5p).
 
-On an Apple M3 CPU with JAX 0.4.33, installed-profiler warm selected-turn means
+Before paired redundancy comparisons, on an Apple M3 CPU with JAX 0.4.33,
+installed-profiler warm selected-turn means
 for 5p batch widths 1, 2, 10, and 1,024 were 2.578, 5.182, 26.893, and
 2,669.929 ms. The widest batch is 2.607 ms per game/turn (about 384
 game-turns/s). Every measured run had zero overflow, exactly one HSM call per
 timed turn, and fixed 5,013-byte per-game persistent state. Measurement details
 and peak RSS are in the [timing contract](hsm-profiler-selected-rollout-timing.md).
+These historical results do not measure the additional comparison work.
+
+For the five-player seed-zero boundary-6 prefix `28,7,9,4,14,46`, one fresh
+profiler process per revision on the same Apple M3 / JAX 0.4.33 environment
+gave the following measurements. The updated run includes retained response
+projection, established dependencies, and paired redundancy comparisons.
+
+| Measurement | Starting revision `fc16572` | Updated HSM |
+| --- | ---: | ---: |
+| Selected-step compilation | 8.480 s | 10.152 s |
+| Warm six-action prefix replay | 1.282 s | 1.623 s |
+| Catalogue compilation | 6.633 s | 8.332 s |
+| Warm catalogue HSM call | 0.403 s | 0.464 s |
+| Process peak RSS (`/usr/bin/time -l`) | 1,455,947,776 bytes | 1,659,699,200 bytes |
+
+Both runs retained 5,013 state bytes per game, one catalogue classification
+call, and zero capacity overflow. These are single-run measurements of the
+supplied scenario; timing and process memory vary between runs.
 
 These CPU measurements do not establish the desired sub-10-ms synchronized
 turn for `B=1024`. That goal requires a named accelerator, software stack,

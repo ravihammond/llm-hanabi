@@ -9,7 +9,13 @@ import jax.numpy as jnp
 
 from .hierarchy import RuleKind
 from .route_state import card_owner_and_slot
-from .types import MAX_CARDS, CardNoteKind, HSMClassification, _SafeProjection
+from .types import (
+    MAX_CARDS,
+    CardNoteKind,
+    HSMClassification,
+    RouteKind,
+    _SafeProjection,
+)
 
 if TYPE_CHECKING:
     from .machine import _ClassificationWork
@@ -35,7 +41,7 @@ class _ProfilerEvidence(NamedTuple):
     two_save_meaning: jax.Array
     critical_save_meaning: jax.Array
     card_note_masks: jax.Array
-    play_ready: jax.Array
+    ready_masks: jax.Array
     capacity_overflow: jax.Array
 
 
@@ -88,12 +94,15 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
         ),
         axis=1,
     )
-    support = jnp.where(
-        active[..., None, None], views.semantic_identity_masks, jnp.uint32(0)
+    possible = jnp.bitwise_or.reduce(
+        jnp.where(
+            active[..., None, None], views.card_notes.redundancy_possible_masks, 0
+        ),
+        axis=1,
     )
-    possible = jnp.bitwise_or.reduce(support, axis=1)
     possibly_useful = jnp.bitwise_or.reduce(
-        support & ~views.card_notes.masks[..., int(CardNoteKind.TRASH)], axis=1
+        jnp.where(active[..., None, None], views.card_notes.redundancy_useful_masks, 0),
+        axis=1,
     )
     # An impossible identity supplies no counterexample to conditional Trash.
     definite_trash |= possible & ~possibly_useful
@@ -105,8 +114,8 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
     )
     ready = jnp.bitwise_or.reduce(
         jnp.where(
-            active[..., None, None],
-            views.card_notes.play_ready,
+            active[..., None, None, None],
+            views.card_notes.ready_masks,
             jnp.uint32(0),
         ),
         axis=1,
@@ -141,8 +150,14 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
     prompt = jnp.any(plan_active & (plan.prerequisite_kinds == 3), axis=(1, 2))
     finesse = jnp.any(plan_active & (plan.prerequisite_kinds == 4), axis=(1, 2))
     direct = jnp.any(variant.analysis.direct_play_lanes, axis=1)
+    positions = jnp.arange(plan.prerequisite_kinds.shape[-1])
+    remaining = positions < plan.prerequisite_count[..., None]
+    established = jnp.all(
+        ~remaining | (plan.prerequisite_kinds == int(RouteKind.PLAY)), axis=-1
+    )
+    direct |= jnp.any(plan.valid & established, axis=-1)
     connected = jnp.any(variant.analysis.connection_lanes, axis=1)
-    card_notes, play_ready = _profile_card_notes(work.views)
+    card_notes, ready_masks = _profile_card_notes(work.views)
     rule_shape = work.shape + (len(RuleKind),)
     active = variant.pre.active.reshape(work.shape)
     rule_follows = jnp.all(
@@ -169,6 +184,6 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
         _variant_any(jnp.any(variant.analysis.save.two_save, axis=1), work),
         _variant_any(jnp.any(variant.analysis.save.critical_save, axis=1), work),
         card_notes,
-        play_ready,
+        ready_masks,
         work.result.capacity_overflow,
     )

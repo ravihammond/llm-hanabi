@@ -34,7 +34,7 @@ from .perspective_state import (
     retain_variants,
     restrict_variant_guards,
 )
-from .play_semantics import ordinary_play_supported, play_reasons
+from .play_semantics import ordinary_play_supported, play_reasons, response_priority
 from .profile_evidence import (
     _ProfiledClassification,
     _profile_evidence,
@@ -270,14 +270,13 @@ def _response_rule_bits(
 
     hands = view.hand_card_ids
     notes = view.card_notes.masks
-    prompt_cards = (hands >= 0) & (notes[..., int(CardNoteKind.PROMPT)] != 0)
-    finesse_cards = (hands >= 0) & (notes[..., int(CardNoteKind.FINESSE)] != 0)
+    prompt_cards = (hands >= 0) & (view.card_notes.ready_masks[..., 1] != 0)
+    finesse_cards = (hands >= 0) & (view.card_notes.ready_masks[..., 2] != 0)
     protected_masks = jnp.bitwise_or.reduce(
         notes[..., int(CardNoteKind.FIVE_SAVE) : int(CardNoteKind.TRASH)], axis=-1
     )
     protected_cards = (hands >= 0) & (protected_masks != 0)
-    prompt = jnp.any(prompt_cards, axis=(1, 2))
-    finesse = ~prompt & jnp.any(finesse_cards, axis=(1, 2))
+    prompt, finesse = response_priority(view, pre.actor)
     selected = hands == pre.card_id[:, None, None]
     selected_prompt = jnp.any(selected & prompt_cards, axis=(1, 2))
     selected_finesse = jnp.any(selected & finesse_cards, axis=(1, 2))

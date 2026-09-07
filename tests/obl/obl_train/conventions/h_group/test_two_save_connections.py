@@ -74,7 +74,7 @@ def donald_clue_states() -> tuple[HSMState, HSMState]:
 
 @pytest.mark.jax
 def test_established_blue_one_connection_excludes_two_save() -> None:
-    """Donald's chop clue prompts Bob without gaining a 2 Save meaning."""
+    """Donald's chop clue reuses Bob's B1 Play without gaining a 2 Save meaning."""
 
     config = parse_args(
         [
@@ -97,8 +97,8 @@ def test_established_blue_one_connection_excludes_two_save() -> None:
         "violations": False,
         "capacity_overflow": False,
         "play_meaning": True,
-        "prompt_route": True,
-        "direct_route": False,
+        "prompt_route": False,
+        "direct_route": True,
         "finesse_route": False,
         "five_save_meaning": False,
         "two_save_meaning": False,
@@ -112,7 +112,7 @@ def test_established_blue_one_connection_excludes_two_save() -> None:
 
 
 @pytest.mark.jax
-def test_selected_two_clue_preserves_prompt_without_alice_save(
+def test_selected_two_clue_preserves_established_play_without_alice_save(
     donald_clue_states: tuple[HSMState, HSMState],
 ) -> None:
     """Alice retains Bob's B1 connection without saving Donald's B2."""
@@ -142,7 +142,7 @@ def test_selected_two_clue_preserves_prompt_without_alice_save(
     assert bool(
         jnp.any(
             play_routes
-            & (after.route_prerequisite_kinds[0, :, 0] == int(RouteKind.PROMPT))
+            & (after.route_prerequisite_kinds[0, :, 0] == int(RouteKind.PLAY))
             & (after.route_prerequisite_identity_masks[0, :, 0] == 1 << 20)
         )
     )
@@ -179,7 +179,8 @@ def test_collectively_known_ones_establish_delayed_play() -> None:
     assert profiled.result.violations.tolist() == [[False]]
     assert profiled.result.capacity_overflow.tolist() == [[False]]
     assert profiled.evidence.play_meaning.tolist() == [[True]]
-    assert profiled.evidence.prompt_route.tolist() == [[True]]
+    assert profiled.evidence.prompt_route.tolist() == [[False]]
+    assert profiled.evidence.direct_route.tolist() == [[True]]
     assert profiled.evidence.two_save_meaning.tolist() == [[False]]
 
 

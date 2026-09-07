@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from .types import (
@@ -14,6 +15,7 @@ from .types import (
     ROUTE_PRIORITY_TABLE,
     SAVE_REASON_MASK,
     HSMState,
+    RouteKind,
 )
 
 
@@ -97,22 +99,64 @@ def current_routes(summary: HSMState, variant_index: jnp.ndarray) -> CurrentRout
     )
 
 
+def remaining_prerequisites(state: HSMState) -> jax.Array:
+    """Return unfinished dependency stages for each stored route."""
+
+    positions = jnp.arange(state.route_candidate_indices.shape[-1])
+    return (positions >= state.route_cursor[..., None]) & (
+        positions < state.route_prerequisite_count[..., None]
+    )
+
+
 def effective_gotten(
     summary: HSMState,
     literal_gotten: jnp.ndarray,
     variant_limit: int = MAX_OBSERVER_VARIANTS,
 ) -> jnp.ndarray:
-    """Project literal and Prompt/Finesse gotten state for every variant."""
+    """Protect retained Finesse cards as invisible clues in their variants."""
 
-    batch_size = summary.hand_card_ids.shape[0]
     variants = jnp.arange(variant_limit, dtype=jnp.int32)
-    bit = jnp.left_shift(jnp.uint32(1), variants.astype(jnp.uint32))
-    active = (summary.route_variant_bits[:, None, :] & bit[None, :, None]) != 0
-    routes = current_routes(summary, jnp.zeros((batch_size,), dtype=jnp.int32))
-    relationship = active & (routes.kind[:, None, :] >= 3)
-    cards = jnp.where(relationship, routes.candidate_card_id[:, None, :], MAX_CARDS)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None, None]
-    variant = variants[None, :, None]
-    obligated = jnp.zeros((batch_size, variant_limit, MAX_CARDS), dtype=jnp.bool_)
-    obligated = obligated.at[batch, variant, cards].set(relationship, mode="drop")
-    return literal_gotten[:, None, :] | obligated
+    bits = jnp.left_shift(jnp.uint32(1), variants.astype(jnp.uint32))
+    membership = (summary.route_variant_bits[:, None] & bits[None, :, None]) != 0
+    finesse = remaining_prerequisites(summary) & (
+        summary.route_prerequisite_kinds == int(RouteKind.FINESSE)
+    )
+    candidate_count = summary.route_candidate_card_ids.shape[-1]
+    candidates = jnp.take_along_axis(
+        summary.route_candidate_card_ids,
+        jnp.clip(summary.route_candidate_indices, 0, candidate_count - 1)[..., None],
+        axis=-1,
+    )[..., 0]
+    active = membership[..., None] & finesse[:, None] & (candidates[:, None] >= 0)
+    cards = jnp.where(active, candidates[:, None], MAX_CARDS)
+    batch = jnp.arange(summary.hand_card_ids.shape[0])[:, None, None, None]
+    variant = variants[None, :, None, None]
+    obligated = jnp.zeros(
+        (summary.hand_card_ids.shape[0], variant_limit, MAX_CARDS), dtype=jnp.bool_
+    )
+    obligated = obligated.at[batch, variant, cards].set(active, mode="drop")
+    return literal_gotten[:, None] | obligated
+
+
+def gather_card_values(
+    hand_card_ids: jax.Array,
+    values: jax.Array,
+    card_ids: jax.Array,
+) -> jax.Array:
+    """Gather owner/slot values for arbitrary Stable Card IDs."""
+
+    owner, slot = card_owner_and_slot(hand_card_ids)
+    batch = jnp.arange(values.shape[0], dtype=jnp.int32).reshape(
+        (values.shape[0],) + (1,) * (card_ids.ndim - 1)
+    )
+    safe_cards = jnp.clip(card_ids, 0, MAX_CARDS - 1)
+    selected_owner = owner[batch, safe_cards]
+    selected_slot = slot[batch, safe_cards]
+    gathered = values[
+        batch,
+        jnp.clip(selected_owner, 0, values.shape[1] - 1),
+        jnp.clip(selected_slot, 0, values.shape[2] - 1),
+    ]
+    valid = (card_ids >= 0) & (selected_owner >= 0) & (selected_slot >= 0)
+    valid = valid.reshape(valid.shape + (1,) * (gathered.ndim - valid.ndim))
+    return jnp.where(valid, gathered, jnp.zeros((), gathered.dtype))

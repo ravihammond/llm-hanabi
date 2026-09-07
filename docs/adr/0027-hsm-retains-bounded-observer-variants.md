@@ -22,6 +22,15 @@ membership. Sources are removed. Current Play, Save, Prompt, and Finesse
 meanings are derived from compact Routes, so the runtime retains one semantic
 level rather than duplicated provenance and meaning tables.
 
+Connection prerequisites distinguish established Play dependencies from new
+Prompt and Finesse obligations. Established Play depends on the modeled
+owner's knowledge before the clue, not the giver's physical-card view, and
+creates no Prompt minimum. One transient projection separates retained
+meanings from actionable responses. Waiting stages and candidates can retain
+meaning without being ready; response priority is scoped to the acting player.
+Successful intermediate dependencies advance the Route rather than completing
+its focus. This adds no persistent state or public note kind.
+
 Candidate classification reduces per-variant evidence with universal Follow
 and any established Violation. A selected transition advances public facts and
 existing lifecycle state regardless of classification, but creates new

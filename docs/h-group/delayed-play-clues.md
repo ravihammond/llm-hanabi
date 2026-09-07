@@ -2,6 +2,8 @@
 
 - It is permitted to give a _Play Clue_ to a card that can only play on the stacks _after_ other people have played cards of the same suit. This is called a _Delayed Play Clue_.
 - We agree to treat **all _Play Clues_** as **potential _Delayed Play Clues_**.
+- An already established play can connect a later card without becoming a _Prompt_. A _Prompt_ adds an obligation to a clued card whose owner would otherwise hold it. One connection can contain both established plays and new prompts, in the order needed by the stacks.
+- A previously accepted delayed play remains established while waiting for its predecessors. Reusing it does not create a new _Prompt_, and its play evidence does not transfer to other cards in the same hand.
 
 ## What "Playable" Means in This Guide
 

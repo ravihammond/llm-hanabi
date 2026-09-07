@@ -340,11 +340,11 @@ def _play_explanation(
     """Explain a play using current meanings and accepted Good Touch evidence."""
 
     slot = action_id - hand_size
-    notes = evidence.card_note_masks[0, acting_seat, slot]
+    ready = evidence.ready_masks[0, acting_seat, slot]
     facts = (
-        _status("Direct", bool(evidence.play_ready[0, acting_seat, slot])),
-        _status("Prompt", bool(notes[int(CardNoteKind.PROMPT)])),
-        _status("Finesse", bool(notes[int(CardNoteKind.FINESSE)])),
+        _status("Direct", bool(ready[0])),
+        _status("Prompt", bool(ready[1])),
+        _status("Finesse", bool(ready[2])),
         _status("Good Touch", bool(evidence.good_touch_playable[0, action_id])),
     )
     return {"heading": "Meaning", "facts": facts}

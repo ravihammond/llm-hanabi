@@ -17,6 +17,20 @@ urgent focus, but it cannot override a Bad Touch on the focus itself.
 - Since we play with _Good Touch Principle_, we intentionally avoid touching trash cards.
 - In rare cases, it can be possible for a card to be both _playable_ and trash at the same time.
 
+An identity ruled out by a card's own meaning is not automatically Trash. For
+example, learning that an unknown yellow card is Y3 through a _Prompt_ does
+not make Y5 useless. The same rule applies when a _Play Clue_ or _Finesse_
+identifies the card. Y1 can still be Trash because it has already played, and
+Y4 can be redundant because another card is independently promised as Y4.
+
+The HSM applies this uniformly by comparing an ordinary copy with an additional
+useful copy after omitting the target card's own convention restrictions.
+Other cards' promises and literal knowledge remain in force. A duplicate
+deduction holds only when no surviving comparison allows an additional useful
+copy. These comparisons do not change literal Grounded knowledge or the card's
+actual positive meaning; the full mechanics are in the
+[runtime contract](../reference/h-group-runtime-contract.md#batched-capacitated-grounding).
+
 - In the example below:
   - Alice wants to give a _Play Clue_ to the red 2.
   - Alice has a choice between cluing red and cluing rank 2.
