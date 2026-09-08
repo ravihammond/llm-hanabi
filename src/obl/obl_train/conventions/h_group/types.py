@@ -148,6 +148,7 @@ class _CluePromiseProjection:
     observer_applies: jax.Array
     recipient_masks: jax.Array
     recipient_feasible: jax.Array
+    touch_identity_masks: jax.Array
     good_touch_trusted: jax.Array
     good_touch_feasible: jax.Array
 

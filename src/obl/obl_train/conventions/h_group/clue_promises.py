@@ -9,6 +9,7 @@ import jax.numpy as jnp
 
 from .clue_analysis import ClueAnalysis
 from .copy_grounding import GroundedDomains, repair_grounding
+from .good_touch_semantics import selected_clue_geometry
 from .promise_constraints import apply_prompt_group
 from .route_state import card_owner_and_slot
 from .types import (
@@ -40,6 +41,8 @@ def _comparison_fields(
     """Gather the exact direct, Save, and connection behavior of clue lanes."""
 
     def gather(field: jnp.ndarray) -> jnp.ndarray:
+        """Select the supported clue identities from one semantic field."""
+
         indices = identities.reshape(
             identities.shape + (1,) * (field.ndim - identities.ndim)
         )
@@ -52,6 +55,8 @@ def _comparison_fields(
     plan = analysis.connection_plan
 
     def route_field(field: jnp.ndarray, fill: int) -> jnp.ndarray:
+        """Ignore inactive connection fields when comparing clue meanings."""
+
         mask = plan.valid.reshape(plan.valid.shape + (1,) * (field.ndim - 2))
         return jnp.where(mask, field, fill)
 
@@ -479,6 +484,8 @@ def _add_connection_promises(
     feasible = jnp.ones(shape, dtype=jnp.bool_)
 
     def apply(position: int, carry: tuple[jnp.ndarray, ...]):
+        """Add the next prerequisite to the prospective promise constraints."""
+
         return _apply_connection_stage(
             position, carry, cards, masks, kinds, valid, frame_cards, evidence
         )
@@ -493,33 +500,57 @@ def _add_connection_promises(
     return local, promised, capacities, minimums, feasible
 
 
-def _target_promise_masks(
+def _touch_identity_masks(
     pre: _PreAction,
     analysis: ClueAnalysis,
     recipient_masks: jnp.ndarray,
     identity_filters: jnp.ndarray,
     good_touch_trusted: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Conjoin focused meanings and useful new touches in the target hand."""
+) -> jnp.ndarray:
+    """Project useful-touch promises for proposed clue meanings.
 
-    rows = recipient_masks.shape[0]
+    Args:
+        pre: Observer-safe facts before the clue.
+        analysis: Existing clue meanings and Good Touch support.
+        recipient_masks: Supported identities in the recipient's hand.
+        identity_filters: Focus identity restrictions for each meaning.
+        good_touch_trusted: Whether the giver establishes Good Touch.
+
+    Returns:
+        Identity masks per observer row, meaning, and recipient hand slot.
+        Zero indicates that the clue creates no useful-touch promise.
+    """
+
+    geometry = selected_clue_geometry(pre.view, pre)
+    useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
+    accepted = geometry.newly_touched & good_touch_trusted[:, None]
+    # The zero-filter lane checks Good Touch without imposing a focus meaning.
+    focus_filters = jnp.where(
+        identity_filters != 0, identity_filters, FULL_IDENTITY_MASK
+    )
+    focus = geometry.card_ids[:, None] == pre.focus_card_id[:, None, None]
+    restrictions = jnp.where(focus, focus_filters[..., None], FULL_IDENTITY_MASK)
+    return jnp.where(accepted[:, None], useful[:, None] & restrictions, jnp.uint32(0))
+
+
+def _target_promise_masks(
+    pre: _PreAction,
+    touch_identity_masks: jnp.ndarray,
+    identity_filters: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Conjoin projected useful touches with independent focus meanings."""
+
+    rows = touch_identity_masks.shape[0]
     batch = jnp.arange(rows, dtype=jnp.int32)
     target = jnp.clip(
         pre.target_player.astype(jnp.int32), 0, pre.view.hand_card_ids.shape[1] - 1
     )
     cards = pre.view.hand_card_ids[batch, target]
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    newly_touched = (
-        (cards >= 0)
-        & pre.touched_card_mask[batch[:, None], safe_cards]
-        & ~pre.view.gotten[batch[:, None], safe_cards]
-    )
-    useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
-    side_promised = newly_touched & (useful != 0) & good_touch_trusted[:, None]
+    touch_promised = touch_identity_masks != 0
     focus = cards == pre.focus_card_id[:, None]
     has_meaning = identity_filters != 0
-    promised = side_promised[:, None] | (focus[:, None] & has_meaning[..., None])
-    local = jnp.where(side_promised[:, None], useful[:, None], FULL_IDENTITY_MASK)
+    promised = touch_promised | (focus[:, None] & has_meaning[..., None])
+    local = jnp.where(touch_promised, touch_identity_masks, FULL_IDENTITY_MASK)
     local &= jnp.where(
         focus[:, None] & has_meaning[..., None],
         identity_filters[..., None],
@@ -596,14 +627,13 @@ def _prospective_promise_validity(
     analysis: ClueAnalysis,
     grounding: _GroundingContext,
     recipient: GroundedDomains,
-    recipient_masks: jnp.ndarray,
+    touch_identity_masks: jnp.ndarray,
     identity_filters: jnp.ndarray,
-    good_touch_trusted: jnp.ndarray,
 ) -> jnp.ndarray:
     """Check each clue meaning with focus and side promises together."""
 
     target_local, target_promised = _target_promise_masks(
-        pre, analysis, recipient_masks, identity_filters, good_touch_trusted
+        pre, touch_identity_masks, identity_filters
     )
     local, promised, eligible, minimums, capacities = _recipient_promise_frame(
         pre, grounding, target_local, target_promised
@@ -651,14 +681,16 @@ def project_clue_promises(
     promise_filters = jnp.concatenate(
         (filters, jnp.zeros((filters.shape[0], 1), dtype=jnp.uint32)), axis=1
     )
+    touch_identity_masks = _touch_identity_masks(
+        pre, analysis, recipient_masks, promise_filters, good_touch_trusted
+    )
     promise_feasible = _prospective_promise_validity(
         pre,
         analysis,
         grounding,
         recipient,
-        recipient_masks,
+        touch_identity_masks,
         promise_filters,
-        good_touch_trusted,
     )
     valid &= promise_feasible[:, :MAX_SEMANTIC_GROUPS]
     valid &= recipient.feasible[:, None]
@@ -671,6 +703,7 @@ def project_clue_promises(
         observer_applies,
         recipient_masks,
         recipient.feasible,
+        touch_identity_masks[:, :MAX_SEMANTIC_GROUPS],
         good_touch_trusted,
         promise_feasible[:, -1] & recipient.feasible,
     )

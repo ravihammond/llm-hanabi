@@ -6,12 +6,9 @@ import jax
 import jax.numpy as jnp
 
 from .clue_analysis import ClueAnalysis
-from .clue_promises import (
-    MAX_SEMANTIC_GROUPS,
-    _pack_identity_lanes,
-    condition_clue_analysis as condition_clue_analysis,
-    project_clue_promises as project_clue_promises,
-)
+from .clue_promises import MAX_SEMANTIC_GROUPS, _pack_identity_lanes
+from .clue_promises import condition_clue_analysis as condition_clue_analysis
+from .clue_promises import project_clue_promises as project_clue_promises
 from .connection_semantics import MAX_CONNECTION_LANES
 from .perspective_state import (
     insert_good_touch_facts,
@@ -158,6 +155,8 @@ def _insert_connection_routes(
     plan = analysis.connection_plan
 
     def insert(lane: int, carry: HSMState) -> HSMState:
+        """Retain one supported connection with its exact variant membership."""
+
         identity_mask = (
             plan.identity_mask[:, lane] & identity_filter & recipient_support
         )
@@ -183,36 +182,25 @@ def _insert_connection_routes(
 def _insert_good_touch_facts(
     summary: HSMState,
     pre: _PreAction,
-    analysis: ClueAnalysis,
     enabled: jnp.ndarray,
     variant_bits: jnp.ndarray,
-    identity_filter: jnp.ndarray,
-    recipient_masks: jnp.ndarray,
+    identity_masks: jnp.ndarray,
 ) -> HSMState:
-    """Insert useful new touches using modeled-owner self-belief masks."""
+    """Insert exactly the useful-touch promises validated for this group."""
 
     batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
     max_player = pre.view.hand_card_ids.shape[1] - 1
     target = jnp.clip(pre.target_player.astype(jnp.int32), 0, max_player)
     cards = pre.view.hand_card_ids[batch, target]
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    touched = pre.touched_card_mask[batch[:, None], safe_cards]
-    newly_touched = (
-        (cards >= 0) & touched & ~pre.view.gotten[batch[:, None], safe_cards]
-    )
-    useful = analysis.good_touch.useful_identity_masks[:, 0] & recipient_masks
-    useful = jnp.where(
-        cards == pre.focus_card_id[:, None],
-        useful & identity_filter[:, None],
-        useful,
-    )
 
     def insert(slot: int, carry: HSMState) -> HSMState:
+        """Retain the selected slot's validated useful-card identities."""
+
         return insert_good_touch_facts(
             carry,
-            valid=enabled & newly_touched[:, slot] & (useful[:, slot] != 0),
+            valid=enabled & (identity_masks[:, slot] != 0),
             card_id=cards[:, slot],
-            identity_mask=useful[:, slot],
+            identity_mask=identity_masks[:, slot],
             variant_bits=variant_bits,
         )
 
@@ -272,7 +260,7 @@ def _apply_identity_group(
     analysis: ClueAnalysis,
     variant_bits: jnp.ndarray,
     follows: jnp.ndarray,
-    good_touch_trusted: jnp.ndarray,
+    touch_identity_masks: jnp.ndarray,
     identity_filter: jnp.ndarray,
     recipient_masks: jnp.ndarray,
 ) -> HSMState:
@@ -283,11 +271,9 @@ def _apply_identity_group(
     summary = _insert_good_touch_facts(
         summary,
         pre,
-        analysis,
-        enabled & good_touch_trusted,
+        enabled,
         variant_bits,
-        identity_filter,
-        recipient_masks,
+        touch_identity_masks,
     )
     return _insert_focus_routes(
         summary,
@@ -340,7 +326,7 @@ def prepare_following_clue_variants(
     accepted: jnp.ndarray,
     follows: jnp.ndarray,
     batch_size: int,
-) -> tuple[HSMState, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+) -> tuple[HSMState, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Commit the exact child meanings projected during classification."""
 
     accepted_clue = accepted & pre.active & (pre.action_kind >= 2)
@@ -365,7 +351,13 @@ def prepare_following_clue_variants(
         projection.recipient_masks,
         jnp.uint32(0),
     )
-    return split_state, memberships, filter_rows, recipient_masks
+    return (
+        split_state,
+        memberships,
+        filter_rows,
+        recipient_masks,
+        projection.touch_identity_masks,
+    )
 
 
 def apply_following_clue(
@@ -374,7 +366,7 @@ def apply_following_clue(
     analysis: ClueAnalysis,
     follows: jnp.ndarray,
     membership: jnp.ndarray,
-    good_touch_trusted: jnp.ndarray,
+    touch_identity_masks: jnp.ndarray,
     identity_filter: jnp.ndarray,
     recipient_masks: jnp.ndarray,
 ) -> HSMState:
@@ -386,7 +378,7 @@ def apply_following_clue(
         analysis,
         membership,
         follows,
-        good_touch_trusted,
+        touch_identity_masks,
         identity_filter,
         recipient_masks,
     )

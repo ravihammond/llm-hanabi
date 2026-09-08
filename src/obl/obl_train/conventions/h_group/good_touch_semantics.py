@@ -117,6 +117,8 @@ def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
     distinct = pre.actor != summary.outer_observer
 
     def actor_first(value: jnp.ndarray) -> jnp.ndarray:
+        """Put the actor's cards before the outer observer's hidden cards."""
+
         swapped = jnp.concatenate(
             (value[..., hand_size:], value[..., :hand_size]), axis=-1
         )
@@ -283,6 +285,8 @@ def _required_actor_identities(
     query_domains = query_domains.at[..., :hand_size].set(actor_domains)
 
     def expand(value: jnp.ndarray) -> jnp.ndarray:
+        """Broadcast one matching witness across identity-removal queries."""
+
         return jnp.broadcast_to(
             value[:, None], query_domains.shape[:2] + value.shape[1:]
         )
@@ -302,31 +306,67 @@ def _required_actor_identities(
     return jnp.bitwise_or.reduce(jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1)
 
 
+def _observer_variant_overlap(
+    summary: _SafeProjection, variant_count: int
+) -> jnp.ndarray:
+    """Conservatively match observer hands that can share a visible assignment.
+
+    Intersecting slot supports can retain extra correlated alternatives, but
+    disjoint supports prove that the recipient sees different observer hands.
+    Empty slots impose no identity restriction.
+    """
+
+    rows = jnp.arange(summary.outer_observer.shape[0], dtype=jnp.int32)
+    outer = jnp.clip(
+        summary.outer_observer.astype(jnp.int32),
+        0,
+        summary.hand_card_ids.shape[1] - 1,
+    )
+    domains = summary.semantic_identity_masks[rows, outer]
+    domains = domains.reshape(-1, variant_count, domains.shape[-1])
+    left, right = domains[:, :, None], domains[:, None, :]
+    constrained = (left != 0) & (right != 0)
+    return jnp.all(~constrained | ((left & right) != 0), axis=-1)
+
+
 def _reduce_observer_variants(
     summary: _SafeProjection,
     values: jnp.ndarray,
     variant_count: int,
     reduction: Callable,
     empty: int,
+    *,
+    recipients: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Reduce compatible variants without mixing outer observers or games."""
+    """Reduce alternatives compatible with what each recipient can see.
+
+    Args:
+        summary: Safe observer-relative facts before the clue.
+        values: Batch-first values with flattened observer variants.
+        variant_count: Number of variants in each grouped game or action.
+        reduction: Reduction accepting an axis argument.
+        empty: Identity value for the reduction.
+        recipients: Recipient indices broadcastable to the values shape.
+
+    Returns:
+        Reduced values with the original shape. An observer's own recipient
+        view retains all its alternatives because it cannot see its own hand.
+    """
 
     grouped = values.reshape((-1, variant_count) + values.shape[1:])
     outer = summary.outer_observer.reshape(-1, variant_count)
     active = summary.variant_active.reshape(outer.shape)
-
-    def collect(owner: int, result: jnp.ndarray) -> jnp.ndarray:
-        members = active & (outer == owner)
-        mask = members.reshape(members.shape + (1,) * (values.ndim - 1))
-        reduced = reduction(
-            jnp.where(mask, grouped, jnp.asarray(empty, values.dtype)),
-            axis=1,
-            keepdims=True,
-        )
-        return jnp.where(mask, reduced, result)
-
-    result = jax.lax.fori_loop(
-        0, summary.hand_card_ids.shape[1], collect, jnp.full_like(grouped, empty)
+    receiver = jnp.broadcast_to(recipients, values.shape).reshape(grouped.shape)
+    trailing = (1,) * (values.ndim - 1)
+    own_receiver = receiver == outer.reshape(outer.shape + trailing)
+    same_outer = outer[:, :, None] == outer[:, None, :]
+    members = active[:, :, None] & active[:, None, :] & same_outer
+    overlap = _observer_variant_overlap(summary, variant_count)
+    visible = own_receiver[:, :, None] | overlap.reshape(overlap.shape + trailing)
+    mask = members.reshape(members.shape + trailing) & visible
+    result = reduction(
+        jnp.where(mask, grouped[:, None], jnp.asarray(empty, values.dtype)),
+        axis=2,
     )
     return result.reshape(values.shape)
 
@@ -356,6 +396,7 @@ def good_touch_context(
             variant_count,
             jnp.bitwise_or.reduce,
             0,
+            recipients=jnp.arange(summary.hand_card_ids.shape[1])[None, :, None],
         ),
         variant_count=variant_count,
     )
@@ -374,9 +415,21 @@ def _agreed_focus(
     )[..., 0]
     focused = jnp.where(supported & (geometry.focus_slot >= 0), focused, -1)
     minimum = _reduce_observer_variants(
-        summary, focused, variant_count, jnp.min, MAX_CARDS
+        summary,
+        focused,
+        variant_count,
+        jnp.min,
+        MAX_CARDS,
+        recipients=geometry.target_player,
     )
-    maximum = _reduce_observer_variants(summary, focused, variant_count, jnp.max, -1)
+    maximum = _reduce_observer_variants(
+        summary,
+        focused,
+        variant_count,
+        jnp.max,
+        -1,
+        recipients=geometry.target_player,
+    )
     return (minimum >= 0) & (minimum == maximum)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple
@@ -16,35 +17,27 @@ from .authority import (
     _project_safe_actions,
 )
 from .clue_analysis import ClueAnalysis, analyze_clue
-from .clue_update import (
-    apply_following_clue,
-    condition_clue_analysis,
-    prepare_following_clue_variants,
-    project_clue_promises,
-)
+from .clue_partitions import refine_clue_variants
+from .clue_update import condition_clue_analysis, project_clue_promises
 from .discard_semantics import classify_discard
 from .early_game_semantics import early_alternative_exists
 from .good_touch_semantics import GoodTouchContext, good_touch_context
 from .hierarchy import RuleKind, empty_rule_bits, reduce_hierarchy
-from .perspective_state import (
-    advance_variant_hands,
-    clear_good_touch_cards,
-    condition_revealed_variants,
-    merge_variants,
-    restrict_variant_guards,
-    retain_variants,
-)
 from .play_semantics import ordinary_play_supported, play_reasons, response_priority
 
 # Preserve the existing card-note projection import used by boundary checks.
 from .profile_evidence import _profile_card_notes  # noqa: F401
-from .profile_evidence import (
-    _profile_evidence,
-    _ProfiledClassification,
+from .profile_evidence import _profile_evidence, _ProfiledClassification
+from .selected_update import (
+    _advance_selected_meanings,
+    _advance_selected_registry,
+    _prepare_selected_clue_state,
+    _select_lanes,
+    _selected_lifecycle,
 )
-from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
 from .topology import Topology
 from .types import (
+    FULL_IDENTITY_MASK,
     IDENTITY_BITS,
     IDENTITY_COLORS,
     IDENTITY_RANKS,
@@ -90,6 +83,8 @@ def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection
     grounding = views.grounding
 
     def empty(value: jax.Array) -> jax.Array:
+        """Exclude matching buffers from action-wide view broadcasting."""
+
         return value[..., :0]
 
     views = views.replace(
@@ -122,6 +117,8 @@ def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection
     batch_size, variant_count = views.variant_active.shape
 
     def flatten(value: jax.Array) -> jax.Array:
+        """Flatten game, action, and observer axes into independent rows."""
+
         expanded = jnp.broadcast_to(
             value[:, None], (batch_size, action_width) + value.shape[1:]
         )
@@ -211,6 +208,8 @@ def _build_pre(
     focus_card, focus_mask, _ = _action_variant_arrays(views, actions)
 
     def expand(value: jax.Array) -> jax.Array:
+        """Broadcast one public action fact to its observer rows."""
+
         shaped = jnp.broadcast_to(
             value[:, :, None], value.shape[:2] + (variants,) + value.shape[2:]
         )
@@ -466,6 +465,8 @@ def _action_context(
     ).reshape(-1)
 
     def expand(value: jax.Array) -> jax.Array:
+        """Reuse each boundary context across its candidate action rows."""
+
         native = value.reshape((action_shape[0], variant_limit) + value.shape[1:])
         expanded = jnp.broadcast_to(native[:, None], action_shape + native.shape[1:])
         return expanded.reshape((action_count * variant_limit,) + value.shape[1:])
@@ -496,6 +497,8 @@ def _condition_action_clues(
     trusted = jnp.broadcast_to(trusted[..., None], shape).reshape(-1)
 
     def expand_view(value: jax.Array) -> jax.Array:
+        """Align the retained witness with flattened action views."""
+
         expanded = jnp.broadcast_to(value[:, None], action_shape + value.shape[1:])
         return expanded.reshape((action_count * variant_limit,) + value.shape[2:])
 
@@ -565,265 +568,162 @@ def _evaluate_actions_profiled(
     return _ProfiledClassification(work.result, _profile_evidence(work))
 
 
-def _overflow_by_outer(work: _ClassificationWork, num_players: int) -> jax.Array:
-    """Reduce selected capacity failures for each outer observer."""
-
-    variant = work.variants
-    active = variant.pre.active.reshape(work.shape)[:, 0]
-    outer = variant.pre.view.outer_observer.reshape(work.shape)[:, 0]
-    players = jnp.arange(num_players, dtype=jnp.int8)
-    applies = active[:, None, :] & (outer[:, None, :] == players[None, :, None])
-    focused = (variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0) & jnp.any(
-        variant.pre.touched_card_mask.reshape(work.shape + (MAX_CARDS,))[:, 0],
-        axis=2,
-    )
-    capacity_ok = variant.analysis.capacity_ok.reshape(work.shape)[:, 0]
-    view_overflow = variant.pre.view.capacity_overflow.reshape(work.shape)[:, 0]
-    return jnp.any(
-        applies & (view_overflow | (focused & ~capacity_ok))[:, None], axis=2
-    )
-
-
-def _gather_selected_variant(
-    tree: object,
-    parent: jax.Array,
-    batch_size: int,
-    variants: int,
-) -> object:
-    """Gather one possibly different selected parent in each game lane."""
-
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-
-    def select(value: jax.Array) -> jax.Array:
-        reshaped = value.reshape((batch_size, variants) + value.shape[1:])
-        return reshaped[batch, parent]
-
-    return jax.tree.map(select, tree)
-
-
-def _advance_variant_early_game(
+def _conditional_clue_work(
     state: HSMState,
+    authority: object,
+    action_ids: jax.Array,
+    legal: jax.Array,
     work: _ClassificationWork,
-    accepted: jax.Array,
-) -> HSMState:
-    """End Early Game in variants that observe a real non-Trash chop discard."""
+    topology: Topology,
+) -> _ClassificationWork:
+    """Reproject guarded clue meanings while preserving original giver trust."""
 
-    batch_size, _, variants = work.shape
-    active = work.variants.pre.active.reshape(work.shape)[:, 0]
-    known_trash = work.variants.known_trash.reshape(work.shape)[:, 0]
-    chop = work.variants.chop.reshape(work.shape)[:, 0]
-    ended = accepted[:, None] & active & chop & ~known_trash
-    ended = jnp.pad(
-        ended, ((0, 0), (0, MAX_OBSERVER_VARIANTS - variants)), constant_values=False
+    views, actions = _project_safe_actions(
+        state, authority, action_ids[:, None], topology, all_outer=True
     )
-    return state.replace(variant_early_game=state.variant_early_game & ~ended)
+    pre = _build_pre(views, actions, legal[:, None])
 
+    def flatten(value: jax.Array) -> jax.Array:
+        """Flatten native game and observer axes for one selected clue."""
 
-def _apply_clue_group(
-    item: int,
-    current: HSMState,
-    *,
-    work: _ClassificationWork,
-    flat_memberships: jax.Array,
-    group_count: int,
-    good_touch_trusted: jax.Array,
-    filters: jax.Array,
-    recipient_masks: jax.Array,
-    follows: jax.Array,
-    ordered: jax.Array,
-) -> HSMState:
-    """Apply one prepared clue group using its parent variant's meanings."""
+        return value.reshape((-1,) + value.shape[2:])
 
-    batch_size, _, variants = work.shape
-    batch = jnp.arange(batch_size, dtype=jnp.int32)
-    candidate = ordered[:, item]
-    valid = candidate < flat_memberships.shape[1]
-    safe_candidate = jnp.where(valid, candidate, 0)
-    parent = safe_candidate // group_count
-    group = safe_candidate % group_count
-    pre = _gather_selected_variant(work.variants.pre, parent, batch_size, variants)
-    analysis = _gather_selected_variant(
-        work.variants.analysis, parent, batch_size, variants
-    )
-    recipient = _gather_selected_variant(recipient_masks, parent, batch_size, variants)
-    return apply_following_clue(
-        current,
+    grounding = jax.tree.map(flatten, views.grounding)
+    context = good_touch_context(
+        pre.view.replace(grounding=grounding),
         pre,
-        analysis,
-        valid & follows[batch, parent],
-        flat_memberships[batch, safe_candidate],
-        good_touch_trusted,
-        filters[batch, parent, group],
-        recipient,
+        variant_count=views.variant_active.shape[1],
     )
+    analysis = analyze_clue(pre.view, pre, topology, context)
+    trusted = work.variants.clue_projection.good_touch_trusted
+    projection = project_clue_promises(pre, analysis, grounding, trusted)
+    analysis = condition_clue_analysis(analysis, projection)
+    variants = work.variants._replace(
+        pre=pre, analysis=analysis, clue_projection=projection
+    )
+    return work._replace(views=views, variants=variants)
 
 
-def _apply_following_views(
+def _conditional_meanings_valid(
     state: HSMState,
+    *,
+    authority: object,
+    action_ids: jax.Array,
+    legal: jax.Array,
     work: _ClassificationWork,
-    selected_accepted: jax.Array,
-    selected_follows: jax.Array,
     topology: Topology,
-) -> HSMState:
-    """Insert actor-trusted clue semantics into each grounded outer view."""
+) -> jax.Array:
+    """Check all guarded clue meanings with the shared conditional projection."""
 
-    batch_size, _, variants = work.shape
-    flat_pre = work.variants.pre
-    flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
-    flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
-    valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
-    flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
-    flat_accepted = selected_accepted[flat_batch] & valid_outer & flat_pre.active
-    clue_projection = work.variants.clue_projection
-    follows = flat_follows.reshape(batch_size, variants)
-    prepared, memberships, filters, recipient_masks = prepare_following_clue_variants(
-        state,
-        flat_pre,
-        clue_projection,
-        flat_accepted,
-        flat_follows,
-        batch_size,
+    conditional = _conditional_clue_work(
+        state, authority, action_ids, legal, work, topology
     )
-    flat_memberships = memberships.reshape(batch_size, -1)
-    good_touch_trusted = clue_projection.good_touch_trusted.reshape(
-        batch_size, variants
-    )[:, 0]
-    candidate_count = flat_memberships.shape[1]
-    candidates = jnp.arange(candidate_count, dtype=jnp.int32)
-    ordered = jnp.sort(
-        jnp.where(flat_memberships != 0, candidates[None, :], candidate_count),
-        axis=1,
-    )[:, :MAX_OBSERVER_VARIANTS]
+    valid = conditional.variants.clue_projection.valid.reshape(
+        state.variant_outer.shape + (-1,)
+    )
+    return jnp.any(valid, axis=-1)
 
-    apply = partial(
-        _apply_clue_group,
+
+def _conditional_meaning_valid(
+    state: HSMState,
+    parent: jax.Array,
+    guards: jax.Array,
+    *,
+    evaluate_all: Callable,
+) -> jax.Array:
+    """Check a complete guard with all receiver-compatible inherited meanings.
+
+    Args:
+        state: Original state, before allocating conditional alternatives.
+        parent: Original variant being refined in each game.
+        guards: Terminal observer-hand restriction for that variant.
+        evaluate_all: Shared complete-meaning validation for scratch states.
+
+    Returns:
+        Whether each guarded parent has a complete feasible clue meaning.
+    """
+
+    batch = jnp.arange(state.variant_outer.shape[0])
+    outer = state.variant_outer[batch, parent]
+    same_outer = state.variant_outer == outer[:, None]
+    restrictions = jnp.where(same_outer[..., None], guards[:, None], FULL_IDENTITY_MASK)
+    conditioned = state.replace(
+        variant_guard_masks=state.variant_guard_masks & restrictions.astype(jnp.uint32)
+    )
+    return evaluate_all(conditioned)[batch, parent]
+
+
+def _refine_selected_clue(
+    state: HSMState,
+    authority: object,
+    action_ids: jax.Array,
+    legal: jax.Array,
+    work: _ClassificationWork,
+    topology: Topology,
+) -> tuple[HSMState, _ClassificationWork, jax.Array]:
+    """Prepare exact side alternatives only after original giver acceptance."""
+
+    evaluate_all = partial(
+        _conditional_meanings_valid,
+        authority=authority,
+        action_ids=action_ids,
+        legal=legal,
         work=work,
-        flat_memberships=flat_memberships,
-        group_count=memberships.shape[2],
-        good_touch_trusted=good_touch_trusted,
-        filters=filters,
-        recipient_masks=recipient_masks,
-        follows=follows,
-        ordered=ordered,
+        topology=topology,
     )
-    return jax.lax.fori_loop(0, MAX_OBSERVER_VARIANTS, apply, prepared)
-
-
-def _select_lanes(
-    choose: jax.Array, selected: HSMState, otherwise: HSMState
-) -> HSMState:
-    """Select complete persistent states independently by game lane."""
-
-    def select(left: jax.Array, right: jax.Array) -> jax.Array:
-        mask = choose.reshape((choose.shape[0],) + (1,) * (left.ndim - 1))
-        return jnp.where(mask, left, right)
-
-    return jax.tree.map(select, selected, otherwise)
-
-
-def _advance_selected_registry(
-    machine: "HSM",
-    state: HSMState,
-    semantic: HSMState,
-    transition: object,
-    actor: jax.Array,
-    selected_legal: jax.Array,
-    reset_mask: jax.Array,
-    authority_after: object,
-    variant_limit: int,
-) -> HSMState:
-    """Advance public card storage, reclaim semantics, and apply reset."""
-
-    advanced = advance_variant_hands(
-        semantic,
-        actor=actor,
-        removed_slot=transition.removed_slot,
-        drew=transition.drawn_card_id >= 0,
-        accepted=transition.accepted,
-    ).replace(hand_card_ids=transition.next_hand_card_ids)
-    advanced = restrict_variant_guards(advanced, transition.owner_identity_masks)
-    advanced = clear_good_touch_cards(advanced, transition.removed_card_id)
-    advanced = retract_impossible_routes(advanced)
-    advanced = merge_variants(advanced, variant_limit)
-    advanced = _select_lanes(selected_legal, advanced, state)
-    reset_state = _initialize_state(
-        authority_after, machine.topology, machine.route_capacity
-    )
-    return _select_lanes(reset_mask, reset_state, advanced)
-
-
-def _selected_lifecycle(
-    state: HSMState,
-    work: _ClassificationWork,
-    transition: object,
-    variant_limit: int,
-) -> tuple[HSMState, _PreAction]:
-    """Advance existing routes and Early Game facts for the selected action."""
-
-    batch_size = state.hand_card_ids.shape[0]
-    selected_pre = _gather_selected_variant(
+    refined, changed = refine_clue_variants(
+        _prepare_selected_clue_state(state, work, legal),
+        work.views,
         work.variants.pre,
-        jnp.zeros((batch_size,), dtype=jnp.int32),
-        batch_size,
-        work.shape[2],
+        work.variants.analysis,
+        legal & work.result.follows[:, 0],
+        work.variants.clue_projection,
+        partial(_conditional_meaning_valid, evaluate_all=evaluate_all),
+        evaluate_all,
     )
-    live = state.variant_outer[:, :variant_limit] >= 0
-    working = retain_variants(state, ~live | work.views.variant_live, variant_limit)
-    lifecycle = advance_route_lifecycle(
-        working,
-        selected_pre.actor,
-        selected_pre.action_kind,
-        selected_pre.card_id,
-        transition,
-        work.views.effective_route_indices,
-        work.views.variant_active,
+    failed = refined.capacity_overflow & ~state.capacity_overflow
+    refined = _select_lanes(~failed, refined, state)
+    conditional = jax.lax.cond(
+        jnp.any(changed & ~failed),
+        lambda: _conditional_clue_work(
+            refined, authority, action_ids, legal, work, topology
+        ),
+        lambda: work,
     )
-    lifecycle = _advance_variant_early_game(lifecycle, work, transition.accepted)
-    return lifecycle, selected_pre
+    return refined, conditional._replace(shape=work.shape), failed
 
 
-def _advance_selected_meanings(
+def _advance_conditional_meanings(
     state: HSMState,
+    authority: object,
+    actions: jax.Array,
     work: _ClassificationWork,
     transition: object,
     topology: Topology,
-    variant_limit: int,
 ) -> tuple[HSMState, jax.Array, jax.Array]:
-    """Advance trusted meanings atomically and retain allocation failures."""
+    """Advance complete clue alternatives with rollback to original lifecycle."""
 
-    lifecycle, selected_pre = _selected_lifecycle(
-        state, work, transition, variant_limit
+    refined, conditional, failed = _refine_selected_clue(
+        state, authority, actions, transition.accepted, work, topology
     )
-    actor = selected_pre.actor.astype(jnp.int32)
-    outer_overflow = _overflow_by_outer(work, topology.num_players)
-    semantic = _apply_following_views(
-        lifecycle,
-        work,
-        transition.accepted,
-        work.result.follows[:, 0],
-        topology,
+    semantic, actor, allocation_failed = _advance_selected_meanings(
+        refined, conditional, transition, topology, work.shape[2]
     )
-    semantic = condition_revealed_variants(
-        semantic,
-        actor=actor,
-        removed_slot=transition.removed_slot,
-        revealed_identity=transition.revealed_identity,
-        accepted=transition.accepted,
-        observer_domains=work.views.grounding.observer_domains,
-        variant_limit=variant_limit,
+    failed |= allocation_failed
+
+    def rollback() -> HSMState:
+        """Retain real lifecycle progress without partial clue allocations."""
+
+        lifecycle, _ = _selected_lifecycle(state, work, transition)
+        return _select_lanes(~failed, semantic, lifecycle)
+
+    semantic = jax.lax.cond(jnp.any(failed), rollback, lambda: semantic).replace(
+        capacity_overflow=state.capacity_overflow | failed
     )
-    allocation_failed = (
-        (semantic.capacity_overflow & ~state.capacity_overflow)
-        | work.result.capacity_overflow[:, 0]
-        | jnp.any(outer_overflow, axis=1)
-    )
-    semantic = _select_lanes(~allocation_failed, semantic, lifecycle).replace(
-        capacity_overflow=state.capacity_overflow | allocation_failed
-    )
-    return semantic, actor, allocation_failed
+    return semantic, actor, failed
 
 
-def _step_selected_width(
+def _step_selected(
     machine: "HSM",
     state: HSMState,
     authority_before: object,
@@ -831,9 +731,8 @@ def _step_selected_width(
     selected_action_ids: jax.Array,
     selected_legal: jax.Array,
     reset_mask: jax.Array,
-    variant_limit: int,
 ) -> HSMUpdate:
-    """Apply one selected transition at a static observer-variant width."""
+    """Apply one selected transition at the fixed observer-variant capacity."""
 
     work = _classify_action_matrix(
         state,
@@ -842,7 +741,6 @@ def _step_selected_width(
         selected_legal[:, None],
         machine.topology,
         all_outer=True,
-        variant_limit=variant_limit,
     )
     transition = _project_public_transition(
         state,
@@ -852,8 +750,13 @@ def _step_selected_width(
         selected_legal & ~reset_mask,
         machine.topology,
     )
-    semantic, actor, allocation_failed = _advance_selected_meanings(
-        state, work, transition, machine.topology, variant_limit
+    semantic, actor, allocation_failed = _advance_conditional_meanings(
+        state,
+        authority_before,
+        selected_action_ids,
+        work,
+        transition,
+        machine.topology,
     )
     next_state = _advance_selected_registry(
         machine,
@@ -864,7 +767,6 @@ def _step_selected_width(
         selected_legal,
         reset_mask,
         authority_after,
-        variant_limit,
     )
     overflow = work.result.capacity_overflow[:, 0] | allocation_failed
     return HSMUpdate(
@@ -911,7 +813,7 @@ class HSM:
     ) -> HSMUpdate:
         """Classify and apply the public portion of one selected transition."""
 
-        return _step_selected_width(
+        return _step_selected(
             self,
             state,
             authority_before,
@@ -919,5 +821,4 @@ class HSM:
             selected_action_ids,
             selected_legal,
             reset_mask,
-            MAX_OBSERVER_VARIANTS,
         )
