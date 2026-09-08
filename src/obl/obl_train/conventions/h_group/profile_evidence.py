@@ -9,6 +9,7 @@ import jax.numpy as jnp
 
 from .hierarchy import RuleKind
 from .route_state import card_owner_and_slot
+from .trash_semantics import trash_masks
 from .types import (
     MAX_CARDS,
     CardNoteKind,
@@ -43,6 +44,7 @@ class _ProfilerEvidence(NamedTuple):
     card_note_masks: jax.Array
     ready_masks: jax.Array
     capacity_overflow: jax.Array
+    minimum_value: jax.Array
 
 
 class _ProfiledClassification(NamedTuple):
@@ -86,14 +88,6 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
         axis=1,
     )
     grounded = views.literal_grounded_masks[:, 0]
-    definite_trash = jnp.bitwise_and.reduce(
-        jnp.where(
-            active[..., None, None],
-            views.card_notes.masks[..., int(CardNoteKind.TRASH)],
-            jnp.uint32((1 << 25) - 1),
-        ),
-        axis=1,
-    )
     possible = jnp.bitwise_or.reduce(
         jnp.where(
             active[..., None, None], views.card_notes.redundancy_possible_masks, 0
@@ -105,12 +99,10 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
         axis=1,
     )
     # An impossible identity supplies no counterexample to conditional Trash.
-    definite_trash |= possible & ~possibly_useful
     literal_trash = views.literal_trash_masks[:, 0]
-    any_active = jnp.any(active, axis=1)[:, None, None]
     notes = notes.at[..., int(CardNoteKind.GROUNDED)].set(grounded)
     notes = notes.at[..., int(CardNoteKind.TRASH)].set(
-        jnp.where(any_active, definite_trash, literal_trash)
+        trash_masks(grounded, literal_trash, possible, possibly_useful)
     )
     ready = jnp.bitwise_or.reduce(
         jnp.where(
@@ -186,4 +178,5 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
         card_notes,
         ready_masks,
         work.result.capacity_overflow,
+        work.minimum_value,
     )

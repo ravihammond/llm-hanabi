@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax.numpy as jnp
 from flax import struct
 
@@ -10,6 +12,7 @@ from .copy_grounding import public_copy_capacities
 from .good_touch_semantics import (
     GoodTouchClueGeometry,
     GoodTouchContext,
+    GoodTouchProjection,
     project_good_touch,
 )
 from .play_semantics import (
@@ -31,6 +34,13 @@ from .types import (
 )
 
 NUM_CLUE_COMPONENTS = 10
+
+
+class EarlyAlternatives(NamedTuple):
+    """Boundary alternatives and independent clue value per target/component."""
+
+    qualifying_alternative: jnp.ndarray
+    clue_minimum_value: jnp.ndarray
 
 
 @struct.dataclass
@@ -174,7 +184,7 @@ def _good_touch(
     pre: _PreAction,
     clues: EarlyClueTensor,
     context: GoodTouchContext,
-) -> tuple[jnp.ndarray, ...]:
+) -> GoodTouchProjection:
     """Project every Early Game candidate through shared Good Touch logic."""
 
     num_players = summary.hand_card_ids.shape[1]
@@ -198,14 +208,24 @@ def _good_touch(
         touched=clues.touched,
         newly_touched=clues.newly_touched,
         focus_slot=clues.focus_slot,
+        clue_identity_mask=jnp.bitwise_or.reduce(
+            jnp.where(clues.touched, restriction, jnp.uint32(0)), axis=-1
+        ),
     )
-    projection = project_good_touch(summary, pre, geometry, context)
-    return (
-        projection.follow,
-        projection.violation,
-        ~projection.focus_bad,
-        projection.known_trash_by_card,
-    )
+    return project_good_touch(summary, pre, geometry, context)
+
+
+def _minimum_clue_value(
+    clues: EarlyClueTensor,
+    good_touch: GoodTouchProjection,
+    new_finesse: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether each clue newly gets a useful card or finesse connector."""
+
+    # View 1 retains the giver's useful-card evidence independently of Follow.
+    useful = good_touch.useful_identity_masks[..., 1, :] != 0
+    newly_useful = clues.newly_touched & useful & ~good_touch.known_trash_by_card
+    return clues.valid & (jnp.any(newly_useful, axis=-1) | new_finesse)
 
 
 def _connection_meaning(
@@ -215,7 +235,7 @@ def _connection_meaning(
     focus_identity: jnp.ndarray,
     topology: Topology,
     context: GoodTouchContext,
-) -> jnp.ndarray:
+) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Recognize complete connections with the selected-clue prerequisite resolver."""
 
     gap, required_bits, needed = prerequisite_identities(summary, focus_identity)
@@ -227,16 +247,19 @@ def _connection_meaning(
         summary, pre, required_bits, focus_ids, targets, topology, context
     )
     trash = jnp.take_along_axis(
-        trash_identity_membership(summary)[:, None, :],
-        focus_identity.astype(jnp.int32),
-        axis=2,
-    )
-    return (
+        trash_identity_membership(summary, clues.focus_card_id),
+        focus_identity.astype(jnp.int32)[..., None],
+        axis=-1,
+    )[..., 0]
+    connected = (
         (gap > 0)
         & (gap <= MAX_PREREQUISITES)
         & ~trash
         & jnp.all(~needed | plan.found, axis=-1)
     )
+    # The retained flag avoids materializing unrelated established-Play proofs.
+    new_finesse = connected & jnp.any(needed & plan.finesse, axis=-1)
+    return connected, new_finesse
 
 
 def _two_save_copy_eligibility(
@@ -330,10 +353,10 @@ def _save_meaning(
         & two_eligible
     )
     trash = jnp.take_along_axis(
-        trash_identity_membership(summary)[:, None, :],
-        focus_identity.astype(jnp.int32),
-        axis=2,
-    )
+        trash_identity_membership(summary, clues.focus_card_id),
+        focus_identity.astype(jnp.int32)[..., None],
+        axis=-1,
+    )[..., 0]
     critical = (remaining == 1) & (ranks != 4) & ~ready & ~trash
     base = _chop_protection_allowed(clues, focus_good, known_trash)
     return base & ~trash & (play | five | two | critical)
@@ -362,15 +385,11 @@ def _side_save_override(
     return exact_focus & save & bad & focus_good & ~clean_sibling
 
 
-def _candidate_clue_results(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    topology: Topology,
-    context: GoodTouchContext,
+def _direct_meaning(
+    summary: _SafeProjection, clues: EarlyClueTensor
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Classify every legal clue before observer-variant reduction."""
+    """Identify each focus and whether it is directly playable."""
 
-    clues = _clue_geometry(summary, pre, topology)
     focus_support = (clues.focus_domain[..., None] & IDENTITY_BITS) != 0
     focus_identity = jnp.argmax(focus_support.astype(jnp.int8), axis=3)
     colors = focus_identity // 5
@@ -379,14 +398,35 @@ def _candidate_clue_results(
         summary.public_fireworks[:, None, :], colors.astype(jnp.int32), axis=2
     )
     direct = jnp.any(focus_support, axis=3) & (heights == ranks)
-    connection = _connection_meaning(
+    return focus_identity, direct
+
+
+def _candidate_clue_results(
+    summary: _SafeProjection,
+    pre: _PreAction,
+    topology: Topology,
+    context: GoodTouchContext,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Classify every legal clue before observer-variant reduction."""
+
+    clues = _clue_geometry(summary, pre, topology)
+    focus_identity, direct = _direct_meaning(summary, clues)
+    connection, new_finesse = _connection_meaning(
         summary, pre, clues, focus_identity, topology, context
     )
-    good, bad, focus_good, known_trash = _good_touch(summary, pre, clues, context)
+    good_touch = _good_touch(summary, pre, clues, context)
+    good, bad = good_touch.follow, good_touch.violation
+    focus_good = ~good_touch.focus_bad
     play = direct | connection
     delayed = established_two_play_lanes(summary, pre, context)
     save = _save_meaning(
-        summary, delayed, clues, focus_identity, play, focus_good, known_trash
+        summary,
+        delayed,
+        clues,
+        focus_identity,
+        play,
+        focus_good,
+        good_touch.known_trash_by_card,
     )
     side_override = _side_save_override(
         clues, focus_identity, save, good, bad, focus_good
@@ -409,7 +449,7 @@ def _candidate_clue_results(
         & capacity[..., None]
         & jnp.stack((recognized, good, save), axis=3)
     )
-    return follows, violations
+    return follows, violations, _minimum_clue_value(clues, good_touch, new_finesse)
 
 
 def _final_follow_exists(
@@ -440,16 +480,30 @@ def early_alternative_exists(
     topology: Topology,
     context: GoodTouchContext,
     variant_shape: tuple[int, int],
-) -> jnp.ndarray:
-    """Return whether one matching play or clue final-follows per game."""
+) -> EarlyAlternatives:
+    """Return following alternatives and independent universal clue value."""
 
-    play = candidate_play_results(summary, pre.actor)
-    clues = _candidate_clue_results(summary, pre, topology, context)
+    play_follows, play_violations = candidate_play_results(summary, pre.actor)
+    clue_follows, clue_violations, clue_values = _candidate_clue_results(
+        summary, pre, topology, context
+    )
+    # Filter every local rule row without changing the clue's classification.
+    clue_follows &= clue_values[..., None]
     follows = jnp.concatenate(
-        (play[0], clues[0].reshape(play[0].shape[0], -1, play[0].shape[2])), axis=1
+        (
+            play_follows,
+            clue_follows.reshape(play_follows.shape[0], -1, play_follows.shape[-1]),
+        ),
+        axis=1,
     )
     violations = jnp.concatenate(
-        (play[1], clues[1].reshape(play[1].shape[0], -1)), axis=1
+        (play_violations, clue_violations.reshape(play_violations.shape[0], -1)), axis=1
     )
     active = summary.variant_active & (summary.outer_observer == summary.subject_player)
-    return _final_follow_exists(follows, violations, active, variant_shape)
+    values = clue_values.reshape(variant_shape + clue_values.shape[1:])
+    active_variants = active.reshape(variant_shape)
+    minimum_value = jnp.all(~active_variants[..., None, None] | values, axis=1)
+    minimum_value &= jnp.any(active_variants, axis=1)[:, None, None]
+    return EarlyAlternatives(
+        _final_follow_exists(follows, violations, active, variant_shape), minimum_value
+    )

@@ -117,7 +117,7 @@ def save_principle_lanes(
     supported = (pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0
     heights = summary.public_fireworks[:, IDENTITY_COLORS]
     playable = heights == IDENTITY_RANKS
-    trash = trash_identity_membership(summary)
+    trash = trash_identity_membership(summary, pre.focus_card_id)
     remaining = public_copy_capacities(
         summary.public_fireworks, summary.public_discards
     )

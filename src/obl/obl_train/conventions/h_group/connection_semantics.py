@@ -7,19 +7,19 @@ from flax import struct
 
 from .good_touch_semantics import GoodTouchContext
 from .play_semantics import established_play_membership
+from .topology import Topology
+from .trash_semantics import trash_identity_membership
 from .types import (
     IDENTITY_BITS,
     IDENTITY_INDEX,
     MAX_CARDS,
     MAX_PREREQUISITES,
     NUM_IDENTITIES,
-    _PreAction,
-    _SafeProjection,
     CardNoteKind,
     RouteKind,
+    _PreAction,
+    _SafeProjection,
 )
-from .topology import Topology
-from .trash_semantics import trash_identity_membership
 
 MAX_CONNECTION_LANES = 5
 
@@ -57,6 +57,7 @@ class PrerequisitePlan:
     """One shared role and candidate prescription per queried prerequisite."""
 
     found: jnp.ndarray
+    finesse: jnp.ndarray
     kinds: jnp.ndarray
     owners: jnp.ndarray
     candidate_card_ids: jnp.ndarray
@@ -270,6 +271,7 @@ def resolve_prerequisites(
     finesse_cards = jnp.where(candidate_axis == 0, finesse_card[..., None, None], -1)
     return PrerequisitePlan(
         found=prompt | use_finesse,
+        finesse=use_finesse,
         kinds=kinds.astype(jnp.int8),
         owners=jnp.where(use_finesse, finesse_owner[..., None], owners).astype(
             jnp.int8
@@ -319,7 +321,9 @@ def connection_plan(
         summary, pre, required_bits, focus_ids, target, topology, context
     )
     all_found = jnp.all(~needed | plan.found, axis=-1)
-    trash = jnp.take_along_axis(trash_identity_membership(summary), identity, axis=1)
+    trash = jnp.take_along_axis(
+        trash_identity_membership(summary, pre.focus_card_id), identity, axis=1
+    )
     valid = lane_supported & (gap > 0) & (gap <= MAX_PREREQUISITES) & ~trash & all_found
     return ConnectionPlan(
         identity=identity.astype(jnp.int8),

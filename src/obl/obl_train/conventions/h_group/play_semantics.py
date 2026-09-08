@@ -61,7 +61,8 @@ def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
         view.hand_card_ids, view.card_notes.ready_masks, card_ids
     )
     return PlayReasons(
-        known_playable=_known_playable(view, beliefs),
+        known_playable=_known_playable(view, beliefs)
+        & ((beliefs & notes[..., int(CardNoteKind.TRASH)]) == 0),
         direct=ready[..., 0] != 0,
         prompt=ready[..., 1] != 0,
         finesse=ready[..., 2] != 0,

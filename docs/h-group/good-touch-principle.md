@@ -13,7 +13,7 @@ urgent focus, but it cannot override a Bad Touch on the focus itself.
 ## What Counts as Trash
 
 - Trash is a property of a card.
-- A card is considered trash if it can never play on the stacks or if two or more copies of the card are currently _Clued_.
+- A card is considered trash if it can never play on the stacks or if another card is independently promised to supply its useful copy. That promise does not make the promised card itself Trash.
 - Since we play with _Good Touch Principle_, we intentionally avoid touching trash cards.
 - In rare cases, it can be possible for a card to be both _playable_ and trash at the same time.
 
@@ -30,6 +30,37 @@ deduction holds only when no surviving comparison allows an additional useful
 copy. These comparisons do not change literal Grounded knowledge or the card's
 actual positive meaning; the full mechanics are in the
 [runtime contract](../reference/h-group-runtime-contract.md#batched-capacitated-grounding).
+
+**A unique useful focus with Trash side cards:**
+
+A clue can follow _Good Touch Principle_ when the receiver can infer exactly
+one useful identity for an unambiguous focus and every other touched card is
+Trash. All interpretations compatible with the receiver's knowledge must agree
+on that identity and focused card. The giver seeing the cards is not enough.
+The focus must still have a valid Play or Save meaning.
+
+For example, with G1 already played, Cathy receives a rank-2 clue focused on
+her G2. R2, Y2, and W2 have also played, and Donald has an independently
+promised B2. Cathy can therefore identify G2 as the only useful identity.
+The focus reserves that useful copy, so a touched side card is Trash even if
+it could also be G2.
+This also permits touching two actual G2s: the focused copy keeps its Play
+meaning, and the other copy is redundant. Already-played cards, cards blocked
+by exhausted lower ranks, and independently promised duplicates all contribute
+to the same Trash calculation.
+
+Grounded knowledge retains physical possibilities. For a side R2 with the
+following grounded possibilities, its notes are:
+
+```text
+Card 2 (R2):
+  Grounded: R2,Y2,G2,W2
+  Trash: R2,Y2,G2,W2
+```
+
+There is no additional trash-status label. This exception does not permit
+ordinary duplicate touches, such as the two G3s in Question 4: the receiver
+still has multiple useful identities compatible with those clues.
 
 - In the example below:
   - Alice wants to give a _Play Clue_ to the red 2.

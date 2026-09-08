@@ -31,17 +31,17 @@ from .perspective_state import (
     clear_good_touch_cards,
     condition_revealed_variants,
     merge_variants,
-    retain_variants,
     restrict_variant_guards,
+    retain_variants,
 )
 from .play_semantics import ordinary_play_supported, play_reasons, response_priority
-from .profile_evidence import (
-    _ProfiledClassification,
-    _profile_evidence,
-)
 
 # Preserve the existing card-note projection import used by boundary checks.
 from .profile_evidence import _profile_card_notes  # noqa: F401
+from .profile_evidence import (
+    _profile_evidence,
+    _ProfiledClassification,
+)
 from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
 from .topology import Topology
 from .types import (
@@ -52,10 +52,10 @@ from .types import (
     MAX_OBSERVER_VARIANTS,
     ActionKind,
     CardNoteKind,
-    _CluePromiseProjection,
     HSMClassification,
     HSMState,
     HSMUpdate,
+    _CluePromiseProjection,
     _PreAction,
     _SafeProjection,
 )
@@ -81,6 +81,7 @@ class _ClassificationWork(NamedTuple):
     variants: _VariantWork
     shape: tuple[int, int, int]
     result: HSMClassification
+    minimum_value: jax.Array
 
 
 def _flatten_views(views: _SafeProjection, action_width: int) -> _SafeProjection:
@@ -423,9 +424,19 @@ def _reduce_variants(
     )
 
 
+def _action_minimum_value(clue_values: jax.Array, actions: _ActionFacts) -> jax.Array:
+    """Gather minimum value for each requested clue action."""
+
+    batch = jnp.arange(actions.actor.shape[0])[:, None]
+    target = jnp.clip(actions.target_player, 0, clue_values.shape[1] - 1)
+    component = actions.clue_value + jnp.where(actions.clue_is_color, 0, 5)
+    values = clue_values[batch, target, jnp.clip(component, 0, 9)]
+    return (actions.action_kind >= int(ActionKind.REVEAL_COLOR)) & values
+
+
 def _action_context(
     views: _SafeProjection, actions: _ActionFacts, topology: Topology
-) -> tuple[GoodTouchContext, jax.Array]:
+) -> tuple[GoodTouchContext, jax.Array, jax.Array]:
     """Expand current Good Touch and Early Game facts over candidate actions."""
 
     action_shape = actions.actor.shape
@@ -436,7 +447,9 @@ def _action_context(
         actions.actor[:, :1], views.variant_active.shape
     ).reshape(-1)
     boundary_pre = _boundary_pre(boundary_view, boundary_actor)
-    boundary_context = good_touch_context(boundary_view, boundary_pre)
+    boundary_context = good_touch_context(
+        boundary_view, boundary_pre, variant_count=variant_limit
+    )
     alternatives = early_alternative_exists(
         boundary_view,
         boundary_pre,
@@ -444,7 +457,9 @@ def _action_context(
         boundary_context,
         views.variant_active.shape,
     )
-    qualifying = jnp.broadcast_to(alternatives[:, None], views.variant_active.shape)
+    qualifying = jnp.broadcast_to(
+        alternatives.qualifying_alternative[:, None], views.variant_active.shape
+    )
     qualifying = jnp.broadcast_to(
         qualifying[:, None],
         (action_shape[0], action_shape[1], variant_limit),
@@ -456,7 +471,11 @@ def _action_context(
         return expanded.reshape((action_count * variant_limit,) + value.shape[1:])
 
     context = jax.tree.map(expand, boundary_context)
-    return context, qualifying
+    return (
+        context,
+        qualifying,
+        _action_minimum_value(alternatives.clue_minimum_value, actions),
+    )
 
 
 def _condition_action_clues(
@@ -506,7 +525,7 @@ def _classify_action_matrix(
         all_outer=all_outer,
         variant_limit=variant_limit,
     )
-    context, qualifying = _action_context(views, actions, topology)
+    context, qualifying, minimum_value = _action_context(views, actions, topology)
     pre = _build_pre(views, actions, legal_mask)
     analysis = analyze_clue(pre.view, pre, topology, context)
     analysis, clue_projection = _condition_action_clues(
@@ -527,7 +546,7 @@ def _classify_action_matrix(
         good_touch_playable,
     )
     return _ClassificationWork(
-        views, variants, shape, _reduce_variants(variants, shape)
+        views, variants, shape, _reduce_variants(variants, shape), minimum_value
     )
 
 

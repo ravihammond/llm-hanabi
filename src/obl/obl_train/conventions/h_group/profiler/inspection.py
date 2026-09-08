@@ -440,6 +440,7 @@ def _clue_explanations(
             "facts": (
                 _status("Good Touch", rule_follows[int(RuleKind.GOOD_TOUCH)]),
                 _status("Save Principle", rule_follows[int(RuleKind.SAVE_PRINCIPLE)]),
+                _status("Minimum Value", bool(evidence.minimum_value[0, action_id])),
             ),
         },
     )
@@ -488,6 +489,29 @@ def _action_rows(
     return tuple(rows)
 
 
+def _action_evidence(evidence: Any, action_id: int) -> dict[str, bool]:
+    """Project retained Boolean action facts without recalculating semantics."""
+
+    return {
+        field: bool(getattr(evidence, field)[0, action_id])
+        for field in (
+            "capacity_overflow",
+            "known_trash",
+            "chop",
+            "direct_route",
+            "prompt_route",
+            "finesse_route",
+            "good_touch",
+            "save_principle",
+            "play_meaning",
+            "five_save_meaning",
+            "two_save_meaning",
+            "critical_save_meaning",
+            "minimum_value",
+        )
+    }
+
+
 def _action_row(
     action_id: int,
     result: Any,
@@ -521,22 +545,11 @@ def _action_row(
         ),
         "follows": bool(result.follows[0, action_id]),
         "violations": bool(result.violations[0, action_id]),
-        "capacity_overflow": bool(evidence.capacity_overflow[0, action_id]),
+        **_action_evidence(evidence, action_id),
         "rule_follows": rule_follows,
         "rule_violations": rule_violations,
-        "known_trash": bool(evidence.known_trash[0, action_id]),
-        "chop": bool(evidence.chop[0, action_id]),
         "focus_card_id": int(evidence.focus_card_id[0, action_id]),
         "focus_slot": int(evidence.focus_slot[0, action_id]),
-        "direct_route": bool(evidence.direct_route[0, action_id]),
-        "prompt_route": bool(evidence.prompt_route[0, action_id]),
-        "finesse_route": bool(evidence.finesse_route[0, action_id]),
-        "good_touch": bool(evidence.good_touch[0, action_id]),
-        "save_principle": bool(evidence.save_principle[0, action_id]),
-        "play_meaning": bool(evidence.play_meaning[0, action_id]),
-        "five_save_meaning": bool(evidence.five_save_meaning[0, action_id]),
-        "two_save_meaning": bool(evidence.two_save_meaning[0, action_id]),
-        "critical_save_meaning": bool(evidence.critical_save_meaning[0, action_id]),
         "explanations": explanations,
         "relationships": relationships,
     }

@@ -338,9 +338,12 @@ identity. Readiness determines which candidate the owner should try next.
 _Avoid_: Whole Play Connection, possible-world row
 
 **Minimum Clue Value Principle (MCVP)**:
-A historical semantic option that is absent from the production forward HSM.
-There is no runtime field or rule branch that can enable it.
-_Avoid_: Default-off current option, Good Touch alias
+The requirement that a clue get at least one previously ungotten useful card,
+including a recipient side card or a new Finesse connector. Minimum Value
+states whether the clue meets this requirement in every surviving interpretation
+of the giver's knowledge. A useful re-clue may fail this minimum even when it
+communicates a new play or Prompt on already gotten cards.
+_Avoid_: Clue legality, Good Touch alias, numerical clue score
 
 ## HSM profiler
 

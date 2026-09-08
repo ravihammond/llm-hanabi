@@ -51,8 +51,13 @@ is explicit, sticky in persistent state, and cannot be converted into a
 semantic classification.
 
 Two-, three-, four-, and five-player standard Hanabi compile separately with
-their own hand size and action width. MCVP is absent from runtime configuration
-and semantics.
+their own hand size and action width. MCVP has no configuration switch or
+global clue-classification rule. A private Minimum Value Boolean independently
+records whether a clue gets a new useful card in every surviving interpretation.
+Its only runtime effect is that an otherwise following clue blocks the first
+non-Trash chop discard only when it also meets Minimum Value. Low-value clues
+retain their existing Follow/Violation classification. This adds no persistent
+state or public classification mask.
 
 Runtime HSM code performs no corpus, deck, seat, legality, chronology, or
 semantic-parity verification. Tests and offline validation own those proofs.

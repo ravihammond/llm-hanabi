@@ -395,8 +395,18 @@ def test_trash_is_relative_to_each_modeled_owner() -> None:
     )
     topology = Topology.standard(3)
     machine = HSM(topology)
+    state = machine.initialize(authority)
+    state = state.replace(
+        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(
+            state.hand_card_ids[0, 2, 0]
+        ),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
+            sum(1 << identity for identity in range(0, 25, 5))
+        ),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(7),
+    )
     views, _ = _project_safe_actions(
-        machine.initialize(authority),
+        state,
         authority,
         jnp.asarray([[0]], dtype=jnp.int32),
         topology,

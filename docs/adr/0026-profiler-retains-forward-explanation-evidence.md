@@ -26,8 +26,14 @@ the next bounded state. Training cannot request, carry, or receive profiler
 evidence. The profiler projection invokes `_classify_action_matrix` exactly
 once and cannot rerun semantic evaluation for presentation.
 
+Clue evidence includes a private Minimum Value Boolean independent of final
+Follow. Both human and JSON reports expose that same universally reduced value
+in every game phase. The classifier's Early Game gate consumes the same value;
+presentation adds no second calculation or public classification mask.
+
 This amendment does not permit replay-and-solve history, hypothetical
-candidate states or transitions, MCVP, exact search, a second semantic
-implementation, a second semantic evaluation, or rich training outputs.
+candidate states or transitions, global MCVP enforcement, exact search, a
+second semantic implementation, a second semantic evaluation, or rich training
+outputs.
 Capacity overflow remains explicit operational evidence and cannot be turned
 into a semantic classification.

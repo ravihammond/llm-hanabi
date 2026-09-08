@@ -9,6 +9,7 @@ from .perspective_state import _variant_membership
 from .promise_constraints import apply_prompt_group
 from .route_state import gather_card_values, remaining_prerequisites
 from .route_projection import RouteProjection, project_routes
+from .trash_semantics import trash_masks
 from .types import (
     FULL_IDENTITY_MASK,
     MAX_CARDS,
@@ -299,7 +300,6 @@ def condition_card_notes(
 ) -> _CardNoteProjection:
     """Condition raw meanings and derive card-specific Trash."""
 
-    physical_trash = grounded_masks & trash_identity_masks[..., None]
     possible, useful = (
         (jnp.zeros_like(grounded_masks), jnp.zeros_like(grounded_masks))
         if redundancy_masks is None
@@ -307,7 +307,6 @@ def condition_card_notes(
     )
     possible = jnp.where(active[..., None], possible, jnp.uint32(0))
     useful = jnp.where(active[..., None], useful, jnp.uint32(0))
-    convention_trash = grounded_masks & possible & ~useful
     convention_enabled = active[..., None, None]
     reasons = jnp.where(
         convention_enabled,
@@ -325,7 +324,7 @@ def condition_card_notes(
     )
     reasons = reasons.at[..., int(CardNoteKind.GROUNDED)].set(grounded_masks)
     reasons = reasons.at[..., int(CardNoteKind.TRASH)].set(
-        physical_trash | jnp.where(active[..., None], convention_trash, jnp.uint32(0))
+        trash_masks(grounded_masks, trash_identity_masks[..., None], possible, useful)
     )
     return _CardNoteProjection(
         masks=reasons,

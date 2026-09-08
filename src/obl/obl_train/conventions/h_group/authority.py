@@ -210,8 +210,6 @@ def _project_safe_views(
         owner_domains,
         physical,
         public_copy_capacities(public_fireworks, public_discards),
-        owner_gotten,
-        gotten,
         public_fireworks,
         public_discards,
         subject,

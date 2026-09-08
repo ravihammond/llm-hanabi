@@ -4,14 +4,32 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from .route_state import gather_card_values
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COPY_COUNTS,
+    MAX_CARDS,
     NUM_IDENTITIES,
     CardNoteKind,
     _SafeProjection,
 )
-from .route_state import card_owner_and_slot
+
+
+def trash_masks(
+    grounded: jnp.ndarray,
+    established_trash: jnp.ndarray,
+    possible: jnp.ndarray,
+    useful: jnp.ndarray,
+) -> jnp.ndarray:
+    """Combine established Trash with possible but unusable target identities."""
+
+    return grounded & (established_trash | (possible & ~useful))
+
+
+def all_identities_are_trash(support: jnp.ndarray, trash: jnp.ndarray) -> jnp.ndarray:
+    """Require nonempty support entirely covered by established Trash."""
+
+    return (support != 0) & ((support & ~trash) == 0)
 
 
 def known_trash_by_slot(summary: _SafeProjection) -> jnp.ndarray:
@@ -19,11 +37,7 @@ def known_trash_by_slot(summary: _SafeProjection) -> jnp.ndarray:
 
     support = summary.semantic_identity_masks
     trash = summary.card_notes.masks[..., int(CardNoteKind.TRASH)]
-    return (
-        (summary.hand_card_ids >= 0)
-        & (support != 0)
-        & ((support & ~trash) == 0)
-    )
+    return (summary.hand_card_ids >= 0) & all_identities_are_trash(support, trash)
 
 
 def unreachable_identity_mask(
@@ -52,59 +66,21 @@ def unreachable_identity_mask(
     )
 
 
-def known_duplicate_from_masks(
-    hand_card_ids: jnp.ndarray,
-    gotten: jnp.ndarray,
-    known_masks: jnp.ndarray,
-) -> jnp.ndarray:
-    """Pack duplicated gotten identities from one observer's current masks."""
-
-    exact = (known_masks != 0) & (known_masks & (known_masks - jnp.uint32(1)) == 0)
-    card_owner, _ = card_owner_and_slot(hand_card_ids)
-    live_gotten = (card_owner >= 0) & gotten & exact
-    copies = jnp.sum(
-        live_gotten[:, :, None]
-        & (known_masks[:, :, None] == IDENTITY_BITS[None, None, :]),
-        axis=1,
-        dtype=jnp.int8,
-    )
-    return jnp.bitwise_or.reduce(
-        jnp.where(copies >= 2, IDENTITY_BITS[None, :], jnp.uint32(0)),
-        axis=-1,
-    )
-
-
-def current_trash_identity_mask(
-    hand_card_ids: jnp.ndarray,
-    gotten: jnp.ndarray,
-    known_masks: jnp.ndarray,
-    fireworks: jnp.ndarray,
-    discards: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return current public-unreachable and observer-known duplicate identities."""
-
-    return unreachable_identity_mask(fireworks, discards) | known_duplicate_from_masks(
-        hand_card_ids, gotten, known_masks
-    )
-
-
 def trash_identity_mask(
     summary: _SafeProjection,
+    card_ids: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return packed unreachable and observer-known duplicate identities."""
+    """Gather each card owner's Trash across arbitrary leading query axes."""
 
-    return current_trash_identity_mask(
-        summary.hand_card_ids,
-        summary.gotten,
-        summary.subject_identity_masks,
-        summary.public_fireworks,
-        summary.public_discards,
-    )
+    masks = summary.card_notes.masks[..., int(CardNoteKind.TRASH)]
+    gathered = gather_card_values(summary.hand_card_ids, masks, card_ids)
+    return jnp.where(card_ids < MAX_CARDS, gathered, jnp.uint32(0))
 
 
 def trash_identity_membership(
     summary: _SafeProjection,
+    card_ids: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Expand the current observer's complete Trash mask over identities."""
+    """Expand each queried card's Trash mask over the identity axis."""
 
-    return (trash_identity_mask(summary)[:, None] & IDENTITY_BITS[None, :]) != 0
+    return (trash_identity_mask(summary, card_ids)[..., None] & IDENTITY_BITS) != 0
