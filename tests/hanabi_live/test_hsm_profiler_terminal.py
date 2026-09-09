@@ -14,6 +14,7 @@ from websockets.sync.client import connect
 
 
 def _descriptor(launch_url: str) -> dict:
+    """Read the public terminal descriptor from its browser bootstrap."""
     with urlopen(launch_url, timeout=2) as response:
         html = response.read().decode()
     assignment = re.search(r"window\.name=(.*);location\.replace", html)
@@ -22,6 +23,7 @@ def _descriptor(launch_url: str) -> dict:
 
 
 def _replay(connection) -> tuple[dict, bytes, dict]:
+    """Receive one complete transcript replay and its boundary metadata."""
     while True:
         message = connection.recv(timeout=2)
         if isinstance(message, str):
@@ -37,6 +39,7 @@ def _replay(connection) -> tuple[dict, bytes, dict]:
 
 
 def _receive_until(connection, marker: bytes) -> bytes:
+    """Collect terminal output through the requested byte marker."""
     output = bytearray()
     while marker not in output:
         message = connection.recv(timeout=2)
@@ -46,6 +49,7 @@ def _receive_until(connection, marker: bytes) -> bytes:
 
 
 def _receive_until_pattern(connection, pattern: bytes, initial: bytes = b"") -> bytes:
+    """Extend a transcript until it contains the requested output pattern."""
     output = bytearray(initial)
     while re.search(pattern, output) is None:
         message = connection.recv(timeout=2)
@@ -58,13 +62,14 @@ def test_profiler_terminal_starts_turn_zero_in_an_interactive_shell(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Initial output proves execution rather than echoing the queued command."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
     target = "http://127.0.0.1:1212/join/local-human"
     with BrowserTerminal(repository_root=tmp_path, profiler=True) as terminal:
         terminal.reset_sessions()
-        terminal.start_session(0, ("printf", "__TURN_ZERO__"))
+        terminal.start_session(0, ("printf", "\\002%s\\003", "__TURN_ZERO__"))
         descriptor = _descriptor(terminal.launch_url(target))
         with connect(
             descriptor["endpoint"],
@@ -73,21 +78,21 @@ def test_profiler_terminal_starts_turn_zero_in_an_interactive_shell(
             compression=None,
         ) as connection:
             start, replay, end = _replay(connection)
-            if b"__TURN_ZERO__" not in replay:
-                message = connection.recv(timeout=2)
-                assert isinstance(message, bytes)
-                replay += message
+            completed = b"\x02__TURN_ZERO__\x03"
+            if completed not in replay:
+                replay += _receive_until(connection, completed)
 
     assert descriptor["mode"] == "hsm-profiler"
     assert start == {"type": "replay-start", "generation": 1, "boundary": 0}
     assert end == {"type": "replay-end", "generation": 1, "boundary": 0}
-    assert b"__TURN_ZERO__" in replay
+    assert completed in replay
 
 
 def test_profiler_terminal_switches_between_concurrent_persistent_sessions(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Navigation selects retained shells while their commands run independently."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -134,6 +139,7 @@ def test_profiler_terminal_reset_replaces_same_numbered_sessions(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Restart replaces a boundary's process and transcript with a new generation."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -184,6 +190,7 @@ def test_profiler_terminal_answers_unavailable_boundaries_with_latest_floor(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Missing reports select the latest available earlier boundary."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -227,6 +234,7 @@ def test_profiler_terminal_does_not_show_a_future_boundary_without_a_floor(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """A requested early boundary cannot expose a later report."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -257,6 +265,7 @@ def test_profiler_terminal_keeps_failed_commands_interactive_and_resizes_all(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Command failure leaves an interactive shell with the current terminal size."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -296,6 +305,7 @@ def test_profiler_terminal_reconnects_to_hidden_output_without_rerunning(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Reconnection restores output produced while another terminal was selected."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -305,7 +315,11 @@ def test_profiler_terminal_reconnects_to_hidden_output_without_rerunning(
         terminal.start_session(0, ("printf", "__VISIBLE__"))
         terminal.start_session(
             1,
-            ("sh", "-c", "sleep 0.1; printf __HIDDEN_ONCE__"),
+            (
+                "sh",
+                "-c",
+                "echo executed >> execution.log; sleep 0.1; printf __HIDDEN_ONCE__",
+            ),
         )
         descriptor = _descriptor(terminal.launch_url(target))
         with connect(
@@ -330,12 +344,14 @@ def test_profiler_terminal_reconnects_to_hidden_output_without_rerunning(
 
     assert hidden.count(b"__HIDDEN_ONCE__") == 2
     assert reconnected.count(b"__HIDDEN_ONCE__") == 2
+    assert (tmp_path / "execution.log").read_text().splitlines() == ["executed"]
 
 
 def test_profiler_terminal_rejects_invalid_boundary_selection(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Malformed boundary selections close the connection with a protocol error."""
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -398,7 +414,6 @@ def test_profiler_reset_avoids_fork_after_jax_initialization(
     assert start == {"type": "replay-start", "generation": 2, "boundary": 0}
     assert b"__REPLACEMENT__" in output
     assert not any(
-        item.category is RuntimeWarning
-        and "os.fork() was called" in str(item.message)
+        item.category is RuntimeWarning and "os.fork() was called" in str(item.message)
         for item in caught
     )

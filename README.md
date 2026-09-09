@@ -16,3 +16,37 @@ verification machinery, or MCVP mode.
 - [`hsm-profiler` CLI](docs/reference/hsm-profiler-cli.md)
 - [Selected Rollout Timing](docs/reference/hsm-profiler-selected-rollout-timing.md)
 - [Preset Game Corpus and Hanabi.live seed parity](docs/reference/hsm-profiler-preset-game-corpus.md)
+
+## Embedded terminal setup
+
+Hanabi.live starts normal interactive login shells with
+`HANABI_LIVE_TERMINAL=1`. To avoid repeating Conda and NVM initialization in
+these terminals, add conditional guards to your own `~/.zshrc`. The application
+does not rewrite your shell configuration.
+
+Before the existing Oh My Zsh loader, disable its automatic updates for embedded
+terminals:
+
+```zsh
+if [[ ${HANABI_LIVE_TERMINAL:-0} == 1 ]]; then
+    zstyle ':omz:update' mode disabled
+fi
+
+source "$ZSH/oh-my-zsh.sh"
+```
+
+Wrap the complete existing Conda initialization block, placing the guard outside
+its generated markers. Separately wrap the existing NVM initialization and NVM
+completion commands with the same condition:
+
+```zsh
+if [[ ${HANABI_LIVE_TERMINAL:-0} != 1 ]]; then
+    # Keep the existing initialization block here.
+fi
+```
+
+Keep the surrounding configuration and its order unchanged. Oh My Zsh's theme,
+colours, aliases, vi editing, syntax highlighting, history, and advanced completion
+remain available, including its normal completion cache. Unmarked terminals keep
+their existing initialization; embedded terminals retain inherited executable
+paths without repeating manager initialization.

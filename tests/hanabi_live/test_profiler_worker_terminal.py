@@ -25,7 +25,12 @@ def receive_output(connection, marker: bytes) -> bytes:
     """Read terminal output until the requested command has printed its marker."""
     output = bytearray()
     while marker not in output:
-        message = connection.recv(timeout=5)
+        try:
+            message = connection.recv(timeout=5)
+        except TimeoutError:
+            raise AssertionError(
+                f"Terminal did not print {marker!r}; received {bytes(output)!r}"
+            ) from None
         if isinstance(message, bytes):
             output.extend(message)
     return bytes(output)

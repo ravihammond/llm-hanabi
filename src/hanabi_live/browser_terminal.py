@@ -31,6 +31,8 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 from websockets.sync.server import ServerConnection, serve
 
+from hanabi_live._terminal_shell import shell_environment
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _LOCAL_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?")
 _JOIN_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
@@ -179,7 +181,7 @@ class BrowserTerminal:
             if turn in self._sessions:
                 return
             generation = self._generation
-        child_pid, master_fd = self._spawn_shell(environment)
+        child_pid, master_fd = self._spawn_shell(environment, initial_command=command)
         session = _Session(
             generation,
             turn,
@@ -189,7 +191,6 @@ class BrowserTerminal:
             tuple(command),
         )
         try:
-            self._write_fd(master_fd, (shlex.join(command) + "\n").encode())
             reader = threading.Thread(
                 target=self._read_session_output,
                 args=(session,),
@@ -262,14 +263,15 @@ class BrowserTerminal:
     def _spawn_shell(
         self,
         overrides: dict[str, str] | None = None,
+        *,
+        initial_command: tuple[str, ...] = (),
     ) -> tuple[int, int]:
         """Start one repository-local interactive shell without forking."""
 
         shell = os.environ.get("SHELL") or "/bin/zsh"
-        environment = os.environ.copy()
-        environment.update(TERM="xterm-256color", COLORTERM="truecolor")
-        environment.update(overrides or {})
+        environment = shell_environment(shell, overrides, initial_command)
         master_fd, slave_fd = os.openpty()
+        child_pid = None
         try:
             slave_path = os.ttyname(slave_fd)
             _set_pty_size(master_fd, rows=self._rows, cols=self._cols)
@@ -295,8 +297,12 @@ class BrowserTerminal:
                 file_actions=file_actions,
                 setsid=True,
             )
+            if initial_command and "HANABI_LIVE_INITIAL_COMMAND" not in environment:
+                self._write_fd(master_fd, (shlex.join(initial_command) + "\n").encode())
         except BaseException:
             os.close(master_fd)
+            if child_pid is not None:
+                _stop_process(child_pid)
             raise
         finally:
             os.close(slave_fd)
