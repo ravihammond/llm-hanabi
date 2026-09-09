@@ -7,13 +7,13 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from llm_hanabi.hsm_profiler.configuration import parse_args
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.authority import _project_safe_actions
 from obl.obl_train.conventions.h_group.profiler.inspection import (
     _batch,
-    _prepare_prefix,
 )
+from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.types import CardNoteKind
 
@@ -60,15 +60,14 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
 def test_belief_projection_is_independent_of_action_width() -> None:
     """Both belief stages have no candidate-action coordinate."""
 
-    environment = jaxmarl.make("hanabi", num_agents=5)
-    _, raw = environment.reset(key_from_game_seed(0))
-    topology = Topology.standard(5)
-    machine = HSM(topology)
-    state = machine.initialize(_batch(raw))
-    raw, state, _, _, _ = _prepare_prefix(
-        environment, machine, raw, state, (28, 7), runtime_key_from_game_seed(0)
+    runtime = BoundaryRuntime(
+        parse_args(["--inspect-boundary", "--num-players", "5", "--seed", "0"])
     )
-    authority = _batch(raw)
+    for action_id in (28, 7):
+        runtime.advance(action_id)
+    topology = runtime.topology
+    state = runtime.state
+    authority = _batch(runtime.authority)
     one, _ = _project_safe_actions(
         state,
         authority,

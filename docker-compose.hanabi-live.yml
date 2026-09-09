@@ -28,7 +28,7 @@ services:
       dockerfile: docker/hanabi-live.Dockerfile
       target: server
       args:
-        HANABI_LIVE_COMMIT: c789480ee0050eca0c40d79b5d4376e97a2ae640
+        HANABI_LIVE_COMMIT: bdbb34b4b064f5a9896d063e1e974fff908fc893
         HANABI_LIVE_SOURCE_FINGERPRINT: ${HANABI_LIVE_SOURCE_FINGERPRINT:-unverified}
     depends_on:
       hanabi-live-db:

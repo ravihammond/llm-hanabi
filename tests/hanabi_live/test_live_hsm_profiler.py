@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sys
+import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,21 +16,29 @@ class RecordingTerminal:
     """Record profiler terminal operations through its production seam."""
 
     operations: list[tuple] = field(default_factory=list)
+    session_directory: Path = Path("/tmp/hsm-profiler-test")
 
     def reset_sessions(self) -> None:
+        """Record replacement of the terminal attempt."""
         self.operations.append(("reset",))
 
-    def start_session(self, turn: int, command: tuple[str, ...]) -> None:
-        self.operations.append(("start", turn, command))
+    def start_session(
+        self, turn, command: tuple[str, ...], *, environment=None
+    ) -> None:
+        """Record boundary launches; worker launches have separate integration coverage."""
+        if turn != "worker":
+            self.operations.append(("start", turn, command))
 
 
 def test_created_game_opens_turn_zero_profiler_session() -> None:
+    """Created game opens turn zero profiler session."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     created = object()
 
     class ControlClient:
         def create_single_game(self, payload: dict) -> object:
+            """Return the simulated authority creation response."""
             assert payload["game"]["game_seed"] == 0
             return created
 
@@ -50,29 +60,22 @@ def test_created_game_opens_turn_zero_profiler_session() -> None:
         (
             "start",
             0,
-            (
-                "uv",
-                "run",
-                "hsm-profiler",
-                "--inspect-boundary",
-                "--preset-actions",
-                "",
-                "--num-players",
-                "5",
-                "--seed",
-                "0",
-                "--turn",
-                "0",
+            tuple(
+                shlex.split(
+                    "uv run hsm-profiler --inspect-boundary --preset-actions '' --num-players 5 --seed 0 --turn 0"
+                )
             ),
         ),
     ]
 
 
 def test_created_game_uses_the_control_planes_authoritative_seed() -> None:
+    """Created game uses the control planes authoritative seed."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return SimpleNamespace(game_seed=41)
 
     terminal = RecordingTerminal()
@@ -91,6 +94,7 @@ def test_created_game_uses_the_control_planes_authoritative_seed() -> None:
 
 
 def test_status_opens_every_new_decision_with_the_complete_action_prefix() -> None:
+    """Status opens every new decision with the complete action prefix."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     status = {
@@ -103,9 +107,11 @@ def test_status_opens_every_new_decision_with_the_complete_action_prefix() -> No
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             assert game_id == "game-0"
             return status
 
@@ -126,43 +132,26 @@ def test_status_opens_every_new_decision_with_the_complete_action_prefix() -> No
         (
             "start",
             1,
-            (
-                "uv",
-                "run",
-                "hsm-profiler",
-                "--inspect-boundary",
-                "--preset-actions",
-                "28",
-                "--num-players",
-                "5",
-                "--seed",
-                "0",
-                "--turn",
-                "1",
+            tuple(
+                shlex.split(
+                    "uv run hsm-profiler --inspect-boundary --preset-actions 28 --num-players 5 --seed 0 --turn 1"
+                )
             ),
         ),
         (
             "start",
             2,
-            (
-                "uv",
-                "run",
-                "hsm-profiler",
-                "--inspect-boundary",
-                "--preset-actions",
-                "28,6",
-                "--num-players",
-                "5",
-                "--seed",
-                "0",
-                "--turn",
-                "2",
+            tuple(
+                shlex.split(
+                    "uv run hsm-profiler --inspect-boundary --preset-actions 28,6 --num-players 5 --seed 0 --turn 2"
+                )
             ),
         ),
     ]
 
 
 def test_each_status_recomputes_the_complete_authoritative_action_prefix() -> None:
+    """Each status recomputes the complete authoritative action prefix."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     statuses = [
@@ -185,9 +174,11 @@ def test_each_status_recomputes_the_complete_authoritative_action_prefix() -> No
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return statuses.pop(0)
 
     terminal = RecordingTerminal()
@@ -211,6 +202,7 @@ def test_each_status_recomputes_the_complete_authoritative_action_prefix() -> No
 def test_repeated_and_terminal_statuses_do_not_open_duplicate_or_final_sessions(
     terminal_reason: str,
 ) -> None:
+    """Repeated and terminal statuses do not open duplicate or final sessions."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     statuses = [
@@ -238,9 +230,11 @@ def test_repeated_and_terminal_statuses_do_not_open_duplicate_or_final_sessions(
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return statuses.pop(0)
 
     terminal = RecordingTerminal()
@@ -272,6 +266,7 @@ def test_internal_termination_keeps_the_last_real_decision_boundary(
     internal_type: int,
     terminal_reason: str,
 ) -> None:
+    """Internal termination keeps the last real decision boundary."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     status = {
@@ -287,9 +282,11 @@ def test_internal_termination_keeps_the_last_real_decision_boundary(
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return status
 
     terminal = RecordingTerminal()
@@ -317,6 +314,7 @@ def test_internal_termination_keeps_the_last_real_decision_boundary(
 
 
 def test_live_actions_use_canonical_clue_geometry_and_compacted_hand_slots() -> None:
+    """Live actions use canonical clue geometry and compacted hand slots."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     status = {
@@ -332,9 +330,11 @@ def test_live_actions_use_canonical_clue_geometry_and_compacted_hand_slots() -> 
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return status
 
     terminal = RecordingTerminal()
@@ -352,24 +352,16 @@ def test_live_actions_use_canonical_clue_geometry_and_compacted_hand_slots() -> 
     assert terminal.operations[-1] == (
         "start",
         5,
-        (
-            "uv",
-            "run",
-            "hsm-profiler",
-            "--inspect-boundary",
-            "--preset-actions",
-            "2,17,32,6,7",
-            "--num-players",
-            "4",
-            "--seed",
-            "7",
-            "--turn",
-            "5",
+        tuple(
+            shlex.split(
+                "uv run hsm-profiler --inspect-boundary --preset-actions 2,17,32,6,7 --num-players 4 --seed 7 --turn 5"
+            )
         ),
     )
 
 
 def test_actor_seat_uses_the_authoritative_turn_index() -> None:
+    """Actor seat uses the authoritative turn index."""
     from hanabi_live.live_hsm_profiler import LiveHsmProfiler
 
     terminal = RecordingTerminal()
@@ -395,12 +387,14 @@ def test_actor_seat_uses_the_authoritative_turn_index() -> None:
 
 
 def test_six_player_game_is_rejected_before_control_plane_mutation() -> None:
+    """Six player game is rejected before control plane mutation."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     create_calls = 0
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             nonlocal create_calls
             create_calls += 1
             return object()
@@ -422,12 +416,14 @@ def test_six_player_game_is_rejected_before_control_plane_mutation() -> None:
 
 
 def test_pregame_table_is_rejected_before_control_plane_mutation() -> None:
+    """Pregame table is rejected before control plane mutation."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     create_calls = 0
 
     class ControlClient:
         def create_pregame_table(self, _payload: dict) -> object:
+            """Record a Pregame Table creation request."""
             nonlocal create_calls
             create_calls += 1
             return object()
@@ -452,15 +448,18 @@ def test_pregame_table_is_rejected_before_control_plane_mutation() -> None:
 def test_successful_restart_discards_old_sessions_and_opens_new_turn_zero(
     restart_seed: int,
 ) -> None:
+    """Successful restart discards old sessions and opens new turn zero."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     restarted = {"current_game_index": 1, "game_seed": 9}
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return {
                 "actions": [
                     {"turn_index": 0, "type": 3, "target": 1, "value": 1},
@@ -469,6 +468,7 @@ def test_successful_restart_discards_old_sessions_and_opens_new_turn_zero(
             }
 
         def restart_single_game(self, game_id: str, payload: dict) -> dict:
+            """Return the accepted authority replacement response."""
             assert game_id == "game-7"
             assert payload["game_seed"] == restart_seed
             return restarted
@@ -495,25 +495,18 @@ def test_successful_restart_discards_old_sessions_and_opens_new_turn_zero(
         (
             "start",
             0,
-            (
-                "uv",
-                "run",
-                "hsm-profiler",
-                "--inspect-boundary",
-                "--preset-actions",
-                "",
-                "--num-players",
-                "5",
-                "--seed",
-                str(restart_seed),
-                "--turn",
-                "0",
+            tuple(
+                shlex.split(
+                    "uv run hsm-profiler --inspect-boundary --preset-actions '' "
+                    f"--num-players 5 --seed {restart_seed} --turn 0"
+                )
             ),
         ),
     ]
 
 
 def test_one_session_start_failure_does_not_interrupt_gameplay_or_later_turns() -> None:
+    """One session start failure does not interrupt gameplay or later turns."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     statuses = [
@@ -533,16 +526,21 @@ def test_one_session_start_failure_does_not_interrupt_gameplay_or_later_turns() 
     ]
 
     class FailingTerminal(RecordingTerminal):
-        def start_session(self, turn: int, command: tuple[str, ...]) -> None:
-            super().start_session(turn, command)
+        def start_session(
+            self, turn, command: tuple[str, ...], *, environment=None
+        ) -> None:
+            """Fail one shell launch at the external process boundary."""
+            super().start_session(turn, command, environment=environment)
             if turn == 1:
                 raise OSError("turn one terminal failed")
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return statuses.pop(0)
 
     terminal = FailingTerminal()
@@ -571,6 +569,7 @@ def test_one_session_start_failure_does_not_interrupt_gameplay_or_later_turns() 
 def test_status_mapping_failure_is_logged_without_interrupting_gameplay(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Status mapping failure is logged without interrupting gameplay."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     status = {
@@ -582,9 +581,11 @@ def test_status_mapping_failure_is_logged_without_interrupting_gameplay(
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return status
 
     terminal = RecordingTerminal()
@@ -606,6 +607,7 @@ def test_status_mapping_failure_is_logged_without_interrupting_gameplay(
 def test_deck_exhaustion_does_not_invent_card_orders(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Deck exhaustion does not invent card orders."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     actions = [
@@ -617,9 +619,11 @@ def test_deck_exhaustion_does_not_invent_card_orders(
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return status
 
     terminal = RecordingTerminal()
@@ -652,13 +656,16 @@ def test_every_supported_topology_uses_its_standard_hand_size(
     card_order: int,
     expected_action_id: int,
 ) -> None:
+    """Every supported topology uses its standard hand size."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
         def get_session_status(self, _game_id: str) -> dict:
+            """Return the next authoritative history snapshot."""
             return {
                 "actions": [
                     {
@@ -689,12 +696,14 @@ def test_every_supported_topology_uses_its_standard_hand_size(
 
 
 def test_live_orchestration_invokes_the_installed_process_without_hsm_imports() -> None:
+    """Live orchestration invokes the installed process without hsm imports."""
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
     before = set(sys.modules)
 
     class ControlClient:
         def create_single_game(self, _payload: dict) -> object:
+            """Return the simulated authority creation response."""
             return object()
 
     terminal = RecordingTerminal()

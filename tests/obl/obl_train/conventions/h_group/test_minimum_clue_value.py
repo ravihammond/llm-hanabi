@@ -7,23 +7,22 @@ from functools import lru_cache, partial
 
 import jax
 import jax.numpy as jnp
-import jaxmarl
 import pytest
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from llm_hanabi.hsm_profiler.configuration import parse_args
 from obl.obl_train.conventions.h_group import HSM
 from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
 from obl.obl_train.conventions.h_group.profiler.inspection import (
     _acting_legal,
     _batch,
     _environment_actions,
-    _prepare_prefix,
 )
 from obl.obl_train.conventions.h_group.profiler.report import (
     BoundaryReport,
     structured_boundary,
 )
 from obl.obl_train.conventions.h_group.profiler.text import render_boundary
+from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.types import RouteKind
 from tests.obl.obl_train.conventions.h_group.test_connection_lifecycle import (
@@ -441,13 +440,13 @@ def test_four_player_clue_value_uses_absolute_recipient_in_all_phases(early_game
 def test_real_first_chop_matches_candidate_and_ends_actor_early_game():
     """The actual turn-12 discard agrees with inspection and advances its phase."""
 
-    environment = jaxmarl.make("hanabi", num_agents=5)
-    _, raw = environment.reset(key_from_game_seed(0))
-    machine = HSM(Topology.standard(5))
-    state = machine.initialize(_batch(raw))
-    raw, state, rng, _, _ = _prepare_prefix(
-        environment, machine, raw, state, _TEMPO_PREFIX, runtime_key_from_game_seed(0)
+    runtime = BoundaryRuntime(
+        parse_args(["--inspect-boundary", "--num-players", "5", "--seed", "0"])
     )
+    for action_id in _TEMPO_PREFIX:
+        runtime.advance(action_id)
+    environment, machine = runtime.environment, runtime.machine
+    raw, state, rng = runtime.authority, runtime.state, runtime.rng
     actor, roster, legal = _acting_legal(environment, raw)
     assert bool(legal[0])
     candidate = jax.jit(machine.evaluate_actions)(

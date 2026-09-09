@@ -6,17 +6,6 @@ from obl.obl_train.hanabi_render import iter_seats
 
 from .report import BoundaryReport, RolloutReport
 
-MAJOR_REPORT_SECTIONS = (
-    "RUN CONTEXT",
-    "GAME STATE",
-    "BELIEF",
-    "ACTIONS",
-    "TIMED TURNS",
-    "TIMING SUMMARY",
-    "GAME COMPLETION",
-    "TECHNICAL APPENDIX",
-)
-
 
 def _seconds(value: float) -> str:
     """Render a measured duration consistently."""
@@ -66,9 +55,7 @@ def _belief_lines(report: BoundaryReport) -> list[str]:
         for belief in report.beliefs:
             if belief["seat"] != seat:
                 continue
-            lines.append(
-                f"Card {belief['hand_slot']} ({belief['physical']}):"
-            )
+            lines.append(f"Card {belief['hand_slot']} ({belief['physical']}):")
             lines.extend(
                 f"  {note['label']}: {note['possibilities']}"
                 for note in belief["notes"]
@@ -76,9 +63,8 @@ def _belief_lines(report: BoundaryReport) -> list[str]:
     return lines
 
 
-def render_boundary(report: BoundaryReport) -> str:
-    """Render the useful profiler sections without search material."""
-
+def _action_lines(report: BoundaryReport) -> list[str]:
+    """Format the legal action catalogue with its retained explanations."""
     actions = [f"Actor: {report.player_names_by_seat[report.acting_seat]}", ""]
     previous_group = None
     for action in report.actions:
@@ -101,14 +87,17 @@ def render_boundary(report: BoundaryReport) -> str:
             + ", ".join(_fact_text(fact) for fact in explanation["facts"])
             for explanation in action.get("explanations", ())
         )
-    beliefs = _belief_lines(report)
-    timing = report.timings
+    return actions
+
+
+def _context_lines(report: BoundaryReport) -> tuple[str, ...]:
+    """Format complete reproduction and player-coordinate context."""
     played = (
         "none"
         if not report.played_actions
         else ", ".join(map(str, report.played_actions))
     )
-    rows = (
+    return (
         "HANABI CONVENTION PROFILER",
         "",
         "RUN CONTEXT",
@@ -124,18 +113,13 @@ def render_boundary(report: BoundaryReport) -> str:
         f"Acting now: {_identity_label(report, report.acting_seat)}",
         f"Turn order: {' → '.join(report.physical_turn_order)}",
         "",
-        "GAME STATE",
-        "──────────",
-        *report.game_state_rows,
-        "",
-        "BELIEF",
-        "──────",
-        *beliefs,
-        "",
-        "ACTIONS",
-        "───────",
-        *actions,
-        "",
+    )
+
+
+def _appendix_lines(report: BoundaryReport) -> tuple[str, ...]:
+    """Format measured work and capacity facts for one boundary."""
+    timing = report.timings
+    return (
         "TECHNICAL APPENDIX",
         "──────────────────",
         f"HSM state bytes per game: {report.hsm_state_bytes}",
@@ -152,7 +136,28 @@ def render_boundary(report: BoundaryReport) -> str:
         f"Rendering time: {_seconds(timing.get('rendering', 0.0))}",
         "",
     )
-    return "\n".join(rows)
+
+
+def render_boundary(report: BoundaryReport) -> str:
+    """Render current facts, concrete meanings, and measured work consistently."""
+    return "\n".join(
+        (
+            *_context_lines(report),
+            "GAME STATE",
+            "──────────",
+            *report.game_state_rows,
+            "",
+            "BELIEF",
+            "──────",
+            *_belief_lines(report),
+            "",
+            "ACTIONS",
+            "───────",
+            *_action_lines(report),
+            "",
+            *_appendix_lines(report),
+        )
+    )
 
 
 def render_rollout(report: RolloutReport) -> str:

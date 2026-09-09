@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 
-from ..machine import HSM
+from ..machine import HSM, _evaluate_actions_profiled
+from ..topology import Topology
 from ..types import HSMState, HSMUpdate
 
 
@@ -37,12 +39,22 @@ def compile_selected_step(
 
     operation = machine.step_selected if enabled else _disabled_step
     batch_size = state.hand_card_ids.shape[0]
-    selected = jnp.full(
-        (batch_size,), machine.topology.noop_action_id, dtype=jnp.int32
-    )
+    selected = jnp.full((batch_size,), machine.topology.noop_action_id, dtype=jnp.int32)
     false = jnp.zeros((batch_size,), dtype=jnp.bool_)
     return (
         jax.jit(operation)
         .lower(state, authority, authority, selected, false, false)
         .compile()
     )
+
+
+def compile_catalogue(
+    topology: Topology,
+    state: HSMState,
+    authority: Any,
+    action_ids: jax.Array,
+    legal_mask: jax.Array,
+) -> Callable[..., Any]:
+    """Compile the fixed-width profiled catalogue for one topology."""
+    operation = partial(_evaluate_actions_profiled, topology=topology)
+    return jax.jit(operation).lower(state, authority, action_ids, legal_mask).compile()

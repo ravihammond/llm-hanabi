@@ -1,0 +1,96 @@
+"""Command-line configuration for the forward HSM profiler."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+
+from llm_hanabi.action_prefix import parse_action_prefix
+
+
+@dataclass(frozen=True)
+class ProfilerConfig:
+    """One selected-rollout or boundary-inspection invocation."""
+
+    inspect_boundary: bool
+    num_games: int
+    num_players: int
+    disable_hsm: bool
+    seed: int
+    game_index: int
+    turn: int
+    preset_actions: tuple[int, ...]
+    json_output: str | None
+    serve: bool = False
+    socket: str | None = None
+
+
+def _non_negative(value: str) -> int:
+    """Parse a non-negative command-line integer."""
+
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be non-negative")
+    return parsed
+
+
+def _positive(value: str) -> int:
+    """Parse a positive command-line integer."""
+
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive")
+    return parsed
+
+
+def _player_count(value: str) -> int:
+    """Parse a supported standard-Hanabi player count."""
+
+    parsed = int(value)
+    if parsed not in (2, 3, 4, 5):
+        raise argparse.ArgumentTypeError("num players must be between 2 and 5")
+    return parsed
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Build the shared standalone, worker, and boundary command parser."""
+    parser = argparse.ArgumentParser(prog="hsm-profiler")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--time-rollout", action="store_true")
+    mode.add_argument("--inspect-boundary", action="store_true")
+    mode.add_argument("--serve", action="store_true")
+    parser.add_argument("--socket")
+    parser.add_argument("--num-games", type=_positive, default=10)
+    parser.add_argument("--num-players", type=_player_count, default=5)
+    parser.add_argument("--disable-hsm", action="store_true")
+    parser.add_argument("--seed", type=_non_negative, default=0)
+    parser.add_argument("--game-index", type=_non_negative, default=0)
+    parser.add_argument("--turn", type=_non_negative, default=0)
+    parser.add_argument("--preset-actions", type=parse_action_prefix, default=())
+    parser.add_argument("--json-output")
+    return parser
+
+
+def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfig:
+    """Parse and validate the ordinary installed process interface."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.inspect_boundary and args.turn != len(args.preset_actions):
+        parser.error("--turn must equal the number of --preset-actions")
+    if args.serve and not args.socket:
+        parser.error("--serve requires --socket")
+    if args.socket and not args.serve:
+        parser.error("--socket requires --serve")
+    return ProfilerConfig(
+        inspect_boundary=args.inspect_boundary,
+        num_games=args.num_games,
+        num_players=args.num_players,
+        disable_hsm=args.disable_hsm,
+        seed=args.seed,
+        game_index=args.game_index,
+        turn=args.turn,
+        preset_actions=args.preset_actions,
+        json_output=args.json_output,
+        serve=args.serve,
+        socket=args.socket,
+    )

@@ -75,8 +75,9 @@ multiple completed attempts.
 _Avoid_: Game Index, run, replay
 
 **Restart Controller**:
-The first configured human Roster Player, solely authorized to choose how the
-current Game Attempt is replaced for the whole Single Game.
+The human solely authorized to choose how the current Game Attempt is replaced
+for the whole Single Game: the first configured human Roster Player, or the
+local viewer when every Roster Player is a bot.
 _Avoid_: Table owner, current player, replay leader
 
 **HSM Debug Participant**:
@@ -349,7 +350,11 @@ _Avoid_: Clue legality, Good Touch alias, numerical clue score
 
 **HSM Profiler Run**:
 One invocation of `uv run hsm-profiler` performing Selected Rollout Timing or
-Boundary Catalogue Inspection. It never asks a policy to choose an action.
+Boundary Catalogue Inspection. Boundary commands can use an independent
+`hsm-profiler --serve` process through `HSM_PROFILER_SOCKET`; that worker owns
+the compiled operations, current forward state, and completed host reports.
+Without that environment variable, a boundary command runs standalone.
+Neither pathway asks a policy to choose an action.
 _Avoid_: Training run, live HSM debug, policy evaluation
 
 **Boundary Catalogue Inspection**:
@@ -371,6 +376,12 @@ Four versioned compact resources for two through five players. Entry `N` is
 Game Seed `N`, with the same Deck Order, initial hands, Seat Order, and
 Willflame action prefix as plain Hanabi.live for that topology.
 _Avoid_: Model checkpoint, arbitrary preset prefix, synthetic game
+
+**Preset Action Prefix**:
+An explicit ordered sequence of Canonical Action IDs played from a Game Seed's
+Seeded Initial Layout to reach a chosen boundary. It specifies the complete
+played history up to that boundary.
+_Avoid_: Preset Game Corpus, saved board, selected next action
 
 **Timed Turn**:
 The host-observed synchronized duration of one compiled selected-action HSM

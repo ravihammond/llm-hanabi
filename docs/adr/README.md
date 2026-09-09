@@ -35,6 +35,7 @@ This directory records durable architectural choices whose reversal would be cos
 | [0027](0027-hsm-retains-bounded-observer-variants.md) | Accepted; amended by 0028 | HSM Retains Bounded Observer Variants |
 | [0028](0028-clue-giver-follow-trusts-conventional-meaning.md) | Accepted; amended by 0029 | Clue-Giver Follow Trusts Conventional Meaning |
 | [0029](0029-hsm-keeps-convention-support-internal.md) | Accepted | HSM Keeps Convention Support Internal |
+| [0030](0030-live-profiler-commands-share-a-session-worker.md) | Accepted; implementation pending | Live Profiler Commands Share a Session Worker |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

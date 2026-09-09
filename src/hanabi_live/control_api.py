@@ -17,6 +17,7 @@ class ControlApiError(RuntimeError):
         status_code: int | None = None,
         retryable: bool = False,
     ) -> None:
+        """Retain the authority error and its existing transport retry metadata."""
         super().__init__(message)
         self.status_code = status_code
         self.retryable = retryable
@@ -43,6 +44,7 @@ class CreatedSingleGame:
         table_id: Optional server table identifier.
         unified_join_link: Optional unified manual-controller bearer link.
         capabilities: Control-protocol capabilities advertised by the server.
+        viewer_join_link: Optional seatless local viewer destination.
     """
 
     game_id: str
@@ -54,6 +56,7 @@ class CreatedSingleGame:
     table_id: int | None = None
     unified_join_link: str | None = None
     capabilities: tuple[str, ...] = ()
+    viewer_join_link: str | None = None
 
 
 def validate_unified_create_response(created: CreatedSingleGame) -> None:
@@ -127,6 +130,7 @@ class ResearchControlClient:
     """HTTP client for the Hanabi.live localhost research control API."""
 
     def __init__(self, *, base_url: str, admin_token: str) -> None:
+        """Configure the loopback authority endpoint and its admin credential."""
         self._base_url = base_url.rstrip("/")
         self._admin_token = admin_token
 
@@ -241,6 +245,7 @@ class ResearchControlClient:
     def _post_json(
         self, path: str, payload: dict[str, Any], operation: str
     ) -> dict[str, Any]:
+        """Submit a JSON operation using the shared authority transport."""
         return self._request_json("POST", path, payload, operation)
 
     def _request_json(
@@ -250,6 +255,7 @@ class ResearchControlClient:
         payload: dict[str, Any] | None,
         operation: str,
     ) -> dict[str, Any]:
+        """Exchange JSON with the authority and retain its normal error details."""
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         http_request = request.Request(
             f"{self._base_url}{path}",

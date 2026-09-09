@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-from functools import partial
 from time import perf_counter
 from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
-import jaxmarl
 import numpy as np
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
 from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
@@ -20,12 +17,13 @@ from obl.obl_train.hanabi_render import (
 
 from ..authority import _project_physical_truth
 from ..hierarchy import RuleKind
-from ..machine import HSM, _evaluate_actions_profiled
 from ..topology import Topology
 from ..types import NUM_IDENTITIES, CardNoteKind, HSMState
 from .configuration import ProfilerConfig
-from .execution import compile_selected_step
+from .execution import compile_catalogue, compile_selected_step
 from .report import BoundaryReport
+
+__all__ = ["compile_selected_step", "inspect_boundary"]
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("Red", "Yellow", "Green", "White", "Blue")
@@ -78,15 +76,20 @@ def _replay_prefix(
     hsm_state: HSMState,
     actions: tuple[int, ...],
     rng: jax.Array,
+    authority_step: Callable[..., Any] | None = None,
 ) -> tuple[Any, HSMState, jax.Array]:
     """Replay a supplied real prefix through raw authority and selected HSM."""
 
-    for turn, action_id in enumerate(actions):
+    step = environment.step_env if authority_step is None else authority_step
+    for index, action_id in enumerate(actions):
+        turn = int(authority_state.turn)
+        if bool(authority_state.terminal):
+            raise ValueError("preset action prefix continues after terminal")
         _, acting_roster, legal = _acting_legal(environment, authority_state)
         if not 0 <= action_id < environment.num_moves or not bool(legal[action_id]):
             raise ValueError(f"preset action {action_id} is illegal at turn {turn}")
         rng, step_key = jax.random.split(rng)
-        _, after, _, done, _ = environment.step_env(
+        _, after, _, done, _ = step(
             step_key,
             authority_state,
             _environment_actions(environment, acting_roster, action_id),
@@ -101,42 +104,9 @@ def _replay_prefix(
         )
         hsm_state = jax.block_until_ready(update.next_state)
         authority_state = after
-        if bool(done["__all__"]) and turn + 1 != len(actions):
+        if bool(done["__all__"]) and index + 1 != len(actions):
             raise ValueError("preset action prefix continues after terminal")
     return authority_state, hsm_state, rng
-
-
-def _prepare_prefix(
-    environment: Any,
-    machine: HSM,
-    authority_state: Any,
-    hsm_state: HSMState,
-    actions: tuple[int, ...],
-    rng: jax.Array,
-) -> tuple[Any, HSMState, jax.Array, float, float]:
-    """Compile one selected step and execute the causal prefix warmly."""
-
-    if not actions:
-        return authority_state, hsm_state, rng, 0.0, 0.0
-    compilation_started = perf_counter()
-    selected_step = compile_selected_step(machine, hsm_state, _batch(authority_state))
-    compilation = perf_counter() - compilation_started
-    replay_started = perf_counter()
-    authority_state, hsm_state, rng = _replay_prefix(
-        environment,
-        selected_step,
-        authority_state,
-        hsm_state,
-        actions,
-        rng,
-    )
-    return (
-        authority_state,
-        hsm_state,
-        rng,
-        compilation,
-        perf_counter() - replay_started,
-    )
 
 
 def _compile_and_run_catalogue(
@@ -145,19 +115,24 @@ def _compile_and_run_catalogue(
     authority_state: Any,
     action_ids: jax.Array,
     legal_mask: jax.Array,
-) -> tuple[Any, float, float]:
+    *,
+    compiled: Callable[..., Any] | None = None,
+) -> tuple[Any, float, float, Callable[..., Any]]:
     """Compile and execute the one full-action profiled catalogue."""
 
-    executable = jax.jit(partial(_evaluate_actions_profiled, topology=topology))
     authority = _batch(authority_state)
-    started = perf_counter()
-    compiled = executable.lower(hsm_state, authority, action_ids, legal_mask).compile()
-    compilation = perf_counter() - started
+    compilation = 0.0
+    if compiled is None:
+        started = perf_counter()
+        compiled = compile_catalogue(
+            topology, hsm_state, authority, action_ids, legal_mask
+        )
+        compilation = perf_counter() - started
     started = perf_counter()
     profiled = jax.block_until_ready(
         compiled(hsm_state, authority, action_ids, legal_mask)
     )
-    return profiled, compilation, perf_counter() - started
+    return profiled, compilation, perf_counter() - started, compiled
 
 
 def _state_bytes(state: HSMState) -> int:
@@ -556,55 +531,13 @@ def _action_row(
 
 
 def inspect_boundary(config: ProfilerConfig) -> BoundaryReport:
-    """Replay one prefix and execute one all-action HSM catalogue call."""
+    """Inspect one prescribed prefix through the shared forward runtime."""
+    from .runtime import BoundaryRuntime
 
-    topology = Topology.standard(config.num_players)
-    game_seed = config.seed + config.game_index
-    initialization_started = perf_counter()
-    environment = jaxmarl.make("hanabi", num_agents=config.num_players)
-    _, authority_state = environment.reset(key_from_game_seed(game_seed))
-    first_seat = int(jnp.argmax(authority_state.cur_player_idx))
-    machine = HSM(topology)
-    hsm_state = machine.initialize(_batch(authority_state))
-    jax.block_until_ready(hsm_state)
-    initialization = perf_counter() - initialization_started
-    authority_state, hsm_state, _, selected_compilation, replay = _prepare_prefix(
-        environment,
-        machine,
-        authority_state,
-        hsm_state,
-        config.preset_actions,
-        runtime_key_from_game_seed(game_seed),
-    )
-    acting_seat, acting_roster, legal = _acting_legal(environment, authority_state)
-    action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
-    legal_mask = legal[None, :]
-    profiled, catalogue_compilation, hsm_call = _compile_and_run_catalogue(
-        topology, hsm_state, authority_state, action_ids, legal_mask
-    )
-    projection, host_projection = _project_boundary(
-        config,
-        topology,
-        environment,
-        authority_state,
-        hsm_state,
-        profiled,
-        legal,
-        first_seat,
-        acting_seat,
-    )
-    timings = {
-        "initialization": initialization,
-        "selected_step_compilation": selected_compilation,
-        "prefix_replay": replay,
-        "catalogue_compilation": catalogue_compilation,
-        "catalogue_hsm_call": hsm_call,
-        "host_projection": host_projection,
-        "rendering": 0.0,
-    }
-    return _boundary_report(
-        config, topology, hsm_state, acting_seat, acting_roster, projection, timings
-    )
+    runtime = BoundaryRuntime(config)
+    for action_id in config.preset_actions:
+        runtime.advance(action_id)
+    return runtime.inspect()
 
 
 def _project_boundary(

@@ -24,6 +24,8 @@ EXECUTABLE_SUFFIXES = {
     ".c",
     ".cc",
     ".cpp",
+    ".css",
+    ".dockerfile",
     ".go",
     ".h",
     ".hpp",
@@ -122,23 +124,24 @@ class _CallableVisitor(ast.NodeVisitor):
     """Discover qualified callable surfaces without flattening nested scopes."""
 
     def __init__(self, lines: list[str]) -> None:
+        """Initialize source lines and the callable scope collected during traversal."""
         self._lines = lines
         self._scope: list[str] = []
         self.surfaces: list[CallableSurface] = []
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:  # noqa: N802
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
         """Visit methods with their owning class in the qualified name."""
 
         self._scope.append(node.name)
         self.generic_visit(node)
         self._scope.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         """Record a synchronous callable and then inspect nested callables."""
 
         self._visit_callable(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:  # noqa: N802
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         """Record an asynchronous callable and then inspect nested callables."""
 
         self._visit_callable(node)

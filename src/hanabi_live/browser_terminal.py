@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 from urllib.parse import SplitResult, parse_qs, urlencode, urlsplit
 
 import psutil
@@ -34,6 +34,7 @@ from websockets.sync.server import ServerConnection, serve
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _LOCAL_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?")
 _JOIN_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
+TerminalSessionId = int | Literal["worker"]
 
 
 @dataclass(eq=False)
@@ -51,7 +52,7 @@ class _Replay:
     transcript: BinaryIO
     size: int
     generation: int | None = None
-    boundary: int | None = None
+    boundary: TerminalSessionId | None = None
 
 
 @dataclass
@@ -59,7 +60,7 @@ class _Session:
     """One persistent profiler shell and its transcript."""
 
     generation: int
-    boundary: int
+    boundary: TerminalSessionId
     child_pid: int
     master_fd: int
     transcript: BinaryIO
@@ -73,6 +74,7 @@ class BrowserTerminal:
     """Own one host shell and its loopback browser bridge."""
 
     def __init__(self, *, repository_root: Path, profiler: bool = False) -> None:
+        """Initialize the terminal resources without starting child processes."""
         self._repository_root = repository_root.resolve()
         self._profiler = profiler
         self._token = secrets.token_urlsafe(32)
@@ -87,12 +89,20 @@ class BrowserTerminal:
         self._client_lock = threading.RLock()
         self._client: _Client | None = None
         self._stopping = threading.Event()
-        self._sessions: dict[int, _Session] = {}
+        self._sessions: dict[TerminalSessionId, _Session] = {}
         self._generation = 0
-        self._active_boundary: int | None = None
-        self._requested_boundary = 0
+        self._active_boundary: TerminalSessionId | None = None
+        self._requested_boundary: TerminalSessionId = 0
         self._rows = 24
         self._cols = 80
+        self._session_directory: tempfile.TemporaryDirectory | None = None
+
+    @property
+    def session_directory(self) -> Path:
+        """Return the private socket directory for the current profiler attempt."""
+        if self._session_directory is None:
+            raise RuntimeError("no profiler attempt has started")
+        return Path(self._session_directory.name)
 
     def __enter__(self) -> BrowserTerminal:
         """Start the terminal runtime."""
@@ -148,19 +158,28 @@ class BrowserTerminal:
                 self._client.output.put(json.dumps(control, separators=(",", ":")))
         for session in sessions:
             self._stop_session(session)
+        if self._session_directory is not None:
+            self._session_directory.cleanup()
+        self._session_directory = tempfile.TemporaryDirectory(prefix="hsm-")
 
-    def start_session(self, turn: int, command: tuple[str, ...]) -> None:
+    def start_session(
+        self,
+        turn: TerminalSessionId,
+        command: tuple[str, ...],
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> None:
         """Start one persistent profiler shell for a decision boundary."""
 
         if not self._profiler:
             raise RuntimeError("profiler sessions require profiler mode")
-        if type(turn) is not int or turn < 0 or not command:
+        if not _valid_session_id(turn) or not command:
             raise ValueError("invalid profiler session")
         with self._client_lock:
             if turn in self._sessions:
                 return
             generation = self._generation
-        child_pid, master_fd = self._spawn_shell()
+        child_pid, master_fd = self._spawn_shell(environment)
         session = _Session(
             generation,
             turn,
@@ -183,10 +202,9 @@ class BrowserTerminal:
                         "profiler attempt changed during session startup"
                     )
                 self._sessions[turn] = session
-                if turn <= self._requested_boundary and (
-                    self._active_boundary is None or turn > self._active_boundary
-                ):
-                    self._activate_boundary(turn)
+                available = self._available_session()
+                if available is not None:
+                    self._activate_boundary(available)
             reader.start()
         except BaseException:
             self._stop_session(session)
@@ -231,18 +249,26 @@ class BrowserTerminal:
             self._reader_thread = None
         if not self._transcript.closed:
             self._transcript.close()
+        if self._session_directory is not None:
+            self._session_directory.cleanup()
+            self._session_directory = None
 
     def _start_shell(self) -> None:
+        """Start the interactive shell for ordinary terminal mode."""
         child_pid, master_fd = self._spawn_shell()
         self._child_pid = child_pid
         self._master_fd = master_fd
 
-    def _spawn_shell(self) -> tuple[int, int]:
+    def _spawn_shell(
+        self,
+        overrides: dict[str, str] | None = None,
+    ) -> tuple[int, int]:
         """Start one repository-local interactive shell without forking."""
 
         shell = os.environ.get("SHELL") or "/bin/zsh"
         environment = os.environ.copy()
         environment.update(TERM="xterm-256color", COLORTERM="truecolor")
+        environment.update(overrides or {})
         master_fd, slave_fd = os.openpty()
         try:
             slave_path = os.ttyname(slave_fd)
@@ -277,6 +303,7 @@ class BrowserTerminal:
         return child_pid, master_fd
 
     def _start_server(self) -> None:
+        """Start the loopback WebSocket bridge on an available port."""
         listener = socket.create_server(("127.0.0.1", 0))
         self._port = listener.getsockname()[1]
         try:
@@ -298,6 +325,7 @@ class BrowserTerminal:
         self._server_thread.start()
 
     def _handle_connection(self, connection: ServerConnection) -> None:
+        """Validate the browser capability and process its terminal messages."""
         path = urlsplit(connection.request.path).path
         supplied = path.removeprefix("/terminal/")
         if not path.startswith("/terminal/") or not secrets.compare_digest(
@@ -323,6 +351,7 @@ class BrowserTerminal:
             sender.join(timeout=2)
 
     def _attach_client(self, connection: ServerConnection) -> _Client:
+        """Attach a browser and queue its retained transcript."""
         with self._client_lock:
             previous = self._client
             replay = self._current_replay()
@@ -335,12 +364,14 @@ class BrowserTerminal:
         return client
 
     def _detach_client(self, client: _Client) -> None:
+        """Detach the browser without stopping its shell."""
         with self._client_lock:
             if self._client is client:
                 self._client = None
             client.output.put(None)
 
     def _close_client(self) -> None:
+        """Close the current browser connection during shutdown."""
         with self._client_lock:
             client = self._client
             self._client = None
@@ -349,6 +380,7 @@ class BrowserTerminal:
             client.connection.close(1001, "terminal shutting down")
 
     def _send_output(self, client: _Client) -> None:
+        """Send queued transcript and live output to one browser."""
         try:
             while (item := client.output.get()) is not None:
                 if isinstance(item, _Replay):
@@ -359,6 +391,7 @@ class BrowserTerminal:
             return
 
     def _current_replay(self) -> _Replay:
+        """Describe the retained transcript for the selected terminal."""
         if not self._profiler:
             size = os.fstat(self._transcript.fileno()).st_size
             return _Replay(self._transcript, size)
@@ -374,6 +407,7 @@ class BrowserTerminal:
         connection: ServerConnection,
         replay: _Replay,
     ) -> None:
+        """Send a transcript only while its attempt is current."""
         if replay.generation is None:
             self._send_replay_contents(connection, replay)
             return
@@ -387,6 +421,7 @@ class BrowserTerminal:
         connection: ServerConnection,
         replay: _Replay,
     ) -> None:
+        """Send the transcript between its replay control messages."""
         control = {"type": "replay-start"}
         if replay.generation is not None:
             control.update(
@@ -413,6 +448,7 @@ class BrowserTerminal:
         connection: ServerConnection,
         message: str | bytes,
     ) -> None:
+        """Route terminal input, navigation, and resize messages."""
         if isinstance(message, bytes):
             self._write_input(message)
             return
@@ -426,23 +462,35 @@ class BrowserTerminal:
             connection.close(1003, "invalid terminal control")
 
     def _receive_selection(self, payload: object) -> bool:
+        """Select the requested worker or available decision terminal."""
         if not isinstance(payload, dict) or payload.get("type") != "select-boundary":
             return False
         boundary = payload.get("boundary")
-        if type(boundary) is not int or boundary < 0:
+        if not _valid_session_id(boundary):
             return False
         with self._client_lock:
             self._requested_boundary = boundary
-            available = [turn for turn in self._sessions if turn <= boundary]
-            if available:
-                self._activate_boundary(max(available), force=True)
+            available = self._available_session()
+            if available is not None:
+                self._activate_boundary(available, force=True)
             else:
                 self._active_boundary = None
                 if self._client is not None:
                     self._client.output.put(self._current_replay())
         return True
 
+    def _available_session(self) -> TerminalSessionId | None:
+        """Select the requested worker or the latest available turn at its boundary."""
+        requested = self._requested_boundary
+        if requested == "worker":
+            return "worker" if "worker" in self._sessions else None
+        turns = [
+            turn for turn in self._sessions if type(turn) is int and turn <= requested
+        ]
+        return max(turns, default=None)
+
     def _receive_resize(self, payload: object) -> bool:
+        """Apply a valid browser terminal size to the active shells."""
         if not isinstance(payload, dict) or payload.get("type") != "resize":
             return False
         rows = payload.get("rows")
@@ -465,7 +513,10 @@ class BrowserTerminal:
             _set_pty_size(master_fd, rows=rows, cols=cols)
         return bool(fds) or self._profiler
 
-    def _activate_boundary(self, boundary: int, *, force: bool = False) -> None:
+    def _activate_boundary(
+        self, boundary: TerminalSessionId, *, force: bool = False
+    ) -> None:
+        """Select a terminal and queue its retained transcript."""
         if self._active_boundary == boundary and not force:
             return
         self._active_boundary = boundary
@@ -473,6 +524,7 @@ class BrowserTerminal:
             self._client.output.put(self._current_replay())
 
     def _write_input(self, data: bytes) -> None:
+        """Forward browser input to the selected interactive shell."""
         if self._profiler:
             with self._client_lock:
                 session = self._sessions.get(self._active_boundary)
@@ -487,6 +539,7 @@ class BrowserTerminal:
         connection: ServerConnection,
         request: Request,
     ) -> Response | None:
+        """Authorize loopback bootstrap and terminal WebSocket requests."""
         parts = urlsplit(request.path)
         if parts.path.startswith("/terminal/"):
             if not self._terminal_origin_allowed(request):
@@ -528,6 +581,7 @@ class BrowserTerminal:
         return response
 
     def _terminal_origin_allowed(self, request: Request) -> bool:
+        """Validate the browser origin against the selected local join URL."""
         if self._target is None:
             return False
         target = urlsplit(self._target)
@@ -542,6 +596,7 @@ class BrowserTerminal:
         )
 
     def _read_output(self) -> None:
+        """Drain ordinary shell output to its transcript and browser."""
         while self._master_fd is not None:
             try:
                 data = os.read(self._master_fd, 65536)
@@ -561,6 +616,7 @@ class BrowserTerminal:
                     self._client.output.put(data)
 
     def _read_session_output(self, session: _Session) -> None:
+        """Retain each shell output and publish it when selected."""
         while not self._stopping.is_set():
             try:
                 data = os.read(session.master_fd, 65536)
@@ -587,6 +643,7 @@ class BrowserTerminal:
                     self._client.output.put(data)
 
     def _write_fd(self, master_fd: int, data: bytes) -> None:
+        """Write terminal input while handling nonblocking PTY backpressure."""
         remaining = memoryview(data)
         while remaining and not self._stopping.is_set():
             try:
@@ -604,6 +661,7 @@ class BrowserTerminal:
             remaining = remaining[written:]
 
     def _stop_shell(self) -> None:
+        """Close the ordinary PTY and stop its process tree."""
         child_pid = self._child_pid
         master_fd = self._master_fd
         self._child_pid = None
@@ -615,6 +673,7 @@ class BrowserTerminal:
         _stop_process(child_pid)
 
     def _stop_session(self, session: _Session) -> None:
+        """Close one profiler PTY and release its processes and transcript."""
         session.closed = True
         try:
             os.close(session.master_fd)
@@ -626,6 +685,11 @@ class BrowserTerminal:
             session.reader_thread.join(timeout=2)
         if not session.transcript.closed:
             session.transcript.close()
+
+
+def _valid_session_id(value: object) -> bool:
+    """Return whether a terminal identity names a boundary or the worker."""
+    return value == "worker" or (type(value) is int and value >= 0)
 
 
 def _local_join_parts(target: str) -> SplitResult:
