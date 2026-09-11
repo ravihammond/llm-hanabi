@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from time import perf_counter
+from typing import Callable
 
 import jax
 import jax.numpy as jnp
@@ -60,11 +61,23 @@ class BoundaryRuntime:
             )
             self._timings["selected_step_compilation"] += perf_counter() - started
 
-    def warmup(self) -> None:
-        """Prepare both HSM operations and authority stepping before session work."""
-        self._prepare_selected()
+    def warmup(self, progress: Callable[[str, str], None] | None = None) -> None:
+        """Prepare both HSM operations and authority stepping before session work.
+
+        Args:
+            progress: Optional callback receiving stage and status for new
+                compilations. Cached operations do not emit progress.
+        """
+        if self._selected is None:
+            if progress:
+                progress("selected", "running")
+            self._prepare_selected()
+            if progress:
+                progress("selected", "done")
         _, roster, legal = inspection._acting_legal(self.environment, self.authority)
         if self._catalogue is None:
+            if progress:
+                progress("catalogue", "running")
             started = perf_counter()
             self._catalogue = compile_catalogue(
                 self.topology,
@@ -74,7 +87,11 @@ class BoundaryRuntime:
                 legal[None],
             )
             self._timings["catalogue_compilation"] += perf_counter() - started
+            if progress:
+                progress("catalogue", "done")
         if self._authority_step is None:
+            if progress:
+                progress("authority", "running")
             started = perf_counter()
             actions = inspection._environment_actions(self.environment, roster, 0)
             self._authority_step = (
@@ -83,6 +100,8 @@ class BoundaryRuntime:
                 .compile()
             )
             self._timings["initialization"] += perf_counter() - started
+            if progress:
+                progress("authority", "done")
 
     def advance(self, action_id: int) -> None:
         """Apply one prescribed real transition and retain its current HSM state."""

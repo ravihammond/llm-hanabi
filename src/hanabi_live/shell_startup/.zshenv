@@ -16,6 +16,9 @@ if [[ -r "${ZDOTDIR-$HOME}/.zshenv" ]]; then
     source "${ZDOTDIR-$HOME}/.zshenv"
 fi
 
+# Width-dependent partial-line padding leaves a stray marker in narrower replays.
+unsetopt prompt_sp
+
 _hanabi_initial_line() {
     # Display and accept the command once at the first main editing prompt.
     [[ $CONTEXT == start ]] || return 0

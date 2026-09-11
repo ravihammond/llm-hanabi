@@ -10,6 +10,7 @@ import traceback
 from typing import Any
 
 from .configuration import ProfilerConfig
+from .startup import WorkerStartup
 
 
 class _History:
@@ -23,6 +24,7 @@ class _History:
         self.reports: dict[int, dict[str, Any]] = {}
         self.error: Exception | None = None
         self.closed = False
+        self.startup = WorkerStartup()
 
     def request(self, config: ProfilerConfig) -> dict[str, Any]:
         """Await one matching report while the calculation owner advances."""
@@ -63,15 +65,12 @@ class _History:
 
     def calculate(self) -> None:
         """Warm once and inspect every requested boundary in one forward traversal."""
+        runtime, opening = self.startup.initialize(self.config)
         from obl.obl_train.conventions.h_group.profiler.presentation import (
             boundary_result,
         )
-        from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 
-        print("Initializing and compiling profiler operations...", flush=True)
-        runtime = BoundaryRuntime(self.config)
-        runtime.warmup()
-        self.publish(boundary_result(runtime.inspect()))
+        self.publish(opening)
         while True:
             with self.condition:
                 self.condition.wait_for(
@@ -90,6 +89,7 @@ class _History:
             self.error = error
             self.closed = True
             self.condition.notify_all()
+        self.startup.finish()
 
 
 class _RequestHandler(socketserver.StreamRequestHandler):

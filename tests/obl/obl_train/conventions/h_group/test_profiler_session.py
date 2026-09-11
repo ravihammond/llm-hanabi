@@ -5,10 +5,13 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import pty
+import re
 from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import threading
 from time import monotonic, sleep
 
 import pytest
@@ -68,7 +71,24 @@ def test_incremental_reports_match_the_standalone_reproduction() -> None:
     from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 
     runtime = BoundaryRuntime(_config())
-    runtime.warmup()
+    progress = []
+
+    def record_progress(stage: str, status: str) -> None:
+        """Observe compilation stages through the warmup callback."""
+        progress.append((stage, status))
+
+    runtime.warmup(progress=record_progress)
+    assert progress == [
+        ("selected", "running"),
+        ("selected", "done"),
+        ("catalogue", "running"),
+        ("catalogue", "done"),
+        ("authority", "running"),
+        ("authority", "done"),
+    ]
+    progress.clear()
+    runtime.warmup(progress=record_progress)
+    assert progress == []
     reports = [runtime.inspect()]
     for action in (28, 7, 9):
         runtime.advance(action)
@@ -95,13 +115,44 @@ def test_incremental_reports_match_the_standalone_reproduction() -> None:
     assert actual == expected
 
 
+def _copy_terminal(master: int, output) -> None:
+    """Retain the isolated terminal transcript until its slave closes."""
+    while True:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        output.write(chunk.decode("utf-8"))
+        output.flush()
+
+
 @contextmanager
-def _worker():
+def _worker_output(output, terminal: bool):
+    """Optionally attach the standalone worker to a private pseudo-terminal."""
+    if not terminal:
+        yield output
+        return
+    master, slave = pty.openpty()
+    reader = threading.Thread(target=_copy_terminal, args=(master, output))
+    reader.start()
+    try:
+        yield slave
+    finally:
+        os.close(slave)
+        reader.join(timeout=10)
+        os.close(master)
+        assert not reader.is_alive()
+
+
+@contextmanager
+def _worker(*, terminal: bool = False):
     """Run the real installed worker in an isolated ordinary terminal process."""
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         address = str(Path(directory) / "hsm.sock")
         log_path = Path(directory) / "worker.log"
-        with log_path.open("w") as output:
+        with log_path.open("w") as output, _worker_output(output, terminal) as stream:
             process = subprocess.Popen(
                 [
                     "hsm-profiler",
@@ -113,8 +164,9 @@ def _worker():
                     "--seed",
                     "0",
                 ],
-                stdout=output,
+                stdout=stream,
                 stderr=subprocess.STDOUT,
+                env={**os.environ, "TERM": "xterm-256color"},
             )
             try:
                 deadline = monotonic() + 20
@@ -159,6 +211,35 @@ def _boundary_command(address: str, actions: tuple[int, ...], destination: Path)
     assert completed.returncode == 0, completed.stderr
     assert f"Inspected state: boundary {len(actions)}" in completed.stdout
     return json.loads(destination.read_text())
+
+
+@pytest.mark.jax
+def test_worker_startup_progress_precedes_reports() -> None:
+    """A real terminal retains six timed stages and stops redrawing before play."""
+    with _worker(terminal=True) as (address, directory):
+        opening = _boundary_command(address, (), directory / "opening.json")
+        first = _boundary_command(address, (28,), directory / "first.json")
+        cached = _boundary_command(address, (), directory / "cached.json")
+        output = (directory / "worker.log").read_text()
+    startup, reports = output.split("Profiler boundary 0 ready.", 1)
+    plain = re.sub(r"\x1b\[[0-9;]*[mFK]", "", startup)
+    rows = plain.splitlines()[-6:]
+    assert [re.sub(r"\s+\d+\.\d s$", "", row).strip() for row in rows] == [
+        "OK Load runtime",
+        "OK Initialize game",
+        "OK Compile HSM step",
+        "OK Compile action analysis",
+        "OK Compile game step",
+        "OK Prepare first report",
+    ]
+    assert all(re.search(r"\d+\.\d s$", row) for row in rows)
+    assert "\x1b[34m" in startup and "\x1b[32mOK\x1b[0m" in startup
+    assert "submoduled" not in output.lower()
+    assert "\x1b[" not in reports
+    assert opening == cached
+    assert first["result"]["played_actions"] == [28]
+    assert first["result"]["timings"]["selected_step_compilation"] == 0
+    assert first["result"]["timings"]["catalogue_compilation"] == 0
 
 
 @pytest.mark.jax

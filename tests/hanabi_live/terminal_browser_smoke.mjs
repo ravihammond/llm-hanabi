@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -58,18 +59,14 @@ const RESIZE_CASES = [
     expected: { x: 12, y: 12, width: -12, height: -12 },
   },
 ];
-if (!launchURL || !repositoryRoot || !resultPath || !screenshotPath) {
-  throw new Error(
-    "terminal smoke launch URL, repository root, result path, and screenshot path are required",
-  );
-}
-
-function assert(condition, message) {
+/** Fail the browser check with a readable behavioral assertion. */
+export function assert(condition, message) {
   if (!condition) {
     throw new Error(message);
   }
 }
 
+/** Configure an owned headless browser using optional smoke-test overrides. */
 function browserLaunchOptions() {
   const options = { headless: true };
   if (process.env.HANABI_LIVE_SMOKE_BROWSER_CHANNEL) {
@@ -81,11 +78,13 @@ function browserLaunchOptions() {
   return options;
 }
 
-async function terminalText(page) {
+/** Read the rows actually rendered in the production terminal. */
+export async function terminalText(page) {
   return page.locator("#local-terminal-panel .xterm-rows").textContent();
 }
 
-async function waitForTerminalText(page, expected) {
+/** Wait until production xterm renders the requested report text. */
+export async function waitForTerminalText(page, expected) {
   await page.waitForFunction(
     (text) => document.querySelector("#local-terminal-panel .xterm-rows")
       ?.textContent?.includes(text) === true,
@@ -94,19 +93,22 @@ async function waitForTerminalText(page, expected) {
   );
 }
 
-async function sendCommand(page, command) {
+/** Type through the real terminal input and submit one command. */
+export async function sendCommand(page, command) {
   const input = page.locator("#local-terminal-panel .xterm-helper-textarea");
   await input.focus();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
 
+/** Submit a shell command and return its rendered output after the marker appears. */
 async function runCommand(page, command, expected) {
   await sendCommand(page, command);
   await waitForTerminalText(page, expected);
   return terminalText(page);
 }
 
+/** Drag the terminal header left and verify the panel follows the pointer. */
 async function dragPanel(page) {
   const before = await page.locator("#local-terminal-panel").boundingBox();
   const header = await page.locator(".local-terminal-header").boundingBox();
@@ -123,6 +125,7 @@ async function dragPanel(page) {
   return after;
 }
 
+/** Exercise all eight resize handles and verify their expected geometry changes. */
 async function resizePanel(page, before) {
   let current = before;
   for (const resizeCase of RESIZE_CASES) {
@@ -160,6 +163,7 @@ async function resizePanel(page, before) {
   return current;
 }
 
+/** Verify the terminal overlays the game without exposing its bridge capability. */
 async function assertInitialOverlay(page, capability) {
   await page.waitForFunction(
     () => document.querySelectorAll("#game canvas").length > 0,
@@ -178,6 +182,7 @@ async function assertInitialOverlay(page, capability) {
   assert(!page.url().includes(capability), "terminal capability leaked into Hanabi URL");
 }
 
+/** Verify ANSI true-color output uses the requested rendered foreground color. */
 async function assertTrueColor(page) {
   const color = await page.waitForFunction(() => {
     const spans = [...document.querySelectorAll("#local-terminal-panel .xterm-rows span")];
@@ -187,6 +192,7 @@ async function assertTrueColor(page) {
   assert(await color.jsonValue() === "rgb(1, 2, 3)", "xterm did not render true color");
 }
 
+/** Verify terminal input does not reach document handlers or game shortcuts. */
 async function assertShortcutIsolation(page) {
   await page.evaluate(() => {
     globalThis.__terminalSmokeDocumentKeys = 0;
@@ -205,6 +211,7 @@ async function assertShortcutIsolation(page) {
   assert(shortcutState.globalEmpathy === false, "terminal key fired a game shortcut");
 }
 
+/** Verify shell identity, output, keyboard isolation, dragging, and PTY resizing. */
 async function exerciseTerminal(page, capability) {
   await assertInitialOverlay(page, capability);
   await runCommand(page, "printf '__PWD__%s\\n' \"$PWD\"", `__PWD__${repositoryRoot}`);
@@ -240,6 +247,7 @@ async function exerciseTerminal(page, capability) {
   return { shellPid: Number(pidMatch[1]), resized };
 }
 
+/** Verify reload retains the minimized layout, transcript, and original shell. */
 async function assertReload(page, expected) {
   await sendCommand(page, "sleep 0.3; printf '__MINIMIZED_%s__\\n' DONE");
   await page.locator("#local-terminal-minimize").click();
@@ -274,6 +282,7 @@ async function assertReload(page, expected) {
   assert(pidMatch && Number(pidMatch[1]) === expected.shellPid, "reload replaced the shell");
 }
 
+/** Run the terminal smoke flow in a fresh browser context and save its evidence. */
 async function main() {
   const capability = new URL(launchURL).pathname.split("/").at(-1);
   assert(capability, "terminal launch URL had no capability");
@@ -301,4 +310,9 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!launchURL || !repositoryRoot || !resultPath || !screenshotPath) {
+    throw new Error("terminal smoke URL, repository root, result, and screenshot are required");
+  }
+  await main();
+}
