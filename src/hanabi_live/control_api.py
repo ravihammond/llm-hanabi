@@ -45,6 +45,7 @@ class CreatedSingleGame:
         unified_join_link: Optional unified manual-controller bearer link.
         capabilities: Control-protocol capabilities advertised by the server.
         viewer_join_link: Optional seatless local viewer destination.
+        attempt_id: Authoritative attempt identity for asynchronous note updates.
     """
 
     game_id: str
@@ -57,6 +58,7 @@ class CreatedSingleGame:
     unified_join_link: str | None = None
     capabilities: tuple[str, ...] = ()
     viewer_join_link: str | None = None
+    attempt_id: int | None = None
 
 
 def validate_unified_create_response(created: CreatedSingleGame) -> None:
@@ -225,6 +227,20 @@ class ResearchControlClient:
             f"/research/sessions/{game_id}/status",
             None,
             "session status",
+        )
+
+    def update_player_notes(self, game_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Write one observer's generated card notes.
+
+        Args:
+            game_id: The live research session identifier.
+            payload: Attempt identity, observer seat, and card-note entries.
+
+        Returns:
+            The research server's update result.
+        """
+        return self._post_json(
+            f"/research/sessions/{game_id}/notes", payload, "card notes update"
         )
 
     def submit_bot_action(

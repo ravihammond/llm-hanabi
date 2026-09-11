@@ -1,6 +1,7 @@
 """Dispatch the installed profiler command before importing JAX."""
 
 import os
+import sys
 
 from .configuration import parse_args
 from .client import SOCKET_ENVIRONMENT, request_report
@@ -16,6 +17,9 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
         return serve(config)
     address = os.environ.get(SOCKET_ENVIRONMENT)
     if config.inspect_boundary and address:
+        print(
+            f"Waiting for profiler boundary {config.turn}...", file=sys.stderr, flush=True
+        )
         return publish(request_report(config, address), config.json_output)
     from obl.obl_train.conventions.h_group.profiler.command import run
 

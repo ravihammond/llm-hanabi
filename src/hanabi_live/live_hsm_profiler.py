@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from hanabi_live.config import ConfigError
 from hanabi_live.action_codec import ActionCodec
+from hanabi_live.profiler_note_bridge import NoteTarget, ProfilerNoteBridge
+from llm_hanabi.hsm_profiler.configuration import parse_args
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,7 +39,9 @@ class ProfilerTerminal(Protocol):
 class LiveHsmProfiler:
     """Coordinate one installed HSM Profiler Run per live decision boundary."""
 
-    def __init__(self, terminal: ProfilerTerminal) -> None:
+    def __init__(
+        self, terminal: ProfilerTerminal, note_bridge: ProfilerNoteBridge | None = None
+    ) -> None:
         """Attach profiler command orchestration to the terminal process owner."""
         self._terminal = terminal
         self._game_seed = 0
@@ -45,12 +50,15 @@ class LiveHsmProfiler:
         self._action_ids: list[int] = []
         self._started_turns: set[int] = set()
         self._socket_path: Path | None = None
+        self._note_bridge = note_bridge
+        self._note_target: NoteTarget | None = None
 
     def start_game(
         self,
         payload: dict[str, Any],
         *,
         game_seed: int | None = None,
+        note_target: NoteTarget | None = None,
     ) -> None:
         """Reset terminal sessions and inspect the initial Replay Boundary."""
 
@@ -58,6 +66,7 @@ class LiveHsmProfiler:
         if game_seed is None:
             game_seed = int(payload["game"]["game_seed"])
         self._num_players = num_players
+        self._note_target = note_target
         deck_order = (payload.get("seeded_initial_layout") or {}).get("deck_order")
         self._deck_size = len(deck_order) if isinstance(deck_order, list) else 50
         self._begin_attempt(game_seed=game_seed)
@@ -68,8 +77,12 @@ class LiveHsmProfiler:
         self._game_seed = game_seed
         self._action_ids = []
         self._started_turns = {0}
+        if self._note_bridge is not None:
+            self._note_bridge.activate(None)
         self._terminal.reset_sessions()
         self._socket_path = self._terminal.session_directory / "hsm.sock"
+        if self._note_bridge is not None:
+            self._note_bridge.activate(self._socket_path)
         self._terminal.start_session(
             "worker",
             (
@@ -92,6 +105,7 @@ class LiveHsmProfiler:
                 num_players=self._num_players,
                 action_ids=(),
             ),
+            hands=ActionCodec(self._num_players, self._deck_size).hands,
         )
 
     def validate_game(self, payload: dict[str, Any]) -> None:
@@ -101,9 +115,17 @@ class LiveHsmProfiler:
         if not 2 <= num_players <= 5:
             raise ConfigError("--hsm-profiler requires 2 through 5 players.")
 
-    def restart_game(self, *, game_seed: int) -> None:
+    def restart_game(
+        self, *, game_seed: int, status: dict[str, Any] | None = None
+    ) -> None:
         """Reset the profiler for an accepted replacement Game Attempt."""
 
+        if self._note_target is not None:
+            self._note_target = replace(
+                self._note_target,
+                table_id=int(status["table_id"]),
+                attempt_id=int(status["attempt_id"]),
+            )
         self._begin_attempt(game_seed=game_seed)
 
     def observe_status(self, status: dict[str, Any]) -> None:
@@ -138,9 +160,12 @@ class LiveHsmProfiler:
                         num_players=self._num_players,
                         action_ids=tuple(self._action_ids),
                     ),
+                    hands=codec.hands,
                 )
 
-    def _start_session(self, turn: int, command: tuple[str, ...]) -> None:
+    def _start_session(
+        self, turn: int, command: tuple[str, ...], *, hands: list[list[int | None]]
+    ) -> None:
         """Start one session without allowing profiler failure to stop play."""
 
         try:
@@ -152,6 +177,11 @@ class LiveHsmProfiler:
         except Exception:
             # A later boundary remains independently launchable after this failure.
             _LOGGER.exception("HSM profiler terminal session %s failed.", turn)
+        if self._note_bridge is not None and self._note_target is not None:
+            assert self._socket_path is not None
+            self._note_bridge.submit(
+                parse_args(command[3:]), self._socket_path, self._note_target, hands
+            )
 
 
 class ProfilerControlClient:
@@ -170,9 +200,22 @@ class ProfilerControlClient:
         game_seed = int(getattr(created, "game_seed", payload["game"]["game_seed"]))
         _run_profiler(
             "game-start",
-            lambda: self._profiler.start_game(payload, game_seed=game_seed),
+            lambda: self._start_profiler(payload, created, game_seed),
         )
         return created
+
+    def _start_profiler(self, payload: dict, created: Any, game_seed: int) -> None:
+        """Attach ordinary player notes only for a unified profiler session."""
+        target = None
+        if payload.get("unified"):
+            if created.table_id is None or created.attempt_id is None:
+                raise ConfigError(
+                    "Card notes require the authority's table and attempt IDs."
+                )
+            target = NoteTarget(
+                self._client, created.game_id, created.table_id, created.attempt_id
+            )
+        self._profiler.start_game(payload, game_seed=game_seed, note_target=target)
 
     def create_pregame_table(self, payload: dict[str, Any]) -> Any:
         """Reject the unsupported Pregame Table lifecycle before creation."""
@@ -198,7 +241,7 @@ class ProfilerControlClient:
         game_seed = int(payload["game_seed"])
         _run_profiler(
             "restart",
-            lambda: self._profiler.restart_game(game_seed=game_seed),
+            lambda: self._profiler.restart_game(game_seed=game_seed, status=restarted),
         )
         return restarted
 
@@ -211,10 +254,12 @@ class ProfilerControlClient:
 def profiler_control_client_factory(
     base_factory: Callable[..., Any],
     terminal: ProfilerTerminal,
+    *,
+    note_bridge: ProfilerNoteBridge | None = None,
 ) -> Callable[..., ProfilerControlClient]:
     """Decorate a ResearchControlClient-compatible factory for profiling."""
 
-    profiler = LiveHsmProfiler(terminal)
+    profiler = LiveHsmProfiler(terminal, note_bridge)
 
     def create_client(*args: Any, **kwargs: Any) -> ProfilerControlClient:
         """Create a control client using the configured terminal owner."""

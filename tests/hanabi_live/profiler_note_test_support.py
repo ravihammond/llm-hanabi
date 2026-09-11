@@ -1,0 +1,155 @@
+"""Local transport fixtures for completed-report note delivery."""
+
+import json
+import socketserver
+import tempfile
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
+
+
+@contextmanager
+def profiler_socket():
+    """Serve explicitly completed reports through the ordinary worker protocol."""
+    with tempfile.TemporaryDirectory(prefix="notes-", dir="/tmp") as directory:
+        state = SimpleNamespace(
+            address=Path(directory) / "hsm.sock", requests=Queue(), responses=Queue()
+        )
+        server = socketserver.ThreadingUnixStreamServer(
+            str(state.address), _profiler_handler(state)
+        )
+        server.daemon_threads = True
+        with server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield state
+            finally:
+                state.responses.put({"error": "worker stopped"})
+                server.shutdown()
+                thread.join()
+
+
+def _profiler_handler(state):
+    """Build a transport handler whose reports are supplied by the test."""
+
+    class Handler(socketserver.StreamRequestHandler):
+        """Read the real request and release one completed report."""
+
+        def handle(self):
+            """Exchange the profiler's ordinary newline-delimited JSON."""
+            state.requests.put(json.loads(self.rfile.readline()))
+            response = state.responses.get(timeout=5)
+            self.wfile.write(json.dumps(response).encode() + b"\n")
+
+    return Handler
+
+
+@contextmanager
+def note_authority():
+    """Record note batches received through the real HTTP client."""
+    state = SimpleNamespace(updates=Queue(), actions=[], reject_next=False, attempt=1)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _authority_handler(state))
+    state.url = f"http://127.0.0.1:{server.server_port}"
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield state
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _authority_handler(state):
+    """Build the research API fixture at the external HTTP boundary."""
+
+    class Handler(BaseHTTPRequestHandler):
+        """Serve create/status/restart and record attempted note updates."""
+
+        def do_GET(self):
+            """Return the current accepted action prefix."""
+            self.reply(
+                {"actions": state.actions, "table_id": 7, "attempt_id": state.attempt}
+            )
+
+        def do_POST(self):
+            """Handle the ordinary research-session operations."""
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/notes"):
+                state.updates.put((self.path, self.headers["Authorization"], body))
+                rejected, state.reject_next = state.reject_next, False
+                self.reply(
+                    {"detail": "deliberate rejection"} if rejected else {},
+                    status=503 if rejected else 200,
+                )
+            elif self.path.endswith("/restart"):
+                state.attempt += 1
+                state.actions = []
+                self.reply({"table_id": 7, "attempt_id": state.attempt})
+            else:
+                count = len(body["roster_players"])
+                self.reply(
+                    {
+                        "game_id": "notes",
+                        "mode": "single_game",
+                        "game_seed": 0,
+                        "layout_source": "payload",
+                        "seat_order": list(range(count)),
+                        "join_links": {},
+                        "table_id": 7,
+                        "attempt_id": state.attempt,
+                        "unified_join_link": "http://localhost/join/notes",
+                        "capabilities": ["unified_manual_v1"],
+                    }
+                )
+
+        def reply(self, payload, status=200):
+            """Send one JSON response through the HTTP protocol."""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def log_message(self, *_args):
+            """Keep the test transport quiet."""
+
+    return Handler
+
+
+class ProfilerTerminal:
+    """Stand in for terminal process launches while retaining real socket IPC."""
+
+    def __init__(self, address):
+        """Select the attempt's worker socket."""
+        self.session_directory = address.parent
+
+    def reset_sessions(self):
+        """Let the test own external worker process replacement."""
+
+    def start_session(self, *_args, **_kwargs):
+        """Let the test's socket server supply completed profiler reports."""
+
+
+def report(observer, beliefs):
+    """Build a completed profiler response using independently supplied beliefs."""
+    return {
+        "text": "completed report",
+        "document": {
+            "schema": "hsm-profiler-boundary-v7",
+            "result": {"observer_seat": observer, "beliefs": beliefs},
+        },
+    }
+
+
+def card(seat, slot, label="Grounded", mask=33554431):
+    """Describe one external report card with its exact note candidates."""
+    return {
+        "seat": seat,
+        "hand_slot": slot,
+        "known_trash": False,
+        "notes": [{"label": label, "identity_mask": mask}],
+    }

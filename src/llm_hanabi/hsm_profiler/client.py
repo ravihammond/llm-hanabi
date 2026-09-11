@@ -2,7 +2,6 @@
 
 import json
 import socket
-import sys
 from dataclasses import asdict
 from time import monotonic, sleep
 from typing import Any
@@ -27,9 +26,6 @@ def _connect(connection: socket.socket, address: str) -> None:
 
 def request_report(config: ProfilerConfig, address: str) -> dict[str, Any]:
     """Request a complete prefix without importing or starting computation."""
-    print(
-        f"Waiting for profiler boundary {config.turn}...", file=sys.stderr, flush=True
-    )
     request = {**asdict(config), "json_output": None}
     with socket.socket(socket.AF_UNIX) as connection:
         _connect(connection, address)

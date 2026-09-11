@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from .hierarchy import RuleKind
 from .route_state import card_owner_and_slot
-from .trash_semantics import trash_masks
+from .trash_semantics import known_trash_by_slot, trash_masks
 from .types import (
     MAX_CARDS,
     CardNoteKind,
@@ -45,6 +45,7 @@ class _ProfilerEvidence(NamedTuple):
     ready_masks: jax.Array
     capacity_overflow: jax.Array
     minimum_value: jax.Array
+    known_trash_by_card: jax.Array
 
 
 class _ProfiledClassification(NamedTuple):
@@ -115,6 +116,22 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
     return notes, ready
 
 
+def _profile_known_trash(views: _SafeProjection) -> jax.Array:
+    """Return definite known-trash cards for the inspected observer.
+
+    Args:
+        views: Existing projections indexed by game, variant, seat, and slot.
+
+    Returns:
+        A Boolean array indexed by game, seat, and slot.
+    """
+    active = views.variant_active & (views.outer_observer == views.subject_player)
+    known_trash = known_trash_by_slot(views)
+    every_variant = jnp.all(~active[..., None, None] | known_trash, axis=1)
+    has_variant = jnp.any(active, axis=1)
+    return every_variant & has_variant[:, None, None]
+
+
 def _profile_focus(work: _ClassificationWork) -> tuple[jax.Array, jax.Array]:
     """Project focus-card coordinates from active action variants."""
 
@@ -179,4 +196,5 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
         ready_masks,
         work.result.capacity_overflow,
         work.minimum_value,
+        _profile_known_trash(work.views),
     )

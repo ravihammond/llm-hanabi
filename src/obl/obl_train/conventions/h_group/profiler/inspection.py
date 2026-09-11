@@ -190,6 +190,7 @@ def _beliefs(
     """Format authoritative card notes with a host-only truth overlay."""
 
     physical_hands = _project_physical_truth(authority_state)
+    known_trash = jax.device_get(evidence.known_trash_by_card[0])
     rows = []
     for seat in range(environment.num_agents):
         for slot in range(environment.hand_size):
@@ -214,6 +215,7 @@ def _beliefs(
                         environment, physical_hands[seat, slot]
                     ),
                     "notes": notes,
+                    "known_trash": bool(known_trash[seat, slot]),
                 }
             )
     return tuple(rows)

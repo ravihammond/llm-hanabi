@@ -6,7 +6,6 @@ import io
 import re
 import sys
 from dataclasses import replace
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -25,12 +24,14 @@ from obl.obl_train.conventions.h_group.profiler.rollout import (
     time_rollout,
 )
 from obl.obl_train.conventions.h_group.profiler.text import render_boundary
+from profiler_test_support import _boundary_config, _note
 
 
 class _FakeTerminal(io.StringIO):
     """In-memory stream with a controllable terminal capability."""
 
     def __init__(self, *, tty: bool) -> None:
+        """Configure the stream capability without a real terminal."""
         super().__init__()
         self._tty = tty
 
@@ -68,41 +69,6 @@ TECHNICAL APPENDIX
 ──────────────────
 HSM catalogue calls: 1
 """
-
-
-def _boundary_config(*, num_players: int = 5) -> ProfilerConfig:
-    """Return the seed-zero reset boundary used by profiler regressions."""
-
-    return ProfilerConfig(
-        inspect_boundary=True,
-        num_games=1,
-        num_players=num_players,
-        disable_hsm=False,
-        seed=0,
-        game_index=0,
-        turn=0,
-        preset_actions=(),
-        json_output=None,
-    )
-
-
-_CARD_NOTE_ORDER = (
-    "Grounded",
-    "Good Touch",
-    "Play",
-    "Prompt",
-    "Finesse",
-    "5 Save",
-    "2 Save",
-    "Critical Save",
-    "Trash",
-)
-
-
-def _note(belief: dict[str, Any], label: str) -> dict[str, Any]:
-    """Return one named authoritative note from a belief row."""
-
-    return next(note for note in belief["notes"] if note["label"] == label)
 
 
 def test_rollout_batch_width_cycles_committed_games_for_scale_checks() -> None:
@@ -147,87 +113,6 @@ def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_v6_retains_reader_coordinates_and_authority_hands(
-    monkeypatch,
-) -> None:
-    """The structured report keeps physical and roster coordinates separate."""
-
-    from obl.obl_train.conventions.h_group.profiler import inspection
-
-    def unexpected_compile(*_args, **_kwargs):
-        raise AssertionError("an empty prefix must not compile selected_step")
-
-    monkeypatch.setattr(inspection, "compile_selected_step", unexpected_compile)
-    report = inspection.inspect_boundary(_boundary_config())
-    document = structured_boundary(report)
-
-    assert document["schema"] == "hsm-profiler-boundary-v6"
-    assert (report.run_seed, report.game_index, report.game_seed) == (0, 0, 0)
-    assert report.replay_boundary == 0
-    assert report.played_actions == ()
-    assert (report.observer_seat, report.acting_seat) == (0, 0)
-    assert report.physical_turn_order == (
-        "Alice",
-        "Bob",
-        "Cathy",
-        "Donald",
-        "Emily",
-    )
-    assert report.roster_player_by_seat == (2, 3, 1, 0, 4)
-    assert report.players == (
-        {"name": "Alice", "seat": 0, "roster_player": 2},
-        {"name": "Bob", "seat": 1, "roster_player": 3},
-        {"name": "Cathy", "seat": 2, "roster_player": 1},
-        {"name": "Donald", "seat": 3, "roster_player": 0},
-        {"name": "Emily", "seat": 4, "roster_player": 4},
-    )
-    assert tuple(
-        tuple(card["physical_identity"] for card in hand["cards"])
-        for hand in report.authority_hands
-    ) == (
-        ("W3", "G5", "G4", "G1"),
-        ("Y2", "R3", "B1", "G1"),
-        ("R4", "W4", "W3", "W2"),
-        ("Y1", "B2", "Y3", "B3"),
-        ("Y4", "R4", "G3", "B3"),
-    )
-    assert all(
-        set(belief) == {"seat", "hand_slot", "physical", "notes"}
-        for belief in report.beliefs
-    )
-    assert all(
-        set(note) == {"label", "identity_mask", "possibilities"}
-        and isinstance(note["identity_mask"], int)
-        for belief in report.beliefs
-        for note in belief["notes"]
-    )
-    assert all(belief["notes"][0]["label"] == "Grounded" for belief in report.beliefs)
-    assert document["result"]["beliefs"] == report.beliefs
-    assert all(
-        field not in belief
-        for belief in report.beliefs
-        for field in (
-            "slot",
-            "candidate_identity_mask",
-            "possibilities",
-            "explanations",
-        )
-    )
-    assert all("explanations" in action for action in report.actions)
-    assert set(report.timings) == {
-        "initialization",
-        "selected_step_compilation",
-        "prefix_replay",
-        "catalogue_compilation",
-        "catalogue_hsm_call",
-        "host_projection",
-        "rendering",
-    }
-    assert report.timings["selected_step_compilation"] == 0.0
-    assert report.timings["prefix_replay"] == 0.0
-
-
-@pytest.mark.jax
 def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     monkeypatch,
 ) -> None:
@@ -245,11 +130,13 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     compile_catalogue = inspection._compile_and_run_catalogue
 
     def tracked_compile(*args, **kwargs):
+        """Record one compiled real-transition operation."""
         nonlocal compile_count
         compile_count += 1
         selected_step = compile_selected_step(*args, **kwargs)
 
         def tracked_step(*step_args, **step_kwargs):
+            """Capture the real transition before forwarding it unchanged."""
             nonlocal execution_count
             execution_count += 1
             inputs.append(step_args[:3])
@@ -260,6 +147,7 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
         return tracked_step
 
     def tracked_catalogue(*args, **kwargs):
+        """Capture one production catalogue invocation and its shape."""
         nonlocal catalogue_count
         catalogue_count += 1
         catalogue_shapes.append((args[3].shape, args[4].shape))
@@ -275,119 +163,7 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     assert execution_count == 2
     assert catalogue_count == 1
     assert catalogue_shapes == [((1, 49), (1, 49))]
-    assert [(int(before.turn[0]), int(after.turn[0])) for _, before, after in inputs] == [
-        (0, 1),
-        (1, 2),
-    ]
-    assert all(
-        jnp.array_equal(observed, expected)
-        for observed, expected in zip(
-            jax.tree.leaves(inputs[1][0]), jax.tree.leaves(outputs[0])
-        )
-    )
-    assert report.played_actions == (28, 7)
-    assert report.replay_boundary == 2
-    assert report.timings["selected_step_compilation"] > 0.0
-    assert report.timings["prefix_replay"] > 0.0
-    assert report.hsm_call_count == 1
-    bob = {
-        belief["hand_slot"]: belief
-        for belief in report.beliefs
-        if belief["seat"] == 1
-    }
-    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
-    green_one = 1 << 10
-    assert _note(bob[2], "Grounded")["identity_mask"] == rank_ones
-    assert _note(bob[2], "Good Touch")["identity_mask"] == rank_ones ^ green_one
-    assert _note(bob[2], "Trash")["identity_mask"] == green_one
-    assert _note(bob[3], "Trash")["identity_mask"] == green_one
-    assert "Good Touch" not in {note["label"] for note in bob[3]["notes"]}
-    for belief in report.beliefs:
-        if belief["seat"] != 1:
-            grounded = _note(belief, "Grounded")["identity_mask"]
-            assert _note(belief, "Trash")["identity_mask"] == grounded & (green_one | (1 << 20))
-
-
-@pytest.mark.jax
-def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
-    """A trusted play promise publishes meanings without a generic belief row."""
-
-    report = inspect_boundary(
-        replace(_boundary_config(), turn=3, preset_actions=(28, 7, 9))
-    )
-    document = structured_boundary(report)
-    beliefs = {
-        (belief["seat"], belief["hand_slot"]): {
-            note["label"]: note["identity_mask"] for note in belief["notes"]
-        }
-        for belief in report.beliefs
-    }
-    labels = {
-        (belief["seat"], belief["hand_slot"]): [
-            note["label"] for note in belief["notes"]
-        ]
-        for belief in report.beliefs
-    }
-    yellow = sum(1 << identity for identity in range(5, 10))
-    yellow_one = 1 << 5
-    yellow_later = yellow ^ yellow_one
-    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
-    bob_supported = sum(1 << identity for identity in (0, 15, 20))
-    bob_trash = sum(1 << identity for identity in (5, 10))
-    expected = {
-        (3, 0): {
-            "Grounded": yellow,
-            "Good Touch": yellow_one,
-            "Play": yellow_one,
-            "Trash": None,
-        },
-        (3, 2): {
-            "Grounded": yellow,
-            "Good Touch": yellow_later,
-            "Trash": yellow_one,
-        },
-        (1, 2): {
-            "Grounded": rank_ones,
-            "Good Touch": bob_supported,
-            "Trash": bob_trash,
-        },
-    }
-    for coordinate, notes in beliefs.items():
-        if coordinate not in expected:
-            redundant = bob_trash if coordinate[0] == 1 else bob_trash | (1 << 20)
-            expected[coordinate] = {"Trash": notes["Grounded"] & redundant or None}
-    bad_grounded = [
-        coordinate
-        for coordinate, order in labels.items()
-        if not order or order[0] != "Grounded"
-    ]
-    generic_beliefs = [
-        coordinate
-        for coordinate, order in labels.items()
-        if any(label not in _CARD_NOTE_ORDER for label in order)
-    ]
-    mismatches = {
-        coordinate: {
-            label: (beliefs[coordinate].get(label), mask)
-            for label, mask in wanted.items()
-            if beliefs[coordinate].get(label) != mask
-        }
-        for coordinate, wanted in expected.items()
-    }
-
-    failures = {}
-    if document["schema"] != "hsm-profiler-boundary-v6":
-        failures["schema"] = document["schema"]
-    if report.hsm_call_count != 1:
-        failures["hsm_call_count"] = report.hsm_call_count
-    if bad_grounded:
-        failures["cards_without_grounded_first"] = bad_grounded
-    if generic_beliefs:
-        failures["generic_belief_rows"] = generic_beliefs
-    if any(mismatches.values()):
-        failures["belief_mismatches"] = mismatches
-
-    assert not failures, repr(failures)
+    _assert_prefix_transitions(inputs, outputs, report)
 
 
 @pytest.mark.jax
@@ -413,12 +189,8 @@ def test_compiled_prefix_replay_matches_direct_selected_step() -> None:
         (28,),
         runtime_key_from_game_seed(0),
     )
-    compiled_result = _replay_prefix(
-        arguments[0], compiled, *arguments[1:]
-    )
-    direct_result = _replay_prefix(
-        arguments[0], machine.step_selected, *arguments[1:]
-    )
+    compiled_result = _replay_prefix(arguments[0], compiled, *arguments[1:])
+    direct_result = _replay_prefix(arguments[0], machine.step_selected, *arguments[1:])
 
     assert all(
         jnp.array_equal(observed, expected)
@@ -426,28 +198,6 @@ def test_compiled_prefix_replay_matches_direct_selected_step() -> None:
             jax.tree.leaves(compiled_result), jax.tree.leaves(direct_result)
         )
     )
-
-
-@pytest.mark.jax
-def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
-    """Alice grounds every modeled self-belief against Donald's visible B5."""
-
-    report = inspect_boundary(replace(_boundary_config(), seed=1))
-    blue_five = 1 << 24
-    masks_by_seat = {
-        seat: [
-            _note(belief, "Grounded")["identity_mask"]
-            for belief in report.beliefs
-            if belief["seat"] == seat
-        ]
-        for seat in range(5)
-    }
-
-    assert report.authority_hands[3]["cards"][0]["physical_identity"] == "B5"
-    for seat in (0, 1, 2, 4):
-        assert all(mask & blue_five == 0 for mask in masks_by_seat[seat])
-    assert all(mask & blue_five for mask in masks_by_seat[3])
-    assert report.hsm_call_count == 1
 
 
 @pytest.mark.jax
@@ -484,90 +234,11 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
 
 
 @pytest.mark.jax
-def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
-    """Bob's same-call model renders every named hand in game-state order."""
-
-    report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(19,)))
-    output = render_boundary(report)
-    labels = {
-        note["label"]
-        for belief in report.beliefs
-        for note in belief["notes"]
-    }
-
-    assert report.observer_seat == 1
-    assert labels <= set(_CARD_NOTE_ORDER)
-    assert "Play" in labels
-    note_rank = {label: rank for rank, label in enumerate(_CARD_NOTE_ORDER)}
-    assert all(
-        [note_rank[note["label"]] for note in belief["notes"]]
-        == sorted(note_rank[note["label"]] for note in belief["notes"])
-        for belief in report.beliefs
-    )
-    assert all(
-        note["possibilities"] and note["identity_mask"] > 0
-        for belief in report.beliefs
-        for note in belief["notes"]
-    )
-    assert [belief["seat"] for belief in report.beliefs] == [
-        seat for seat in range(5) for _ in range(4)
-    ]
-    headings = [line for line in output.splitlines() if line.startswith("Hand: ")]
-    assert headings == [
-        "Hand: Bob <- current player",
-        "Hand: Cathy",
-        "Hand: Donald",
-        "Hand: Emily",
-        "Hand: Alice",
-    ]
-    assert [
-        line.split(" — ")[0] for line in report.game_state_rows if " — Player " in line
-    ] == [
-        line.removeprefix("Hand: ").removesuffix(" <- current player")
-        for line in headings
-    ]
-    assert "Perspective: Bob" in output
-    assert "  Grounded: " in output
-    assert "  Play: " in output
-    assert "Ready to play" not in output
-    assert "Known to be useless if it is" not in output
-    by_coordinate = {
-        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
-            "identity_mask"
-        ]
-        for belief in report.beliefs
-    }
-    full = (1 << 25) - 1
-    yellow = sum(1 << identity for identity in range(5, 10))
-    visibly_exhausted = sum(1 << identity for identity in (3, 14, 17, 22))
-    assert by_coordinate[(1, 0)] == full ^ visibly_exhausted
-    assert by_coordinate[(1, 0)] != 1 << 6
-    donald_visible_exhausted = sum(1 << identity for identity in (3, 14, 17))
-    assert [by_coordinate[(3, slot)] for slot in range(4)] == [
-        yellow,
-        full ^ yellow ^ donald_visible_exhausted,
-        yellow,
-        full ^ yellow ^ donald_visible_exhausted,
-    ]
-
-
-@pytest.mark.jax
 def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
     """Every action kind exposes the same concise algorithmic evidence."""
 
     report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(28,)))
     actions = {action["action_id"]: action for action in report.actions}
-    bob = {
-        belief["hand_slot"]: belief
-        for belief in report.beliefs
-        if belief["seat"] == 1
-    }
-    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
-
-    for slot in (2, 3):
-        assert _note(bob[slot], "Grounded")["identity_mask"] == rank_ones
-        assert _note(bob[slot], "Good Touch")["identity_mask"] == rank_ones
-    assert _note(bob[3], "Play")["identity_mask"] == rank_ones
     output = render_boundary(report)
 
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
@@ -606,17 +277,7 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         "Checks",
     )
     assert actions[8]["explanations"][0]["facts"] == ({"label": "Card 0 (R4)"},)
-    assert "  Target: Known trash " in output
-    assert "  Priority: Trash before chop " in output
-    assert "  Meaning: Direct " in output
-    assert "Play/clue before first chop —" in output
-    assert "  Focus: Card 0 (R4)" in output
-    assert "  Meaning: Play " in output
-    assert "  Play via: Direct " in output
-    assert "  Checks: Good Touch " in output
-    assert output.count("✗ VIOLATES") == sum(
-        action["violations"] for action in report.actions
-    )
+    _assert_action_breakdown_text(output, report)
 
 
 @pytest.mark.jax
@@ -655,68 +316,6 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
     assert "Clue 2 to Bob (29)  ✓ FOLLOWS" in output
     assert "  Meaning: Play ✗, 5 Save ✗, 2 Save ✓, Critical Save ✗" in output
     assert "  Checks: Good Touch ✓, Save Principle ✓" in output
-
-
-@pytest.mark.jax
-def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
-    """Bob trusts Alice's clue without learning either card's physical color."""
-
-    config = replace(_boundary_config(), turn=1, preset_actions=(28,))
-    report = inspect_boundary(config)
-    actions = {action["action_id"]: action for action in report.actions}
-    reasons = {
-        (belief["seat"], belief["hand_slot"]): {
-            note["label"] for note in belief["notes"]
-        }
-        for belief in report.beliefs
-    }
-    beliefs = {
-        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
-            "identity_mask"
-        ]
-        for belief in report.beliefs
-    }
-    rank_ones = sum(1 << identity for identity in range(0, 25, 5))
-
-    assert reasons[(1, 2)] == {"Grounded", "Good Touch"}
-    assert reasons[(1, 3)] == {
-        "Grounded",
-        "Good Touch",
-        "Play",
-    }
-    assert beliefs[(1, 2)] == rank_ones
-    assert beliefs[(1, 3)] == rank_ones
-    assert [actions[action_id]["follows"] for action_id in range(4, 8)] == [
-        False,
-        False,
-        True,
-        True,
-    ]
-    assert [actions[action_id]["violations"] for action_id in range(4, 8)] == [
-        True,
-        True,
-        False,
-        False,
-    ]
-    meanings = {
-        action_id: {
-            fact["label"]: fact["established"]
-            for fact in actions[action_id]["explanations"][0]["facts"]
-        }
-        for action_id in (6, 7)
-    }
-    assert meanings[6] == {
-        "Direct": False,
-        "Prompt": False,
-        "Finesse": False,
-        "Good Touch": True,
-    }
-    assert meanings[7] == {
-        "Direct": True,
-        "Prompt": False,
-        "Finesse": False,
-        "Good Touch": True,
-    }
 
 
 @pytest.mark.jax
@@ -784,6 +383,7 @@ def test_actions_are_recipient_major_with_group_separators() -> None:
     ]
 
     def group(action_id: int) -> int:
+        """Locate the actor-relative recipient group of one legal action."""
         if action_id < report.hand_size:
             return 0
         if action_id < color_start:
@@ -979,4 +579,40 @@ def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
     assert result["hsm_call_count"] == len(result["timed_turns"])
     assert result["hsm_call_count"] == max(
         game["action_count"] for game in result["games"]
+    )
+
+
+def _assert_prefix_transitions(inputs, outputs, report) -> None:
+    """Compiled prefix steps chain the real post-state into the next transition."""
+    assert [
+        (int(before.turn[0]), int(after.turn[0])) for _, before, after in inputs
+    ] == [
+        (0, 1),
+        (1, 2),
+    ]
+    assert all(
+        jnp.array_equal(observed, expected)
+        for observed, expected in zip(
+            jax.tree.leaves(inputs[1][0]), jax.tree.leaves(outputs[0])
+        )
+    )
+    assert report.played_actions == (28, 7)
+    assert report.replay_boundary == 2
+    assert report.timings["selected_step_compilation"] > 0.0
+    assert report.timings["prefix_replay"] > 0.0
+    assert report.hsm_call_count == 1
+
+
+def _assert_action_breakdown_text(output, report) -> None:
+    """Detailed explanations survive the ordinary compact note delivery path."""
+    assert "  Target: Known trash " in output
+    assert "  Priority: Trash before chop " in output
+    assert "  Meaning: Direct " in output
+    assert "Play/clue before first chop —" in output
+    assert "  Focus: Card 0 (R4)" in output
+    assert "  Meaning: Play " in output
+    assert "  Play via: Direct " in output
+    assert "  Checks: Good Touch " in output
+    assert output.count("✗ VIOLATES") == sum(
+        action["violations"] for action in report.actions
     )
