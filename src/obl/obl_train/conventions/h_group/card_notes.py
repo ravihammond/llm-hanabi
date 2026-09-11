@@ -6,13 +6,13 @@ import jax
 import jax.numpy as jnp
 
 from .perspective_state import _variant_membership
-from .promise_constraints import apply_prompt_group
-from .route_state import gather_card_values, remaining_prerequisites
+from .promise_constraints import apply_supplier_group
 from .route_projection import RouteProjection, project_routes
+from .route_state import gather_card_values  # noqa: F401 - shared semantic re-export
+from .route_state import remaining_prerequisites
 from .trash_semantics import trash_masks
 from .types import (
     FULL_IDENTITY_MASK,
-    MAX_CARDS,
     NUM_CARD_NOTES,
     NUM_IDENTITIES,
     ROUTE_KIND_MASK,
@@ -59,6 +59,8 @@ def _apply_records(
     hands = hand_card_ids[:, None]
 
     def apply(row: int, current: _PromiseProjection) -> _PromiseProjection:
+        """Conjoin one retained record and collect its public note reasons."""
+
         matches = hands == card_ids[:, row, None, None, None]
         if omitted_card_ids is not None:
             matches &= hands != omitted_card_ids[:, None, None, None]
@@ -156,7 +158,7 @@ def _stage_candidate(state: HSMState, position: int) -> jax.Array:
     )[..., 0]
 
 
-def _apply_prompt_records(
+def _apply_supplier_records(
     state: HSMState,
     memberships: jax.Array,
     stage_active: jax.Array,
@@ -164,7 +166,7 @@ def _apply_prompt_records(
     projection: _PromiseProjection,
     omitted_card_ids: jax.Array | None = None,
 ) -> _PromiseProjection:
-    """Compile ordered Prompt groups as packed eligibility and lower bounds."""
+    """Compile supplier groups as packed eligibility and lower bounds."""
 
     hands = state.hand_card_ids
     cards = state.route_candidate_card_ids[:, :, position]
@@ -173,6 +175,8 @@ def _apply_prompt_records(
     candidate_axis = jnp.arange(cards.shape[2], dtype=jnp.int8)
 
     def apply(row: int, current: _PromiseProjection) -> _PromiseProjection:
+        """Conjoin one eligible supplier group without identifying a candidate."""
+
         retained = (candidate_axis >= indices[:, row, None]) & (
             candidate_axis < counts[:, row, None]
         )
@@ -187,7 +191,7 @@ def _apply_prompt_records(
         candidate_valid = jnp.broadcast_to(retained[:, None], candidate_cards.shape)
         active = memberships[:, :, row] & stage_active[:, row, None]
         required = state.route_prerequisite_identity_masks[:, row, position]
-        promised, eligible, minimums = apply_prompt_group(
+        promised, eligible, minimums, _ = apply_supplier_group(
             current.promised.reshape(frame_cards.shape),
             current.prompt_eligible_masks.reshape(frame_cards.shape),
             current.promise_minimums,
@@ -196,7 +200,8 @@ def _apply_prompt_records(
             candidate_valid,
             jnp.broadcast_to(required[:, None], active.shape),
             active,
-            (
+            kinds=state.route_prerequisite_kinds[:, row, position, None],
+            omitted_card_ids=(
                 None
                 if omitted_card_ids is None
                 else jnp.broadcast_to(omitted_card_ids[:, None], active.shape)
@@ -217,11 +222,13 @@ def _route_prerequisite_promises(
     projection: _PromiseProjection,
     omitted_card_ids: jax.Array | None = None,
 ) -> _PromiseProjection:
-    """Apply every remaining Finesse and Prompt Route prerequisite."""
+    """Apply every remaining Finesse and eligible supplier prerequisite."""
 
     positions = jnp.arange(state.route_candidate_indices.shape[2], dtype=jnp.int8)
 
     def apply(position: int, current: _PromiseProjection) -> _PromiseProjection:
+        """Apply Finesse records and shared supplier constraints at one stage."""
+
         remaining = remaining_prerequisites(state)[:, :, position]
         kind = state.route_prerequisite_kinds[:, :, position]
         finesse = remaining & (kind == int(RouteKind.FINESSE))
@@ -240,9 +247,8 @@ def _route_prerequisite_promises(
             jnp.zeros_like(kind, dtype=jnp.bool_),
             omitted_card_ids,
         )
-        prompt = remaining & (kind == int(RouteKind.PROMPT))
-        return _apply_prompt_records(
-            state, membership, prompt, position, current, omitted_card_ids
+        return _apply_supplier_records(
+            state, membership, remaining, position, current, omitted_card_ids
         )
 
     return jax.lax.fori_loop(0, positions.shape[0], apply, projection)

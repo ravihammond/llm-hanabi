@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from .clue_analysis import ClueAnalysis
 from .copy_grounding import GroundedDomains, repair_grounding
 from .good_touch_semantics import selected_clue_geometry
-from .promise_constraints import apply_prompt_group
+from .promise_constraints import apply_supplier_group
 from .route_state import card_owner_and_slot
 from .types import (
     FULL_IDENTITY_MASK,
@@ -386,28 +386,28 @@ def _visible_stage_promises(
     position: int,
     required: jnp.ndarray,
     finesse: jnp.ndarray,
-    prompt: jnp.ndarray,
+    supplier_mask: jnp.ndarray,
     minimums: jnp.ndarray,
     previous_minimums: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Account for newly promised visible donors without charging old ones."""
+    """Account for visible Finesse and supplier groups without charging old donors."""
 
     visible = evidence.visible[:, :, position]
     matches = evidence.visible_match[:, :, position]
     already = evidence.already_promised[:, :, position]
     fine_visible = finesse & visible[..., 0]
     fine_ok = matches[..., 0]
-    prompt_match = prompt & jnp.any(matches, axis=2)
+    supplier_match = supplier_mask & jnp.any(matches, axis=2)
     has_frame = jnp.any(
         evidence.valid[:, :, position] & evidence.in_frame[:, :, position], axis=2
     )
-    feasible = (~fine_visible | fine_ok) & (~prompt | has_frame | prompt_match)
-    restore = prompt_match[..., None] & ((required[..., None] & IDENTITY_BITS) != 0)
+    feasible = (~fine_visible | fine_ok) & (~supplier_mask | has_frame | supplier_match)
+    restore = supplier_match[..., None] & ((required[..., None] & IDENTITY_BITS) != 0)
     minimums = jnp.where(restore, previous_minimums, minimums)
     fine_new = fine_visible & fine_ok & ~already[..., 0]
-    prompt_old = jnp.any(matches & already, axis=2)
-    prompt_new = prompt_match & ~prompt_old
-    load_mask = jnp.where(fine_new | prompt_new, required, jnp.uint32(0))
+    supplier_old = jnp.any(matches & already, axis=2)
+    supplier_new = supplier_match & ~supplier_old
+    load_mask = jnp.where(fine_new | supplier_new, required, jnp.uint32(0))
     loads = ((load_mask[..., None] & IDENTITY_BITS) != 0).astype(jnp.int8)
     return minimums, loads, feasible
 
@@ -422,21 +422,19 @@ def _apply_connection_stage(
     frame_cards: jnp.ndarray,
     evidence: _ConnectionEvidence,
 ) -> tuple[jnp.ndarray, ...]:
-    """Apply new Prompt and Finesse obligations at one proposed stage."""
+    """Apply Finesse obligations and eligible suppliers at one proposed stage."""
 
     local, promised, eligible, minimums, loads, feasible = carry
     required = masks[:, :, position]
     kind = kinds[:, :, position]
-    # Established plays were proved before this clue and add no new promise.
-    active = valid[:, :, position] & (kind != int(RouteKind.PLAY))
+    active = valid[:, :, position]
     finesse = active & (kind == int(RouteKind.FINESSE))
-    prompt = active & (kind == int(RouteKind.PROMPT))
     fine_match = frame_cards == cards[:, :, position, 0, None]
     fine_applies = finesse[..., None] & fine_match
     local &= jnp.where(fine_applies, required[..., None], FULL_IDENTITY_MASK)
     promised |= fine_applies
     previous_minimums = minimums
-    promised, eligible, minimums = apply_prompt_group(
+    promised, eligible, minimums, supplier_mask = apply_supplier_group(
         promised,
         eligible,
         minimums,
@@ -444,10 +442,18 @@ def _apply_connection_stage(
         cards[:, :, position],
         evidence.valid[:, :, position],
         required,
-        prompt,
+        active,
+        kinds=kind,
+        candidate_promised=evidence.already_promised[:, :, position],
     )
     minimums, stage_loads, stage_feasible = _visible_stage_promises(
-        evidence, position, required, finesse, prompt, minimums, previous_minimums
+        evidence,
+        position,
+        required,
+        finesse,
+        supplier_mask,
+        minimums,
+        previous_minimums,
     )
     return (
         local,
