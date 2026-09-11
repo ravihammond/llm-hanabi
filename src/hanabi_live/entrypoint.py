@@ -11,7 +11,7 @@ from pathlib import Path
 from hanabi_live import cli
 from hanabi_live.browser_terminal import BrowserTerminal
 from hanabi_live.live_hsm_profiler import profiler_control_client_factory
-from hanabi_live.profiler_note_bridge import ProfilerNoteBridge
+from hanabi_live.profiler_report_bridge import ProfilerReportBridge
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -50,11 +50,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _run_terminal(arguments: list[str], profiler_enabled: bool) -> int:
     """Own delivery cleanup around the existing terminal worker lifetime."""
-    delivery = (
-        ProfilerNoteBridge()
-        if profiler_enabled and "--unified" in arguments
-        else nullcontext()
-    )
+    delivery = ProfilerReportBridge() if profiler_enabled else nullcontext()
     with delivery as bridge:
         with BrowserTerminal(
             repository_root=_repository_root(), profiler=profiler_enabled
@@ -72,7 +68,7 @@ def _launch_terminal_cli(
     arguments: list[str],
     terminal: BrowserTerminal,
     profiler_enabled: bool,
-    bridge: ProfilerNoteBridge | None,
+    bridge: ProfilerReportBridge | None,
 ) -> int:
     """Temporarily attach browser routing and profiler control to the CLI."""
     original_open = webbrowser.open
@@ -95,7 +91,7 @@ def _launch_terminal_cli(
     try:
         if profiler_enabled:
             cli.ResearchControlClient = profiler_control_client_factory(
-                original_control_client, terminal, note_bridge=bridge
+                original_control_client, terminal, report_bridge=bridge
             )
         return _run_cli(arguments)
     finally:

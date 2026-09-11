@@ -9,8 +9,9 @@ from profiler_note_test_support import ProfilerTerminal, note_authority, profile
 @pytest.mark.parametrize(
     "failure", [None, RuntimeError("CLI failed"), KeyboardInterrupt()]
 )
-def test_unified_profiler_stops_pending_delivery_on_every_exit(
-    monkeypatch, failure, caplog
+@pytest.mark.parametrize("unified", [False, True])
+def test_profiler_stops_pending_delivery_on_every_exit(
+    monkeypatch, failure, caplog, unified
 ):
     """Normal exit, exceptions, and Ctrl-C release the worker before joining delivery."""
     with profiler_socket() as worker, note_authority() as authority:
@@ -36,7 +37,11 @@ def test_unified_profiler_stops_pending_delivery_on_every_exit(
                 base_url=authority.url, admin_token="token"
             )
             client.create_single_game(
-                {"unified": True, "game": {"game_seed": 0}, "roster_players": [{}] * 5}
+                {
+                    "unified": unified,
+                    "game": {"game_seed": 0},
+                    "roster_players": [{}] * 5,
+                }
             )
             assert worker.requests.get(timeout=2)["turn"] == 0
             if failure is not None:
@@ -46,11 +51,12 @@ def test_unified_profiler_stops_pending_delivery_on_every_exit(
         original_client = cli.ResearchControlClient
         monkeypatch.setattr(entrypoint, "BrowserTerminal", Terminal)
         monkeypatch.setattr(cli, "main", run_cli)
+        arguments = ["--hsm-profiler"] + (["--unified"] if unified else [])
         if failure is None:
-            assert entrypoint.main(["--unified", "--hsm-profiler"]) == 17
+            assert entrypoint.main(arguments) == 17
         else:
             with pytest.raises(type(failure)):
-                entrypoint.main(["--unified", "--hsm-profiler"])
+                entrypoint.main(arguments)
         assert authority.updates.empty()
         assert cli.ResearchControlClient is original_client
         assert caplog.text == ""

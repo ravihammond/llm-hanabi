@@ -12,13 +12,14 @@ from llm_hanabi.hsm_profiler.client import request_report
 from llm_hanabi.hsm_profiler.configuration import ProfilerConfig
 
 from hanabi_live.control_api import ResearchControlClient
+from hanabi_live.profiler_actions import project_action_snapshot
 from hanabi_live.profiler_notes import format_card_note
 
 _LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class NoteTarget:
+class ReportTarget:
     """The existing player-note store in one authoritative Game Attempt."""
 
     control_client: ResearchControlClient
@@ -28,27 +29,27 @@ class NoteTarget:
 
 
 @dataclass(frozen=True)
-class _NoteRequest:
+class _ReportRequest:
     """A profiler request paired with immutable boundary card coordinates."""
 
     config: ProfilerConfig
     socket_path: Path
-    target: NoteTarget
+    target: ReportTarget
     hands: tuple[tuple[int | None, ...], ...]
 
 
-class ProfilerNoteBridge:
+class ProfilerReportBridge:
     """Own one ordered delivery consumer without storing player notes."""
 
     def __init__(self) -> None:
         """Start the lightweight consumer for this live session."""
-        self._requests: Queue[_NoteRequest | None] = Queue()
+        self._requests: Queue[_ReportRequest | None] = Queue()
         self._stopped = threading.Event()
         self._socket_path: Path | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def __enter__(self) -> ProfilerNoteBridge:
+    def __enter__(self) -> ProfilerReportBridge:
         """Return this session's delivery owner."""
         return self
 
@@ -74,7 +75,7 @@ class ProfilerNoteBridge:
         """
         self._socket_path = socket_path
 
-    def _is_current(self, job: _NoteRequest) -> bool:
+    def _is_current(self, job: _ReportRequest) -> bool:
         """Check attempt identity and shutdown in one place."""
         return not self._stopped.is_set() and job.socket_path == self._socket_path
 
@@ -82,7 +83,7 @@ class ProfilerNoteBridge:
         self,
         config: ProfilerConfig,
         socket_path: Path,
-        target: NoteTarget,
+        target: ReportTarget,
         hands: list[list[int | None]],
     ) -> None:
         """Queue a boundary with its current physical card orders.
@@ -95,7 +96,7 @@ class ProfilerNoteBridge:
         """
         if not self._stopped.is_set():
             self._requests.put(
-                _NoteRequest(
+                _ReportRequest(
                     config, socket_path, target, tuple(tuple(hand) for hand in hands)
                 )
             )
@@ -113,13 +114,13 @@ class ProfilerNoteBridge:
             except Exception as error:
                 if self._is_current(job):
                     _LOGGER.error(
-                        "HSM profiler notes turn %s, observer seat %s: %s",
+                        "HSM profiler report turn %s, observer seat %s: %s",
                         job.config.turn,
                         job.config.turn % job.config.num_players,
                         error,
                     )
 
-    def _deliver(self, job: _NoteRequest) -> None:
+    def _deliver(self, job: _ReportRequest) -> None:
         """Resolve one report and write only its included cards."""
         response = request_report(job.config, str(job.socket_path))
         if not self._is_current(job):
@@ -131,12 +132,13 @@ class ProfilerNoteBridge:
             if order is None:
                 raise ValueError("Profiler belief refers to an empty hand slot.")
             notes.append({"order": order, "note": format_card_note(belief)})
-        job.target.control_client.update_player_notes(
+        job.target.control_client.update_profiler_report(
             job.target.session_id,
             {
                 "expected_table_id": job.target.table_id,
                 "expected_attempt_id": job.target.attempt_id,
                 "observer_seat": report["observer_seat"],
                 "notes": notes,
+                "action_snapshot": project_action_snapshot(report, job.hands),
             },
         )

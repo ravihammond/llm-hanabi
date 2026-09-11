@@ -30,3 +30,39 @@ def test_live_actions_preserve_shifted_slots_when_the_deck_is_empty() -> None:
     assert codec.encode({"type": 0, "target": 0}, actor=0) == 5
     assert codec.encode({"type": 2, "target": 0, "value": 3}, actor=1) == 14
     assert codec.encode({"type": 3, "target": 0, "value": 5}, actor=1) == 19
+
+
+def test_action_descriptions_leave_boundary_hands_unchanged() -> None:
+    """Catalogue inspection never draws or removes the described physical card."""
+    from hanabi_live.action_codec import describe_action
+
+    codec = ActionCodec(5)
+    hands = tuple(tuple(hand) for hand in codec.hands)
+    assert describe_action(4, actor=1, hands=hands) == {
+        "type": 0,
+        "target": 4,
+        "value": 0,
+    }
+    assert describe_action(0, actor=1, hands=hands) == {
+        "type": 1,
+        "target": 4,
+        "value": 0,
+    }
+    assert describe_action(11, actor=1, hands=hands) == {
+        "type": 2,
+        "target": 2,
+        "value": 4,
+    }
+    assert describe_action(12, actor=1, hands=hands) == {
+        "type": 2,
+        "target": 2,
+        "value": 3,
+    }
+    assert describe_action(32, actor=1, hands=hands) == {
+        "type": 3,
+        "target": 2,
+        "value": 5,
+    }
+    assert hands[1] == (4, 5, 6, 7)
+    assert codec.decode(4, actor=1) == {"type": 0, "target": 4, "value": 0}
+    assert codec.hands[1] == [5, 6, 7, 20]

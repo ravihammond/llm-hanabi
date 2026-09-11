@@ -51,7 +51,9 @@ def _profiler_handler(state):
 @contextmanager
 def note_authority():
     """Record note batches received through the real HTTP client."""
-    state = SimpleNamespace(updates=Queue(), actions=[], reject_next=False, attempt=1)
+    state = SimpleNamespace(
+        updates=Queue(), creations=Queue(), actions=[], reject_next=False, attempt=1
+    )
     server = ThreadingHTTPServer(("127.0.0.1", 0), _authority_handler(state))
     state.url = f"http://127.0.0.1:{server.server_port}"
     with server:
@@ -91,6 +93,7 @@ def _authority_handler(state):
                 state.actions = []
                 self.reply({"table_id": 7, "attempt_id": state.attempt})
             else:
+                state.creations.put(body)
                 count = len(body["roster_players"])
                 self.reply(
                     {
@@ -134,13 +137,19 @@ class ProfilerTerminal:
         """Let the test's socket server supply completed profiler reports."""
 
 
-def report(observer, beliefs):
+def report(observer, beliefs, actions=(), turn=None):
     """Build a completed profiler response using independently supplied beliefs."""
     return {
         "text": "completed report",
         "document": {
             "schema": "hsm-profiler-boundary-v7",
-            "result": {"observer_seat": observer, "beliefs": beliefs},
+            "result": {
+                "observer_seat": observer,
+                "acting_seat": observer,
+                "turn": observer if turn is None else turn,
+                "beliefs": beliefs,
+                "actions": list(actions),
+            },
         },
     }
 

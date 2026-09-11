@@ -229,18 +229,20 @@ class ResearchControlClient:
             "session status",
         )
 
-    def update_player_notes(self, game_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Write one observer's generated card notes.
+    def update_profiler_report(
+        self, game_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Deliver one observer's completed profiler report.
 
         Args:
             game_id: The live research session identifier.
-            payload: Attempt identity, observer seat, and card-note entries.
+            payload: Attempt identity, observer seat, notes, and optional actions.
 
         Returns:
             The research server's update result.
         """
         return self._post_json(
-            f"/research/sessions/{game_id}/notes", payload, "card notes update"
+            f"/research/sessions/{game_id}/notes", payload, "profiler report update"
         )
 
     def submit_bot_action(
