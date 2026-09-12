@@ -1,9 +1,9 @@
 # The Early Game
 
 - In Hanabi, the beginning of the game can be stressful - there can be a lot of important cards on chop. For this reason, it is nice if players can be certain that their teammates will give a clue instead of discarding.
-- We formalize this concept as _The Early Game_. The _Early Game_ is defined as the period before any player discards their current non-Trash chop card. Discarding known Trash or a clued card does not initiate the _Mid-Game_.
-- Everyone agrees that they **must** "extinguish" all of the available _Play Clues_ and _Save Clues_ before initiating the _Mid-Game_. (There are no cards in the discard pile yet, but _Save Clues_ still need to be given to all of the 5's on chop and all of the 2's on chop that are not present in someone else's hand.)
-- A player must likewise take an already available play before initiating the _Mid-Game_, but only when that action itself follows the convention hierarchy.
+- We formalize this concept as _The Early Game_: the period before the first accepted discard of a literally unclued card. That discard initiates the _Mid-Game_ even if the card is known Trash, is not chop, or its discard violates conventions. Discarding a literally clued card does not end the _Early Game_.
+- Before discarding a non-known-Trash chop during the _Early Game_, players **must** "extinguish" all available plays, including _Prompt_ and _Finesse_ responses, and all available _Play Clues_ and _Save Clues_. An alternative must be legal and follow the convention hierarchy; a clue must also meet _Minimum Clue Value Principle_.
+- Known-Trash discards are exempt from this restriction even when a qualifying play or clue is available. _Trash Before Chop_ still applies.
 
 ## The Early Game (Question 1)
 

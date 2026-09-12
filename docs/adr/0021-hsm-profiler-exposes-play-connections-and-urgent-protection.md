@@ -24,11 +24,13 @@ play-action explanations use current readiness. Direct clue evidence includes
 delayed connections supplied entirely by established plays; connections that
 also require a new Prompt report Prompt. Direct evidence for a play action
 still requires current Play readiness. The existing mechanism labels and
-boundary schema remain unchanged.
+clue explanations remain unchanged.
 
 Save Principle represents urgent protection under the Level-1 hierarchy. Good
-Touch independently evaluates newly touched cards; Save Principle does not
-erase a Good Touch violation, and the hierarchy remains violation-winning.
+Touch independently evaluates newly touched cards. An urgent save with an
+exact, valid focus may excuse side Bad Touch only when no clean opposite
+color or rank clue protects the same focus. Focus Bad Touch is never excused,
+and any remaining violation wins in the final classification.
 
 Exact explanation rows, masks, colors, and tensor projections are private
 presentation details. ADR 0022 limits the presented catalogue to legal actions.

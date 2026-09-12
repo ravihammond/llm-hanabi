@@ -3,62 +3,23 @@
 
 """Find actions that can block a Chop discard during Early Game.
 
-Use the completed action classifications to find ordinary plays and clues that
-qualify as alternatives to discarding Chop. Check Minimum Value for clues and
-keep Save availability separate from the actions that can block the discard.
+Use final Follow classifications and Minimum Value to find alternatives to
+discarding Chop. Availability is independent of the current game phase.
 """
 
 from __future__ import annotations
 
-from typing import NamedTuple, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 
-from obl.obl_train.conventions.h_group import action_projection
 from obl.obl_train.conventions.h_group import clue_analysis
 from obl.obl_train.conventions.h_group import good_touch_semantics
 from obl.obl_train.conventions.h_group import hsm_types
-from obl.obl_train.conventions.h_group import play_semantics
-from obl.obl_train.conventions.h_group import rule_hierarchy
 
 if TYPE_CHECKING:
     from obl.obl_train.conventions.h_group import semantic_model
-
-
-class AlternativeMetrics(NamedTuple):
-    """Record which alternative actions are available during Early Game.
-
-    Keep one flag per game for an ordinary action that can block a Chop discard.
-    Keep a separate flag for an available Save clue so it can be reported
-    without blocking the discard.
-
-    Attributes:
-        qualifying_alternative: Whether a following ordinary action can block an
-            Early Game chop.
-        save_available: Whether an available following clue satisfies Save
-            Principle.
-    """
-
-    qualifying_alternative: jax.Array
-    save_available: jax.Array
-
-
-def empty_alternative_metrics(batch_size: int) -> AlternativeMetrics:
-    """Create empty Early Game alternative flags.
-
-    Create a false flag for each game and use it for both alternative and Save
-    availability. Return these empty results when the caller does not need to
-    look for another action.
-
-    Args:
-        batch_size: Number of independent games.
-
-    Returns:
-        False availability flags for every game.
-    """
-    empty = jnp.zeros((batch_size,), dtype=jnp.bool_)
-    return AlternativeMetrics(empty, empty)
 
 
 def minimum_clue_value(
@@ -99,67 +60,25 @@ def minimum_clue_value(
     )
 
 
-def summarize_alternatives(
+def actions_available(
     work: semantic_model.ClassificationWork,
-) -> AlternativeMetrics:
+) -> jax.Array:
     """Find following actions that can block an Early Game discard.
 
-    Read the action classifications and combine the actor's surviving
-    interpretations. Keep ordinary plays without Prompt or Finesse responses,
-    and non-Save clues that meet Minimum Value. Report whether any of those
-    actions follows, and report following Save clues separately.
+    Count all following plays and following clues meeting Minimum Value. The
+    shared classifier has already resolved the actor's surviving interpretations.
+    The opening gate changes only discards, so play and clue masks are final.
 
     Args:
         work: Canonical catalogue classifications before applying the Early Game
             gate.
 
     Returns:
-        AlternativeMetrics with [games] Boolean fields. Qualifying alternatives
-        are ordinary plays without Prompt/Finesse response obligations, or
-        non-Save clues meeting Minimum Value. Following Save clues are reported
-        separately and cannot block the discard.
+        Boolean [games] indicating an available qualifying action.
     """
     variant = work.variants
-    active = rule_hierarchy.actor_variant_mask(variant.pre, work.shape)
     kinds = variant.pre.action_kind.reshape(work.shape)[..., 0]
-    response_play = jnp.any(
-        active & variant.response_play.reshape(work.shape), axis=-1
-    )
-    save = rule_hierarchy.all_actor_variants(
-        variant.rule_follows[:, int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)],
-        variant.pre,
-        work.shape,
-    )
     play = kinds == int(hsm_types.ActionKind.PLAY)
     clue = kinds >= int(hsm_types.ActionKind.REVEAL_COLOR)
-    # An overlapping ordinary meaning cannot bypass the excluded action kind.
-    eligible = (play & ~response_play) | (clue & work.minimum_value & ~save)
-    follows = work.result.follows
-    return AlternativeMetrics(
-        jnp.any(follows & eligible, axis=-1),
-        jnp.any(follows & clue & save, axis=-1),
-    )
-
-
-def finesse_available(views: hsm_types.SafeProjection) -> jax.Array:
-    """Check whether the actor has a Finesse response to play.
-
-    Put the current interpretations into rows and check their play-response
-    priorities. Keep the actor's active interpretations and report whether any
-    has a Finesse that is not overridden by a Prompt.
-
-    Args:
-        views: Native boundary views indexed by game and observer variant.
-
-    Returns:
-        Boolean [games] flags for an active actor interpretation with an
-        actionable Finesse and no overriding Prompt in that interpretation.
-    """
-    boundary = action_projection.flatten_boundary_views(views)
-    response = play_semantics.response_priority(
-        boundary, views.subject_player.reshape(-1)
-    )
-    active = views.variant_active & (
-        views.outer_observer == views.subject_player
-    )
-    return jnp.any(active & response.finesse.reshape(active.shape), axis=-1)
+    eligible = play | (clue & work.minimum_value)
+    return jnp.any(work.result.follows & eligible, axis=-1)

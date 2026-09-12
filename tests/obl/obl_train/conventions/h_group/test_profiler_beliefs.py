@@ -100,7 +100,7 @@ def _known_trash_views(num_players):
 
 
 @pytest.mark.jax
-def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
+def test_boundary_v8_retains_reader_coordinates_and_authority_hands(
     monkeypatch,
 ) -> None:
     """Check the serialized fields and seats in a reset report.
@@ -139,7 +139,7 @@ def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
     )
     document = report_lib.structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v7"
+    assert document["schema"] == "hsm-profiler-boundary-v8"
     _assert_reset_coordinates(report)
     assert all(
         set(belief) == {"seat", "hand_slot", "physical", "notes", "known_trash"}
@@ -270,7 +270,7 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     }
     expected = _yellow_play_expected_notes(beliefs)
     _assert_belief_labels(report)
-    assert document["schema"] == "hsm-profiler-boundary-v7"
+    assert document["schema"] == "hsm-profiler-boundary-v8"
     assert report.hsm_call_count == 1
     for coordinate, wanted in expected.items():
         for label, mask in wanted.items():

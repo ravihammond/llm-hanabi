@@ -10,14 +10,11 @@ Prompt-connected, or Finesse-connected Play meaning or a supported 5 Save,
 
 A finessed card is treated as having an invisible clue for this decision even
 while it remains physically unclued. Good Touch and Save Principle are
-reported independently: urgent protection can establish Save Principle while
-a side card is Bad Touch, but it does not erase that violation. The HSM's
-violation-wins hierarchy still classifies the final action as violating.
-
-The strategic examples below retain the guide's traditional language about
-choosing a necessary save despite Good Touch. In compiler output, that choice
-is represented by simultaneous Save-Principle follow evidence and a distinct
-Good-Touch violation, not by one rule overriding the other.
+reported independently. An urgent save with an exact, valid focus can excuse
+Bad Touch on side cards only when no clean opposite color or rank clue
+protects the same focus. Bad Touch on the focus itself is never excused.
+With this necessary-save exception, a clue can Follow while Good Touch is
+false; any remaining violation still wins in the final classification.
 
 - Earlier, we explained that the team must save certain types of cards with _Save Clues_.
 - But above and beyond this, we also agree that we must "get" all of the playable cards. In other words, **we don't let each other discard playable cards!**
@@ -26,7 +23,7 @@ Good-Touch violation, not by one rule overriding the other.
   - Unique 2's (i.e. 2's that are the only copy currently visible)
   - Critical cards (i.e. cards that have all other copies discarded)
   - Unique playable cards (i.e. playable cards that are the only copy currently visible)
-- Not letting each other discard important cards is called _Save Principle_ and **it is the most important principle of them all**. You are allowed to **break any other principle or rule** in order to prevent a card in this list from being discarded.
+- Not letting each other discard important cards is called _Save Principle_. Protecting these cards takes priority, subject to the necessary-save exception and final classification described above.
 
 ### Violating Good Touch Principle
 

@@ -32,7 +32,7 @@ class ProfilerEvidence(NamedTuple):
     RuleKind dimension for rule facts. Card notes use [games, players,
     hand_size, note_kind], and ready masks replace note_kind with Play,
     Prompt, and Finesse in that order. Known Trash by card has no note
-    dimension; Finesse and Save availability each have one value per game.
+    dimension; Early Game and action availability each have one value per game.
 
     Attributes:
         rule_follows: Independent per-rule Follow evidence.
@@ -72,12 +72,10 @@ class ProfilerEvidence(NamedTuple):
             slot.
         trash_before_chop: Whether the target respects Known Trash before
             Chop.
-        early_game_blocked: Whether the Early Game alternative check blocks
-            this discard.
-        finesse_available: Whether any active actor interpretation has a
-            Finesse response.
-        save_available: Whether an available following clue satisfies Save
-            Principle.
+        early_game_active: Boolean [B] public opening phase, independent of
+            the queried action.
+        actions_available: Boolean [B] qualifying play or clue availability,
+            independent of the public phase and queried action.
     """
 
     rule_follows: jax.Array
@@ -102,9 +100,8 @@ class ProfilerEvidence(NamedTuple):
     minimum_value: jax.Array
     known_trash_by_card: jax.Array
     trash_before_chop: jax.Array
-    early_game_blocked: jax.Array
-    finesse_available: jax.Array
-    save_available: jax.Array
+    early_game_active: jax.Array
+    actions_available: jax.Array
 
 
 class ProfiledClassification(NamedTuple):
@@ -399,7 +396,6 @@ def profile_evidence(
         work.minimum_value,
         work.discard.known_trash_by_card,
         work.discard.trash_before_chop,
-        rule_violations[..., int(rule_hierarchy.RuleKind.EARLY_GAME)],
-        work.finesse_available,
-        work.alternatives.save_available,
+        work.views.early_game[:, 0],
+        work.actions_available,
     )

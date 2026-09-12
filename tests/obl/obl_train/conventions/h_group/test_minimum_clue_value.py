@@ -324,7 +324,8 @@ def test_recipient_value_is_independent_of_other_clue_rules(
 
     Build the selected recipient hand and public board, optionally making R3
     critical. Check the clue's value and final decision separately; for
-    following Save clues, also check that Chop remains available.
+    following Save clues with Minimum Value, also check that Early Game blocks
+    Chop.
 
     Args:
         recipient: Five physical identity indices placed in the recipient's
@@ -357,8 +358,10 @@ def test_recipient_value_is_independent_of_other_clue_rules(
     if follows:
         assert result.evidence.save_principle.tolist() == [[True]]
         discard = _inspect(state, authority, 0)
-        assert discard.evidence.early_game_blocked.tolist() == [[False]]
-        assert discard.result.follows.tolist() == [[True]]
+        assert discard.evidence.early_game_active.tolist() == [True]
+        assert discard.evidence.actions_available.tolist() == [True]
+        assert discard.result.follows.tolist() == [[False]]
+        assert discard.result.violations.tolist() == [[True]]
 
 
 @pytest.mark.jax

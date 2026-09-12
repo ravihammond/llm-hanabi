@@ -142,7 +142,7 @@ def report(observer, beliefs, actions=(), turn=None):
     return {
         "text": "completed report",
         "document": {
-            "schema": "hsm-profiler-boundary-v7",
+            "schema": "hsm-profiler-boundary-v8",
             "result": {
                 "observer_seat": observer,
                 "acting_seat": observer,

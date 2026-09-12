@@ -15,7 +15,7 @@ projection discarded them.
 Boundary Catalogue Inspection may use a profiler-only rich projection of the
 same `_classify_action_matrix` call. The projection retains bounded current
 facts used by that call: per-rule Follow and Violation masks; discard targets
-and checks; response rows; clue focus, routes, checks, and focused meanings;
+and checks; clue focus, routes, checks, and focused meanings;
 and capacity-overflow evidence. Current persistent meaning masks may also be
 projected into reader-facing card-belief labels. These are forward-HSM facts,
 not claims of parity with the archived exact solver.
@@ -32,18 +32,19 @@ in every game phase. The classifier's Early Game gate consumes the same value;
 presentation adds no second calculation or public classification mask.
 
 Discard details expose independent Known Trash and Chop targets, followed by
-Checks rather than Priority. The displayed Early Game flag is the candidate's
-`early_game_blocked` value: true means the opening rule blocks this discard.
-It is not the per-game `early_game_active` phase. Known-Trash discards are
-exempt from that check even when an unclued Trash discard ends the phase.
-Targets and checks are retained from the calculation that determines Follow.
+three Checks: Trash Before Chop, Early Game, and Actions Available. Early Game
+shows the public `early_game_active` phase; Actions Available shows the shared
+`actions_available` predicate defined in ADR 0025. Both are factual Booleans,
+including on known-Trash discards and after Early Game. A tick records truth,
+not permission to discard. Targets and checks come from the same calculation
+that determines Follow.
 
-Blocked Finesse and Blocked Save are informational metrics only. The former
-describes an available Finesse response; the latter describes an available
-Save Principle clue to another player, not a Save note on the discarded card.
-Neither metric feeds discard classification or its eligible alternatives.
-Prompt and Finesse plays and Save Principle clues are excluded from those
-alternatives even when another meaning also applies to the same action.
+Boundary JSON schema version 8 exposes `early_game_active` and
+`actions_available` as Booleans, with no companion availability count or list
+of action IDs. Action records remove `early_game_blocked` without an alias.
+Profiler evidence also removes the `finesse_available` and `save_available`
+metrics that supplied the Blocked explanation row. Human and JSON explanations
+remove that row.
 
 This amendment does not permit replay-and-solve history, hypothetical
 candidate states or transitions, global MCVP enforcement, exact search, a

@@ -94,7 +94,7 @@ sys.meta_path.insert(0, NoJax())
 from llm_hanabi.hsm_profiler.command import main
 raise SystemExit(main(sys.argv[1:]))
 """
-    document = {"schema": "hsm-profiler-boundary-v7", "result": {"turn": 0}}
+    document = {"schema": "hsm-profiler-boundary-v8", "result": {"turn": 0}}
     response = {"text": "RUN CONTEXT\nPlayed actions: none\n", "document": document}
     destination = tmp_path / "report.json"
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:

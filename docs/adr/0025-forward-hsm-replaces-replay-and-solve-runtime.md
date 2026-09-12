@@ -56,11 +56,12 @@ Two-, three-, four-, and five-player standard Hanabi compile separately with
 their own hand size and action width. MCVP has no configuration switch or
 global clue-classification rule. A private Minimum Value Boolean independently
 records whether a clue gets a new useful card in every surviving interpretation.
-Its only runtime effect is that an otherwise following eligible clue can
-block a non-known-Trash chop discard during Early Game only when it also meets
-Minimum Value. An otherwise following eligible play can also block that
-discard. Prompt and Finesse plays and Save Principle clues are excluded as
-whole alternative actions, including when they also carry another meaning.
+The transient `actions_available` Boolean is true when any authority-legal
+action has final Follow and is either a play or a clue meeting Minimum Value.
+This includes Prompt and Finesse plays, Save Principle clues, and pure Saves.
+One action must qualify across all surviving actor interpretations. Availability
+uses the complete current catalogue after hierarchy and capacity handling,
+independently of the requested action IDs, public phase, and discard target.
 Low-value clues retain their existing Follow/Violation classification.
 Minimum Value adds no persistent state or public classification mask.
 
@@ -68,17 +69,19 @@ Discard targets and checks use one shared calculation. Chop is the occupied
 slot with the lowest number among cards without positive literal clues;
 Stable Card ID, age, Trash, and retained meanings do not alter it. Known Trash
 is a separate knowledge predicate and may overlap chop. A discard follows
-only when it targets Known Trash or Chop, respects Trash Before Chop, and is
-not Early Game blocked, subject to authority legality and Capacity Overflow.
-Prompt, Finesse, and Save evidence cannot veto discard directly or indirectly.
+only when it targets Known Trash or Chop and respects Trash Before Chop,
+subject to authority legality and Capacity Overflow. During Early Game,
+`actions_available` also blocks non-known-Trash chop discards. Known-Trash
+discards remain exempt, and available actions do not block discards after
+Early Game.
 
 Early Game is a public `early_game_active` bit, initially true. Any accepted
 discard of a literally unclued card ends it, including known-Trash, non-chop,
 and convention-violating discards. Clued-card discards do not end it. The
-candidate check is `early_game_blocked = early_game_active & chop &
-~known_trash & qualifying_alternative`; candidate inspection cannot change the
-phase. This deliberately replaces the former observer-relative non-Trash-chop
-boundary and discard response vetoes. Other observer knowledge remains private.
+opening restriction is `early_game_active & chop & ~known_trash &
+actions_available`; candidate inspection cannot change the phase. This public
+lifecycle replaces the former observer-relative non-Trash-chop boundary.
+Other observer knowledge remains private.
 
 Runtime HSM code performs no corpus, deck, seat, legality, chronology, or
 semantic-parity verification. Tests and offline validation own those proofs.

@@ -4,7 +4,7 @@
 """Check discard targets, priorities, and public Early Game updates.
 
 Build controlled hands and replay real histories through the shared classifier.
-Compare Known Trash, Chop, response information, and alternative actions across
+Compare Known Trash, Chop, public phase, and alternative availability across
 profiler results and selected-state updates.
 """
 
@@ -117,6 +117,46 @@ def test_known_trash_on_unclued_slot_zero_remains_chop():
     assert result.result.follows.tolist() == [
         [True, False, False, False, False]
     ]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("action_id", [0, 1, 5, 18])
+@pytest.mark.parametrize("early_game", [True, False])
+@pytest.mark.parametrize("clue_available", [True, False])
+def test_profiled_availability_is_independent_of_phase_and_query(
+    action_id, early_game, clue_available
+):
+    """Report the available R2 clue even when the query excludes it.
+
+    R1 is known Trash; playing it or discarding another slot cannot Follow.
+    The queried rank-four clue cannot Follow either. A token makes the useful
+    R2 clue available, while Known Trash remains a following discard.
+
+    Args:
+        action_id: Known Trash, another discard, a play, or an unhelpful clue.
+        early_game: Public phase, independent of alternative availability.
+        clue_available: Whether a token makes useful clues legal.
+    """
+    authority = _trash_boundary()
+    authority = authority.replace(
+        info_tokens=authority.info_tokens.at[0, 0].set(clue_available)
+    )
+    topology = game_topology.Topology.standard(2)
+    state = h_group.HSM(topology).initialize(authority)
+    state = state.replace(early_game_active=jnp.asarray([early_game]))
+    result = _discard_catalogue(2)(
+        state,
+        authority,
+        jnp.asarray([[action_id]]),
+        jnp.asarray([[action_id < 10 or clue_available]]),
+    )
+
+    assert result.evidence.early_game_active.tolist() == [early_game]
+    assert result.evidence.actions_available.tolist() == [clue_available]
+    assert result.result.follows.tolist() == [[action_id == 0]]
+    assert not bool(jnp.any(result.result.capacity_overflow))
+    if action_id == 0:
+        assert result.evidence.known_trash.tolist() == [[True]]
 
 
 @pytest.mark.jax
@@ -543,12 +583,12 @@ def _response_boundary(response=hsm_types.RouteKind.FINESSE):
 
 
 @pytest.mark.jax
-def test_actionable_finesse_is_informational_for_discard():
+def test_following_finesse_does_not_block_postopening_discard():
     """Check that a ready Finesse does not prevent a Chop discard.
 
     Inspect the controlled B1 Finesse hand after Early Game. Check that the
-    first slot remains the only following discard while the profiler separately
-    reports Finesse availability.
+    first slot remains the only following discard while the profiler reports
+    that another action is available.
     """
     authority, state = _response_boundary()
 
@@ -558,7 +598,8 @@ def test_actionable_finesse_is_informational_for_discard():
     assert result.result.follows.tolist() == [
         [True, False, False, False, False]
     ]
-    assert result.evidence.finesse_available.tolist() == [True]
+    assert result.evidence.early_game_active.tolist() == [False]
+    assert result.evidence.actions_available.tolist() == [True]
 
 
 @pytest.mark.jax
@@ -581,78 +622,57 @@ def test_unclued_finesse_card_can_itself_be_chop():
     assert result.result.follows.tolist() == [
         [False, False, False, False, True]
     ]
-    assert result.evidence.finesse_available.tolist() == [True]
+    assert result.evidence.early_game_active.tolist() == [False]
+    assert result.evidence.actions_available.tolist() == [True]
 
 
 @pytest.mark.jax
-def test_finesse_with_good_touch_play_does_not_block_early_discard():
-    """Check that another play reason does not make Finesse block Chop.
-
-    Add a playable Good Touch promise to the required B1 Finesse and restore
-    Early Game. Check that Finesse remains reported but no Early Game block is
-    added to the Chop discard.
-    """
-    authority, state = _response_boundary()
-    state = state.replace(
-        early_game_active=jnp.asarray([True]),
-        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(4),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
-            1 << 20
-        ),
-        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
-    )
-
-    result = _inspect_discards(authority, state)
-
-    assert result.evidence.early_game_blocked.tolist() == [[False] * 5]
-    assert result.result.follows.tolist() == [
-        [True, False, False, False, False]
-    ]
-    assert result.evidence.finesse_available.tolist() == [True]
-
-
-@pytest.mark.jax
+@pytest.mark.parametrize(
+    "kind", [hsm_types.RouteKind.PROMPT, hsm_types.RouteKind.FINESSE]
+)
 @pytest.mark.parametrize("early_game", [True, False])
-def test_prompt_with_good_touch_never_blocks_discard(early_game):
-    """Check that overlapping Prompt and Good Touch do not block Chop.
-
-    Add a playable Good Touch meaning to the required B1 Prompt and use the
-    selected public phase. Check that Chop follows without an Early Game block
-    or a Finesse-availability flag.
+@pytest.mark.parametrize("with_good_touch", [True, False])
+def test_following_response_blocks_only_early_game_chop(
+    kind, early_game, with_good_touch
+):
+    """Count following response plays independently of overlapping meanings.
 
     Args:
-        early_game: Whether to check the overlapping Prompt while Early Game is
-            active.
+        kind: Prompt or Finesse response prescribed on the playable B1.
+        early_game: Whether the public opening phase remains active.
+        with_good_touch: Whether the response also carries Good Touch support.
     """
-    authority, state = _response_boundary(hsm_types.RouteKind.PROMPT)
-    state = state.replace(
-        early_game_active=jnp.asarray([early_game]),
-        good_touch_card_id=state.good_touch_card_id.at[0, 0].set(4),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
-            1 << 20
-        ),
-        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
-    )
+    authority, state = _response_boundary(kind)
+    state = state.replace(early_game_active=jnp.asarray([early_game]))
+    if with_good_touch:
+        state = state.replace(
+            good_touch_card_id=state.good_touch_card_id.at[0, 0].set(4),
+            good_touch_identity_mask=state.good_touch_identity_mask.at[0, 0].set(
+                1 << 20
+            ),
+            good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1),
+        )
 
     result = _inspect_discards(authority, state)
 
     assert result.result.follows.tolist() == [
-        [True, False, False, False, False]
+        [not early_game, False, False, False, False]
     ]
-    assert result.evidence.early_game_blocked.tolist() == [[False] * 5]
-    assert result.evidence.finesse_available.tolist() == [False]
+    assert result.result.violations.tolist() == [
+        [early_game, True, True, True, True]
+    ]
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("clue_available", [True, False])
-def test_available_save_principle_play_clue_is_only_a_discard_metric(
+def test_valuable_save_principle_play_clue_blocks_early_chop(
     clue_available,
 ):
-    """Check that a playable Save clue does not block Early Game Chop.
+    """Require a valuable protective Play clue before an Early Game discard.
 
     Toggle the token needed for a Save clue that also carries a valuable Play
-    meaning. Check those clue facts when available and require the Chop discard
-    to follow in both cases.
+    meaning. Check those clue facts and require the clue before discarding
+    Chop when a token makes it available.
 
     Args:
         clue_available: Whether a clue token makes the playable Save clue
@@ -684,9 +704,10 @@ def test_available_save_principle_play_clue_is_only_a_discard_metric(
         assert bool(result.evidence.save_principle[0, 1])
         assert bool(result.evidence.play_meaning[0, 1])
         assert bool(result.evidence.minimum_value[0, 1])
-    assert bool(result.result.follows[0, 0])
-    assert not bool(result.evidence.early_game_blocked[0, 0])
-    assert result.evidence.save_available.tolist() == [clue_available]
+    assert bool(result.result.follows[0, 0]) is (not clue_available)
+    assert bool(result.result.violations[0, 0]) is clue_available
+    assert result.evidence.early_game_active.tolist() == [True]
+    assert result.evidence.actions_available.tolist() == [clue_available]
 
 
 @pytest.fixture(scope="module")
@@ -694,12 +715,12 @@ def reported_boundaries():
     """Replay the reported history and collect selected inspections.
 
     Create and warm the seed-zero five-player runtime, then advance its real
-    action prefix. Save reports at the six turns used by the parameterized
+    action prefix. Save reports at the turns used by the parameterized
     discard checks.
 
     Returns:
-        A dictionary of BoundaryReport values keyed by turns 7, 8, 11, 13, 14,
-        and 16.
+        A dictionary of BoundaryReport values keyed by turns 4, 7, 8, 11, 13,
+        14, and 16.
     """
     prefix = (28, 7, 9, 4, 14, 46, 4, 12, 5, 26, 16, 5, 0, 7, 4, 23)
     runtime = runtime_lib.BoundaryRuntime(
@@ -711,53 +732,85 @@ def reported_boundaries():
     reports = {}
     for turn, action in enumerate(prefix, start=1):
         runtime.advance(action)
-        if turn in (7, 8, 11, 13, 14, 16):
+        if turn in (4, 7, 8, 11, 13, 14, 16):
             reports[turn] = runtime.inspect()
     return reports
 
 
 @pytest.mark.jax
+def test_reported_opening_requires_a_valuable_action(reported_boundaries):
+    """Reject the opening Chop discard while valuable Play clues remain.
+
+    Args:
+        reported_boundaries: Reports from the supplied five-player history.
+    """
+    report = reported_boundaries[4]
+    actions = {row["action_id"]: row for row in report.actions}
+    for action_id in (14, 34, 27, 44):
+        assert actions[action_id]["follows"] is True
+        assert actions[action_id]["minimum_value"] is True
+    assert actions[33]["follows"] is True
+    assert actions[33]["minimum_value"] is False
+    assert actions[0]["chop"] is True
+    assert actions[0]["known_trash"] is False
+    assert actions[0]["trash_before_chop"] is True
+    for action_id in range(4):
+        assert actions[action_id]["follows"] is False
+        assert actions[action_id]["violations"] is True
+    assert report.hsm_call_count == 1
+    assert not report.existing_capacity_overflow
+    document = report_lib.structured_boundary(report)
+    assert document["schema"] == "hsm-profiler-boundary-v8"
+    for action in document["result"]["actions"][:4]:
+        assert action["early_game_active"] is True
+        assert action["actions_available"] is True
+        assert "early_game_blocked" not in action
+        assert tuple(row["heading"] for row in action["explanations"]) == (
+            "Target", "Checks"
+        )
+    output = report_text.render_boundary(report)
+    assert "Early game ✓, Actions available ✓" in output
+    assert "Blocked:" not in output
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize(
-    "turn, chop, early_blocked",
+    "turn, chop, early_game, actions_available",
     [
-        (7, 0, False),
-        (8, 3, False),
-        (11, 0, True),
-        (13, 2, False),
-        (14, 2, False),
-        (16, 0, False),
+        (7, 0, True, True),
+        (8, 3, True, True),
+        (11, 0, True, True),
+        (13, 2, False, True),
+        (14, 2, False, True),
+        (16, 0, False, False),
     ],
 )
 def test_reported_discard_boundaries_are_consistent(
-    reported_boundaries, turn, chop, early_blocked
+    reported_boundaries, turn, chop, early_game, actions_available
 ):
     """Check real discard reports against their expected Chop and phase.
 
     Read the chosen replay report and compare every discard's targets, checks,
-    and final decision. Check shared response information, rendered explanation
-    labels, lack of overflow, and the single catalogue-call count.
+    and final decision. Check factual phase and availability, explanation labels,
+    lack of overflow, and the single catalogue-call count.
 
     Args:
         reported_boundaries: Shared mapping from selected real-history turns to
             profiler reports.
         turn: Completed-action count selecting the report to check.
         chop: Expected Chop slot in the selected report.
-        early_blocked: Whether an ordinary alternative should block that
-            report's Chop discard.
+        early_game: Expected public phase after the prefix.
+        actions_available: Whether a qualifying play or clue remains.
     """
     report = reported_boundaries[turn]
     actions = report_lib.structured_boundary(report)["result"]["actions"]
     discards = [action for action in actions if action["action_id"] < 4]
     assert len(discards) == 4
-    metrics = set()
+    early_blocked = early_game and actions_available
     for action in discards:
         selected_chop = action["action_id"] == chop
         explanations = action["explanations"]
-        assert [row["heading"] for row in explanations] == [
-            "Target",
-            "Checks",
-            "Blocked",
-        ]
+        assert [row["heading"] for row in explanations] == ["Target", "Checks"]
         facts = {
             fact["label"]: fact["established"]
             for row in explanations
@@ -766,31 +819,39 @@ def test_reported_discard_boundaries_are_consistent(
         assert facts["Known trash"] is False
         assert facts["Chop"] is selected_chop
         assert facts["Trash before chop"] is selected_chop
-        assert facts["Early game"] is (selected_chop and early_blocked)
+        assert facts["Early game"] is early_game
+        assert facts["Actions available"] is actions_available
+        assert action["early_game_active"] is early_game
+        assert action["actions_available"] is actions_available
+        assert [fact["label"] for fact in explanations[1]["facts"]] == [
+            "Trash before chop", "Early game", "Actions available"
+        ]
         assert action["follows"] is (selected_chop and not early_blocked)
         assert action["violations"] is (not selected_chop or early_blocked)
-        # Serialized flags must retain the exact Python bool type.
-        # pylint: disable=unidiomatic-typecheck
-        assert type(facts["Finesse"]) is bool and type(facts["Save"]) is bool
-        # pylint: enable=unidiomatic-typecheck
-        metrics.add((facts["Finesse"], facts["Save"]))
-    assert len(metrics) == 1
     text = report_text.render_boundary(report)
-    assert "Blocked: Finesse" in text and "Save" in text
+    assert "Blocked:" not in text
     assert "Priority:" not in text and "Play/clue before first chop" not in text
     assert not report.existing_capacity_overflow
     assert report.hsm_call_count == 1
+    if turn == 16:
+        tempo_clue = next(row for row in actions if row["action_id"] == 11)
+        assert tempo_clue["follows"] is True
+        assert tempo_clue["minimum_value"] is False
 
 
 @pytest.mark.jax
-def test_public_candidate_and_selected_discard_classifications_agree():
+@pytest.mark.parametrize("early_game", [True, False])
+def test_public_candidate_and_selected_discard_classifications_agree(early_game):
     """Check the same discard through all public classification paths.
 
     Evaluate candidate discards with and without profiler evidence, then execute
-    the following Chop discard. Compare the masks and require agreement on
-    Follow, Violation, and overflow despite a ready Finesse.
+    Chop discard. Compare masks with a ready Finesse in either phase.
+
+    Args:
+        early_game: Whether the following Finesse must block the Chop discard.
     """
     authority, state = _response_boundary()
+    state = state.replace(early_game_active=jnp.asarray([early_game]))
     machine = h_group.HSM(game_topology.Topology.standard(2))
     actions = jnp.asarray([[0, 4]])
     legal = jnp.asarray([[True, True]])
@@ -801,8 +862,8 @@ def test_public_candidate_and_selected_discard_classifications_agree():
     profiled = _discard_catalogue(2)(state, authority, actions, legal)
     selected = _real_transition(authority, 0, state)
 
-    assert candidate.follows.tolist() == [[True, False]]
-    assert candidate.violations.tolist() == [[False, True]]
+    assert candidate.follows.tolist() == [[not early_game, False]]
+    assert candidate.violations.tolist() == [[early_game, True]]
     assert candidate.capacity_overflow.tolist() == [[False, False]]
     assert all(
         jnp.array_equal(left, right)
@@ -810,10 +871,11 @@ def test_public_candidate_and_selected_discard_classifications_agree():
             jax.tree.leaves(candidate), jax.tree.leaves(profiled.result)
         )
     )
-    assert selected.follows.tolist() == [True]
-    assert selected.violations.tolist() == [False]
+    assert selected.follows.tolist() == [not early_game]
+    assert selected.violations.tolist() == [early_game]
     assert selected.capacity_overflow.tolist() == [False]
 
+    assert selected.next_state.early_game_active.tolist() == [False]
 
 @pytest.mark.jax
 def test_catalogue_order_and_width_preserve_each_clue_recipient():
@@ -851,7 +913,11 @@ def test_catalogue_order_and_width_preserve_each_clue_recipient():
 
     assert narrow.result.follows.tolist() == [[False, True, True, True, True]]
     assert narrow.evidence.minimum_value[0, 3:].tolist() == [False, True]
-    assert narrow.evidence.early_game_blocked[0, 0]
+    assert narrow.evidence.early_game_active.tolist() == [True]
+    assert all(
+        result.evidence.actions_available.tolist() == [True]
+        for result in (catalogue, narrow, reverse)
+    )
     assert not bool(jnp.any(catalogue.result.capacity_overflow))
     for expected, actual, reordered in zip(
         jax.tree.leaves(catalogue.result),

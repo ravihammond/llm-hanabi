@@ -361,8 +361,8 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
 def _assert_discard_breakdown(actions: dict) -> None:
     """Check the sections and fact labels for discard actions.
 
-    Read the first discard's target, checks, and blockers and compare their fact
-    labels. Require the same three section headings on all four discard actions.
+    Read the first discard's target and checks and compare their fact labels.
+    Require the same two section headings on all four discard actions.
 
     Args:
         actions: Mapping from legal action IDs to the action reports being
@@ -371,7 +371,6 @@ def _assert_discard_breakdown(actions: dict) -> None:
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
         "Target",
         "Checks",
-        "Blocked",
     )
     assert tuple(
         fact["label"]
@@ -382,12 +381,11 @@ def _assert_discard_breakdown(actions: dict) -> None:
         "Chop",
         "Trash before chop",
         "Early game",
-        "Finesse",
-        "Save",
+        "Actions available",
     )
     assert all(
         tuple(row["heading"] for row in actions[action_id]["explanations"])
-        == ("Target", "Checks", "Blocked")
+        == ("Target", "Checks")
         for action_id in range(4)
     )
 
@@ -491,8 +489,8 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
     """Check that the clued play blocks an early chop discard.
 
     Replay the opening rank-one clue and inspect Bob's first discard. Keep its
-    Trash-before-chop and early-game checks true while requiring a violation
-    because a following play is available.
+    Trash-before-chop check, public phase, and action availability true while
+    requiring a violation because a following play is available.
     """
     config = dataclasses.replace(
         profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
@@ -507,6 +505,7 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
     assert {fact["label"]: fact["established"] for fact in checks} == {
         "Trash before chop": True,
         "Early game": True,
+        "Actions available": True,
     }
     assert discard["follows"] is False
     assert discard["violations"] is True
@@ -872,7 +871,8 @@ def _assert_action_breakdown_text(output, report) -> None:
     assert "  Target: Known trash " in output
     assert "  Checks: Trash before chop " in output
     assert "  Meaning: Direct " in output
-    assert "Early game ✗" in output
+    assert "Early game ✓, Actions available " in output
+    assert "Blocked:" not in output
     assert "  Focus: Card 0 (R4)" in output
     assert "  Meaning: Play " in output
     assert "  Play via: Direct " in output

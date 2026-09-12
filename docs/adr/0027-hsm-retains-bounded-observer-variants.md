@@ -37,8 +37,9 @@ owner's knowledge before the clue, not the giver's physical-card view, and
 creates no Prompt minimum. One transient projection separates retained
 meanings from actionable responses. Waiting stages and candidates can retain
 meaning without being ready; response priority is scoped to the acting player
-and does not veto discard actions. Prompt and Finesse responses and Save
-Principle clues are also excluded from discard-blocking Early Game alternatives.
+and determines which plays can Follow. Following Prompt and Finesse responses
+contribute to Actions Available under ADR 0025, as do following clues meeting
+Minimum Value, including Save Principle clues.
 Successful intermediate dependencies advance the Route rather than completing
 its focus. This adds no persistent state or public note kind.
 

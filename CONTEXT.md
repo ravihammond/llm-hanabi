@@ -312,21 +312,15 @@ Stable Card ID, card age, Trash, or retained convention meanings. A known-Trash
 card can also be chop. An entirely literally clued hand has no chop.
 _Avoid_: Oldest Stable Card ID, first non-Trash card, preferred discard
 
-**Early Game Blocked**:
-The per-discard `early_game_blocked` check indicating that the opening rule
-blocks a non-known-Trash chop while the public phase is active and an eligible
-alternative exists. Known-Trash discards are exempt from this check, although
-an accepted unclued Trash discard ends the public phase.
-Prompt and Finesse plays and Save Principle clues cannot contribute a
-discard-blocking alternative, including when they also have another meaning.
-_Avoid_: Public phase flag, passing check
-
-**Blocked Finesse / Blocked Save**:
-Informational discard metrics for an available Finesse response or an available
-Save Principle clue to another player. They cannot veto a discard directly or
-through its Early Game check. Blocked Save does not mean the discarded card
-has a retained Save note.
-_Avoid_: Discard rejection, saved-card target
+**Actions Available**:
+The transient per-actor `actions_available` Boolean indicating that an
+authority-legal action has final Follow and is either a play or a clue meeting
+Minimum Value. This includes Prompt and Finesse plays and all following Save
+clues. One action must qualify across every surviving actor interpretation.
+The flag is independent of the public phase and proposed discard target.
+During Early Game it blocks a non-known-Trash chop discard; known-Trash
+discards are exempt, although an accepted unclued Trash discard ends the phase.
+_Avoid_: Legal action count, public phase flag, passing discard check
 
 **Good Touch**:
 The clue principle requiring newly touched cards to be supported as useful or
@@ -337,8 +331,7 @@ _Avoid_: Focus-only clue validation, MCVP
 
 **Save Principle**:
 The priority rule recognizing a clue that newly protects a meaningful chop
-when the current route and Trash conditions justify it. It does not veto
-discard actions, directly or through Early Game alternatives.
+when the current route and Trash conditions justify it.
 _Avoid_: Generic clue usefulness, combined Good Touch exception
 
 **Play Connection**:
@@ -354,14 +347,11 @@ A retained Play Connection obligation assigned to the unique owner of
 qualifying already-clued connector candidates. It communicates a play that
 the owner would otherwise hold. Waiting candidates retain their meanings;
 only the current stage's effective candidate supplies an actionable response.
-The response does not veto discard actions or contribute a discard-blocking
-Early Game alternative.
 _Avoid_: Possible-owner Prompt, search branch
 
 **Finesse**:
 A Play route that asks an unclued connector candidate to play before the focus
-becomes ready. It does not veto discard actions or contribute a discard-blocking
-Early Game alternative.
+becomes ready.
 _Avoid_: Generic play order, hypothetical candidate state
 
 **Connection Candidate**:
