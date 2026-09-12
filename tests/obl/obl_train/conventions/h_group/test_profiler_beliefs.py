@@ -1,59 +1,101 @@
-"""Structured and rendered multi-hand profiler beliefs."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
 
-from dataclasses import replace
-from types import SimpleNamespace
+"""Check the card notes and hand coordinates in profiler reports.
+
+Build reports from fixed action histories and compare their card notes,
+serialized fields, and printed hands. Check that known Trash requires agreement
+across the active views for the observer.
+"""
+
+import dataclasses
+import types
 
 import jax.numpy as jnp
 import pytest
 
-from hanabi_live.profiler_notes import format_card_note
-from obl.obl_train.conventions.h_group.trash_semantics import known_trash_for_subject
-from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
-from obl.obl_train.conventions.h_group.profiler.report import structured_boundary
-from obl.obl_train.conventions.h_group.profiler.text import render_boundary
-from profiler_test_support import _boundary_config, _note, _CARD_NOTE_ORDER
+from hanabi_live import profiler_notes
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import trash_semantics
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import compilation
+from obl.obl_train.conventions.h_group.profiler import report as report_lib
+from obl.obl_train.conventions.h_group.profiler import report_text
+from tests.obl.obl_train.conventions.h_group import (
+    profiler_test_support as profiler_cases,
+)
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
-def test_known_trash_requires_every_active_observer_variant(num_players) -> None:
-    """Known trash uses semantic support for every hand and rejects empty facts."""
+def test_known_trash_requires_every_active_observer_variant(
+    num_players,
+) -> None:
+    """Check when every active view marks a card as known Trash.
+
+    Build three views with full, partial, empty, and missing-card support.
+    Change their activity and subject seats to check that only matching active
+    self-views can establish known Trash.
+
+    Args:
+        num_players: Player count from two through five, which selects a four-
+            or five-card hand.
+    """
     views = _known_trash_views(num_players)
-    # Each hand covers agreement, partial Trash, empty support, and an absent card.
-    expected = [True, False, False, False] + ([True] if num_players <= 3 else [])
-    assert known_trash_for_subject(views).tolist() == [[expected] * num_players]
-    views.semantic_identity_masks = views.semantic_identity_masks.at[0, 1, 0, 0].set(33)
-    assert not bool(known_trash_for_subject(views)[0, 0, 0])
+    # Each hand covers agreement, partial Trash, empty support, and an absent
+    # card.
+    expected = [True, False, False, False] + (
+        [True] if num_players <= 3 else []
+    )
+    assert trash_semantics.known_trash_for_subject(views).tolist() == [
+        [expected] * num_players
+    ]
+    views.semantic_identity_masks = views.semantic_identity_masks.at[
+        0, 1, 0, 0
+    ].set(33)
+    assert not bool(trash_semantics.known_trash_for_subject(views)[0, 0, 0])
     views.variant_active = jnp.array([[True, False, False]])
-    assert bool(known_trash_for_subject(views)[0, 0, 0])
+    assert bool(trash_semantics.known_trash_for_subject(views)[0, 0, 0])
     views.variant_active = jnp.array([[False, False, False]])
-    assert not bool(jnp.any(known_trash_for_subject(views)))
+    assert not bool(jnp.any(trash_semantics.known_trash_for_subject(views)))
     views.variant_active = jnp.array([[True, True, True]])
     views.subject_player = jnp.array([[1, 1, 1]])
-    assert not bool(jnp.any(known_trash_for_subject(views)))
+    assert not bool(jnp.any(trash_semantics.known_trash_for_subject(views)))
 
 
 def _known_trash_views(num_players):
-    """Supply existing projection facts with broader Grounded than semantic support."""
-    from obl.obl_train.conventions.h_group.types import CardNoteKind
+    """Build card views that separate Trash notes from card support.
 
+    Fill three views with the same card identities and different Trash notes.
+    Include a fully redundant card, a partly redundant card, an empty support
+    mask, and a missing physical card.
+
+    Args:
+        num_players: Player count used to choose the number of seats and hand
+            slots.
+
+    Returns:
+        A namespace containing one game with three active views and card arrays
+        shaped [1, 3, num_players, hand_size].
+    """
     hand_size = 5 if num_players <= 3 else 4
     shape = (1, 3, num_players, hand_size)
     identities = [1, 33, 0, 1] + ([1] if hand_size == 5 else [])
     card_ids = [0, 1, 2, -1] + ([4] if hand_size == 5 else [])
     support = jnp.broadcast_to(jnp.array(identities, dtype=jnp.uint32), shape)
-    masks = jnp.zeros((*shape, len(CardNoteKind)), dtype=jnp.uint32)
-    masks = masks.at[..., CardNoteKind.GROUNDED].set(33554431)
-    masks = masks.at[..., CardNoteKind.TRASH].set(1)
-    # A different subject frame must not veto the inspected observer's agreement.
-    masks = masks.at[:, 2, ..., CardNoteKind.TRASH].set(0)
-    return SimpleNamespace(
+    masks = jnp.zeros((*shape, len(hsm_types.CardNoteKind)), dtype=jnp.uint32)
+    masks = masks.at[..., hsm_types.CardNoteKind.GROUNDED].set(33554431)
+    masks = masks.at[..., hsm_types.CardNoteKind.TRASH].set(1)
+    # A different subject frame must not veto the inspected observer's
+    # agreement.
+    masks = masks.at[:, 2, ..., hsm_types.CardNoteKind.TRASH].set(0)
+    return types.SimpleNamespace(
         variant_active=jnp.array([[True, True, True]]),
         outer_observer=jnp.array([[0, 0, 0]]),
         subject_player=jnp.array([[0, 0, 1]]),
         hand_card_ids=jnp.broadcast_to(jnp.array(card_ids), shape),
         semantic_identity_masks=support,
-        card_notes=SimpleNamespace(masks=masks),
+        card_notes=types.SimpleNamespace(masks=masks),
     )
 
 
@@ -61,17 +103,41 @@ def _known_trash_views(num_players):
 def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
     monkeypatch,
 ) -> None:
-    """The structured report keeps physical and roster coordinates separate."""
+    """Check the serialized fields and seats in a reset report.
 
-    from obl.obl_train.conventions.h_group.profiler import inspection
+    Reject selected-step compilation for an empty history, then inspect the
+    opening hands. Compare the physical and roster seats, require Python boolean
+    Trash flags, and check the report fields and timings.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace selected-step compilation
+            with a failing callback.
+    """
 
     def unexpected_compile(*_args, **_kwargs):
-        """Reject selected-step compilation for an empty prefix."""
+        """Fail if an empty history compiles a selected step.
+
+        Reject any call through the patched compiler so the reset-report test
+        detects unnecessary replay setup. Leave catalogue compilation available
+        to build the report.
+
+        Args:
+            *_args: Positional compiler arguments, which are unused.
+            **_kwargs: Keyword compiler arguments, which are unused.
+
+        Raises:
+            AssertionError: Always, because the empty history has no selected
+                step to compile.
+        """
         raise AssertionError("an empty prefix must not compile selected_step")
 
-    monkeypatch.setattr(inspection, "compile_selected_step", unexpected_compile)
-    report = inspection.inspect_boundary(_boundary_config())
-    document = structured_boundary(report)
+    monkeypatch.setattr(
+        compilation, "compile_selected_step", unexpected_compile
+    )
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
+    document = report_lib.structured_boundary(report)
 
     assert document["schema"] == "hsm-profiler-boundary-v7"
     _assert_reset_coordinates(report)
@@ -85,9 +151,14 @@ def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
         for belief in report.beliefs
         for note in belief["notes"]
     )
-    assert all(belief["notes"][0]["label"] == "Grounded" for belief in report.beliefs)
+    assert all(
+        belief["notes"][0]["label"] == "Grounded" for belief in report.beliefs
+    )
     assert document["result"]["beliefs"] == report.beliefs
+    # Serialized flags must retain the exact Python bool type.
+    # pylint: disable=unidiomatic-typecheck
     assert all(type(belief["known_trash"]) is bool for belief in report.beliefs)
+    # pylint: enable=unidiomatic-typecheck
     assert all(
         field not in belief
         for belief in report.beliefs
@@ -99,6 +170,19 @@ def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
         )
     )
     assert all("explanations" in action for action in report.actions)
+    _assert_reset_timings(report)
+
+
+def _assert_reset_timings(report: report_lib.BoundaryReport) -> None:
+    """Check the timing fields for an empty action history.
+
+    Compare the complete set of timing keys with the expected report schema.
+    Require zero selected-step compilation and prefix replay time at the opening
+    boundary.
+
+    Args:
+        report: Opening boundary report whose timing dictionary is checked.
+    """
     assert set(report.timings) == {
         "initialization",
         "selected_step_compilation",
@@ -112,20 +196,21 @@ def test_boundary_v7_retains_reader_coordinates_and_authority_hands(
     assert report.timings["prefix_replay"] == 0.0
 
 
-@pytest.mark.jax
-def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
-    """A trusted play promise publishes meanings without a generic belief row."""
+def _yellow_play_expected_notes(beliefs: dict) -> dict:
+    """Build expected note masks for the yellow Play clue.
 
-    report = inspect_boundary(
-        replace(_boundary_config(), turn=3, preset_actions=(28, 7, 9))
-    )
-    document = structured_boundary(report)
-    beliefs = {
-        (belief["seat"], belief["hand_slot"]): {
-            note["label"]: note["identity_mask"] for note in belief["notes"]
-        }
-        for belief in report.beliefs
-    }
+    Assign the specific Grounded, Good Touch, Play, and Trash masks for the
+    clued cards. Derive the remaining Trash masks from each card's reported
+    Grounded possibilities and its owner.
+
+    Args:
+        beliefs: Mapping from seat and hand-slot pairs to mappings of note
+            labels to identity masks.
+
+    Returns:
+        A mapping from seat and hand-slot pairs to expected note masks, with
+        None indicating that a note must be absent.
+    """
     yellow = sum(1 << identity for identity in range(5, 10))
     yellow_one = 1 << 5
     yellow_later = yellow ^ yellow_one
@@ -152,8 +237,38 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     }
     for coordinate, notes in beliefs.items():
         if coordinate not in expected:
-            redundant = bob_trash if coordinate[0] == 1 else bob_trash | (1 << 20)
-            expected[coordinate] = {"Trash": notes["Grounded"] & redundant or None}
+            redundant = (
+                bob_trash if coordinate[0] == 1 else bob_trash | (1 << 20)
+            )
+            expected[coordinate] = {
+                "Trash": notes["Grounded"] & redundant or None
+            }
+    return expected
+
+
+@pytest.mark.jax
+def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
+    """Check the notes after a rank-one play and a yellow clue.
+
+    Replay actions 28, 7, and 9 and compare every expected card-note mask in the
+    serialized report. Require the current schema, canonical labels, and one
+    catalogue HSM call.
+    """
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=3,
+            preset_actions=(28, 7, 9),
+        )
+    )
+    document = report_lib.structured_boundary(report)
+    beliefs = {
+        (belief["seat"], belief["hand_slot"]): {
+            note["label"]: note["identity_mask"] for note in belief["notes"]
+        }
+        for belief in report.beliefs
+    }
+    expected = _yellow_play_expected_notes(beliefs)
     _assert_belief_labels(report)
     assert document["schema"] == "hsm-profiler-boundary-v7"
     assert report.hsm_call_count == 1
@@ -164,13 +279,19 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
 
 @pytest.mark.jax
 def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
-    """Alice grounds every modeled self-belief against Donald's visible B5."""
+    """Check how a visible blue five limits the other hands.
 
-    report = inspect_boundary(replace(_boundary_config(), seed=1))
+    Inspect the seed-one opening with a blue five in Donald's first slot.
+    Require every other player's Grounded notes to exclude that identity while
+    Donald's own hand keeps it possible.
+    """
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(profiler_cases.boundary_config(), seed=1)
+    )
     blue_five = 1 << 24
     masks_by_seat = {
         seat: [
-            _note(belief, "Grounded")["identity_mask"]
+            profiler_cases.note(belief, "Grounded")["identity_mask"]
             for belief in report.beliefs
             if belief["seat"] == seat
         ]
@@ -184,18 +305,19 @@ def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
     assert report.hsm_call_count == 1
 
 
-@pytest.mark.jax
-def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
-    """Bob's same-call model renders every named hand in game-state order."""
+def _assert_note_order_and_contents(report: report_lib.BoundaryReport) -> None:
+    """Check that card notes have contents and a consistent order.
 
-    report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(19,)))
-    output = render_boundary(report)
-    labels = {note["label"] for belief in report.beliefs for note in belief["notes"]}
+    Compare each hand's note labels with the shared note ordering. Require every
+    displayed note to contain at least one possibility and a positive identity
+    mask.
 
-    assert report.observer_seat == 1
-    assert labels <= set(_CARD_NOTE_ORDER)
-    assert "Play" in labels
-    note_rank = {label: rank for rank, label in enumerate(_CARD_NOTE_ORDER)}
+    Args:
+        report: Boundary report containing the beliefs to check.
+    """
+    note_rank = {
+        label: rank for rank, label in enumerate(profiler_cases.CARD_NOTE_ORDER)
+    }
     assert all(
         [note_rank[note["label"]] for note in belief["notes"]]
         == sorted(note_rank[note["label"]] for note in belief["notes"])
@@ -206,10 +328,38 @@ def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
         for belief in report.beliefs
         for note in belief["notes"]
     )
+
+
+@pytest.mark.jax
+def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
+    """Check the notes and hand order after a yellow clue.
+
+    Inspect the first action from Bob's viewpoint and compare the structured and
+    printed card notes. Check physical seat order in the saved data,
+    observer-first order in the text, and the literal yellow-clue masks.
+    """
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=1,
+            preset_actions=(19,),
+        )
+    )
+    output = report_text.render_boundary(report)
+    labels = {
+        note["label"] for belief in report.beliefs for note in belief["notes"]
+    }
+
+    assert report.observer_seat == 1
+    assert labels <= set(profiler_cases.CARD_NOTE_ORDER)
+    assert "Play" in labels
+    _assert_note_order_and_contents(report)
     assert [belief["seat"] for belief in report.beliefs] == [
         seat for seat in range(5) for _ in range(4)
     ]
-    headings = [line for line in output.splitlines() if line.startswith("Hand: ")]
+    headings = [
+        line for line in output.splitlines() if line.startswith("Hand: ")
+    ]
     assert headings == [
         "Hand: Bob <- current player",
         "Hand: Cathy",
@@ -218,7 +368,9 @@ def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
         "Hand: Alice",
     ]
     assert [
-        line.split(" — ")[0] for line in report.game_state_rows if " — Player " in line
+        line.split(" — ")[0]
+        for line in report.game_state_rows
+        if " — Player " in line
     ] == [
         line.removeprefix("Hand: ").removesuffix(" <- current player")
         for line in headings
@@ -233,10 +385,16 @@ def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
 
 @pytest.mark.jax
 def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
-    """Bob trusts Alice's clue without learning either card's physical color."""
+    """Check the meanings given to two rank-one cards by a clue.
 
-    config = replace(_boundary_config(), turn=1, preset_actions=(28,))
-    report = inspect_boundary(config)
+    Replay the opening rank-one clue and keep both clued cards' full literal
+    rank-one possibilities. Check their distinct Good Touch and Play notes and
+    the matching play-action explanations.
+    """
+    config = dataclasses.replace(
+        profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
+    )
+    report = boundary_inspection.inspect_boundary(config)
     actions = {action["action_id"]: action for action in report.actions}
     reasons = {
         (belief["seat"], belief["hand_slot"]): {
@@ -245,9 +403,9 @@ def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
         for belief in report.beliefs
     }
     beliefs = {
-        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
-            "identity_mask"
-        ]
+        (belief["seat"], belief["hand_slot"]): profiler_cases.note(
+            belief, "Grounded"
+        )["identity_mask"]
         for belief in report.beliefs
     }
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
@@ -276,7 +434,15 @@ def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
 
 
 def _assert_reset_coordinates(report) -> None:
-    """Retain the independently audited seed-zero physical and roster layout."""
+    """Check the opening report against the fixed seed-zero deal.
+
+    Compare the game and boundary fields, physical player names, shuffled
+    roster, and player records. Check every physical hand against the expected
+    cards for the recorded seed.
+
+    Args:
+        report: Seed-zero five-player report at the opening boundary.
+    """
     assert (report.run_seed, report.game_index, report.game_seed) == (0, 0, 0)
     assert report.replay_boundary == 0
     assert report.played_actions == ()
@@ -309,11 +475,20 @@ def _assert_reset_coordinates(report) -> None:
 
 
 def _assert_yellow_clue_grounded(report) -> None:
-    """Literal yellow knowledge retains all authority-safe alternatives."""
+    """Check the literal possibilities left by the yellow clue.
+
+    Compare Bob's unknown card with the visible-copy exclusions and Donald's
+    cards with the touched or untouched yellow masks. Keep yellow cards
+    uncertain within their color.
+
+    Args:
+        report: Report after action 19, containing the Grounded notes for Bob
+            and Donald.
+    """
     by_coordinate = {
-        (belief["seat"], belief["hand_slot"]): _note(belief, "Grounded")[
-            "identity_mask"
-        ]
+        (belief["seat"], belief["hand_slot"]): profiler_cases.note(
+            belief, "Grounded"
+        )["identity_mask"]
         for belief in report.beliefs
     }
     full = (1 << 25) - 1
@@ -331,15 +506,31 @@ def _assert_yellow_clue_grounded(report) -> None:
 
 
 def _assert_belief_labels(report) -> None:
-    """Detailed terminal meanings remain concrete and begin with Grounded."""
+    """Check that each card starts with a Grounded note.
+
+    Require Grounded to appear first on every reported card. Reject any note
+    label outside the shared set used by the profiler.
+
+    Args:
+        report: Boundary report whose card-note labels are checked.
+    """
     for belief in report.beliefs:
         labels = [note["label"] for note in belief["notes"]]
         assert labels[0] == "Grounded"
-        assert set(labels) <= set(_CARD_NOTE_ORDER)
+        assert set(labels) <= set(profiler_cases.CARD_NOTE_ORDER)
 
 
 def _assert_clued_play_meanings(actions) -> None:
-    """A Good Touch play and the direct focus retain distinct action reasons."""
+    """Check the different reasons for the two following plays.
+
+    Read the first explanation for play actions 6 and 7. Require Good Touch for
+    both cards and Direct only for the clue focus, with neither Prompt nor
+    Finesse.
+
+    Args:
+        actions: Mapping from action IDs to action reports after the rank-one
+            clue.
+    """
     meanings = {
         action_id: {
             fact["label"]: fact["established"]
@@ -363,27 +554,45 @@ def _assert_clued_play_meanings(actions) -> None:
 
 @pytest.mark.jax
 def test_late_prefix_retains_partial_trash_without_marking_cards() -> None:
-    """Cathy keeps Bob's surviving Good Touch while partial Trash stays omitted."""
-    report = inspect_boundary(
-        replace(_boundary_config(), turn=2, preset_actions=(28, 7))
+    """Check that partial Trash notes do not mark whole cards.
+
+    Replay the clue and following play, then compare the remaining Good Touch
+    and Trash identity masks. Check the exported Bob notes and require every
+    whole-card known-Trash flag to remain false.
+    """
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=2,
+            preset_actions=(28, 7),
+        )
     )
     bob = {
-        belief["hand_slot"]: belief for belief in report.beliefs if belief["seat"] == 1
+        belief["hand_slot"]: belief
+        for belief in report.beliefs
+        if belief["seat"] == 1
     }
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
     green_one = 1 << 10
-    assert _note(bob[2], "Grounded")["identity_mask"] == rank_ones
-    assert _note(bob[2], "Good Touch")["identity_mask"] == rank_ones ^ green_one
-    assert _note(bob[2], "Trash")["identity_mask"] == green_one
-    assert _note(bob[3], "Trash")["identity_mask"] == green_one
+    assert profiler_cases.note(bob[2], "Grounded")["identity_mask"] == rank_ones
+    assert (
+        profiler_cases.note(bob[2], "Good Touch")["identity_mask"]
+        == rank_ones ^ green_one
+    )
+    assert profiler_cases.note(bob[2], "Trash")["identity_mask"] == green_one
+    assert profiler_cases.note(bob[3], "Trash")["identity_mask"] == green_one
     assert "Good Touch" not in {note["label"] for note in bob[3]["notes"]}
     for belief in report.beliefs:
         if belief["seat"] != 1:
-            grounded = _note(belief, "Grounded")["identity_mask"]
-            assert _note(belief, "Trash")["identity_mask"] == grounded & (
-                green_one | (1 << 20)
-            )
-    assert [format_card_note(row) for row in report.beliefs if row["seat"] == 1] == [
+            grounded = profiler_cases.note(belief, "Grounded")["identity_mask"]
+            assert profiler_cases.note(belief, "Trash")[
+                "identity_mask"
+            ] == grounded & (green_one | (1 << 20))
+    assert [
+        profiler_notes.format_card_note(row)
+        for row in report.beliefs
+        if row["seat"] == 1
+    ] == [
         "",
         "",
         "rypb1",

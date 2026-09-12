@@ -1,24 +1,46 @@
-"""Fixed-bound deterministic paths for exact capacitated matching."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Rearrange card assignments to fit one more card.
+
+Start with an unassigned card and search for an unused allowed identity in
+augment_matching. Move already assigned cards along a chain when needed to make
+space, checking physical and useful-copy limits at every replacement. Apply the
+chosen changes and update both copy-count arrays.
+
+Handle one set of N card positions, which must fit in a uint32 card mask, and 25
+identity counts. Use JAX loops with fixed bounds and return new arrays. Keep the
+input assignment and counts when a search is disabled.
+"""
 
 from __future__ import annotations
 
-from functools import partial
+import functools
 from typing import NamedTuple
 
 import jax
-import jax.numpy as jnp
 from jax import lax
+import jax.numpy as jnp
 
-from .grounding_support import (
-    _alternating_card_edges,
-    _replacement_allowed,
-    _terminal_identities,
-)
-from .types import FULL_IDENTITY_MASK, NUM_IDENTITIES
+from obl.obl_train.conventions.h_group import grounding_support
+from obl.obl_train.conventions.h_group import hsm_types
 
 
 class MatchingProblem(NamedTuple):
-    """Shared card domains and physical and useful-copy capacity bounds."""
+    """Store allowed card identities and physical and useful-copy limits.
+
+    Store which cards are present, which identities they may have, and which
+    cards must be useful. Separate per-identity counts limit all physical copies
+    and set the minimum and maximum numbers of useful copies.
+
+    Attributes:
+        domains: Uint32 allowed identity masks shaped [N].
+        card_valid: Boolean present-card flags shaped [N].
+        capacities: Physical-copy upper counts shaped [25].
+        promised: Useful-copy flags shaped [N].
+        promise_capacities: Useful-copy upper counts shaped [25].
+        promise_minimums: Useful-copy lower counts shaped [25].
+    """
 
     domains: jax.Array
     card_valid: jax.Array
@@ -29,7 +51,11 @@ class MatchingProblem(NamedTuple):
 
 
 def _first_set_bit(mask: jax.Array) -> jax.Array:
-    """Return the lowest set bit's index, or zero for an empty packed mask.
+    """Return the index of the lowest set bit, or zero for an empty mask.
+
+    Isolate the lowest set bit and use its leading-zero count to find its index.
+    Clamp the empty-mask result to zero so callers get the same fallback as a
+    first-match array search.
 
     Args:
         mask: Unsigned 32-bit masks with arbitrary leading batch dimensions.
@@ -38,7 +64,6 @@ def _first_set_bit(mask: jax.Array) -> jax.Array:
         Signed indices matching a Boolean least-index argmax, including zero
         when no bit is set.
     """
-
     lowest = mask & (jnp.uint32(0) - mask)
     index = jnp.int32(31) - lax.clz(lowest).astype(jnp.int32)
     return jnp.maximum(index, jnp.int32(0))
@@ -51,20 +76,26 @@ def _search_tables(
     promise_loads: jax.Array,
     card_bits: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
-    """Precompute invariant typed neighbors and free identities for one search.
+    """Find allowed card replacements and unused identity choices.
+
+    Build each card's list of replaceable assigned cards and remove absent
+    destinations. Calculate free identities separately for ordinary and promised
+    useful cards, then select the matching free-identity mask for each card.
 
     Args:
-        problem: Card domains and physical and useful-copy capacity bounds.
-        matching: Original card assignments, with -1 for unmatched cards.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        card_bits: One packed bit for each frame card.
+        problem: One MatchingProblem with N cards and 25 identities.
+        matching: Original identity assignments shaped [N], -1 if unmatched.
+        loads: Original assigned physical-copy counts shaped [25].
+        promise_loads: Original assigned useful-copy counts shaped [25].
+        card_bits: Uint32 single-card bits shaped [N], bit i denoting card i.
 
     Returns:
-        Packed outgoing card neighbors and free identity masks for each card.
+        A tuple (neighbors, free), each [N]. Neighbors packs displaced-card
+        indices reachable from each incoming card; free packs physical
+        identities that can accept that card's promise type. Absent destination
+        cards are excluded.
     """
-
-    neighbors = _alternating_card_edges(
+    neighbors = grounding_support.alternating_card_edges(
         problem.domains,
         problem.promised,
         problem.promise_capacities,
@@ -77,8 +108,8 @@ def _search_tables(
     valid_cards = jnp.bitwise_or.reduce(
         jnp.where(problem.card_valid, card_bits, jnp.uint32(0))
     )
-    free_by_type = _terminal_identities(
-        FULL_IDENTITY_MASK,
+    free_by_type = grounding_support.terminal_identities(
+        hsm_types.FULL_IDENTITY_MASK,
         jnp.asarray([False, True])[:, None],
         problem.capacities,
         loads,
@@ -97,20 +128,27 @@ def _expand_frontier(
     depth: jax.Array,
     state: tuple[jax.Array, ...],
 ) -> tuple[jax.Array, ...]:
-    """Advance one fixed breadth-first layer using invariant search tables.
+    """Visit one layer of cards in the assignment search.
+
+    Save the current cards in the path table and look for an identity with free
+    capacity. Choose the lowest such identity when found; otherwise add unseen
+    replaceable cards to the next layer and keep track of visited cards.
 
     Args:
-        neighbors: Packed outgoing card neighbors for each card.
-        free_identities: Free identity masks for each card's promise type.
-        card_bits: One packed bit for each frame card.
-        active: Whether this frame requires an augmentation.
-        depth: Fixed breadth-first layer index.
-        state: Current frontier, visited cards, endpoint, layers, and success.
+        neighbors: Packed outgoing card neighbors shaped [N].
+        free_identities: Packed free identities for each card's promise type,
+            [N].
+        card_bits: Uint32 single-card bits shaped [N].
+        active: Scalar flag requesting assignment attempt in this frame.
+        depth: Scalar current breadth-first layer index, within [0, N).
+        state: Tuple (frontier, seen, endpoint, end_depth, layers, found).
+            Frontier and seen are scalar card masks; endpoint/depth are scalar
+            indices; layers is [N] packed card masks; found is scalar Boolean.
 
     Returns:
-        Updated frontier, visited cards, endpoint, layers, and success.
+        The updated six-element state tuple. The first free endpoint uses the
+        lowest identity index; completed or inactive searches stop adding work.
     """
-
     frontier, seen_cards, endpoint, end_depth, path, found = state
     exploring = active & ~found & (frontier != 0)
     path = path.at[depth].set(jnp.where(exploring, frontier, 0))
@@ -120,9 +158,10 @@ def _expand_frontier(
     )
     found_now = exploring & (free != 0)
     free_index = _first_set_bit(free)
-    next_cards = jnp.bitwise_or.reduce(
-        jnp.where(in_frontier, neighbors, jnp.uint32(0))
-    ) & ~seen_cards
+    next_cards = (
+        jnp.bitwise_or.reduce(jnp.where(in_frontier, neighbors, jnp.uint32(0)))
+        & ~seen_cards
+    )
     return (
         jnp.where(exploring & ~found_now, next_cards, jnp.uint32(0)),
         seen_cards | jnp.where(exploring, next_cards, jnp.uint32(0)),
@@ -141,21 +180,30 @@ def _find_augmenting_path(
     root: jax.Array,
     active: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Find one deterministic promise-aware augmenting path.
+    """Find a chain of assignments that makes room for an unmatched card.
+
+    Start the search with the requested card and prepare its replacement and
+    free-copy choices. Visit replacement layers in order until a free identity
+    is found, saving the layers so the chosen changes can be applied backward.
 
     Args:
-        problem: Packed card domains and physical and useful-copy bounds.
-        matching: Current card assignments, with -1 for unmatched cards.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        root: Unmatched card at which the search starts.
-        active: Whether this frame requires an augmentation.
+        problem: One MatchingProblem with at least one frame-card position.
+        matching: Current assignments shaped [N], -1 if unmatched.
+        loads: Assigned physical-copy counts shaped [25].
+        promise_loads: Assigned useful-copy counts shaped [25].
+        root: Scalar valid index of the unmatched card requesting assignment.
+        active: Scalar flag enabling this search.
 
     Returns:
-        Endpoint identity, endpoint depth, packed layers, and search success.
+        A tuple (endpoint, depth, layers, found): scalar free identity and final
+        search layer indices, [N] packed breadth-first layers, and scalar
+        success. When no path is found, endpoint/depth are placeholders and must
+        not be applied.
     """
     card_count = problem.domains.shape[0]
-    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
+    card_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
+    )
     root_bit = jnp.left_shift(jnp.uint32(1), root.astype(jnp.uint32))
     layers = jnp.zeros((card_count,), dtype=jnp.uint32)
     initial = (
@@ -170,7 +218,9 @@ def _find_augmenting_path(
     neighbors, free = _search_tables(
         problem, matching, loads, promise_loads, card_bits
     )
-    expand = partial(_expand_frontier, neighbors, free, card_bits, active)
+    expand = functools.partial(
+        _expand_frontier, neighbors, free, card_bits, active
+    )
 
     _, _, endpoint, end_depth, layers, found = lax.fori_loop(
         0, card_count, expand, initial
@@ -189,31 +239,37 @@ def _path_card(
     identity: jax.Array,
     displaced_promised: jax.Array,
 ) -> jax.Array:
-    """Select the first card preserving the original path's typed edge rules.
+    """Choose the first eligible card in the current backward search layer.
+
+    Read the saved layer for this backward step and find cards that allow the
+    identity being placed. Check free-copy limits at the endpoint or replacement
+    limits at earlier steps, then choose the lowest eligible card index.
 
     Args:
-        problem: Packed card domains and physical and useful-copy bounds.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        card_bits: One packed bit for each frame card.
-        layers: Packed card membership for each breadth-first layer.
-        end_depth: Depth of the first discovered free endpoint.
-        step: Fixed backward traversal index.
-        identity: Identity currently being assigned while traversing backward.
-        displaced_promised: Promise type of the card displaced in the previous step.
+        problem: One MatchingProblem with N card positions.
+        loads: Original assigned physical-copy counts shaped [25].
+        promise_loads: Original assigned useful-copy counts shaped [25].
+        card_bits: Uint32 single-card bits shaped [N].
+        layers: Packed breadth-first card membership shaped [N].
+        end_depth: Scalar depth of the discovered free endpoint.
+        step: Scalar backward iteration index; zero denotes the endpoint.
+        identity: Scalar identity currently being assigned backward.
+        displaced_promised: Scalar useful flag of the displaced successor.
 
     Returns:
-        The first eligible card in the selected backward layer.
+        The scalar least eligible card index, or zero if the layer is empty.
+        Callers must gate applying this placeholder with search success/depth.
     """
-
     depth = jnp.maximum(end_depth - step, 0)
-    safe_identity = jnp.clip(identity, 0, NUM_IDENTITIES - 1)
-    identity_bit = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
+    safe_identity = jnp.clip(identity, 0, hsm_types.NUM_IDENTITIES - 1)
+    identity_bit = jnp.left_shift(
+        jnp.uint32(1), safe_identity.astype(jnp.uint32)
+    )
     terminal = (loads[safe_identity] < problem.capacities[safe_identity]) & (
         promise_loads[safe_identity] + problem.promised.astype(jnp.int8)
         <= problem.promise_capacities[safe_identity]
     )
-    replacement = _replacement_allowed(
+    replacement = grounding_support.replacement_allowed(
         safe_identity,
         problem.promised,
         displaced_promised,
@@ -224,7 +280,9 @@ def _path_card(
     typed = jnp.where(step == 0, terminal, replacement)
     candidates = layers[depth] & jnp.bitwise_or.reduce(
         jnp.where(
-            problem.card_valid & typed & ((problem.domains & identity_bit) != 0),
+            problem.card_valid
+            & typed
+            & ((problem.domains & identity_bit) != 0),
             card_bits,
             jnp.uint32(0),
         )
@@ -244,23 +302,29 @@ def _flip_path(
     step: jax.Array,
     state: tuple[jax.Array, ...],
 ) -> tuple[jax.Array, ...]:
-    """Apply one fixed backward path step with the original no-op mask.
+    """Apply one backward step of a successful assignment chain.
+
+    Choose the card that will take the current identity and save its previous
+    assignment. Write the new identity only for a valid step of a found path,
+    then carry the displaced identity and useful flag to the next backward step.
 
     Args:
-        problem: Packed card domains and physical and useful-copy bounds.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        card_bits: One packed bit for each frame card.
-        end_depth: Depth of the first discovered free endpoint.
-        layers: Packed card membership for each breadth-first layer.
-        found: Whether the search found an augmenting path.
-        step: Fixed backward traversal index.
-        state: Current assignments, displaced identity, and displaced type.
+        problem: One MatchingProblem with N card positions.
+        loads: Original assigned physical-copy counts shaped [25].
+        promise_loads: Original assigned useful-copy counts shaped [25].
+        card_bits: Uint32 single-card bits shaped [N].
+        end_depth: Scalar depth of the free endpoint.
+        layers: Packed breadth-first membership shaped [N].
+        found: Scalar success flag for the path being applied.
+        step: Scalar backward iteration index, with zero at the endpoint.
+        state: Tuple (matching, identity, displaced_promised), containing [N]
+            assignments, the scalar identity to place, and its displaced useful
+            flag.
 
     Returns:
-        Updated assignments, displaced identity, and displaced promise type.
+        The updated three-element tuple. Unsuccessful paths and steps beyond the
+        endpoint depth leave every component unchanged.
     """
-
     current_matching, identity, displaced_promised = state
     use_step = found & (step <= end_depth)
     card = _path_card(
@@ -276,7 +340,9 @@ def _flip_path(
     )
     previous = current_matching[card].astype(jnp.int32)
     selected = use_step & (jnp.arange(current_matching.shape[0]) == card)
-    current_matching = jnp.where(selected, identity.astype(jnp.int8), current_matching)
+    current_matching = jnp.where(
+        selected, identity.astype(jnp.int8), current_matching
+    )
     return (
         current_matching,
         jnp.where(use_step, previous, identity),
@@ -287,21 +353,25 @@ def _flip_path(
 def _matching_load_deltas(
     before: jax.Array, after: jax.Array, promised: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
-    """Reduce signed assignment changes without replacing the original counters.
+    """Count how physical and useful-copy loads change between assignments.
+
+    Mark each old and new assigned identity and subtract the old membership from
+    the new membership. Sum those changes once for all cards and once for cards
+    marked promised to get the two per-identity load differences.
 
     Args:
-        before: Card assignments before the path, negative when unmatched.
-        after: Card assignments after the path, negative when unmatched.
-        promised: Fixed useful-copy type of each card.
+        before: Assignments before the path shaped [N], negative if unmatched.
+        after: Assignments after the path with the same shape.
+        promised: Fixed useful-copy flags shaped [N].
 
     Returns:
-        Physical and useful-copy load deltas by identity. Clipping follows the
-        original per-step counters even for out-of-range positive assignments.
+        A tuple (physical_delta, useful_delta), each int8 [25]. Nonnegative
+        out-of-range assignments are clipped to the identity range before
+        counting.
     """
-
-    identities = jnp.arange(NUM_IDENTITIES)[None, :]
-    old = jnp.clip(before.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
-    new = jnp.clip(after.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    identities = jnp.arange(hsm_types.NUM_IDENTITIES)[None, :]
+    old = jnp.clip(before.astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1)
+    new = jnp.clip(after.astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1)
     old_membership = (before[:, None] >= 0) & (old[:, None] == identities)
     new_membership = (after[:, None] >= 0) & (new[:, None] == identities)
     delta = new_membership.astype(jnp.int8) - old_membership.astype(jnp.int8)
@@ -317,25 +387,39 @@ def _apply_augmenting_path(
     promise_loads: jax.Array,
     path: tuple[jax.Array, ...],
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Flip a typed path, then apply its signed load changes in parallel.
+    """Apply a found assignment chain and update its copy counts.
+
+    Walk backward through the saved layers, moving each chosen identity to its
+    new card. Compare the original and updated assignments, then add the
+    physical and useful-copy count differences to the supplied loads.
 
     Args:
-        problem: Packed card domains and physical and useful-copy bounds.
-        matching: Current card assignments, with -1 for unmatched cards.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        path: Endpoint identity, depth, packed layers, and success flag.
+        problem: One MatchingProblem with N card positions.
+        matching: Original assignments shaped [N], -1 if unmatched.
+        loads: Original assigned physical-copy counts shaped [25].
+        promise_loads: Original assigned useful-copy counts shaped [25].
+        path: Tuple (endpoint, depth, layers, found) from _find_augmenting_path.
 
     Returns:
-        Updated assignments, physical loads, and useful-copy loads.
+        A tuple (matching, physical_loads, useful_loads), shaped [N], [25],
+        [25]. When found is false all supplied values are retained; inputs are
+        not mutated.
     """
-
     endpoint, end_depth, layers, found = path
     card_count = problem.domains.shape[0]
-    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
+    card_bits = jnp.left_shift(
+        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
+    )
 
-    flip = partial(
-        _flip_path, problem, loads, promise_loads, card_bits, end_depth, layers, found
+    flip = functools.partial(
+        _flip_path,
+        problem,
+        loads,
+        promise_loads,
+        card_bits,
+        end_depth,
+        layers,
+        found,
     )
 
     updated, _, _ = lax.fori_loop(
@@ -350,7 +434,7 @@ def _apply_augmenting_path(
     return updated, loads + physical_delta, promise_loads + useful_delta
 
 
-def _augment_matching(
+def augment_matching(
     problem: MatchingProblem,
     matching: jax.Array,
     loads: jax.Array,
@@ -358,21 +442,33 @@ def _augment_matching(
     root: jax.Array,
     active: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Apply one deterministic augmenting path using unchanged fixed loop bounds.
+    """Try to fit one unassigned card by moving existing assignments.
+
+    Start from an assignment that already meets the useful-copy minimums. Find
+    a replacement chain that ends at an allowed free copy, then apply its
+    changes and update both copy-count arrays. Return the new assignment and a
+    success flag, keeping all input values when no path is found or work is
+    disabled.
 
     Args:
-        problem: Packed card domains and physical and useful-copy bounds.
-        matching: Current card assignments, with -1 for unmatched cards.
-        loads: Physical identity loads of the original witness.
-        promise_loads: Useful-copy identity loads of the original witness.
-        root: Unmatched card at which the search starts.
-        active: Whether this frame requires an augmentation.
+        problem: One MatchingProblem with 1 <= N <= 32 card positions.
+        matching: Current assignments shaped [N], -1 if unmatched.
+        loads: Assigned physical-copy counts of matching shaped [25].
+        promise_loads: Assigned useful-copy counts of matching shaped [25].
+            The starting assignment must already meet problem.promise_minimums.
+        root: Scalar valid index of the unmatched present card to assign.
+        active: Scalar flag enabling assignment attempt; false requests no
+            changes.
 
     Returns:
-        Updated assignments and loads, followed by augmentation success.
+        A tuple (matching, physical_loads, useful_loads, found), shaped [N],
+        [25], [25], and scalar. Failure or inactive work preserves the card
+        assignment and loads and returns false. Successful paths preserve the
+        useful-copy lower bounds and respect the upper bounds.
     """
-
-    path = _find_augmenting_path(problem, matching, loads, promise_loads, root, active)
+    path = _find_augmenting_path(
+        problem, matching, loads, promise_loads, root, active
+    )
     matching, loads, promise_loads = _apply_augmenting_path(
         problem, matching, loads, promise_loads, path
     )

@@ -1,18 +1,45 @@
-"""Shared completed host results for standalone and socket execution."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
 
-from dataclasses import replace
-from time import perf_counter
+"""Turn a completed boundary report into text and JSON data.
+
+Use boundary_result after runtime inspection has finished. It measures text
+formatting, puts that time on a copied report, and returns the two formats
+used by standalone and session commands.
+"""
+
+import dataclasses
+import time
 from typing import Any
 
-from .report import BoundaryReport, structured_boundary
-from .text import render_boundary
+from obl.obl_train.conventions.h_group.profiler import report as report_lib
+from obl.obl_train.conventions.h_group.profiler import report_text
 
 
-def boundary_result(report: BoundaryReport) -> dict[str, Any]:
-    """Render one snapshot and retain the measured rendering cost in its output."""
-    started = perf_counter()
-    render_boundary(report)
-    report = replace(
-        report, timings={**report.timings, "rendering": perf_counter() - started}
+def boundary_result(report: report_lib.BoundaryReport) -> dict[str, Any]:
+    """Format the report and add its text-formatting time.
+
+    Format the report once while timing that work. Copy the report with the
+    measured duration, then format that copy and build its JSON data so both
+    outputs carry the same timing values.
+
+    Args:
+        report: Completed Python report from one boundary inspection.
+
+    Returns:
+        A dictionary with text containing the rendered report and document
+        containing the versioned boundary schema. Rendering timing is added
+        to a fresh snapshot; the input report and its timing dictionary are
+        not mutated.
+    """
+    started = time.perf_counter()
+    # Measure the same rendering path before displaying the measured duration.
+    report_text.render_boundary(report)
+    report = dataclasses.replace(
+        report,
+        timings={**report.timings, "rendering": time.perf_counter() - started},
     )
-    return {"text": render_boundary(report), "document": structured_boundary(report)}
+    return {
+        "text": report_text.render_boundary(report),
+        "document": report_lib.structured_boundary(report),
+    }

@@ -1,124 +1,248 @@
-"""Exact fixed-shape Good Touch projection for forward clue classification."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check whether a clue touches useful cards under Good Touch.
+
+Build good_touch_context once, find the cards touched by each clue, then call
+project_good_touch to check them. The result separates recipient possibilities
+from those visible to an outside observer. Shapes use T game/action/variant
+rows, V adjacent variants per group, P players, H hand slots, and C=50 Stable
+Card IDs. Extra clue-query axes may follow T. The Flax data objects are
+immutable JAX pytrees.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
+from flax import struct
 import jax
 import jax.numpy as jnp
-from flax import struct
 
-from .card_notes import gather_card_values
-from .copy_grounding import repair_grounding
-from .route_state import card_owner_and_slot
-from .trash_semantics import (
-    all_identities_are_trash,
-    known_trash_by_slot,
-    trash_identity_mask,
-    trash_masks,
-)
-from .types import (
-    FULL_IDENTITY_MASK,
-    IDENTITY_BITS,
-    IDENTITY_COLORS,
-    IDENTITY_RANKS,
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    ActionKind,
-    CardNoteKind,
-    _PreAction,
-    _SafeProjection,
-)
+from obl.obl_train.conventions.h_group import copy_grounding
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import identity_masks
+from obl.obl_train.conventions.h_group import route_state
+from obl.obl_train.conventions.h_group import trash_semantics
 
 
 @struct.dataclass
 class GoodTouchClueGeometry:
-    """One or many fixed-shape clues with a final five-slot hand axis."""
+    """Store the recipient cards and literal touches for a clue.
 
-    valid: jnp.ndarray
-    target_player: jnp.ndarray
-    card_ids: jnp.ndarray
-    source_identity_masks: jnp.ndarray
-    recipient_identity_masks: jnp.ndarray
-    touched: jnp.ndarray
-    newly_touched: jnp.ndarray
-    focus_slot: jnp.ndarray
-    clue_identity_mask: jnp.ndarray
+    Keep the recipient's hand slots, touched cards, focus, and allowed
+    identities together. Allow extra query axes so several clues can share the
+    same leading rows. Use this immutable Flax JAX pytree to return changed
+    fields as another value.
+
+    Attributes:
+        valid: Active legal clue flags shaped [T, ...], requiring an occupied
+            touch.
+        target_player: Recipient seats on the clue coordinates; -1 for
+            non-clues.
+        card_ids: Recipient Stable Card IDs shaped [T, ..., H], -1 for absent
+            slots.
+        source_identity_masks: Actor-frame masks after literal restrictions,
+            with the same hand shape as card_ids.
+        recipient_identity_masks: Modeled-recipient masks after those
+            restrictions, with the same hand shape.
+        touched: Occupied slots touched by the clue, shaped [T, ..., H].
+        newly_touched: Touched slots lacking prior literal or Finesse
+            protection, with the same hand shape.
+        focus_slot: Focus slot on clue coordinates, -1 when absent.
+        clue_identity_mask: Packed matching color/rank identities per clue.
+    """
+
+    valid: jax.Array
+    target_player: jax.Array
+    card_ids: jax.Array
+    source_identity_masks: jax.Array
+    recipient_identity_masks: jax.Array
+    touched: jax.Array
+    newly_touched: jax.Array
+    focus_slot: jax.Array
+    clue_identity_mask: jax.Array
 
 
 @struct.dataclass
 class GoodTouchProjection:
-    """Complete selected-clue Good Touch facts.
+    """Store the Good Touch result and its supporting card identities.
 
-    ``useful_identity_masks`` uses view 0 for the recipient and view 1 for
-    every outside observer. Card-indexed fields use target-hand slots.
+    Record whether the clue follows or violates Good Touch and identify bad
+    focus or side touches. Keep Known Trash flags and useful identities
+    separately for the recipient and outside observer. Use this immutable Flax
+    JAX pytree to pass the complete result.
+
+    Attributes:
+        follow: Good Touch acceptance shaped [T, ...].
+        violation: Established Good Touch violation on the same clue
+            coordinates.
+        focus_bad: Whether the focus has a bad new touch, shaped [T, ...].
+        side_bad_by_card: Bad new side touches shaped [T, ..., H].
+        known_trash_by_card: Known Trash slots, including agreed redundant
+            sides, shaped [T, ..., H]; these facts are not gated by final clue
+            validity.
+        useful_identity_masks: Useful masks shaped [T, ..., 2, H]; view zero is
+            the recipient, view one is an outside observer.
+        giver_accepted: Giver Good Touch acceptance before cross-observer trust,
+            shaped [T, ...].
     """
 
-    follow: jnp.ndarray
-    violation: jnp.ndarray
-    focus_bad: jnp.ndarray
-    side_bad_by_card: jnp.ndarray
-    known_trash_by_card: jnp.ndarray
-    useful_identity_masks: jnp.ndarray
-    source_accepted: jnp.ndarray
+    follow: jax.Array
+    violation: jax.Array
+    focus_bad: jax.Array
+    side_bad_by_card: jax.Array
+    known_trash_by_card: jax.Array
+    useful_identity_masks: jax.Array
+    giver_accepted: jax.Array
 
 
 @struct.dataclass
 class GoodTouchContext:
-    """Reusable grounded facts for Good Touch and connections."""
+    """Store card and observer facts reused by Good Touch checks.
 
-    actor_identity_domains: jnp.ndarray
-    base_feasible: jnp.ndarray
-    actor_required_identity_mask: jnp.ndarray
-    existing_gotten_counts: jnp.ndarray
-    receiver_useful_masks: jnp.ndarray
+    Keep the actor's possible cards, identities required among clued cards,
+    existing clue counts, and useful recipient possibilities. Reuse these values
+    for several clues. Store variant_count as a fixed grouping value rather than
+    an array leaf in this immutable Flax JAX pytree.
+
+    Attributes:
+        actor_identity_domains: Exact actor-hand masks shaped [T, H].
+        base_feasible: Actor-first joint witness feasibility shaped [T].
+        actor_required_identity_mask: Packed identities required across gotten
+            actor cards, shaped [T].
+        existing_gotten_counts: Per-card possible identity counts shaped [T,
+            25]; these are support counts rather than one physical assignment.
+        receiver_useful_masks: Useful support compatible with recipient
+            visibility, shaped [T, P, H], unioned over compatible observer
+            alternatives.
+        variant_count: Static grouping width V for contiguous flattened rows;
+            excluded from the pytree leaves and defaulting to one.
+    """
+
+    actor_identity_domains: jax.Array
+    base_feasible: jax.Array
+    actor_required_identity_mask: jax.Array
+    existing_gotten_counts: jax.Array
+    receiver_useful_masks: jax.Array
     variant_count: int = struct.field(pytree_node=False, default=1)
 
 
 @struct.dataclass
 class _ActorGrounding:
-    """Construction-only actor-first grounding and repair witness."""
+    """Store a card assignment with the actor's hand first.
 
-    card_ids: jnp.ndarray
-    identity_domains: jnp.ndarray
-    card_valid: jnp.ndarray
-    copy_capacities: jnp.ndarray
-    promised: jnp.ndarray
-    promise_capacities: jnp.ndarray
-    promise_minimums: jnp.ndarray
-    feasible: jnp.ndarray
-    matching: jnp.ndarray
+    Put the actor's card positions before the outer observer's positions and
+    keep the matching identity assignment and copy counts in that order. Use
+    these arrays to check whether clued cards must supply an identity. Keep them
+    together in an immutable Flax JAX pytree.
+
+    Attributes:
+        card_ids: Acting-hand Stable Card IDs shaped [T, H].
+        identity_domains: Joint masks shaped [T, 2H], actor hand first.
+        card_valid: Present joint-card flags shaped [T, 2H].
+        copy_capacities: Remaining physical-copy counts shaped [T, 25].
+        promised: Joint useful-copy flags shaped [T, 2H].
+        promise_capacities: Useful-copy upper bounds shaped [T, 25].
+        promise_minimums: Useful-copy lower bounds shaped [T, 25].
+        feasible: Active joint-witness feasibility shaped [T].
+        matching: Joint assigned identities shaped [T, 2H], -1 if unmatched.
+    """
+
+    card_ids: jax.Array
+    identity_domains: jax.Array
+    card_valid: jax.Array
+    copy_capacities: jax.Array
+    promised: jax.Array
+    promise_capacities: jax.Array
+    promise_minimums: jax.Array
+    feasible: jax.Array
+    matching: jax.Array
 
 
 def _gather_hand(
-    hand_card_ids: jnp.ndarray,
-    owner: jnp.ndarray,
-) -> jnp.ndarray:
-    """Gather one dynamic owner hand from a batched projection."""
+    hand_card_ids: jax.Array,
+    owner: jax.Array,
+) -> jax.Array:
+    """Read one player's hand from each row.
 
+    Clip the supplied player index to the available seat range, then select that
+    player's hand in each row. Return the hand slots in their existing order
+    without changing or filtering their card IDs.
+
+    Args:
+        hand_card_ids: Stable Card IDs shaped [T, P, H].
+        owner: Seat indices shaped [T], clipped to the available player range.
+
+    Returns:
+        Selected hands shaped [T, H]. Clipped invalid seats are placeholders;
+        callers decide whether those rows are active.
+    """
     batch = jnp.arange(hand_card_ids.shape[0], dtype=jnp.int32)
-    safe_owner = jnp.clip(owner.astype(jnp.int32), 0, hand_card_ids.shape[1] - 1)
+    safe_owner = jnp.clip(
+        owner.astype(jnp.int32), 0, hand_card_ids.shape[1] - 1
+    )
     return hand_card_ids[batch, safe_owner]
 
 
-def _gather_stable_masks(masks: jnp.ndarray, cards: jnp.ndarray) -> jnp.ndarray:
-    """Gather Stable Card masks for one batched hand."""
+def _gather_stable_masks(masks: jax.Array, cards: jax.Array) -> jax.Array:
+    """Read identity masks for the supplied Stable Card IDs.
 
+    Use each row's card IDs to select entries from its mask array. Clip IDs to
+    the stored card range before reading; this helper does not clear values for
+    absent-card placeholders.
+
+    Args:
+        masks: Stable Card values shaped [T, C].
+        cards: Hand Stable Card IDs shaped [T, H].
+
+    Returns:
+        Values shaped [T, H]. IDs are clipped to [0, C-1] without clearing
+        absent slots, so callers must apply their present-card mask.
+    """
     batch = jnp.arange(masks.shape[0], dtype=jnp.int32)[:, None]
-    return masks[batch, jnp.clip(cards, 0, MAX_CARDS - 1)]
+    return masks[batch, jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)]
 
 
-def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
-    """Put the shared semantic witness in actor-first order."""
+def _actor_frame(
+    view: hsm_types.SafeProjection, pre: hsm_types.PreAction
+) -> _ActorGrounding:
+    """Put the actor's cards first in the joint card assignment.
 
-    grounding = summary.grounding
-    cards = _gather_hand(summary.hand_card_ids, pre.actor)
+    Read the actor's current hand. If the actor differs from the outer observer,
+    swap the two hand-sized halves of the saved card arrays; otherwise keep
+    their order. Return the reordered possibilities, matching, useful-card
+    flags, copy counts, and feasibility flag.
+
+    Args:
+        view: SafeProjection with row shape [T] and subject joint grounding.
+        pre: Matching PreAction whose actor and active fields are shaped [T].
+
+    Returns:
+        _ActorGrounding with the actor's hand in the first H joint positions.
+        Distinct outer-observer cards occupy the second half; coincident-owner
+        frames keep their existing order. Feasibility includes pre.active.
+    """
+    grounding = view.grounding
+    cards = _gather_hand(view.hand_card_ids, pre.actor)
     hand_size = cards.shape[-1]
-    distinct = pre.actor != summary.outer_observer
+    distinct = pre.actor != view.outer_observer
 
-    def actor_first(value: jnp.ndarray) -> jnp.ndarray:
-        """Put the actor's cards before the outer observer's hidden cards."""
+    def actor_first(value: jax.Array) -> jax.Array:
+        """Move the actor's half of a card array to the front.
 
+        Build an array with the two hand-sized halves swapped. Use it only for
+        rows where the actor and outer observer differ, leaving the original
+        array order in the other rows.
+
+        Args:
+            value: Joint card values shaped [T, 2H] in outer-observer-first
+                order.
+
+        Returns:
+            Same-shaped values in actor-first order, unchanged for coincident
+            owners.
+        """
         swapped = jnp.concatenate(
             (value[..., hand_size:], value[..., :hand_size]), axis=-1
         )
@@ -141,38 +265,53 @@ def _actor_frame(summary: _SafeProjection, pre: _PreAction) -> _ActorGrounding:
 
 
 def selected_clue_geometry(
-    summary: _SafeProjection,
-    pre: _PreAction,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
 ) -> GoodTouchClueGeometry:
-    """Build five-slot geometry for the selected public clue."""
+    """Read the recipient cards and apply the clue's literal restrictions.
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
+    Find the recipient's occupied cards and their touched and previously clued
+    flags. Keep matching identities for touched cards and nonmatching identities
+    for untouched cards in both views. Locate the focus slot and report whether
+    the active clue touches an occupied card.
+
+    Args:
+        view: SafeProjection with hand facts [T, P, H] and Stable Card facts [T,
+            C].
+        pre: Matching flattened PreAction with recipient, touch, and focus
+            facts.
+
+    Returns:
+        GoodTouchClueGeometry with clue fields [T] and hand fields [T, H]. Both
+        positive and negative literal clue restrictions apply to identity masks.
+        Non-clues or clues without occupied touches have valid=False.
+    """
+    batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
     target = jnp.clip(
-        pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
+        pre.target_player.astype(jnp.int32),
+        0,
+        view.hand_card_ids.shape[1] - 1,
     )
-    cards = summary.hand_card_ids[batch, target]
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    source_domains = summary.subject_identity_masks[batch[:, None], safe_cards]
-    recipient = summary.semantic_identity_masks[batch, target]
-    matches = jnp.where(
-        pre.clue_is_color[:, None],
-        IDENTITY_COLORS[None, :] == pre.clue_value[:, None],
-        IDENTITY_RANKS[None, :] == pre.clue_value[:, None],
-    )
-    clue_mask = jnp.bitwise_or.reduce(
-        jnp.where(matches, IDENTITY_BITS[None, :], jnp.uint32(0)), axis=1
+    cards = view.hand_card_ids[batch, target]
+    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
+    source_domains = view.subject_identity_masks[batch[:, None], safe_cards]
+    recipient = view.semantic_identity_masks[batch, target]
+    clue_mask = identity_masks.pack_membership(
+        identity_masks.clue_membership(pre.clue_is_color, pre.clue_value)
     )
     touched = (cards >= 0) & pre.touched_card_mask[batch[:, None], safe_cards]
     restriction = jnp.where(
         touched,
         clue_mask[:, None],
-        FULL_IDENTITY_MASK ^ clue_mask[:, None],
+        hsm_types.FULL_IDENTITY_MASK ^ clue_mask[:, None],
     )
-    gotten = summary.gotten[batch[:, None], safe_cards]
-    slots = jnp.arange(summary.hand_card_ids.shape[2], dtype=jnp.int8)
+    gotten = view.gotten[batch[:, None], safe_cards]
+    slots = jnp.arange(view.hand_card_ids.shape[2], dtype=jnp.int8)
     focus_match = cards == pre.focus_card_id[:, None]
-    focus_slot = jnp.max(jnp.where(focus_match, slots[None, :], jnp.int8(-1)), axis=1)
-    clue = pre.action_kind >= int(ActionKind.REVEAL_COLOR)
+    focus_slot = jnp.max(
+        jnp.where(focus_match, slots[None, :], jnp.int8(-1)), axis=1
+    )
+    clue = pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
     return GoodTouchClueGeometry(
         valid=pre.active & clue & jnp.any(touched, axis=1),
         target_player=pre.target_player,
@@ -191,39 +330,64 @@ def selected_clue_geometry(
 
 
 def _existing_gotten_counts(
-    summary: _SafeProjection,
-    pre: _PreAction,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
     grounding: _ActorGrounding,
-) -> jnp.ndarray:
-    """Return feasible identity support counts for already gotten cards."""
+) -> jax.Array:
+    """Count possible identities among cards that already count as clued.
 
+    Use the actor's solved hand possibilities and the exact identities of other
+    visible cards. Put those possibilities under their Stable Card IDs, keep
+    only cards marked as clued, and count how many cards can supply each
+    identity.
+
+    Args:
+        view: Safe facts with gotten flags [T, C] and hand IDs [T, P, H].
+        pre: Matching flattened actions supplying actor seats [T].
+        grounding: Actor-first joint witness for the same rows.
+
+    Returns:
+        Int8 counts shaped [T, 25], combining supported hidden actor cards with
+        singleton visible other-owner cards. A card can support multiple
+        identity counts; the result is not a single realized assignment.
+    """
     cards = grounding.card_ids
     hand_size = cards.shape[-1]
     actor_domains = grounding.identity_domains[..., :hand_size]
     hidden_support = (
-        (actor_domains[..., None] & IDENTITY_BITS) != 0
+        (actor_domains[..., None] & hsm_types.IDENTITY_BITS) != 0
     ) & grounding.feasible[:, None, None]
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)[:, None]
+    batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)[:, None]
     hidden_by_card = jnp.zeros(
-        (summary.early_game.shape[0], MAX_CARDS, NUM_IDENTITIES), dtype=jnp.bool_
+        (
+            view.early_game.shape[0],
+            hsm_types.MAX_CARDS,
+            hsm_types.NUM_IDENTITIES,
+        ),
+        dtype=jnp.bool_,
     )
     hidden_by_card = hidden_by_card.at[
-        batch, jnp.where(cards >= 0, cards, MAX_CARDS)
+        batch, jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
     ].set(hidden_support, mode="drop")
-    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
-    exact_visible = (summary.subject_identity_masks != 0) & (
-        summary.subject_identity_masks
-        & (summary.subject_identity_masks - jnp.uint32(1))
+    actor = jnp.clip(
+        pre.actor.astype(jnp.int32), 0, view.hand_card_ids.shape[1] - 1
+    )
+    exact_visible = (view.subject_identity_masks != 0) & (
+        view.subject_identity_masks
+        & (view.subject_identity_masks - jnp.uint32(1))
         == 0
     )
-    card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
-    visible_other = (card_owner >= 0) & (card_owner != actor[:, None]) & exact_visible
+    card_owner, _ = route_state.card_owner_and_slot(view.hand_card_ids)
+    visible_other = (
+        (card_owner >= 0) & (card_owner != actor[:, None]) & exact_visible
+    )
     visible_support = visible_other[:, :, None] & (
-        summary.subject_identity_masks[:, :, None] == IDENTITY_BITS[None, None, :]
+        view.subject_identity_masks[:, :, None]
+        == hsm_types.IDENTITY_BITS[None, None, :]
     )
     support = hidden_by_card | visible_support
     counts = jnp.sum(
-        summary.gotten[:, :, None] & support,
+        view.gotten[:, :, None] & support,
         axis=1,
         dtype=jnp.int8,
     )
@@ -231,36 +395,62 @@ def _existing_gotten_counts(
 
 
 def _duplicate_membership(
-    domains: jnp.ndarray,
-    newly_touched: jnp.ndarray,
-    existing_counts: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return identity membership that can duplicate another gotten card."""
+    domains: jax.Array,
+    newly_touched: jax.Array,
+    existing_counts: jax.Array,
+) -> jax.Array:
+    """Find card identities already covered by another clue touch.
 
-    support = (domains[..., None] & IDENTITY_BITS) != 0
+    Count each newly touched card's possible identities and add the counts from
+    already clued cards. Subtract the queried card's own contribution. An
+    identity is a duplicate for that card when another counted card can also
+    have it.
+
+    Args:
+        domains: Packed hand support shaped [T, ..., H].
+        newly_touched: New useful touches on the same hand coordinates.
+        existing_counts: Existing gotten-card support counts shaped [T, 25].
+
+    Returns:
+        Boolean identity membership shaped [T, ..., H, 25]. Each card's own new
+        contribution is subtracted, so only another card can duplicate its
+        identity.
+    """
+    support = (domains[..., None] & hsm_types.IDENTITY_BITS) != 0
     lead_dims = domains.ndim - 2
     existing = existing_counts.reshape(
-        (existing_counts.shape[0],) + (1,) * lead_dims + (NUM_IDENTITIES,)
+        (existing_counts.shape[0],)
+        + (1,) * lead_dims
+        + (hsm_types.NUM_IDENTITIES,)
     )
     new_support = newly_touched[..., None] & support
     new_counts = jnp.sum(new_support, axis=-2, dtype=jnp.int8)
-    other_count = existing[..., None, :] + new_counts[..., None, :] - new_support
+    other_count = (
+        existing[..., None, :] + new_counts[..., None, :] - new_support
+    )
     return support & (other_count >= 1)
-
-
-def _pack_membership(membership: jnp.ndarray) -> jnp.ndarray:
-    """Pack a final identity-membership axis into uint32 masks."""
-
-    bits = IDENTITY_BITS.reshape((1,) * (membership.ndim - 1) + (NUM_IDENTITIES,))
-    return jnp.bitwise_or.reduce(jnp.where(membership, bits, jnp.uint32(0)), axis=-1)
 
 
 def _required_actor_identities(
     grounding: _ActorGrounding,
-    actor_gotten: jnp.ndarray,
-) -> jnp.ndarray:
-    """Pack identities that some gotten actor card must contain."""
+    actor_gotten: jax.Array,
+) -> jax.Array:
+    """Find identities that must occur among the actor's clued cards.
 
+    Take distinct identities from the current assignment to clued actor cards.
+    For each identity, remove it from every clued actor card and try to repair
+    the assignment under the same copy limits. Keep identities whose removal
+    makes a previously feasible assignment impossible.
+
+    Args:
+        grounding: Feasible actor-first joint witness with masks [T, 2H].
+        actor_gotten: Gotten flags for actor-hand positions shaped [T, H].
+
+    Returns:
+        Packed required identity masks shaped [T]. An identity is included when
+        removing it from every gotten actor card makes the joint frame
+        infeasible; invalid base frames contribute no required identities.
+    """
     hand_size = actor_gotten.shape[-1]
     matching = grounding.matching[..., :hand_size]
     assigned = jnp.where(actor_gotten, matching, jnp.int8(-1))
@@ -270,7 +460,9 @@ def _required_actor_identities(
         earlier & (assigned[:, :, None] == assigned[:, None, :]), axis=-1
     )
     query_valid = (assigned >= 0) & ~repeated
-    safe_query = jnp.clip(assigned.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    safe_query = jnp.clip(
+        assigned.astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1
+    )
     query_bits = jnp.left_shift(jnp.uint32(1), safe_query.astype(jnp.uint32))
     query_domains = jnp.broadcast_to(
         grounding.identity_domains[:, None],
@@ -284,14 +476,24 @@ def _required_actor_identities(
     )
     query_domains = query_domains.at[..., :hand_size].set(actor_domains)
 
-    def expand(value: jnp.ndarray) -> jnp.ndarray:
-        """Broadcast one matching witness across identity-removal queries."""
+    def expand(value: jax.Array) -> jax.Array:
+        """Repeat a saved assignment array for each identity-removal check.
 
+        Add the query axis used by the enclosing function and repeat the
+        original values along it. The checks then share the same card-validity
+        flags, copy limits, and starting assignment.
+
+        Args:
+            value: Witness field shaped [T, ...], or feasibility shaped [T].
+
+        Returns:
+            Values shaped [T, H, ...], with H matching the captured query width.
+        """
         return jnp.broadcast_to(
             value[:, None], query_domains.shape[:2] + value.shape[1:]
         )
 
-    repaired = repair_grounding(
+    repaired = copy_grounding.repair_grounding(
         query_domains,
         expand(grounding.card_valid),
         expand(grounding.copy_capacities),
@@ -303,26 +505,38 @@ def _required_actor_identities(
         promise_minimums=expand(grounding.promise_minimums),
     )
     proven = query_valid & grounding.feasible[:, None] & ~repaired.feasible
-    return jnp.bitwise_or.reduce(jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1)
+    return jnp.bitwise_or.reduce(
+        jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1
+    )
 
 
 def _observer_variant_overlap(
-    summary: _SafeProjection, variant_count: int
-) -> jnp.ndarray:
-    """Conservatively match observer hands that can share a visible assignment.
+    view: hsm_types.SafeProjection, variant_count: int
+) -> jax.Array:
+    """Check which observer-hand possibilities can overlap.
 
-    Intersecting slot supports can retain extra correlated alternatives, but
-    disjoint supports prove that the recipient sees different observer hands.
-    Empty slots impose no identity restriction.
+    Read each row's outer-observer hand and group the rows by variant_count.
+    Compare every pair slot by slot. Require a shared identity only where both
+    slots have nonempty possibilities, then return whether all those slot
+    comparisons agree.
+
+    Args:
+        view: Flattened safe rows with semantic hands [T, P, H].
+        variant_count: Static V dividing T; contiguous blocks belong to one
+            query.
+
+    Returns:
+        Boolean pair compatibility shaped [T/V, V, V]. Disjoint occupied-slot
+        support proves incompatibility; empty slots impose no restriction. The
+        comparison may retain extra correlated alternatives and is conservative.
     """
-
-    rows = jnp.arange(summary.outer_observer.shape[0], dtype=jnp.int32)
+    rows = jnp.arange(view.outer_observer.shape[0], dtype=jnp.int32)
     outer = jnp.clip(
-        summary.outer_observer.astype(jnp.int32),
+        view.outer_observer.astype(jnp.int32),
         0,
-        summary.hand_card_ids.shape[1] - 1,
+        view.hand_card_ids.shape[1] - 1,
     )
-    domains = summary.semantic_identity_masks[rows, outer]
+    domains = view.semantic_identity_masks[rows, outer]
     domains = domains.reshape(-1, variant_count, domains.shape[-1])
     left, right = domains[:, :, None], domains[:, None, :]
     constrained = (left != 0) & (right != 0)
@@ -330,39 +544,48 @@ def _observer_variant_overlap(
 
 
 def _reduce_observer_variants(
-    summary: _SafeProjection,
-    values: jnp.ndarray,
+    view: hsm_types.SafeProjection,
+    values: jax.Array,
     variant_count: int,
     reduction: Callable,
     empty: int,
     *,
-    recipients: jnp.ndarray,
-) -> jnp.ndarray:
-    """Reduce alternatives compatible with what each recipient can see.
+    recipients: jax.Array,
+) -> jax.Array:
+    """Combine values across the relevant variants of the same observer.
+
+    Group adjacent variants and keep pairs that are active and belong to the
+    same observer. For that observer's own recipient hand, include all such
+    alternatives; for other recipients, require overlapping hand possibilities.
+    Apply the supplied reduction and restore the original row shape.
 
     Args:
-        summary: Safe observer-relative facts before the clue.
-        values: Batch-first values with flattened observer variants.
-        variant_count: Number of variants in each grouped game or action.
-        reduction: Reduction accepting an axis argument.
-        empty: Identity value for the reduction.
-        recipients: Recipient indices broadcastable to the values shape.
+        view: Safe facts for T flattened rows, grouped contiguously by variant.
+        values: Values shaped [T, ...] to reduce across compatible alternatives.
+        variant_count: Static V dividing T, the alternatives per game/action
+            group.
+        reduction: Callable accepting an array and axis keyword.
+        empty: Neutral value for reduction when an alternative is excluded.
+        recipients: Seat indices broadcastable to values.shape.
 
     Returns:
-        Reduced values with the original shape. An observer's own recipient
-        view retains all its alternatives because it cannot see its own hand.
+        Reduced values with values.shape. Only active alternatives with the same
+        outer observer participate. An observer receiving the clue retains all
+        its alternatives because it cannot see its own hand; other recipients
+        additionally require overlapping observer-hand support.
     """
-
     grouped = values.reshape((-1, variant_count) + values.shape[1:])
-    outer = summary.outer_observer.reshape(-1, variant_count)
-    active = summary.variant_active.reshape(outer.shape)
+    outer = view.outer_observer.reshape(-1, variant_count)
+    active = view.variant_active.reshape(outer.shape)
     receiver = jnp.broadcast_to(recipients, values.shape).reshape(grouped.shape)
     trailing = (1,) * (values.ndim - 1)
     own_receiver = receiver == outer.reshape(outer.shape + trailing)
     same_outer = outer[:, :, None] == outer[:, None, :]
     members = active[:, :, None] & active[:, None, :] & same_outer
-    overlap = _observer_variant_overlap(summary, variant_count)
-    visible = own_receiver[:, :, None] | overlap.reshape(overlap.shape + trailing)
+    overlap = _observer_variant_overlap(view, variant_count)
+    visible = own_receiver[:, :, None] | overlap.reshape(
+        overlap.shape + trailing
+    )
     mask = members.reshape(members.shape + trailing) & visible
     result = reduction(
         jnp.where(mask, grouped[:, None], jnp.asarray(empty, values.dtype)),
@@ -372,14 +595,35 @@ def _reduce_observer_variants(
 
 
 def good_touch_context(
-    summary: _SafeProjection, pre: _PreAction, *, variant_count: int = 1
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    *,
+    variant_count: int = 1,
 ) -> GoodTouchContext:
-    """Build reusable exact semantic facts for the current actor frame."""
+    """Calculate the card facts reused by Good Touch and connections.
 
-    grounding = _actor_frame(summary, pre)
+    Put the actor's hand first, find which of its cards count as clued, and
+    check which identities those cards must supply. Count existing clues and
+    combine non-Trash recipient possibilities across the relevant observer
+    alternatives, then return these shared results.
+
+    Args:
+        view: SafeProjection for T flattened game/action/variant rows.
+        pre: Matching PreAction, including current actors and row activity.
+        variant_count: Static V dividing T; contiguous rows belong to one group.
+            The default one treats every row as an independent alternative
+            group.
+
+    Returns:
+        GoodTouchContext with actor masks, exact witness feasibility, necessary
+        gotten identities, possible gotten counts, and recipient-compatible
+        useful support. Reuse only while the captured state and grouping remain
+        unchanged.
+    """
+    grounding = _actor_frame(view, pre)
     hand_size = grounding.card_ids.shape[-1]
     actor_gotten = (
-        _gather_stable_masks(summary.gotten, grounding.card_ids)
+        _gather_stable_masks(view.gotten, grounding.card_ids)
         & grounding.card_valid[..., :hand_size]
     )
     return GoodTouchContext(
@@ -388,42 +632,59 @@ def good_touch_context(
         actor_required_identity_mask=_required_actor_identities(
             grounding, actor_gotten
         ),
-        existing_gotten_counts=_existing_gotten_counts(summary, pre, grounding),
+        existing_gotten_counts=_existing_gotten_counts(view, pre, grounding),
         receiver_useful_masks=_reduce_observer_variants(
-            summary,
-            summary.semantic_identity_masks
-            & ~summary.card_notes.masks[..., int(CardNoteKind.TRASH)],
+            view,
+            view.semantic_identity_masks
+            & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)],
             variant_count,
             jnp.bitwise_or.reduce,
             0,
-            recipients=jnp.arange(summary.hand_card_ids.shape[1])[None, :, None],
+            recipients=jnp.arange(view.hand_card_ids.shape[1])[None, :, None],
         ),
         variant_count=variant_count,
     )
 
 
 def _agreed_focus(
-    summary: _SafeProjection,
+    view: hsm_types.SafeProjection,
     geometry: GoodTouchClueGeometry,
     variant_count: int,
-    supported: jnp.ndarray,
-) -> jnp.ndarray:
-    """Require a supported proof with the same focus in every alternative."""
+    supported: jax.Array,
+) -> jax.Array:
+    """Check whether the relevant observer variants name the same focus.
 
+    Read each supported clue's focus card and use -1 when no supported focus
+    exists. Find the smallest and largest focus IDs across the relevant
+    variants. Agreement requires the same nonnegative ID at both ends.
+
+    Args:
+        view: Safe flattened observer rows for the clue geometry.
+        geometry: Clue fields [T, ...] and recipient hand fields [T, ..., H].
+        variant_count: Static number of contiguous alternatives per query group.
+        supported: Boolean proof success on the geometry's clue coordinates.
+
+    Returns:
+        Boolean agreement shaped [T, ...], requiring every compatible active
+        alternative to support the proof and identify the same valid Stable
+        Card.
+    """
     focused = jnp.take_along_axis(
-        geometry.card_ids, jnp.maximum(geometry.focus_slot, 0)[..., None], axis=-1
+        geometry.card_ids,
+        jnp.maximum(geometry.focus_slot, 0)[..., None],
+        axis=-1,
     )[..., 0]
     focused = jnp.where(supported & (geometry.focus_slot >= 0), focused, -1)
     minimum = _reduce_observer_variants(
-        summary,
+        view,
         focused,
         variant_count,
         jnp.min,
-        MAX_CARDS,
+        hsm_types.MAX_CARDS,
         recipients=geometry.target_player,
     )
     maximum = _reduce_observer_variants(
-        summary,
+        view,
         focused,
         variant_count,
         jnp.max,
@@ -434,19 +695,40 @@ def _agreed_focus(
 
 
 def _redundant_clue_sides(
-    summary: _SafeProjection,
+    view: hsm_types.SafeProjection,
     geometry: GoodTouchClueGeometry,
     context: GoodTouchContext,
-    focus: jnp.ndarray,
-    receiver_trash: jnp.ndarray,
-) -> jnp.ndarray:
-    """Prove side Trash using the receiver's unique useful focus identity."""
+    focus: jax.Array,
+    receiver_trash: jax.Array,
+) -> jax.Array:
+    """Find side touches made redundant by one agreed useful focus.
 
-    useful_union = gather_card_values(
-        summary.hand_card_ids, context.receiver_useful_masks, geometry.card_ids
+    Find the focus's useful identities across the relevant observer alternatives
+    and require exactly one. Reserve that identity for the focus, then check
+    whether every touched side card becomes wholly Trash. Keep the side flags
+    only when the variants also agree on the focus.
+
+    Args:
+        view: Safe hand and observer facts for the flattened rows.
+        geometry: Clue geometry with hand shape [T, ..., H].
+        context: Compatible recipient-useful support and variant grouping.
+        focus: Boolean focus-slot mask on the geometry's hand coordinates.
+        receiver_trash: Existing packed Trash masks on the same hand
+            coordinates.
+
+    Returns:
+        Boolean side-card flags shaped [T, ..., H]. A proof requires one useful
+        focus identity, every touched side covered by resulting Trash, and
+        agreed focus across compatible alternatives. The focus never makes
+        itself Trash.
+    """
+    useful_union = route_state.gather_card_values(
+        view.hand_card_ids, context.receiver_useful_masks, geometry.card_ids
     )
     focus_useful = (
-        jnp.bitwise_or.reduce(jnp.where(focus, useful_union, jnp.uint32(0)), axis=-1)
+        jnp.bitwise_or.reduce(
+            jnp.where(focus, useful_union, jnp.uint32(0)), axis=-1
+        )
         & geometry.clue_identity_mask
     )
     singleton = (focus_useful != 0) & (
@@ -455,74 +737,151 @@ def _redundant_clue_sides(
     # Only other cards lose capacity to this independently identified promise.
     reserved = jnp.where(focus, jnp.uint32(0), focus_useful[..., None])
     domains = geometry.recipient_identity_masks
-    prospective_trash = trash_masks(
+    prospective_trash = trash_semantics.trash_masks(
         domains, receiver_trash, domains, domains & ~reserved
     )
     side = geometry.touched & ~focus
-    covered = all_identities_are_trash(domains, prospective_trash)
+    covered = trash_semantics.all_identities_are_trash(
+        domains, prospective_trash
+    )
     accepted = (
         geometry.valid
         & singleton
         & jnp.any(side, axis=-1)
         & jnp.all(~side | covered, axis=-1)
     )
-    accepted = _agreed_focus(summary, geometry, context.variant_count, accepted)
+    accepted = _agreed_focus(view, geometry, context.variant_count, accepted)
     return side & accepted[..., None]
 
 
 def _good_touch_domains(
     geometry: GoodTouchClueGeometry,
     context: GoodTouchContext,
-    trash: jnp.ndarray,
-    known_trash: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Separate bad source identities from each owner's useful support."""
+    trash: jax.Array,
+    known_trash: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Separate bad touches from useful recipient and outside identities.
 
+    Find identities duplicated by already clued cards or by the new touches.
+    Mark source identities as bad when they are Trash or duplicates, and remove
+    them from outside useful support. Remove existing duplicates from recipient
+    support and clear useful promises for Known Trash cards.
+
+    Args:
+        geometry: Literal-conditioned clue domains shaped [T, ..., H].
+        context: Existing gotten counts and current actor facts.
+        trash: Packed known Trash identities on the geometry's hand coordinates.
+        known_trash: Boolean known-Trash flags on the same coordinates.
+
+    Returns:
+        A tuple (bad, recipient_useful, outside_useful), each [T, ..., H]. Bad
+        masks retain giver Trash/duplicate possibilities. Useful masks exclude
+        established redundancy, and known-Trash cards contribute no useful
+        promise.
+    """
     existing_counts = context.existing_gotten_counts
     source_domains = geometry.source_identity_masks
     recipient_domains = geometry.recipient_identity_masks
-    source_duplicates = _pack_membership(
+    source_duplicates = identity_masks.pack_membership(
         _duplicate_membership(
-            source_domains, geometry.newly_touched & ~known_trash, existing_counts
+            source_domains,
+            geometry.newly_touched & ~known_trash,
+            existing_counts,
         )
     )
     lead_dims = source_domains.ndim - 2
     existing = existing_counts.reshape(
-        (existing_counts.shape[0],) + (1,) * lead_dims + (NUM_IDENTITIES,)
+        (existing_counts.shape[0],)
+        + (1,) * lead_dims
+        + (hsm_types.NUM_IDENTITIES,)
     )
     bad_masks = source_domains & (trash | source_duplicates)
     outside_useful = source_domains & ~trash & ~source_duplicates
-    recipient_support = (recipient_domains[..., None] & IDENTITY_BITS) != 0
-    recipient_duplicates = _pack_membership(
+    recipient_support = (
+        recipient_domains[..., None] & hsm_types.IDENTITY_BITS
+    ) != 0
+    recipient_duplicates = identity_masks.pack_membership(
         recipient_support & (existing[..., None, :] >= 1)
     )
     trusted_outside = jnp.where(known_trash, jnp.uint32(0), outside_useful)
     trusted_recipient = jnp.where(
-        known_trash, jnp.uint32(0), recipient_domains & ~trash & ~recipient_duplicates
+        known_trash,
+        jnp.uint32(0),
+        recipient_domains & ~trash & ~recipient_duplicates,
     )
     return bad_masks, trusted_recipient, trusted_outside
 
 
+def _complete_clue_geometry(
+    geometry: GoodTouchClueGeometry,
+    complete: jax.Array,
+    source_domains: jax.Array,
+) -> jax.Array:
+    """Check that the clue and every touched card have usable support.
+
+    Repeat the shared feasibility flag over any extra clue-query axes. Require
+    an otherwise valid clue and nonempty source possibilities for every touched
+    card before allowing the Good Touch result to apply.
+
+    Args:
+        geometry: Clue validity [T, ...] and touched hand positions [T, ..., H].
+        complete: Base giver-frame feasibility shaped [T].
+        source_domains: Giver identity masks on the geometry's hand coordinates.
+
+    Returns:
+        Validity shaped [T, ...], false if any touched card has empty giver
+        support.
+    """
+    shared_complete = complete.reshape(
+        (complete.shape[0],) + (1,) * (geometry.valid.ndim - 1)
+    )
+    touched_complete = jnp.all(
+        ~geometry.touched | (source_domains != 0), axis=-1
+    )
+    valid = geometry.valid & shared_complete & touched_complete
+    return valid
+
+
 def project_good_touch(
-    summary: _SafeProjection,
-    pre: _PreAction,
+    view: hsm_types.SafeProjection,
     geometry: GoodTouchClueGeometry,
     context: GoodTouchContext,
 ) -> GoodTouchProjection:
-    """Project exact Good Touch facts for arbitrary fixed leading clue axes."""
+    """Check each new clue touch and return the Good Touch result.
 
+    Read Known Trash and Trash notes, add agreed redundant side cards, and
+    calculate bad and useful identity sets. Check new focus touches and new
+    sides that are not Known Trash. A complete clue follows only when every
+    checked card can be useful and none has a bad identity.
+
+    Args:
+        view: Safe facts with T flattened rows, hand fields [T, P, H], and the
+            same variant grouping used by context.
+        geometry: Clue facts [T, ...] and hand facts [T, ..., H]; optional query
+            axes share their row's context.
+        context: GoodTouchContext from the same current state and actor rows.
+
+    Returns:
+        GoodTouchProjection on the clue coordinates, including hand-level bad
+        and known-Trash facts and useful identities [T, ..., 2, H]. Invalid or
+        incomplete clues are neither following nor violating. Known-Trash facts
+        remain useful evidence independent of final validity. No persistent
+        state is changed.
+    """
     source_domains = geometry.source_identity_masks
     complete = context.base_feasible
-    known_trash = gather_card_values(
-        summary.hand_card_ids, known_trash_by_slot(summary), geometry.card_ids
+    known_trash = route_state.gather_card_values(
+        view.hand_card_ids,
+        trash_semantics.known_trash_by_slot(view),
+        geometry.card_ids,
     )
     hand_size = source_domains.shape[-1]
     slot = jnp.arange(hand_size, dtype=jnp.int8)
     focus = slot.reshape((1,) * (geometry.focus_slot.ndim) + (hand_size,)) == (
         geometry.focus_slot[..., None]
     )
-    trash = trash_identity_mask(summary, geometry.card_ids)
-    known_trash |= _redundant_clue_sides(summary, geometry, context, focus, trash)
+    trash = trash_semantics.trash_identity_mask(view, geometry.card_ids)
+    known_trash |= _redundant_clue_sides(view, geometry, context, focus, trash)
     bad_masks, trusted_recipient, outside_useful = _good_touch_domains(
         geometry, context, trash, known_trash
     )
@@ -533,11 +892,7 @@ def project_good_touch(
     violation = jnp.any(bad_by_card, axis=-1)
     useful_exists = (outside_useful != 0) | known_trash
     every_checked_useful = jnp.all(~checked | useful_exists, axis=-1)
-    shared_complete = complete.reshape(
-        (complete.shape[0],) + (1,) * (geometry.valid.ndim - 1)
-    )
-    touched_complete = jnp.all(~geometry.touched | (source_domains != 0), axis=-1)
-    valid = geometry.valid & shared_complete & touched_complete
+    valid = _complete_clue_geometry(geometry, complete, source_domains)
     follow = valid & every_checked_useful & ~violation
     view_axis = source_domains.ndim - 1
     useful = jnp.stack((trusted_recipient, outside_useful), axis=view_axis)
@@ -548,5 +903,5 @@ def project_good_touch(
         side_bad_by_card=valid[..., None] & side_bad,
         known_trash_by_card=known_trash,
         useful_identity_masks=useful,
-        source_accepted=follow,
+        giver_accepted=follow,
     )

@@ -1,145 +1,211 @@
-"""Public lifecycle for compact observer-tagged Routes."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Update stored Routes after a player acts.
+
+Use the played or discarded card and the new firework heights to move Routes
+forward. Try the next Prompt candidate when allowed, remove meanings that ended
+in an observer's view, and clear Routes whose cards are no longer available.
+"""
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
-from .route_state import CurrentRoutes, card_owner_and_slot, current_routes
-from .types import (
-    IDENTITY_BITS,
-    IDENTITY_COLORS,
-    IDENTITY_RANKS,
-    MAX_CARDS,
-    MAX_PREREQUISITES,
-    NUM_IDENTITIES,
-    ActionKind,
-    HSMState,
-    RouteKind,
-    _PublicTransition,
-)
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import route_state
+from obl.obl_train.conventions.h_group import route_store
 
 
-def _clear_rows(summary: HSMState, clear: jnp.ndarray) -> HSMState:
-    """Reclaim all storage belonging to selected complete Route rows."""
+def _fulfilled_prerequisites(
+    state: hsm_types.HSMState, fireworks: jax.Array
+) -> jax.Array:
+    """Check which required identities have already been played.
 
-    keep = ~clear
-    fields = {
-        "route_variant_bits": jnp.where(keep, summary.route_variant_bits, 0),
-        "route_focus_card_id": jnp.where(keep, summary.route_focus_card_id, -1),
-        "route_identity_mask": jnp.where(keep, summary.route_identity_mask, 0),
-        "route_final_kind": jnp.where(keep, summary.route_final_kind, 0),
-        "route_candidate_card_ids": jnp.where(
-            keep[..., None, None], summary.route_candidate_card_ids, -1
-        ),
-        "route_candidate_counts": jnp.where(
-            keep[..., None], summary.route_candidate_counts, 0
-        ),
-        "route_candidate_indices": jnp.where(
-            keep[..., None], summary.route_candidate_indices, 0
-        ),
-        "route_prerequisite_identity_masks": jnp.where(
-            keep[..., None], summary.route_prerequisite_identity_masks, 0
-        ),
-        "route_prerequisite_kinds": jnp.where(
-            keep[..., None], summary.route_prerequisite_kinds, 0
-        ),
-        "route_prerequisite_owners": jnp.where(
-            keep[..., None], summary.route_prerequisite_owners, -1
-        ),
-        "route_prerequisite_count": jnp.where(
-            keep, summary.route_prerequisite_count, 0
-        ),
-        "route_cursor": jnp.where(keep, summary.route_cursor, 0),
-    }
-    return summary.replace(**fields)
+    Read the identity set for each required step and compare its ranks with the
+    firework heights. Mark a step complete only when it has an identity and
+    every allowed identity is already on its stack.
 
+    Args:
+        state: Batched state with uint32 prerequisite masks shaped [B, R, K].
+        fireworks: Public completed-card counts shaped [B, 5], one per color.
 
-def _fulfilled_prerequisites(summary: HSMState, fireworks: jnp.ndarray) -> jnp.ndarray:
-    """Return stored prerequisites already installed in public fireworks."""
-
-    masks = summary.route_prerequisite_identity_masks
-    supported = (masks[..., None] & IDENTITY_BITS) != 0
-    heights = fireworks[:, None, None, IDENTITY_COLORS]
-    complete = heights > IDENTITY_RANKS[None, None, None, :]
+    Returns:
+        Boolean [B, R, K] flags. A nonempty prerequisite is fulfilled only when
+        every identity allowed by its mask has already been played.
+    """
+    masks = state.route_prerequisite_identity_masks
+    supported = (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
+    heights = fireworks[:, None, None, hsm_types.IDENTITY_COLORS]
+    complete = heights > hsm_types.IDENTITY_RANKS[None, None, None, :]
     return (masks != 0) & jnp.all(~supported | complete, axis=3)
 
 
-def _public_cursor(summary: HSMState, fireworks: jnp.ndarray) -> jnp.ndarray:
-    """Find the first prerequisite not complete in public fireworks."""
+def _public_cursor(
+    state: hsm_types.HSMState, fireworks: jax.Array
+) -> jax.Array:
+    """Find the first required play still missing from each Route.
 
-    positions = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int8)
-    required = positions < summary.route_prerequisite_count[..., None]
-    pending = required & ~_fulfilled_prerequisites(summary, fireworks)
-    first = jnp.min(jnp.where(pending, positions, MAX_PREREQUISITES), axis=2)
-    return jnp.minimum(first, summary.route_prerequisite_count).astype(jnp.int8)
+    Check the required steps against the current fireworks. Choose the first
+    unfinished step, or the Route's step count when every required play is
+    complete.
+
+    Args:
+        state: Batched state containing prerequisite masks and counts.
+        fireworks: Public completed-card counts shaped [B, 5].
+
+    Returns:
+        int8 cursors shaped [B, R]. A fully fulfilled Route receives its
+        prerequisite_count; Route activity and previous cursors are not gates.
+    """
+    positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
+    required = positions < state.route_prerequisite_count[..., None]
+    pending = required & ~_fulfilled_prerequisites(state, fireworks)
+    first = jnp.min(
+        jnp.where(pending, positions, hsm_types.MAX_PREREQUISITES), axis=2
+    )
+    return jnp.minimum(first, state.route_prerequisite_count).astype(jnp.int8)
 
 
-def _required_identity(summary: HSMState) -> jnp.ndarray:
-    """Gather the identity mask prescribed at each current Route cursor."""
+def _required_identity(state: hsm_types.HSMState) -> jax.Array:
+    """Read the required identity at each Route's current step.
 
-    cursor = jnp.clip(summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1)
+    Use each stored Route cursor to select its current required-identity entry.
+    Clamp the cursor to the stored step range before looking up the identity
+    bits.
+
+    Args:
+        state: Batched state containing prerequisite masks and Route cursors.
+
+    Returns:
+        uint32 masks shaped [B, R], gathered after clipping cursors to [0, K).
+        Completed and inactive Routes are not masked; callers gate their use.
+    """
+    cursor = jnp.clip(
+        state.route_cursor.astype(jnp.int32),
+        0,
+        hsm_types.MAX_PREREQUISITES - 1,
+    )
     return jnp.take_along_axis(
-        summary.route_prerequisite_identity_masks, cursor[..., None], axis=2
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
     )[..., 0]
 
 
 def _candidate_progress(
-    summary: HSMState,
-    routes: CurrentRoutes,
-    applicable: jnp.ndarray,
-    selected: jnp.ndarray,
-    transition: _PublicTransition,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Advance a wrong Prompt to its next retained candidate when possible."""
+    state: hsm_types.HSMState,
+    routes: route_state.CurrentRoutes,
+    applicable: jax.Array,
+    selected: jax.Array,
+    transition: hsm_types.PublicTransition,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Move a wrong successful Prompt to its next candidate.
 
+    Compare the revealed identity with the identity required by the Route. When
+    the expected Prompt card was played successfully but was the wrong identity,
+    advance its candidate index if another candidate remains. Return the updated
+    indices and the match flags.
+
+    Args:
+        state: Batched state with pre-transition candidate indices and cursors.
+        routes: Current prescriptions with fields shaped [B, R].
+        applicable: Boolean [B, R] flags for accepted actions by Route owners.
+        selected: Boolean [B, R] flags for playing each prescribed candidate.
+        transition: Public event with revealed identities and play success [B].
+
+    Returns:
+        A tuple (advance, indices, matches). advance is boolean [B, R] and
+        requires another retained Prompt candidate after the successful wrong
+        play. indices is int8 [B, R, K] with only those current stages advanced.
+        matches is boolean [B, R], comparing the reveal to the required mask,
+        without applicability masking. No state is changed here.
+    """
     safe_identity = jnp.clip(
-        transition.revealed_identity.astype(jnp.int32), 0, NUM_IDENTITIES - 1
+        transition.revealed_identity.astype(jnp.int32),
+        0,
+        hsm_types.NUM_IDENTITIES - 1,
     )
     revealed_bit = jnp.left_shift(jnp.uint32(1), safe_identity)
-    matches = (_required_identity(summary) & revealed_bit[:, None]) != 0
-    prompt = routes.kind == int(RouteKind.PROMPT)
+    matches = (_required_identity(state) & revealed_bit[:, None]) != 0
+    prompt = routes.kind == int(hsm_types.RouteKind.PROMPT)
     wrong = applicable & selected & prompt & transition.play_successful[:, None]
     wrong &= ~matches
-    cursor = jnp.clip(summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1)
+    cursor = jnp.clip(
+        state.route_cursor.astype(jnp.int32),
+        0,
+        hsm_types.MAX_PREREQUISITES - 1,
+    )
     index = jnp.take_along_axis(
-        summary.route_candidate_indices, cursor[..., None], axis=2
+        state.route_candidate_indices, cursor[..., None], axis=2
     )[..., 0]
     count = jnp.take_along_axis(
-        summary.route_candidate_counts, cursor[..., None], axis=2
+        state.route_candidate_counts, cursor[..., None], axis=2
     )[..., 0]
     advance = wrong & (index + 1 < count)
-    positions = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int32)
+    positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int32)
     update = advance[..., None] & (positions == cursor[..., None])
     indices = jnp.where(
         update,
-        summary.route_candidate_indices + jnp.int8(1),
-        summary.route_candidate_indices,
+        state.route_candidate_indices + jnp.int8(1),
+        state.route_candidate_indices,
     )
     return advance, indices.astype(jnp.int8), matches
 
 
 def _ended_routes(
-    kind: jnp.ndarray,
-    focus_selected: jnp.ndarray,
-    applicable: jnp.ndarray,
-    selected: jnp.ndarray,
-    candidate_advance: jnp.ndarray,
-    matches: jnp.ndarray,
-    play_successful: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return complete Route rows resolved, invalidated, or expired now."""
+    kind: jax.Array,
+    focus_selected: jax.Array,
+    applicable: jax.Array,
+    selected: jax.Array,
+    candidate_advance: jax.Array,
+    matches: jax.Array,
+    play_successful: jax.Array,
+) -> jax.Array:
+    """Check which Routes end because of the selected action.
 
-    connection = kind >= int(RouteKind.PROMPT)
-    selected_save = applicable & (kind == int(RouteKind.SAVE)) & focus_selected
-    direct = applicable & (kind == int(RouteKind.PLAY)) & selected & focus_selected
+    End a Save when its focus is used and a direct Play when its focus is
+    played. End a connection after a failed play, a wrong Finesse, or a wrong
+    Prompt with no next candidate. Also end it when its owner acts without
+    playing the expected card.
+
+    Args:
+        kind: Current Route kinds, broadcastable to applicable.shape.
+        focus_selected: Flags that the selected card is the Route focus.
+        applicable: Boolean flags for accepted actions by prescription owners,
+            shaped [B, R] or [B, V, R].
+        selected: Flags that the action plays the prescribed candidate.
+        candidate_advance: Flags that a wrong Prompt can try another candidate.
+        matches: Flags that the revealed identity meets the prescription.
+        play_successful: Public success flags broadcastable to applicable.shape.
+
+    Returns:
+        Boolean endings with applicable.shape. Applicable focus removals end
+        Saves; selected focus plays end direct Plays. Failed or exhausted
+        connections end, as do connections whose owner does not play the
+        prescribed candidate. All argument flags broadcast to the same shape.
+    """
+    connection = kind >= int(hsm_types.RouteKind.PROMPT)
+    selected_save = (
+        applicable & (kind == int(hsm_types.RouteKind.SAVE)) & focus_selected
+    )
+    direct = (
+        applicable
+        & (kind == int(hsm_types.RouteKind.PLAY))
+        & selected
+        & focus_selected
+    )
     bad_connection = (
         applicable
         & connection
         & selected
         & (
             ~play_successful
-            | ((kind == int(RouteKind.FINESSE)) & ~matches)
-            | ((kind == int(RouteKind.PROMPT)) & ~matches & ~candidate_advance)
+            | ((kind == int(hsm_types.RouteKind.FINESSE)) & ~matches)
+            | (
+                (kind == int(hsm_types.RouteKind.PROMPT))
+                & ~matches
+                & ~candidate_advance
+            )
         )
     )
     expired = applicable & connection & ~selected
@@ -147,19 +213,42 @@ def _ended_routes(
 
 
 def advance_route_lifecycle(
-    summary: HSMState,
-    actor: jnp.ndarray,
-    action_kind: jnp.ndarray,
-    card_id: jnp.ndarray,
-    transition: _PublicTransition,
-    effective_indices: jnp.ndarray | None = None,
-    variant_active: jnp.ndarray | None = None,
-) -> HSMState:
-    """Advance, resolve, invalidate, or expire Routes from one public event."""
+    state: hsm_types.HSMState,
+    actor: jax.Array,
+    action_kind: jax.Array,
+    card_id: jax.Array,
+    transition: hsm_types.PublicTransition,
+    effective_indices: jax.Array | None = None,
+    variant_active: jax.Array | None = None,
+) -> hsm_types.HSMState:
+    """Advance or remove Routes after the current public action.
 
+    Use observer-specific candidate choices when they are supplied. Otherwise
+    read each Route's current card, check whether its owner played it, and try
+    the next Prompt candidate when needed. Move surviving Routes to their first
+    missing rank and clear the Routes that ended.
+
+    Args:
+        state: Batched state with hand IDs and Routes before the public event.
+        actor: Acting seats shaped [B].
+        action_kind: Canonical ActionKind values shaped [B].
+        card_id: Selected Stable Card IDs shaped [B], or -1 for clues.
+        transition: Public transition with acceptance and post-action fireworks.
+        effective_indices: Optional supported candidate indices shaped [B, V,
+            R].
+            Supply together with variant_active for observer-specific updates.
+        variant_active: Optional boolean feasible-observer flags shaped [B, V].
+
+    Returns:
+        A new state with candidate progress, public prerequisite cursors, and
+        expired memberships updated. With both optional arrays, each variant
+        uses its supported candidate and unprojectable owner-acted memberships
+        are removed. Otherwise stored candidates govern whole-Route endings.
+        Empty Routes are reclaimed; the hand registry is unchanged.
+    """
     if effective_indices is not None and variant_active is not None:
         return _advance_variant_routes(
-            summary,
+            state,
             actor,
             action_kind,
             card_id,
@@ -168,41 +257,61 @@ def advance_route_lifecycle(
             variant_active,
         )
 
-    zero_variant = jnp.zeros((summary.hand_card_ids.shape[0],), dtype=jnp.int32)
-    routes = current_routes(summary, zero_variant)
-    active = summary.route_variant_bits != 0
+    zero_variant = jnp.zeros((state.hand_card_ids.shape[0],), dtype=jnp.int32)
+    routes = route_state.current_routes(state, zero_variant)
+    active = state.route_variant_bits != 0
     applicable = (
         active & transition.accepted[:, None] & (routes.owner == actor[:, None])
     )
-    selected = (action_kind[:, None] == int(ActionKind.PLAY)) & (
+    selected = (action_kind[:, None] == int(hsm_types.ActionKind.PLAY)) & (
         routes.candidate_card_id == card_id[:, None]
     )
     advance, indices, matches = _candidate_progress(
-        summary, routes, applicable, selected, transition
+        state, routes, applicable, selected, transition
     )
     ended = _ended_routes(
         routes.kind,
-        summary.route_focus_card_id == card_id[:, None],
+        state.route_focus_card_id == card_id[:, None],
         applicable,
         selected,
         advance,
         matches,
         transition.play_successful[:, None],
     )
-    cursor = _public_cursor(summary, transition.public_fireworks)
-    cursor = jnp.where(active & ~ended, cursor, summary.route_cursor)
-    changed = summary.replace(route_candidate_indices=indices, route_cursor=cursor)
-    return _clear_rows(changed, ended)
+    cursor = _public_cursor(state, transition.public_fireworks)
+    cursor = jnp.where(active & ~ended, cursor, state.route_cursor)
+    changed = state.replace(
+        route_candidate_indices=indices, route_cursor=cursor
+    )
+    return route_store.clear_route_rows(changed, ended)
 
 
 def _effective_candidate_cards(
-    summary: HSMState, effective_indices: jnp.ndarray
-) -> jnp.ndarray:
-    """Gather current candidate Stable Card IDs for each observer variant."""
+    state: hsm_types.HSMState, effective_indices: jax.Array
+) -> jax.Array:
+    """Read the current Route card for each observer interpretation.
 
-    cursor = jnp.clip(summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1)
+    Take the candidate list at each Route's current required step and select the
+    index chosen in each observer view. Use the focus card instead when the
+    Route has no required steps left.
+
+    Args:
+        state: Batched state containing candidate lists, cursors, and focuses.
+        effective_indices: Candidate indices shaped [B, V, R], clipped to the
+            candidate axis before gathering.
+
+    Returns:
+        Stable Card IDs shaped [B, V, R]. Pending Routes use the effective
+        candidate of their current stage; completed Routes use the focus.
+        Route membership and feasibility are not masked here.
+    """
+    cursor = jnp.clip(
+        state.route_cursor.astype(jnp.int32),
+        0,
+        hsm_types.MAX_PREREQUISITES - 1,
+    )
     candidates = jnp.take_along_axis(
-        summary.route_candidate_card_ids, cursor[..., None, None], axis=2
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2
     )[..., 0, :]
     candidates = jnp.broadcast_to(
         candidates[:, None], effective_indices.shape + (candidates.shape[2],)
@@ -212,40 +321,74 @@ def _effective_candidate_cards(
         jnp.clip(effective_indices, 0, candidates.shape[3] - 1)[..., None],
         axis=3,
     )[..., 0]
-    pending = summary.route_cursor < summary.route_prerequisite_count
-    return jnp.where(pending[:, None], selected, summary.route_focus_card_id[:, None])
+    pending = state.route_cursor < state.route_prerequisite_count
+    return jnp.where(
+        pending[:, None], selected, state.route_focus_card_id[:, None]
+    )
 
 
 def _variant_route_events(
-    summary: HSMState,
-    routes: CurrentRoutes,
-    applicable: jnp.ndarray,
-    action_kind: jnp.ndarray,
-    card_id: jnp.ndarray,
-    transition: _PublicTransition,
-    effective_indices: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Interpret selected candidates and route endings in each observer variant."""
+    state: hsm_types.HSMState,
+    routes: route_state.CurrentRoutes,
+    applicable: jax.Array,
+    action_kind: jax.Array,
+    card_id: jax.Array,
+    transition: hsm_types.PublicTransition,
+    effective_indices: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Check Prompt progress and Route endings in each observer view.
 
-    selected = (action_kind[:, None, None] == int(ActionKind.PLAY)) & (
-        _effective_candidate_cards(summary, effective_indices) == card_id[:, None, None]
+    Compare the played card with each view's chosen Route candidate and compare
+    its revealed identity with the required identity. Mark successful wrong
+    Prompts that have another candidate, then check which Routes end under the
+    same event.
+
+    Args:
+        state: Batched state with pre-transition Route candidates and cursors.
+        routes: Current prescriptions shaped [B, R], before variant masking.
+        applicable: Boolean accepted owner-action flags shaped [B, V, R].
+        action_kind: Canonical ActionKind values shaped [B].
+        card_id: Selected Stable Card IDs shaped [B], or -1 for clues.
+        transition: Public event containing revealed identities and play
+            success.
+        effective_indices: Supported current candidate indices shaped [B, V, R].
+
+    Returns:
+        A tuple (advance, ended) of boolean [B, V, R] masks. advance identifies
+        successful wrong Prompt plays with another candidate; ended identifies
+        resolved, invalidated, or expired memberships. State is unchanged.
+    """
+    selected = (
+        action_kind[:, None, None] == int(hsm_types.ActionKind.PLAY)
+    ) & (
+        _effective_candidate_cards(state, effective_indices)
+        == card_id[:, None, None]
     )
     safe_identity = jnp.clip(
-        transition.revealed_identity.astype(jnp.int32), 0, NUM_IDENTITIES - 1
+        transition.revealed_identity.astype(jnp.int32),
+        0,
+        hsm_types.NUM_IDENTITIES - 1,
     )
     revealed = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
     matches = (routes.identity_mask[:, None] & revealed[:, None, None]) != 0
-    prompt = routes.kind[:, None] == int(RouteKind.PROMPT)
-    wrong = applicable & selected & prompt & transition.play_successful[:, None, None]
+    prompt = routes.kind[:, None] == int(hsm_types.RouteKind.PROMPT)
+    wrong = (
+        applicable
+        & selected
+        & prompt
+        & transition.play_successful[:, None, None]
+    )
     count = jnp.take_along_axis(
-        summary.route_candidate_counts,
-        jnp.clip(summary.route_cursor, 0, MAX_PREREQUISITES - 1)[..., None],
+        state.route_candidate_counts,
+        jnp.clip(state.route_cursor, 0, hsm_types.MAX_PREREQUISITES - 1)[
+            ..., None
+        ],
         axis=2,
     )[..., 0]
     advance = wrong & ~matches & (effective_indices + 1 < count[:, None])
     ended = _ended_routes(
         routes.kind[:, None],
-        summary.route_focus_card_id[:, None] == card_id[:, None, None],
+        state.route_focus_card_id[:, None] == card_id[:, None, None],
         applicable,
         selected,
         advance,
@@ -256,37 +399,112 @@ def _variant_route_events(
 
 
 def _advance_candidate_indices(
-    summary: HSMState, advance: jnp.ndarray, effective_indices: jnp.ndarray
-) -> jnp.ndarray:
-    """Retain the furthest candidate advancement across observer memberships."""
+    state: hsm_types.HSMState,
+    advance: jax.Array,
+    effective_indices: jax.Array,
+) -> jax.Array:
+    """Keep the furthest candidate index reached by any member view.
 
-    next_index = jnp.max(jnp.where(advance, effective_indices + 1, jnp.int8(0)), axis=1)
-    cursor = jnp.clip(summary.route_cursor.astype(jnp.int32), 0, MAX_PREREQUISITES - 1)
-    positions = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int32)
-    update = jnp.any(advance, axis=1)[..., None] & (positions == cursor[..., None])
+    Find the largest next-candidate index among views that advanced a Route.
+    Update only that Route's current required step, keeping its stored index
+    when no view advances it and never moving an index backward.
+
+    Args:
+        state: Batched state containing stored [B, R, K] candidate indices.
+        advance: Boolean [B, V, R] flags selecting advancing memberships.
+        effective_indices: Current supported indices shaped [B, V, R].
+
+    Returns:
+        int8 indices shaped [B, R, K]. Each advancing Route's current stage gets
+        the maximum of its stored index and every advancing effective index
+        plus one; other stages and Routes keep their existing indices.
+    """
+    next_index = jnp.max(
+        jnp.where(advance, effective_indices + 1, jnp.int8(0)), axis=1
+    )
+    cursor = jnp.clip(
+        state.route_cursor.astype(jnp.int32),
+        0,
+        hsm_types.MAX_PREREQUISITES - 1,
+    )
+    positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int32)
+    update = jnp.any(advance, axis=1)[..., None] & (
+        positions == cursor[..., None]
+    )
     return jnp.where(
         update,
-        jnp.maximum(summary.route_candidate_indices, next_index[..., None]),
-        summary.route_candidate_indices,
+        jnp.maximum(state.route_candidate_indices, next_index[..., None]),
+        state.route_candidate_indices,
     ).astype(jnp.int8)
 
 
-def _advance_variant_routes(
-    summary: HSMState,
-    actor: jnp.ndarray,
-    action_kind: jnp.ndarray,
-    card_id: jnp.ndarray,
-    transition: _PublicTransition,
-    effective_indices: jnp.ndarray,
-    variant_active: jnp.ndarray,
-) -> HSMState:
-    """Advance Route memberships using each variant's effective Prompt card."""
+def _finish_variant_routes(
+    changed: hsm_types.HSMState,
+    route_bits: jax.Array,
+    transition: hsm_types.PublicTransition,
+) -> hsm_types.HSMState:
+    """Update surviving Route steps and clear unused Route records.
 
+    Find the first required play still missing from the fireworks. Set that
+    cursor on Routes that still belong to an observer view, then clear every
+    Route with no remaining memberships.
+
+    Args:
+        changed: Batched state after candidate and membership updates.
+        route_bits: Updated membership bitsets shaped [B, R], already installed
+            in changed.
+        transition: Public event containing post-action fireworks [B, 5].
+
+    Returns:
+        A new state with live Route cursors recomputed from fireworks and
+        zero-membership Routes restored to canonical empty storage.
+    """
+    public_cursor = _public_cursor(changed, transition.public_fireworks)
+    changed = changed.replace(
+        route_cursor=jnp.where(
+            route_bits != 0, public_cursor, changed.route_cursor
+        )
+    )
+    return route_store.clear_route_rows(changed, route_bits == 0)
+
+
+def _advance_variant_routes(
+    state: hsm_types.HSMState,
+    actor: jax.Array,
+    action_kind: jax.Array,
+    card_id: jax.Array,
+    transition: hsm_types.PublicTransition,
+    effective_indices: jax.Array,
+    variant_active: jax.Array,
+) -> hsm_types.HSMState:
+    """Apply the public action to each observer's Route meanings.
+
+    Find the member views whose Route owner acted and check their chosen
+    candidates. Remove Route memberships where the meaning ended or the acting
+    owner's view could not be used. Keep candidate progress from surviving
+    checks, update the public steps, and clear unused Routes.
+
+    Args:
+        state: Batched state with Routes and pre-transition hand IDs.
+        actor: Acting seats shaped [B].
+        action_kind: Canonical ActionKind values shaped [B].
+        card_id: Selected Stable Card IDs shaped [B], or -1 for clues.
+        transition: Public event with acceptance, reveals, and post-action
+            board.
+        effective_indices: Supported current candidate indices shaped [B, V, R].
+        variant_active: Boolean observer-feasibility flags shaped [B, V].
+
+    Returns:
+        A new state with ended and unprojectable owner-acted memberships
+        removed, shared candidate indices advanced to the furthest supported
+        successor, and cursors advanced from public fireworks. Empty Routes
+        are reclaimed; unrelated memberships remain.
+    """
     variants = jnp.arange(effective_indices.shape[1], dtype=jnp.uint32)
     bits = jnp.left_shift(jnp.uint32(1), variants)
-    membership = (summary.route_variant_bits[:, None] & bits[None, :, None]) != 0
-    routes = current_routes(
-        summary, jnp.zeros((summary.hand_card_ids.shape[0],), dtype=jnp.int32)
+    membership = (state.route_variant_bits[:, None] & bits[None, :, None]) != 0
+    routes = route_state.current_routes(
+        state, jnp.zeros((state.hand_card_ids.shape[0],), dtype=jnp.int32)
     )
     owner_acted = (
         membership
@@ -295,54 +513,86 @@ def _advance_variant_routes(
     )
     applicable = owner_acted & variant_active[..., None]
     advance, ended = _variant_route_events(
-        summary, routes, applicable, action_kind, card_id, transition, effective_indices
+        state,
+        routes,
+        applicable,
+        action_kind,
+        card_id,
+        transition,
+        effective_indices,
     )
     unprojectable = owner_acted & ~variant_active[..., None]
     removed_bits = jnp.bitwise_or.reduce(
-        jnp.where(ended | unprojectable, bits[None, :, None], jnp.uint32(0)), axis=1
+        jnp.where(ended | unprojectable, bits[None, :, None], jnp.uint32(0)),
+        axis=1,
     )
-    route_bits = summary.route_variant_bits & ~removed_bits
-    changed = summary.replace(
+    route_bits = state.route_variant_bits & ~removed_bits
+    changed = state.replace(
         route_variant_bits=route_bits,
         route_candidate_indices=_advance_candidate_indices(
-            summary, advance, effective_indices
+            state, advance, effective_indices
         ),
     )
-    public_cursor = _public_cursor(changed, transition.public_fireworks)
-    changed = changed.replace(
-        route_cursor=jnp.where(route_bits != 0, public_cursor, changed.route_cursor)
-    )
-    return _clear_rows(changed, route_bits == 0)
+    return _finish_variant_routes(changed, route_bits, transition)
 
 
-def _remaining_candidate_exists(summary: HSMState) -> jnp.ndarray:
-    """Return whether every remaining prerequisite has a live owner candidate."""
+def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
+    """Check whether each required step still has an available card.
 
-    cards = summary.route_candidate_card_ids
-    owner, _ = card_owner_and_slot(summary.hand_card_ids)
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)[
+    Look up the current owner of every stored candidate card. Keep candidates at
+    or after the stored candidate index that are still in the expected owner's
+    hand, then report whether each step has any candidate left.
+
+    Args:
+        state: Batched state containing current hand IDs, candidate lists,
+            prerequisite owners, and retained candidate indices.
+
+    Returns:
+        Boolean [B, R, K] flags indicating at least one nonnegative candidate
+        at or after the stored index remains in its expected owner's hand.
+        Finished stages and inactive Routes are not filtered here.
+    """
+    cards = state.route_candidate_card_ids
+    owner, _ = route_state.card_owner_and_slot(state.hand_card_ids)
+    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
+    batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)[
         :, None, None, None
     ]
     card_owner = owner[batch, safe_cards]
-    expected = summary.route_prerequisite_owners[..., None]
+    expected = state.route_prerequisite_owners[..., None]
     candidate = jnp.arange(cards.shape[3], dtype=jnp.int8)
-    not_tried = candidate >= summary.route_candidate_indices[..., None]
+    not_tried = candidate >= state.route_candidate_indices[..., None]
     valid = (cards >= 0) & (card_owner == expected) & not_tried
     return jnp.any(valid, axis=3)
 
 
-def retract_impossible_routes(summary: HSMState) -> HSMState:
-    """Reclaim Routes whose focus or remaining candidates left current hands."""
+def retract_impossible_routes(
+    state: hsm_types.HSMState,
+) -> hsm_types.HSMState:
+    """Remove Routes whose focus or required cards are no longer held.
 
-    owner, _ = card_owner_and_slot(summary.hand_card_ids)
-    safe_focus = jnp.clip(summary.route_focus_card_id, 0, MAX_CARDS - 1)
-    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)[:, None]
+    Check whether each Route's focus card is still in a hand. For every
+    unfinished required step, check whether an untried candidate is still held
+    by its owner. Clear an active Route if either its focus or a needed supplier
+    is missing.
+
+    Args:
+        state: Batched state with the hand registry already advanced after the
+            public transition and existing Route cursors retained.
+
+    Returns:
+        A new state with each occupied Route cleared when its focus is absent
+        or any unfinished stage has no untried candidate still held by its
+        prescribed owner. Other Routes and non-Route fields are retained.
+    """
+    owner, _ = route_state.card_owner_and_slot(state.hand_card_ids)
+    safe_focus = jnp.clip(state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1)
+    batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)[:, None]
     focus_live = owner[batch, safe_focus] >= 0
-    positions = jnp.arange(MAX_PREREQUISITES, dtype=jnp.int8)
-    remaining = (positions >= summary.route_cursor[..., None]) & (
-        positions < summary.route_prerequisite_count[..., None]
+    positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
+    remaining = (positions >= state.route_cursor[..., None]) & (
+        positions < state.route_prerequisite_count[..., None]
     )
-    missing = jnp.any(remaining & ~_remaining_candidate_exists(summary), axis=2)
-    impossible = (summary.route_variant_bits != 0) & (~focus_live | missing)
-    return _clear_rows(summary, impossible)
+    missing = jnp.any(remaining & ~_remaining_candidate_exists(state), axis=2)
+    impossible = (state.route_variant_bits != 0) & (~focus_live | missing)
+    return route_store.clear_route_rows(state, impossible)

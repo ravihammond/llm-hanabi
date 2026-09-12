@@ -1,27 +1,32 @@
-"""A focused useful promise can make every other touched card Trash."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check clues that touch one useful card and redundant side cards.
+
+Build hands with duplicate, played, blocked, or promised cards and compare the
+resulting clue and response actions. Check agreement across observer views and
+avoid adding partial meanings when storage fills.
+"""
 
 from __future__ import annotations
 
-from dataclasses import replace
+import dataclasses
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
-from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
-from obl.obl_train.conventions.h_group.profiler.text import render_boundary
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import CardNoteKind, RouteKind
-from tests.obl.obl_train.conventions.h_group.test_profiler import (
-    _boundary_config,
-    _note,
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import semantic_model
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import report_text
+from tests.obl.obl_train.conventions.h_group import (
+    profiler_test_support as profiler_cases,
 )
-from tests.obl.obl_train.conventions.h_group.test_semantic_examples import (
-    _after_clue,
-    _authority_boundary,
-    _card,
+from tests.obl.obl_train.conventions.h_group import (
+    semantic_test_fixtures as semantic_cases,
 )
 
 PREFIX = (
@@ -55,21 +60,39 @@ PREFIX = (
 
 
 def _duplicate_boundary() -> object:
-    """Build two known G2s with only one retained useful-card promise."""
+    """Build a hand with two clued copies of green two.
 
-    authority = _authority_boundary(
+    Create a two-player position where green two is playable and place two
+    copies at the start of the second hand. Apply rank-two and green clues to
+    establish their literal knowledge.
+
+    Returns:
+        A one-game authority state containing the doubly clued green-two copies.
+    """
+    authority = semantic_cases.authority_boundary(
         2,
         {0: (0, 5, 10, 15, 20), 1: (11, 11, 2, 7, 17)},
         fireworks=(2, 2, 1, 2, 2),
     )
-    authority = _after_clue(authority, target=1, rank=1)
-    return _after_clue(authority, target=1, color=2)
+    authority = semantic_cases.after_clue(authority, target=1, rank=1)
+    return semantic_cases.after_clue(authority, target=1, color=2)
 
 
 def _single_useful_boundary(side_identity: int = 11) -> object:
-    """Leave G2 as the only useful rank two with slot two as the clue focus."""
+    """Build the hand used for single-useful rank-two clues.
 
-    return _authority_boundary(
+    Set the fireworks so green two is the next green play and place it in the
+    second hand beside the chosen side card. Keep the other hands and cards
+    fixed across the clue cases.
+
+    Args:
+        side_identity: Identity index placed in the second hand's slot one;
+            defaults to another green two.
+
+    Returns:
+        A one-game two-player authority state before the rank-two clue.
+    """
+    return semantic_cases.authority_boundary(
         2,
         {0: (0, 5, 10, 15, 20), 1: (2, side_identity, 11, 7, 17)},
         fireworks=(2, 2, 1, 2, 2),
@@ -79,22 +102,50 @@ def _single_useful_boundary(side_identity: int = 11) -> object:
 def _promise_copy(
     state: object, owner: int, slot: int, identity: int, *, batch: int = 0
 ) -> object:
-    """Retain a useful promise in every initial observer root."""
+    """Attach a Good Touch promise to one physical card.
 
+    Replace the first Good Touch record in the chosen game with the selected
+    hand card and identity bit. Assign the promise to the first two variants so
+    duplicate-copy tests can reserve that identity.
+
+    Args:
+        state: HSM state whose first Good Touch record is replaced.
+        owner: Physical player seat holding the promised card.
+        slot: Hand slot containing the promised card.
+        identity: Identity index promised for that card.
+        batch: Game index at which to write the promise.
+
+    Returns:
+        A replaced state with the chosen card, identity mask, and membership
+        bits in its first Good Touch record.
+    """
     return state.replace(
         good_touch_card_id=state.good_touch_card_id.at[batch, 0].set(
             state.hand_card_ids[batch, owner, slot]
         ),
-        good_touch_identity_mask=state.good_touch_identity_mask.at[batch, 0].set(
-            1 << identity
+        good_touch_identity_mask=state.good_touch_identity_mask.at[
+            batch, 0
+        ].set(1 << identity),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[batch, 0].set(
+            3
         ),
-        good_touch_variant_bits=state.good_touch_variant_bits.at[batch, 0].set(3),
     )
 
 
 def _trash_side_boundary(kind: str) -> object:
-    """Build played, blocked, or externally promised rank-two side cards."""
+    """Build a clue case with a chosen reason for side-card Trash.
 
+    Choose an already played red two, a blocked yellow two, or a blue two with
+    another known copy. Adjust fireworks, discards, or the other hand as needed
+    for the selected case.
+
+    Args:
+        kind: Trash case: played, blocked, or promised. The promised case needs
+            a Good Touch record added by the caller.
+
+    Returns:
+        A one-game authority state containing the requested side-card case.
+    """
     identity = {"played": 1, "blocked": 6, "promised": 21}[kind]
     authority = _single_useful_boundary(identity)
     if kind == "blocked":
@@ -102,13 +153,17 @@ def _trash_side_boundary(kind: str) -> object:
             fireworks=authority.fireworks.at[0, 1].set(0),
             score=authority.score - 2,
             discard_pile=authority.discard_pile.at[0, :3, 1, 0].set(1),
-            player_hands=authority.player_hands.at[0, 0, 1].set(_card(8)),
+            player_hands=authority.player_hands.at[0, 0, 1].set(
+                semantic_cases.card(8)
+            ),
         )
     if kind == "promised":
         return authority.replace(
             fireworks=authority.fireworks.at[0, 4, 1].set(0),
             score=authority.score - 1,
-            player_hands=authority.player_hands.at[0, 0, 0].set(_card(21)),
+            player_hands=authority.player_hands.at[0, 0, 0].set(
+                semantic_cases.card(21)
+            ),
             card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
                 jax.nn.one_hot(21, 25)
             ),
@@ -118,8 +173,19 @@ def _trash_side_boundary(kind: str) -> object:
 
 
 def _additional_observer_variant(state: object) -> object:
-    """Retain a second compatible interpretation for the first observer."""
+    """Add a second view for observer zero.
 
+    Copy the first variant's guard masks into variant row two and give it the
+    same outer observer. Leave all existing route and Good Touch memberships
+    unchanged.
+
+    Args:
+        state: HSM state whose third variant row is available for the copied
+            view.
+
+    Returns:
+        A replaced state with variant row two assigned to observer zero.
+    """
     return state.replace(
         variant_outer=state.variant_outer.at[0, 2].set(0),
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
@@ -130,10 +196,14 @@ def _additional_observer_variant(state: object) -> object:
 
 @pytest.mark.jax
 def test_promised_copy_stays_playable_beside_a_clued_duplicate() -> None:
-    """The promised G2 plays while its literally identified duplicate discards."""
+    """Check the promised copy and its clued duplicate separately.
 
+    Reserve the first of two clued green twos with a Good Touch promise. Require
+    playing that copy and discarding the duplicate to follow, while playing the
+    duplicate violates without overflowing.
+    """
     authority = _duplicate_boundary()
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = machine.initialize(authority)
     state = _promise_copy(state, 1, 0, 11)
     result = machine.evaluate_actions(
@@ -147,25 +217,43 @@ def test_promised_copy_stays_playable_beside_a_clued_duplicate() -> None:
 
 @pytest.mark.jax
 def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
-    """Bob's clue identifies Cathy's G2 focus and the redundant touched R2."""
+    """Check a recorded rank-two clue and its redundant side card.
 
-    before = inspect_boundary(
-        replace(_boundary_config(), turn=26, preset_actions=PREFIX)
+    Replay the preset history and give action 29, then compare the green-two
+    focus and fully redundant side-card notes. Check the follow and violation
+    actions, rendered Trash text, state size, and clear overflow flags.
+    """
+    before = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(), turn=26, preset_actions=PREFIX
+        )
     )
     clue = next(row for row in before.actions if row["action_id"] == 29)
     assert clue["follows"] and clue["good_touch"]
     assert clue["focus_slot"] == 3
     assert clue["play_meaning"] and clue["direct_route"]
 
-    after = inspect_boundary(
-        replace(_boundary_config(), turn=27, preset_actions=(*PREFIX, 29))
+    after = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=27,
+            preset_actions=(*PREFIX, 29),
+        )
     )
     cards = {row["hand_slot"]: row for row in after.beliefs if row["seat"] == 2}
-    assert _note(cards[3], "Good Touch")["possibilities"] == "G2"
-    assert _note(cards[3], "Play")["possibilities"] == "G2"
-    assert _note(cards[2], "Grounded")["possibilities"] == "R2,Y2,G2,W2"
-    assert _note(cards[2], "Trash")["possibilities"] == "R2,Y2,G2,W2"
-    assert {note["label"] for note in cards[2]["notes"]} == {"Grounded", "Trash"}
+    assert profiler_cases.note(cards[3], "Good Touch")["possibilities"] == "G2"
+    assert profiler_cases.note(cards[3], "Play")["possibilities"] == "G2"
+    assert (
+        profiler_cases.note(cards[2], "Grounded")["possibilities"]
+        == "R2,Y2,G2,W2"
+    )
+    assert (
+        profiler_cases.note(cards[2], "Trash")["possibilities"] == "R2,Y2,G2,W2"
+    )
+    assert {note["label"] for note in cards[2]["notes"]} == {
+        "Grounded",
+        "Trash",
+    }
     actions = {row["action_id"]: row for row in after.actions}
     assert actions[7]["follows"] and actions[6]["violations"]
     assert actions[2]["follows"] and actions[2]["known_trash"]
@@ -174,17 +262,21 @@ def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
     assert after.hsm_state_bytes == 4982
     assert (
         "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,G2,W2\nCard 3"
-        in render_boundary(after)
+        in report_text.render_boundary(after)
     )
 
 
 @pytest.mark.jax
 def test_duplicate_green_twos_reserve_only_the_focused_copy() -> None:
-    """A rank-two clue can identify which of two G2s supplies the useful copy."""
+    """Check that a rank-two clue reserves one of two green twos.
 
+    Apply the selected clue through the compiled step and require it to follow
+    without overflow. Evaluate the response to confirm that only the focused
+    copy can be played and the duplicate can be discarded.
+    """
     authority = _single_useful_boundary()
-    machine = HSM(Topology.standard(2))
-    after = _after_clue(authority, target=1, rank=1)
+    machine = h_group.HSM(game_topology.Topology.standard(2))
+    after = semantic_cases.after_clue(authority, target=1, rank=1)
     update = jax.jit(machine.step_selected)(
         machine.initialize(authority),
         authority,
@@ -208,17 +300,27 @@ def test_duplicate_green_twos_reserve_only_the_focused_copy() -> None:
 
 @pytest.mark.jax
 def test_every_trash_source_supports_the_same_batched_clue_inference() -> None:
-    """Played, blocked, and promised sides all leave only the useful G2 focus."""
+    """Check the same clue across three reasons for side-card Trash.
 
+    Batch the played, blocked, and promised side-card positions and add the
+    promised-copy record to the third game. Apply the clue and compare the same
+    following play, violating duplicate play, and following discard in every
+    game.
+    """
     boundaries = [
         _trash_side_boundary(kind) for kind in ("played", "blocked", "promised")
     ]
-    authority = jax.tree.map(lambda *values: jnp.concatenate(values), *boundaries)
+    authority = jax.tree.map(
+        lambda *values: jnp.concatenate(values), *boundaries
+    )
     after = jax.tree.map(
         lambda *values: jnp.concatenate(values),
-        *[_after_clue(boundary, target=1, rank=1) for boundary in boundaries],
+        *[
+            semantic_cases.after_clue(boundary, target=1, rank=1)
+            for boundary in boundaries
+        ],
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = _promise_copy(machine.initialize(authority), 0, 0, 21, batch=2)
     update = jax.jit(machine.step_selected)(
         state,
@@ -241,26 +343,40 @@ def test_every_trash_source_supports_the_same_batched_clue_inference() -> None:
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("reason", ("future-useful", "promised-focus", "all-trash"))
+@pytest.mark.parametrize(
+    "reason", ("future-useful", "promised-focus", "all-trash")
+)
 def test_single_useful_exception_requires_a_new_unique_useful_focus(
     reason: str,
 ) -> None:
-    """Visible G2 alone cannot justify side Trash or displace an older promise."""
+    """Check cases that prevent the single-useful clue exception.
 
+    Modify the common hand so a side card remains useful, the focus identity is
+    already promised, or every touched card is Trash. Require the rank-two clue
+    to violate without a follow result or overflow.
+
+    Args:
+        reason: Case that defeats the exception: future-useful, promised-focus,
+            or all-trash.
+    """
     authority = _single_useful_boundary(1)
     if reason == "future-useful":
         authority = authority.replace(
-            fireworks=authority.fireworks.at[0, 4].set(0), score=authority.score - 2
+            fireworks=authority.fireworks.at[0, 4].set(0),
+            score=authority.score - 2,
         )
     elif reason == "all-trash":
         authority = authority.replace(
-            fireworks=authority.fireworks.at[0, 2, 1].set(1), score=authority.score + 1
+            fireworks=authority.fireworks.at[0, 2, 1].set(1),
+            score=authority.score + 1,
         )
     else:
         authority = authority.replace(
-            player_hands=authority.player_hands.at[0, 0, 0].set(_card(11))
+            player_hands=authority.player_hands.at[0, 0, 0].set(
+                semantic_cases.card(11)
+            )
         )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = machine.initialize(authority)
     if reason == "promised-focus":
         state = _promise_copy(state, 0, 0, 11)
@@ -273,43 +389,61 @@ def test_single_useful_exception_requires_a_new_unique_useful_focus(
 
 
 @pytest.mark.jax
-def test_a_useful_identity_in_another_observer_variant_vetoes_the_exception() -> None:
-    """A possible useful W2 prevents the receiver from inferring only G2."""
+def test_useful_identity_in_another_variant_vetoes_exception() -> None:
+    """Check that another view can keep a side identity useful.
 
-    authority = _authority_boundary(
+    Add a second view for observer zero and promise white two only in the first
+    view. Require the rank-two clue to violate and its reported Trash mask to
+    exclude the identity that remains useful in the other view.
+    """
+    authority = semantic_cases.authority_boundary(
         2,
         {0: (16, 2, 7, 12, 22), 1: (3, 1, 11, 8, 23)},
         fireworks=(2, 2, 1, 1, 2),
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = _additional_observer_variant(machine.initialize(authority))
     state = _promise_copy(state, 0, 0, 16).replace(
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1)
     )
-    profiled = jax.jit(_evaluate_actions_profiled, static_argnums=(4,))(
-        state, authority, jnp.asarray([[16]]), jnp.asarray([[True]]), machine.topology
+    profiled = jax.jit(
+        semantic_model.evaluate_actions_profiled, static_argnums=(4,)
+    )(
+        state,
+        authority,
+        jnp.asarray([[16]]),
+        jnp.asarray([[True]]),
+        machine.topology,
     )
     assert profiled.result.follows.tolist() == [[False]]
     assert profiled.result.violations.tolist() == [[True]]
     assert profiled.result.capacity_overflow.tolist() == [[False]]
     assert profiled.evidence.good_touch.tolist() == [[False]]
-    trash = int(profiled.evidence.card_note_masks[0, 1, 2, CardNoteKind.TRASH])
+    trash = int(
+        profiled.evidence.card_note_masks[0, 1, 2, hsm_types.CardNoteKind.TRASH]
+    )
     assert not trash & (1 << 16)
 
 
 @pytest.mark.jax
 def test_side_trash_must_hold_in_every_compatible_interpretation() -> None:
-    """A side that could still supply B2 cannot be excused as known Trash."""
+    """Check that side-card Trash agrees across compatible views.
 
-    authority = _authority_boundary(
+    Give the focus exact green-two knowledge and promise the duplicate blue two
+    in only one observer view. Require the clue to violate because the other
+    view still allows a useful side card.
+    """
+    authority = semantic_cases.authority_boundary(
         2,
         {0: (21, 2, 7, 12, 17), 1: (3, 21, 11, 8, 23)},
         fireworks=(2, 2, 1, 2, 1),
     )
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 1, 2].set(jax.nn.one_hot(11, 25))
+        card_knowledge=authority.card_knowledge.at[0, 1, 2].set(
+            jax.nn.one_hot(11, 25)
+        )
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = _additional_observer_variant(machine.initialize(authority))
     state = _promise_copy(state, 0, 0, 21).replace(
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1)
@@ -324,30 +458,41 @@ def test_side_trash_must_hold_in_every_compatible_interpretation() -> None:
 
 @pytest.mark.jax
 def test_disagreeing_foci_do_not_reserve_a_useful_copy() -> None:
-    """A retained Finesse changes one interpretation's focus, blocking the clue."""
+    """Check that different focus choices block a shared reservation.
 
-    authority = _authority_boundary(
+    Compare the ordinary duplicate-green-two clue with a second observer view
+    containing a Finesse through one copy. Require the original clue to follow
+    and the changed state to violate without overflow.
+    """
+    authority = semantic_cases.authority_boundary(
         2,
         {0: (0, 5, 12, 15, 20), 1: (11, 11, 3, 8, 23)},
         fireworks=(2, 2, 1, 2, 2),
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     original = machine.initialize(authority)
     state = _additional_observer_variant(original)
+    prerequisite_masks = state.route_prerequisite_identity_masks
     state = state.replace(
         route_variant_bits=state.route_variant_bits.at[0, 0].set(4),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(2),
         route_identity_mask=state.route_identity_mask.at[0, 0].set(1 << 12),
-        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
-        route_candidate_card_ids=state.route_candidate_card_ids.at[0, 0, 0, 0].set(5),
-        route_candidate_counts=state.route_candidate_counts.at[0, 0, 0].set(1),
-        route_prerequisite_identity_masks=state.route_prerequisite_identity_masks.at[
-            0, 0, 0
-        ].set(1 << 11),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
-            int(RouteKind.FINESSE)
+        route_final_kind=state.route_final_kind.at[0, 0].set(
+            int(hsm_types.RouteKind.PLAY)
         ),
-        route_prerequisite_owners=state.route_prerequisite_owners.at[0, 0, 0].set(1),
+        route_candidate_card_ids=state.route_candidate_card_ids.at[
+            0, 0, 0, 0
+        ].set(5),
+        route_candidate_counts=state.route_candidate_counts.at[0, 0, 0].set(1),
+        route_prerequisite_identity_masks=prerequisite_masks.at[0, 0, 0].set(
+            1 << 11
+        ),
+        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
+            int(hsm_types.RouteKind.FINESSE)
+        ),
+        route_prerequisite_owners=state.route_prerequisite_owners.at[
+            0, 0, 0
+        ].set(1),
         route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(1),
     )
     evaluate = jax.jit(machine.evaluate_actions)
@@ -360,21 +505,29 @@ def test_disagreeing_foci_do_not_reserve_a_useful_copy() -> None:
 
 
 @pytest.mark.jax
-def test_single_useful_clue_does_not_commit_partial_meanings_on_overflow() -> None:
-    """A full fact store leaves the accepted clue literal and records overflow."""
+def test_single_useful_clue_overflow_commits_no_partial_meanings() -> None:
+    """Check that a full promise store rejects partial clue updates.
 
+    Fill every Good Touch record before applying the single-useful clue. Require
+    overflow without follow or violation, and compare the resulting Good Touch
+    card IDs and route memberships with their original arrays.
+    """
     authority = _single_useful_boundary()
     authority = authority.replace(
-        player_hands=authority.player_hands.at[0, 0, 0].set(_card(2))
+        player_hands=authority.player_hands.at[0, 0, 0].set(
+            semantic_cases.card(2)
+        )
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = machine.initialize(authority)
     state = state.replace(
         good_touch_card_id=jnp.zeros_like(state.good_touch_card_id),
-        good_touch_identity_mask=jnp.full_like(state.good_touch_identity_mask, 1 << 2),
+        good_touch_identity_mask=jnp.full_like(
+            state.good_touch_identity_mask, 1 << 2
+        ),
         good_touch_variant_bits=jnp.full_like(state.good_touch_variant_bits, 3),
     )
-    after = _after_clue(authority, target=1, rank=1)
+    after = semantic_cases.after_clue(authority, target=1, rank=1)
     update = jax.jit(machine.step_selected)(
         state,
         authority,

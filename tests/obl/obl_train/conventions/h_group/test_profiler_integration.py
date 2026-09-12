@@ -1,48 +1,83 @@
-"""Installed forward-HSM profiler behavior tests."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check profiler replay, action reports, and terminal output.
+
+Inspect fixed game histories and compare the resulting actions, explanations,
+and timing fields. Exercise the installed command and terminal renderer with
+controlled streams and environment settings.
+"""
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import re
 import sys
-from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.profiler.command import main
-from obl.obl_train.conventions.h_group.profiler.configuration import ProfilerConfig
-from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
-from obl.obl_train.conventions.h_group.profiler.rollout import (
-    _validate_corpus,
-    time_rollout,
+from llm_hanabi import game_seed
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import command
+from obl.obl_train.conventions.h_group.profiler import compilation
+from obl.obl_train.conventions.h_group.profiler import configuration
+from obl.obl_train.conventions.h_group.profiler import report_text
+from obl.obl_train.conventions.h_group.profiler import rollout_timing
+from obl.obl_train.conventions.h_group.profiler import terminal
+from tests.obl.obl_train.conventions.h_group import (
+    profiler_test_support as profiler_cases,
 )
-from obl.obl_train.conventions.h_group.profiler.text import render_boundary
-from profiler_test_support import _boundary_config
-from profiler_test_support import _note  # noqa: F401 - shared test helper re-export
 
 
 class _FakeTerminal(io.StringIO):
-    """In-memory stream with a controllable terminal capability."""
+    """Provide an in-memory stream with a chosen terminal flag.
+
+    Store output in a string buffer and report the requested terminal
+    capability. Refuse file-descriptor access so rendering tests use the
+    fallback terminal width.
+    """
 
     def __init__(self, *, tty: bool) -> None:
-        """Configure the stream capability without a real terminal."""
+        """Initialize the output buffer and terminal flag.
+
+        Create the underlying string buffer and save the chosen terminal
+        capability. Let rendering tests select terminal behavior without opening
+        a real terminal.
+
+        Args:
+            tty: Whether isatty reports that this stream is a terminal.
+        """
         super().__init__()
         self._tty = tty
 
     def isatty(self) -> bool:
-        """Return the configured terminal capability."""
+        """Return the configured terminal flag.
 
+        Read the flag saved when the fake stream was created. Let the renderer
+        use this value when deciding whether terminal formatting is available.
+
+        Returns:
+            Whether this stream should be treated as a terminal.
+        """
         return self._tty
 
     def fileno(self) -> int:
-        """Force the renderer's portable 80-column fallback."""
+        """Reject file-descriptor access for the fake terminal.
 
+        Raise an error whenever the renderer asks for a file descriptor.
+        Exercise its portable width fallback because the string buffer has no
+        terminal descriptor.
+
+        Raises:
+            OSError: Always, because this in-memory stream has no file
+                descriptor.
+        """
         raise OSError("no file descriptor")
 
 
@@ -72,20 +107,38 @@ HSM catalogue calls: 1
 
 
 def test_rollout_batch_width_cycles_committed_games_for_scale_checks() -> None:
-    """Widths beyond the corpus repeat exact seed/history pairs."""
+    """Check that a wider rollout repeats corpus games in order.
 
-    games = _validate_corpus([[1, 2], [3]], num_players=2, num_games=5)
+    Validate a two-game corpus with a requested batch width of five. Compare
+    both the repeated seeds and the repeated action histories to ensure they
+    stay paired.
+    """
+    games = rollout_timing._validate_corpus(
+        [[1, 2], [3]], num_players=2, num_games=5
+    )
 
     assert [game["game_seed"] for game in games] == [0, 1, 0, 1, 0]
-    assert [game["actions"] for game in games] == [[1, 2], [3], [1, 2], [3], [1, 2]]
+    assert [game["actions"] for game in games] == [
+        [1, 2],
+        [3],
+        [1, 2],
+        [3],
+        [1, 2],
+    ]
 
 
 @pytest.mark.jax
 def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
-    """Unified display names stay physical while legality uses Seat Order."""
+    """Check physical player names in the opening report.
 
-    report = inspect_boundary(_boundary_config())
-    output = render_boundary(report)
+    Inspect the seed-zero opening and compare its player names, actor seat,
+    shuffled roster, and printed hand headings. Require clue targets to use the
+    other four physical player names.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
+    output = report_text.render_boundary(report)
 
     assert report.player_names_by_seat == (
         "Alice",
@@ -116,9 +169,17 @@ def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
 def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     monkeypatch,
 ) -> None:
-    """One compiled selected step advances every action in the real prefix."""
+    """Check compiler reuse while replaying a two-action history.
 
-    from obl.obl_train.conventions.h_group.profiler import inspection
+    Wrap selected-step compilation and catalogue evaluation to record calls
+    while preserving their results. Inspect actions 28 and 7, then check
+    compilation and execution counts, catalogue shapes, and the states passed
+    between steps.
+
+    Args:
+        monkeypatch: Pytest fixture used to wrap the production compiler entry
+            points.
+    """
 
     compile_count = 0
     execution_count = 0
@@ -126,17 +187,46 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     inputs = []
     outputs = []
     catalogue_shapes = []
-    compile_selected_step = inspection.compile_selected_step
-    compile_catalogue = inspection._compile_and_run_catalogue
+    compile_selected_step = compilation.compile_selected_step
+    compile_catalogue = boundary_inspection.compile_and_run_catalogue
 
     def tracked_compile(*args, **kwargs):
-        """Record one compiled real-transition operation."""
+        """Count compilation and wrap the resulting selected step.
+
+        Increment the enclosing compilation counter and call the saved compiler
+        with the original arguments. Return a wrapper that records each use of
+        the compiled step.
+
+        Args:
+            *args: Positional arguments forwarded to the saved selected-step
+                compiler.
+            **kwargs: Keyword arguments forwarded to the saved selected-step
+                compiler.
+
+        Returns:
+            A callable that records selected-step inputs and outputs before
+            returning the original result.
+        """
         nonlocal compile_count
         compile_count += 1
         selected_step = compile_selected_step(*args, **kwargs)
 
         def tracked_step(*step_args, **step_kwargs):
-            """Capture the real transition before forwarding it unchanged."""
+            """Record one selected-step call and return its result.
+
+            Save the first three positional inputs, increment the execution
+            counter, and call the compiled step unchanged. Save its next-state
+            result so the test can check the following step's input.
+
+            Args:
+                *step_args: Positional selected-step arguments, beginning with
+                    the states recorded by the test.
+                **step_kwargs: Keyword arguments forwarded to the compiled
+                    selected step.
+
+            Returns:
+                The unchanged result from the compiled selected step.
+            """
             nonlocal execution_count
             execution_count += 1
             inputs.append(step_args[:3])
@@ -147,16 +237,37 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
         return tracked_step
 
     def tracked_catalogue(*args, **kwargs):
-        """Capture one production catalogue invocation and its shape."""
+        """Record one catalogue evaluation and its action shapes.
+
+        Count the request and save the shapes of its action and legality arrays.
+        Forward all arguments to the saved compilation-and-evaluation function
+        and return its result unchanged.
+
+        Args:
+            *args: Positional arguments, with action and legality arrays at
+                indices three and four.
+            **kwargs: Keyword arguments forwarded to the saved catalogue
+                function.
+
+        Returns:
+            The unchanged tuple of profiled results, compilation time, execution
+            time, and the compiled callable.
+        """
         nonlocal catalogue_count
         catalogue_count += 1
         catalogue_shapes.append((args[3].shape, args[4].shape))
         return compile_catalogue(*args, **kwargs)
 
-    monkeypatch.setattr(inspection, "compile_selected_step", tracked_compile)
-    monkeypatch.setattr(inspection, "_compile_and_run_catalogue", tracked_catalogue)
-    report = inspection.inspect_boundary(
-        replace(_boundary_config(), turn=2, preset_actions=(28, 7))
+    monkeypatch.setattr(compilation, "compile_selected_step", tracked_compile)
+    monkeypatch.setattr(
+        boundary_inspection, "compile_and_run_catalogue", tracked_catalogue
+    )
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=2,
+            preset_actions=(28, 7),
+        )
     )
 
     assert compile_count == 1
@@ -168,29 +279,35 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
 
 @pytest.mark.jax
 def test_compiled_prefix_replay_matches_direct_selected_step() -> None:
-    """Compilation changes scheduling but not the real replay transition."""
+    """Check that compiled and direct replay produce equal states.
 
-    from obl.obl_train.conventions.h_group.profiler.execution import (
-        compile_selected_step,
-    )
-    from obl.obl_train.conventions.h_group.profiler.inspection import _replay_prefix
+    Reset the same five-player game and replay action 28 with the same runtime
+    key through both paths. Compare every array in the returned state trees for
+    exact equality.
+    """
 
     environment = jaxmarl.make("hanabi", num_agents=5)
-    _, authority = environment.reset(key_from_game_seed(0))
-    topology = Topology.standard(5)
-    machine = HSM(topology)
+    _, authority = environment.reset(game_seed.key_from_game_seed(0))
+    topology = game_topology.Topology.standard(5)
+    machine = h_group.HSM(topology)
     batched_authority = jax.tree.map(lambda value: value[None], authority)
     state = machine.initialize(batched_authority)
-    compiled = compile_selected_step(machine, state, batched_authority)
+    compiled = compilation.compile_selected_step(
+        machine, state, batched_authority
+    )
     arguments = (
         environment,
         authority,
         state,
         (28,),
-        runtime_key_from_game_seed(0),
+        game_seed.runtime_key_from_game_seed(0),
     )
-    compiled_result = _replay_prefix(arguments[0], compiled, *arguments[1:])
-    direct_result = _replay_prefix(arguments[0], machine.step_selected, *arguments[1:])
+    compiled_result = boundary_inspection.replay_prefix(
+        arguments[0], compiled, *arguments[1:]
+    )
+    direct_result = boundary_inspection.replay_prefix(
+        arguments[0], machine.step_selected, *arguments[1:]
+    )
 
     assert all(
         jnp.array_equal(observed, expected)
@@ -202,9 +319,15 @@ def test_compiled_prefix_replay_matches_direct_selected_step() -> None:
 
 @pytest.mark.jax
 def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
-    """Profiler evidence comes from the catalogue call behind each header."""
+    """Check action headers against their detailed rule evidence.
 
-    report = inspect_boundary(_boundary_config())
+    Inspect the opening report and require one catalogue HSM call. Compare each
+    action's follow and violation flags with its eight rule flags, and check
+    that all detailed evidence fields are present.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
 
     assert report.hsm_call_count == 1
     for action in report.actions:
@@ -213,7 +336,9 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
         assert len(rule_follows) == 8
         assert len(rule_violations) == 8
         assert action["violations"] is any(rule_violations)
-        assert action["follows"] is (any(rule_follows) and not any(rule_violations))
+        assert action["follows"] is (
+            any(rule_follows) and not any(rule_violations)
+        )
         for field in (
             "known_trash",
             "chop",
@@ -233,21 +358,25 @@ def test_rich_profile_evidence_reduces_to_narrow_headers_in_one_call() -> None:
             assert field in action
 
 
-@pytest.mark.jax
-def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
-    """Every action kind exposes the same concise algorithmic evidence."""
+def _assert_discard_breakdown(actions: dict) -> None:
+    """Check the sections and fact labels for discard actions.
 
-    report = inspect_boundary(replace(_boundary_config(), turn=1, preset_actions=(28,)))
-    actions = {action["action_id"]: action for action in report.actions}
-    output = render_boundary(report)
+    Read the first discard's target, checks, and blockers and compare their fact
+    labels. Require the same three section headings on all four discard actions.
 
+    Args:
+        actions: Mapping from legal action IDs to the action reports being
+            checked.
+    """
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
         "Target",
         "Checks",
         "Blocked",
     )
     assert tuple(
-        fact["label"] for row in actions[0]["explanations"] for fact in row["facts"]
+        fact["label"]
+        for row in actions[0]["explanations"]
+        for fact in row["facts"]
     ) == (
         "Known trash",
         "Chop",
@@ -261,8 +390,33 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         == ("Target", "Checks", "Blocked")
         for action_id in range(4)
     )
-    assert tuple(row["heading"] for row in actions[4]["explanations"]) == ("Meaning",)
-    assert tuple(fact["label"] for fact in actions[4]["explanations"][0]["facts"]) == (
+
+
+@pytest.mark.jax
+def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
+    """Check explanations for discards, plays, and clues.
+
+    Inspect the boundary after the opening rank-one clue and compare the
+    sections on each action kind. Check the clue focus and confirm that the same
+    explanations appear in the printed report.
+    """
+    report = boundary_inspection.inspect_boundary(
+        dataclasses.replace(
+            profiler_cases.boundary_config(),
+            turn=1,
+            preset_actions=(28,),
+        )
+    )
+    actions = {action["action_id"]: action for action in report.actions}
+    output = report_text.render_boundary(report)
+
+    _assert_discard_breakdown(actions)
+    assert tuple(row["heading"] for row in actions[4]["explanations"]) == (
+        "Meaning",
+    )
+    assert tuple(
+        fact["label"] for fact in actions[4]["explanations"][0]["facts"]
+    ) == (
         "Direct",
         "Prompt",
         "Finesse",
@@ -285,9 +439,14 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
 
 @pytest.mark.jax
 def test_reset_boundary_unsupported_plays_are_violations() -> None:
-    """Every legal play without a convention response is invalid."""
+    """Check that opening plays lack a convention to follow.
 
-    report = inspect_boundary(_boundary_config())
+    Inspect the four legal play actions at the seed-zero opening. Require each
+    action to have a false follow flag and a true violation flag.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
     actions = {action["action_id"]: action for action in report.actions}
 
     for action_id in range(4, 8):
@@ -297,9 +456,15 @@ def test_reset_boundary_unsupported_plays_are_violations() -> None:
 
 @pytest.mark.jax
 def test_seed_zero_action_29_is_unique_two_save() -> None:
-    """Alice's opening rank-2 clue to Bob is a clean 2 Save."""
+    """Check the opening rank-two clue as a two Save.
 
-    report = inspect_boundary(_boundary_config())
+    Inspect action 29 and compare its yellow-two focus, Save checks, and overall
+    follow result. Require no Play route or overflow, then check the printed
+    clue and explanation details.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
     action = next(item for item in report.actions if item["action_id"] == 29)
 
     assert action["focus_slot"] == 0
@@ -315,7 +480,7 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
     assert action["violations"] is False
     assert action["capacity_overflow"] is False
 
-    output = render_boundary(report)
+    output = report_text.render_boundary(report)
     assert "Clue 2 to Bob (29)  ✓ FOLLOWS" in output
     assert "  Meaning: Play ✗, 5 Save ✗, 2 Save ✓, Critical Save ✗" in output
     assert "  Checks: Good Touch ✓, Save Principle ✓" in output
@@ -323,12 +488,18 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
 
 @pytest.mark.jax
 def test_following_play_blocks_later_early_game_chop_discard() -> None:
-    """Bob must use a following play before making the first chop discard."""
+    """Check that the clued play blocks an early chop discard.
 
-    config = replace(_boundary_config(), turn=1, preset_actions=(28,))
+    Replay the opening rank-one clue and inspect Bob's first discard. Keep its
+    Trash-before-chop and early-game checks true while requiring a violation
+    because a following play is available.
+    """
+    config = dataclasses.replace(
+        profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
+    )
     discard = next(
         action
-        for action in inspect_boundary(config).actions
+        for action in boundary_inspection.inspect_boundary(config).actions
         if action["action_id"] == 0
     )
     checks = discard["explanations"][1]["facts"]
@@ -343,11 +514,18 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
 
 @pytest.mark.jax
 def test_prompt_clues_require_actor_known_prerequisites() -> None:
-    """A hidden card's possible identity is not proof of Prompt support."""
+    """Check that uncertain prerequisite cards do not enable Prompts.
 
-    config = replace(_boundary_config(), turn=1, preset_actions=(28,))
+    Replay the opening rank-one clue and inspect three later clue actions.
+    Require their Prompt, Play, and follow flags to remain false and their
+    violation flags to be true.
+    """
+    config = dataclasses.replace(
+        profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
+    )
     actions = {
-        action["action_id"]: action for action in inspect_boundary(config).actions
+        action["action_id"]: action
+        for action in boundary_inspection.inspect_boundary(config).actions
     }
 
     for action_id in (11, 29, 34):
@@ -360,16 +538,24 @@ def test_prompt_clues_require_actor_known_prerequisites() -> None:
 
 @pytest.mark.jax
 def test_actions_are_recipient_major_with_group_separators() -> None:
-    """Host display groups each recipient's color and rank clues together."""
+    """Check action order and blank lines between recipient groups.
 
-    report = inspect_boundary(_boundary_config())
+    Build the expected legal-action order with discards, plays, then color and
+    rank clues for each recipient. Compare the report IDs and require printed
+    blank separators exactly where the action group changes.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
     action_ids = {action["action_id"] for action in report.actions}
     color_start = 2 * report.hand_size
     rank_start = color_start + 5 * (report.num_players - 1)
     expected = [*range(report.hand_size), *range(report.hand_size, color_start)]
     for recipient in range(report.num_players - 1):
         expected.extend(
-            range(color_start + 5 * recipient, color_start + 5 * (recipient + 1))
+            range(
+                color_start + 5 * recipient, color_start + 5 * (recipient + 1)
+            )
         )
         expected.extend(
             range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))
@@ -378,7 +564,7 @@ def test_actions_are_recipient_major_with_group_separators() -> None:
 
     assert [action["action_id"] for action in report.actions] == expected
 
-    lines = render_boundary(report).splitlines()
+    lines = report_text.render_boundary(report).splitlines()
     header_indices = [
         index
         for index, line in enumerate(lines)
@@ -386,7 +572,20 @@ def test_actions_are_recipient_major_with_group_separators() -> None:
     ]
 
     def group(action_id: int) -> int:
-        """Locate the actor-relative recipient group of one legal action."""
+        """Find the display group for a legal action ID.
+
+        Assign the first groups to discards and plays. Convert each color or
+        rank clue into the same recipient group so both clue kinds appear
+        together in the output.
+
+        Args:
+            action_id: Legal environment action ID whose printed group is
+                needed.
+
+        Returns:
+            Zero for discards, one for plays, or two plus the recipient-group
+            index for clues.
+        """
         if action_id < report.hand_size:
             return 0
         if action_id < color_start:
@@ -394,7 +593,9 @@ def test_actions_are_recipient_major_with_group_separators() -> None:
         base = color_start if action_id < rank_start else rank_start
         return 2 + (action_id - base) // 5
 
-    for previous, current in zip(header_indices[:-1], header_indices[1:], strict=True):
+    for previous, current in zip(
+        header_indices[:-1], header_indices[1:], strict=True
+    ):
         previous_id = int(re.search(r"\((\d+)\)", lines[previous]).group(1))
         current_id = int(re.search(r"\((\d+)\)", lines[current]).group(1))
         separated = "" in lines[previous + 1 : current]
@@ -402,11 +603,17 @@ def test_actions_are_recipient_major_with_group_separators() -> None:
 
 
 @pytest.mark.jax
-def test_boundary_text_restores_full_context_and_keeps_compact_appendix() -> None:
-    """Reader coordinates return without changing the new technical appendix."""
+def test_boundary_text_retains_context_and_compact_appendix() -> None:
+    """Check the opening context and technical appendix text.
 
-    report = inspect_boundary(_boundary_config())
-    output = render_boundary(report)
+    Compare the printed seed, game, boundary, observer, actor, and player order
+    with the fixed opening report. Check the appendix fields and the order and
+    decimal format of its seven timing values.
+    """
+    report = boundary_inspection.inspect_boundary(
+        profiler_cases.boundary_config()
+    )
+    output = report_text.render_boundary(report)
 
     assert (
         "RUN CONTEXT\n"
@@ -423,7 +630,9 @@ def test_boundary_text_restores_full_context_and_keeps_compact_appendix() -> Non
         "Turn order: Alice → Bob → Cathy → Donald → Emily"
     ) in output
     assert "ACTIONS\n───────\nActor: Alice\n\n" in output
-    appendix = output.split("TECHNICAL APPENDIX\n──────────────────\n", maxsplit=1)[1]
+    appendix = output.split(
+        "TECHNICAL APPENDIX\n──────────────────\n", maxsplit=1
+    )[1]
     assert appendix.splitlines()[:4] == [
         f"HSM state bytes per game: {report.hsm_state_bytes}",
         f"Legal action count: {report.legal_action_count}",
@@ -450,9 +659,16 @@ def test_boundary_text_restores_full_context_and_keeps_compact_appendix() -> Non
 def test_terminal_presents_coloured_panels_and_width_safe_wrapping(
     monkeypatch,
 ) -> None:
-    """Interactive output restores panels, semantic colours, and safe wrapping."""
+    """Check terminal colors, panels, and wrapped report lines.
 
-    from obl.obl_train.conventions.h_group.profiler.terminal import present
+    Render a fixed report to a fake terminal with color enabled. Compare panel
+    borders and semantic color codes, then strip the codes and check line width
+    and the wrapped Grounded text.
+
+    Args:
+        monkeypatch: Pytest fixture used to set a normal terminal and remove
+            color-disabling variables.
+    """
 
     stream = _FakeTerminal(tty=True)
     monkeypatch.setattr(sys, "stdout", stream)
@@ -460,7 +676,7 @@ def test_terminal_presents_coloured_panels_and_width_safe_wrapping(
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
 
-    present(_TERMINAL_REPORT, success=True)
+    terminal.present(_TERMINAL_REPORT, success=True)
     output = stream.getvalue()
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
 
@@ -492,9 +708,20 @@ def test_terminal_presents_coloured_panels_and_width_safe_wrapping(
 def test_terminal_uses_plain_output_when_colour_is_disabled(
     monkeypatch, tty: bool, term: str, environment: dict[str, str]
 ) -> None:
-    """Noninteractive and explicitly disabled output remains byte-for-byte plain."""
+    """Check exact plain output when terminal colors are disabled.
 
-    from obl.obl_train.conventions.h_group.profiler.terminal import present
+    Configure the fake stream and environment for one reason to disable colors.
+    Render the fixed report and require the output to match the original text
+    byte for byte.
+
+    Args:
+        monkeypatch: Pytest fixture used to set terminal and color-control
+            environment variables.
+        tty: Whether the fake output stream reports terminal support.
+        term: TERM value supplied to the renderer.
+        environment: Additional environment variables for the CI or NO_COLOR
+            test case.
+    """
 
     stream = _FakeTerminal(tty=tty)
     monkeypatch.setattr(sys, "stdout", stream)
@@ -504,16 +731,25 @@ def test_terminal_uses_plain_output_when_colour_is_disabled(
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
 
-    present(_TERMINAL_REPORT, success=True)
+    terminal.present(_TERMINAL_REPORT, success=True)
 
     assert stream.getvalue() == _TERMINAL_REPORT
 
 
 @pytest.mark.jax
-def test_boundary_command_prints_forward_catalogue_without_search(capsys) -> None:
-    """Boundary inspection retains useful sections and removes search output."""
+def test_boundary_command_prints_forward_catalogue_without_search(
+    capsys,
+) -> None:
+    """Check the opening inspection command and its legal actions.
 
-    status = main(
+    Run the two-player inspection command and check its headings and one
+    catalogue HSM call. Extract the printed action IDs and compare them with the
+    legal mask from the matching environment reset.
+
+    Args:
+        capsys: Pytest fixture used to capture the command's printed report.
+    """
+    status = command.main(
         [
             "--inspect-boundary",
             "--num-players",
@@ -547,7 +783,7 @@ def test_boundary_command_prints_forward_catalogue_without_search(capsys) -> Non
         if (match := re.search(r"\((\d+)\)", line)) is not None
     }
     environment = jaxmarl.make("hanabi", num_agents=2)
-    _, authority = environment.reset(key_from_game_seed(0))
+    _, authority = environment.reset(game_seed.key_from_game_seed(0))
     acting_seat = int(jnp.argmax(authority.cur_player_idx))
     acting_roster = int(authority.seat_order[acting_seat])
     legal = environment.get_legal_moves(authority)[
@@ -560,10 +796,14 @@ def test_boundary_command_prints_forward_catalogue_without_search(capsys) -> Non
 
 @pytest.mark.jax
 def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
-    """The timed rollout exposes exactly one selected HSM call per turn row."""
+    """Check selected-step call counts for a two-game rollout.
 
-    document = time_rollout(
-        ProfilerConfig(
+    Run the two-player timing path with HSM enabled and compare its schema and
+    timing rows. Require one selected HSM call per synchronized turn through the
+    longest game history.
+    """
+    document = rollout_timing.time_rollout(
+        configuration.ProfilerConfig(
             inspect_boundary=False,
             num_games=2,
             num_players=2,
@@ -586,7 +826,18 @@ def test_selected_timing_reports_one_hsm_call_per_synchronized_turn() -> None:
 
 
 def _assert_prefix_transitions(inputs, outputs, report) -> None:
-    """Compiled prefix steps chain the real post-state into the next transition."""
+    """Check state handoff and timings for the two replay steps.
+
+    Compare the recorded input and output turns and require the second step to
+    receive the first step's HSM state. Check the final history, positive replay
+    timings, and one catalogue HSM call.
+
+    Args:
+        inputs: Recorded first three positional arguments from each
+            selected-step call.
+        outputs: Recorded next-state results from the selected-step calls.
+        report: Boundary report returned after replaying actions 28 and 7.
+    """
     assert [
         (int(before.turn[0]), int(after.turn[0])) for _, before, after in inputs
     ] == [
@@ -607,7 +858,17 @@ def _assert_prefix_transitions(inputs, outputs, report) -> None:
 
 
 def _assert_action_breakdown_text(output, report) -> None:
-    """Detailed explanations survive the ordinary compact note delivery path."""
+    """Check printed action facts and the total violation count.
+
+    Require the expected discard, play, clue-focus, and clue-check text
+    fragments. Count printed violation labels and compare them with the flags in
+    the structured action reports.
+
+    Args:
+        output: Rendered boundary report text.
+        report: Matching structured report containing the action violation
+            flags.
+    """
     assert "  Target: Known trash " in output
     assert "  Checks: Trash before chop " in output
     assert "  Meaning: Direct " in output

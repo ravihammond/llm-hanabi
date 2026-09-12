@@ -1,4 +1,12 @@
-"""Established plays retain their role in connected Play clues."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check that established Plays keep their role in later connections.
+
+Replay reported clues and build controlled supplier hands. Compare card notes
+before and after new connections to check that existing Plays are reused without
+adding unnecessary Prompts or useful promises.
+"""
 
 from __future__ import annotations
 
@@ -8,34 +16,38 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.authority import _project_safe_actions
-from obl.obl_train.conventions.h_group.profiler.configuration import parse_args
-from obl.obl_train.conventions.h_group.profiler.inspection import (
-    _batch,
-    inspect_boundary,
-)
-from obl.obl_train.conventions.h_group.profiler.report import BoundaryReport
-from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import CardNoteKind, RouteKind
-from tests.obl.obl_train.conventions.h_group.test_conditional_side_touches import (
-    _observer_card_notes,
-    _project_views,
-)
-from tests.obl.obl_train.conventions.h_group.test_prompt_connections import (
-    _future_prompt_reuse_case,
-    _prompt_projection_case,
-)
-from tests.obl.obl_train.conventions.h_group.test_semantic_examples import (
-    _after_clue,
-    _authority_boundary,
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import authority as authority_lib
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import configuration
+from obl.obl_train.conventions.h_group.profiler import report as report_lib
+from obl.obl_train.conventions.h_group.profiler import runtime as runtime_lib
+from tests.obl.obl_train.conventions.h_group import (
+    semantic_test_fixtures as semantic_cases,
 )
 
 
-def _card_notes(report: BoundaryReport, seat: int, slot: int) -> dict[str, int]:
-    """Return the public card notes at one physical seat and hand slot."""
+def _card_notes(
+    report: report_lib.BoundaryReport, seat: int, slot: int
+) -> dict[str, int]:
+    """Read the named notes for one card from a profiler report.
 
+    Find the belief row matching the physical seat and hand slot. Convert its
+    note list into a dictionary mapping each displayed label to its identity
+    mask.
+
+    Args:
+        report: Completed profiler report containing the card or legal action
+            being inspected.
+        seat: Physical player seat containing the requested card.
+        slot: Current hand slot of the requested card.
+
+    Returns:
+        A dictionary mapping each displayed card-note label to its identity
+        mask.
+    """
     card = next(
         row
         for row in report.beliefs
@@ -44,19 +56,45 @@ def _card_notes(report: BoundaryReport, seat: int, slot: int) -> dict[str, int]:
     return {note["label"]: note["identity_mask"] for note in card["notes"]}
 
 
-def _action(report: BoundaryReport, action_id: int) -> dict[str, Any]:
-    """Return the retained public classification for one legal action."""
+def _action(
+    report: report_lib.BoundaryReport, action_id: int
+) -> dict[str, Any]:
+    """Read one legal action row from a profiler report.
 
+    Search the report's stored action rows for the requested action ID. Return
+    that existing row so tests inspect the same classification and evidence
+    shown to users.
+
+    Args:
+        report: Completed profiler report containing the card or legal action
+            being inspected.
+        action_id: Legal action ID whose existing report row is returned.
+
+    Returns:
+        The report's existing dictionary for the requested legal action.
+    """
     return next(row for row in report.actions if row["action_id"] == action_id)
 
 
 @pytest.mark.jax
-def test_established_blue_one_narrows_existing_good_touch_for_each_observer() -> None:
-    """Cathy's Direct B2 clue identifies Bob's promised B1 without a Prompt."""
+def test_blue_one_narrows_good_touch_for_each_observer() -> None:
+    """Check that a blue connection narrows its established B1 supplier.
 
-    runtime = BoundaryRuntime(
-        parse_args(
-            ["--inspect-boundary", "--num-players", "5", "--seed", "0", "--turn", "0"]
+    Replay to Cathy's blue clue, check its direct connection, and apply it.
+    Inspect Bob and Donald's notes for the exact B1 Play and Good Touch meaning,
+    with no new Prompt and no premature B2 readiness.
+    """
+    runtime = runtime_lib.BoundaryRuntime(
+        configuration.parse_args(
+            [
+                "--inspect-boundary",
+                "--num-players",
+                "5",
+                "--seed",
+                "0",
+                "--turn",
+                "0",
+            ]
         )
     )
     for action_id in (28, 7, 9, 4, 14, 46, 4):
@@ -65,9 +103,9 @@ def test_established_blue_one_narrows_existing_good_touch_for_each_observer() ->
     assert clue["follows"] and not clue["violations"]
     assert clue["direct_route"] and not clue["prompt_route"]
     runtime.advance(12)
-    views, _ = _project_views(
+    views, _ = semantic_cases.project_views(
         runtime.state,
-        _batch(runtime.authority),
+        boundary_inspection.batch(runtime.authority),
         jnp.asarray([[0]], dtype=jnp.int32),
         runtime.topology,
         all_outer=True,
@@ -75,29 +113,42 @@ def test_established_blue_one_narrows_existing_good_touch_for_each_observer() ->
     )
     assert not bool(jnp.any(runtime.state.capacity_overflow))
     for observer in (1, 3):
-        notes, ready = _observer_card_notes(views, observer)
+        notes, ready = semantic_cases.observer_card_notes(views, observer)
         bob = notes[1, 1]
-        assert int(bob[CardNoteKind.GROUNDED]) == sum(
+        assert int(bob[hsm_types.CardNoteKind.GROUNDED]) == sum(
             1 << identity for identity in (0, 10, 15, 20)
         )
-        assert int(bob[CardNoteKind.GOOD_TOUCH]) == 1 << 20
-        assert int(bob[CardNoteKind.PLAY]) == 1 << 20
-        assert int(bob[CardNoteKind.PROMPT]) == 0
-        assert int(bob[CardNoteKind.TRASH]) == 1 << 10
+        assert int(bob[hsm_types.CardNoteKind.GOOD_TOUCH]) == 1 << 20
+        assert int(bob[hsm_types.CardNoteKind.PLAY]) == 1 << 20
+        assert int(bob[hsm_types.CardNoteKind.PROMPT]) == 0
+        assert int(bob[hsm_types.CardNoteKind.TRASH]) == 1 << 10
         if observer == 3:
-            assert int(notes[3, 0, CardNoteKind.PLAY]) == 1 << 21
+            assert int(notes[3, 0, hsm_types.CardNoteKind.PLAY]) == 1 << 21
             assert int(ready[3, 0, 0]) == 0
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize("kind", [RouteKind.PLAY, RouteKind.PROMPT])
+@pytest.mark.parametrize(
+    "kind", [hsm_types.RouteKind.PLAY, hsm_types.RouteKind.PROMPT]
+)
 @pytest.mark.parametrize("force_first", [False, True])
 def test_promised_suppliers_retain_alternatives_until_an_independent_promise(
-    kind: RouteKind, force_first: bool
+    kind: hsm_types.RouteKind, force_first: bool
 ) -> None:
-    """Either promised card can supply R1 until an independent B1 selects it."""
+    """Check supplier alternatives before and after an independent promise.
 
-    state, authority, topology = _prompt_projection_case(force_first)
+    Give both R1 candidates their original useful meanings and choose a Play or
+    Prompt role. Optionally force the first candidate to B1, then compare
+    supported identities and note types while literal Grounded stays unchanged.
+
+    Args:
+        kind: Play or Prompt role assigned to the shared R1 prerequisite.
+        force_first: Whether an independent B1 promise excludes the first card
+            as the R1 supplier.
+    """
+    state, authority, topology = semantic_cases.prompt_projection_case(
+        force_first
+    )
     original = [(1 << 0) | (1 << 20), (1 << 0) | (1 << 10)]
     state = state.replace(
         route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
@@ -111,27 +162,31 @@ def test_promised_suppliers_retain_alternatives_until_an_independent_promise(
         ),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(1),
     )
-    views, _ = _project_views(
+    views, _ = semantic_cases.project_views(
         state, authority, jnp.asarray([[0]]), topology, variant_limit=1
     )
-    notes, _ = _observer_card_notes(views, observer=0)
+    notes, _ = semantic_cases.observer_card_notes(views, observer=0)
     expected = [1 << 20, 1] if force_first else original
 
     assert views.semantic_identity_masks[0, 0, 0, :2].tolist() == expected
-    assert notes[0, :2, CardNoteKind.GOOD_TOUCH].tolist() == expected
-    assert notes[0, :2, CardNoteKind.GROUNDED].tolist() == original
+    assert notes[0, :2, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == expected
+    assert notes[0, :2, hsm_types.CardNoteKind.GROUNDED].tolist() == original
     prompt = [0, 1] if force_first else [1, 1]
-    assert notes[0, :2, CardNoteKind.PROMPT].tolist() == (
-        prompt if kind == RouteKind.PROMPT else [0, 0]
+    assert notes[0, :2, hsm_types.CardNoteKind.PROMPT].tolist() == (
+        prompt if kind == hsm_types.RouteKind.PROMPT else [0, 0]
     )
 
 
 @pytest.mark.jax
 def test_established_yellow_two_is_not_reissued_as_a_prompt() -> None:
-    """Alice's Y4 clue prompts Donald's Y3 while Bob retains his direct Y2 Play."""
+    """Check that the Y2 predecessor stays an established Play.
 
-    report = inspect_boundary(
-        parse_args(
+    Replay Alice's Y4 connection and inspect Bob's Y2, Donald's Y3, and Emily's
+    Y4. Check that Bob's response follows as direct Play while only Donald
+    receives the new Prompt.
+    """
+    report = boundary_inspection.inspect_boundary(
+        configuration.parse_args(
             [
                 "--inspect-boundary",
                 "--preset-actions",
@@ -169,17 +224,23 @@ def test_established_yellow_two_is_not_reissued_as_a_prompt() -> None:
 
 @pytest.mark.jax
 def test_waiting_play_is_reused_without_becoming_a_new_prompt() -> None:
-    """Cathy's accepted delayed R3 stays Play when she connects Alice's R4."""
+    """Check that a waiting Play can support a later connection.
 
-    state, authority, topology = _future_prompt_reuse_case()
+    Start with Cathy's waiting R3 and let her clue Alice's R4. Apply the clue
+    and check that Cathy's R3 keeps its Play note without a Prompt note or
+    immediate readiness.
+    """
+    state, authority, topology = semantic_cases.future_prompt_reuse_case()
     authority = authority.replace(
         player_hands=authority.player_hands.at[0, 0, 0].set(
             jax.nn.one_hot(3, 25).reshape(5, 5)
         ),
         cur_player_idx=jnp.asarray([[0.0, 0.0, 1.0]]),
     )
-    machine = HSM(topology)
-    after = _after_clue(authority, next_player=0, target=0, color=0)
+    machine = h_group.HSM(topology)
+    after = semantic_cases.after_clue(
+        authority, next_player=0, target=0, color=0
+    )
     update = machine.step_selected(
         state,
         authority,
@@ -188,7 +249,7 @@ def test_waiting_play_is_reused_without_becoming_a_new_prompt() -> None:
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    views, _ = _project_safe_actions(
+    views, _ = authority_lib.project_safe_actions(
         update.next_state,
         after,
         jnp.asarray([[0]]),
@@ -199,15 +260,28 @@ def test_waiting_play_is_reused_without_becoming_a_new_prompt() -> None:
 
     assert update.follows.tolist() == [True]
     assert not bool(jnp.any(update.capacity_overflow))
-    assert int(views.card_notes.masks[0, 2, 2, 0, CardNoteKind.PLAY]) == 4
-    assert int(views.card_notes.masks[0, 2, 2, 0, CardNoteKind.PROMPT]) == 0
+    assert (
+        int(views.card_notes.masks[0, 2, 2, 0, hsm_types.CardNoteKind.PLAY])
+        == 4
+    )
+    assert (
+        int(views.card_notes.masks[0, 2, 2, 0, hsm_types.CardNoteKind.PROMPT])
+        == 0
+    )
     assert int(views.card_notes.ready_masks[0, 2, 2, 0, 0]) == 0
 
 
 def _duplicate_supplier_boundary() -> object:
-    """Return literal-only clues with one known R1 and an ambiguous duplicate."""
+    """Build one known R1 and one ambiguous red duplicate.
 
-    authority = _authority_boundary(
+    Create Bob's hand with two physical R1s. Give the first exact R1 knowledge,
+    leave the second as R1/R3, and mark both with positive red clues.
+
+    Returns:
+        A size-one batched three-player engine state with Bob's known and
+        ambiguous red cards.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (2, 8, 13, 18, 23),
@@ -227,13 +301,17 @@ def _duplicate_supplier_boundary() -> object:
 
 
 @pytest.mark.jax
-def test_established_supplier_does_not_give_play_meaning_to_another_candidate() -> None:
-    """Alice cannot transfer Bob's known R1 Play evidence to his unknown duplicate."""
+def test_established_supplier_keeps_other_candidates_unplayable() -> None:
+    """Check that a known supplier cannot license its ambiguous duplicate.
 
+    Project Bob's exact and ambiguous red cards, then accept a connection using
+    the established R1. Check that the unknown card keeps R1/R3 possibilities
+    and gains no Play meaning.
+    """
     authority = _duplicate_supplier_boundary()
-    machine = HSM(Topology.standard(3))
+    machine = h_group.HSM(game_topology.Topology.standard(3))
     state = machine.initialize(authority)
-    before, _ = _project_safe_actions(
+    before, _ = authority_lib.project_safe_actions(
         state,
         authority,
         jnp.asarray([[15]]),
@@ -243,9 +321,14 @@ def test_established_supplier_does_not_give_play_meaning_to_another_candidate() 
     )
     assert bool(before.variant_active[0, 0])
     assert before.semantic_identity_masks[0, 0, 1, :2].tolist() == [1, 5]
-    assert int(before.card_notes.masks[0, 0, 1, 1, CardNoteKind.PLAY]) == 0
+    assert (
+        int(before.card_notes.masks[0, 0, 1, 1, hsm_types.CardNoteKind.PLAY])
+        == 0
+    )
 
-    after = _after_clue(authority, next_player=1, target=2, color=0)
+    after = semantic_cases.after_clue(
+        authority, next_player=1, target=2, color=0
+    )
     update = machine.step_selected(
         state,
         authority,
@@ -254,7 +337,7 @@ def test_established_supplier_does_not_give_play_meaning_to_another_candidate() 
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    views, _ = _project_safe_actions(
+    views, _ = authority_lib.project_safe_actions(
         update.next_state,
         after,
         jnp.asarray([[5]]),
@@ -267,20 +350,31 @@ def test_established_supplier_does_not_give_play_meaning_to_another_candidate() 
     assert not bool(jnp.any(update.capacity_overflow))
     assert bool(views.variant_active[0, 0])
     assert int(views.semantic_identity_masks[0, 0, 1, 1]) == 5
-    assert int(views.card_notes.masks[0, 0, 1, 1, CardNoteKind.PLAY]) == 0
+    assert (
+        int(views.card_notes.masks[0, 0, 1, 1, hsm_types.CardNoteKind.PLAY])
+        == 0
+    )
 
 
 @pytest.mark.jax
-def test_literal_only_duplicate_suppliers_do_not_acquire_useful_promises() -> None:
-    """Two literally known R1 suppliers remain valid ordinary duplicate copies."""
+def test_literal_duplicate_suppliers_gain_no_useful_promises() -> None:
+    """Check that known duplicate suppliers keep ordinary copy counts.
 
+    Make both red cards literally known R1 and apply the connected clue. Check
+    their Play notes in two observer views and require no useful promise, Good
+    Touch, Prompt, or Trash note on either supplier.
+    """
     authority = _duplicate_supplier_boundary()
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 1, :2].set(jax.nn.one_hot(0, 25))
+        card_knowledge=authority.card_knowledge.at[0, 1, :2].set(
+            jax.nn.one_hot(0, 25)
+        )
     )
-    machine = HSM(Topology.standard(3))
+    machine = h_group.HSM(game_topology.Topology.standard(3))
     state = machine.initialize(authority)
-    after = _after_clue(authority, next_player=1, target=2, color=0)
+    after = semantic_cases.after_clue(
+        authority, next_player=1, target=2, color=0
+    )
     update = machine.step_selected(
         state,
         authority,
@@ -289,7 +383,7 @@ def test_literal_only_duplicate_suppliers_do_not_acquire_useful_promises() -> No
         jnp.asarray([True]),
         jnp.asarray([False]),
     )
-    views, _ = _project_views(
+    views, _ = semantic_cases.project_views(
         update.next_state,
         after,
         jnp.asarray([[5]]),
@@ -303,9 +397,12 @@ def test_literal_only_duplicate_suppliers_do_not_acquire_useful_promises() -> No
     suppliers = state.hand_card_ids[0, 1, :2]
     assert not bool(jnp.any(views.grounding.stable_promised[..., suppliers]))
     for observer in (0, 1):
-        notes, _ = _observer_card_notes(views, observer)
-        assert notes[1, :2, CardNoteKind.GROUNDED].tolist() == [1, 1]
-        assert notes[1, :2, CardNoteKind.PLAY].tolist() == [1, 1]
-        assert notes[1, :2, CardNoteKind.GOOD_TOUCH].tolist() == [0, 0]
-        assert notes[1, :2, CardNoteKind.PROMPT].tolist() == [0, 0]
-        assert notes[1, :2, CardNoteKind.TRASH].tolist() == [0, 0]
+        notes, _ = semantic_cases.observer_card_notes(views, observer)
+        assert notes[1, :2, hsm_types.CardNoteKind.GROUNDED].tolist() == [1, 1]
+        assert notes[1, :2, hsm_types.CardNoteKind.PLAY].tolist() == [1, 1]
+        assert notes[1, :2, hsm_types.CardNoteKind.GOOD_TOUCH].tolist() == [
+            0,
+            0,
+        ]
+        assert notes[1, :2, hsm_types.CardNoteKind.PROMPT].tolist() == [0, 0]
+        assert notes[1, :2, hsm_types.CardNoteKind.TRASH].tolist() == [0, 0]

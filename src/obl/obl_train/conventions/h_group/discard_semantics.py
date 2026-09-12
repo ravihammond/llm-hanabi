@@ -1,15 +1,35 @@
-"""Actor-known discard targets and checks computed once per boundary."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check discard targets against the actor's Known Trash and Chop.
+
+Use discard_facts to check whether each proposed discard selects an occupied
+card, Known Trash, or Chop. It also checks Trash Before Chop; rule_hierarchy
+uses these facts to make the final action classification.
+"""
 
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from .types import _SafeProjection
+from obl.obl_train.conventions.h_group import hsm_types
 
 
 class DiscardFacts(NamedTuple):
-    """Same-call target facts for each requested action and each modeled hand."""
+    """Store the facts used to classify a discard.
+
+    Keep the Known Trash, Chop, and Trash Before Chop results for each queried
+    action. Also keep the original Known Trash flags for all hands so other
+    checks can use the same knowledge.
+
+    Attributes:
+        known_trash: Whether the selected discard is established Known Trash.
+        chop: Whether the selected discard targets positional Chop.
+        trash_before_chop: Whether the target respects Known Trash before Chop.
+        known_trash_by_card: Established Known Trash flags by owner and hand
+            slot.
+    """
 
     known_trash: jax.Array
     chop: jax.Array
@@ -18,12 +38,17 @@ class DiscardFacts(NamedTuple):
 
 
 def discard_facts(
-    views: _SafeProjection,
+    views: hsm_types.SafeProjection,
     action_ids: jax.Array,
     legal_mask: jax.Array,
     known_by_card: jax.Array,
 ) -> DiscardFacts:
-    """Gather discard evidence after establishing the acting subject's knowledge.
+    """Check which discard targets are Known Trash or Chop.
+
+    Read the actor's hand and Known Trash flags. Keep only legal discards of
+    occupied slots, then check each target against Known Trash and the Chop
+    slot. Allow Chop under Trash Before Chop only when the actor has no Known
+    Trash card.
 
     Args:
         views: Native boundary projections indexed by game and variant.
@@ -32,7 +57,9 @@ def discard_facts(
         known_by_card: Established actor trash facts by game, player, and slot.
 
     Returns:
-        Independent targets and their target-conditioned trash priority.
+        DiscardFacts with Boolean [games, queries] target and priority checks,
+        plus the original [games, players, hand_size] known_by_card array.
+        Invalid or unoccupied discard targets have false checks.
     """
     batch = jnp.arange(action_ids.shape[0])
     actor = views.subject_player[:, 0].astype(jnp.int32)

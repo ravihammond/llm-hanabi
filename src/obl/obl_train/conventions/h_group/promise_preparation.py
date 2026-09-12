@@ -1,92 +1,152 @@
-"""Call-scoped raw promises reusable while only observer guards change."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Prepare stored promises for repeated checks of the same cards.
+
+Call prepare_promises to calculate the current promises and the versions that
+leave out each target card. The other helpers read these saved results instead
+of calculating them again. Reuse them only while hands, stored meanings, variant
+memberships, and Route cursors stay unchanged; hand guards may change.
+"""
 
 from __future__ import annotations
 
-from functools import partial
+import functools
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from .card_notes import compile_promises
-from .types import HSMState, _PromiseProjection
+from obl.obl_train.conventions.h_group import card_notes
+from obl.obl_train.conventions.h_group import hsm_types
 
 
 class PreparedPromises(NamedTuple):
-    """Original and omitted-target constraints for one unchanged record bank.
+    """Store current promises and versions that omit one target card.
 
-    Omitted fields have leading hand-slot and target-owner axes. Hand IDs,
-    record memberships and Route cursors must remain unchanged when reused.
-    Observer guard masks are deliberately absent from these raw constraints.
+    Keep the ordinary result in current and the card-omission results in
+    omitted. Add hand-slot and target-player axes to the omitted results so
+    callers can choose a target. Leave out hand guards and let callers check
+    whether state has changed before reusing the values.
+
+    Attributes:
+        current: Raw constraints compiled from the current retained record bank.
+        omitted: Target-omitted constraints with leading slot and target-owner
+            axes.
     """
 
-    current: _PromiseProjection
-    omitted: _PromiseProjection
+    current: hsm_types.PromiseProjection
+    omitted: hsm_types.PromiseProjection
 
 
 def current_promises(
-    state: HSMState,
+    state: hsm_types.HSMState,
     variant_limit: int,
     prepared: PreparedPromises | None = None,
-) -> _PromiseProjection:
-    """Compile current promises or reuse the same unchanged record bank.
+) -> hsm_types.PromiseProjection:
+    """Return saved current promises or calculate them from state.
+
+    Return prepared.current directly when a saved result is supplied. Otherwise,
+    read the state's stored meanings for the requested variants and calculate
+    their card restrictions. Use a saved value without checking whether it still
+    matches state.
 
     Args:
         state: Current hands and retained record memberships.
-        variant_limit: Number of observer rows being projected.
-        prepared: Optional constraints prepared before guard-only changes.
+        variant_limit: Number of leading observer rows being projected.
+        prepared: Optional bank built with the same hands, memberships, cursors,
+            and variant_limit. Only observer guards may have changed since
+            capture.
 
     Returns:
-        Ordinary raw promises for every requested observer and modeled hand.
+        Raw promises with card fields shaped [games, variants, owners,
+        hand_slots]. A supplied bank returns its current projection without
+        recompilation.
     """
-
     return (
-        compile_promises(state, variant_limit) if prepared is None else prepared.current
+        card_notes.compile_promises(state, variant_limit)
+        if prepared is None
+        else prepared.current
     )
 
 
 def omitted_slot_promises(
-    state: HSMState,
+    state: hsm_types.HSMState,
     variant_limit: int,
     slot: jax.Array,
     prepared: PreparedPromises | None = None,
-) -> _PromiseProjection:
-    """Project each owner's omitted target at one fixed hand slot.
+) -> hsm_types.PromiseProjection:
+    """Return promises with each player's card at one slot left out.
+
+    Select the requested slot when saved results are supplied. Otherwise,
+    calculate one result per player, leaving out that player's card at the slot.
+    Keep the target-player axis before the ordinary game and variant axes.
 
     Args:
         state: Current hands and retained record memberships.
-        variant_limit: Number of observer rows being projected.
-        slot: Hand slot containing each owner's omitted target.
-        prepared: Optional constraints prepared before guard-only changes.
+        variant_limit: Number of leading observer rows being projected.
+        slot: Scalar hand-slot index, valid for the current topology.
+        prepared: Optional bank compatible with state and variant_limit under
+            the guard-only reuse contract of PreparedPromises.
 
     Returns:
-        Raw omitted-target promises with the target owner as the leading axis.
+        Raw projections with leading target-owner axis, followed by the ordinary
+        [games, variants, modeled_owners, hand_slots] card coordinates. Each
+        target owner's card at slot has its own meanings omitted; absent cards
+        do not select a target.
     """
-
     if prepared is not None:
         return jax.tree.map(lambda values: values[slot], prepared.omitted)
-    compile_target = partial(compile_promises, state, variant_limit)
+    compile_target = functools.partial(
+        card_notes.compile_promises, state, variant_limit
+    )
     return jax.vmap(compile_target, in_axes=1)(state.hand_card_ids[:, :, slot])
 
 
-def prepare_promises(state: HSMState, variant_limit: int) -> PreparedPromises:
-    """Prepare one ephemeral bank for repeated guard-only semantic checks.
+def prepare_promises(
+    state: hsm_types.HSMState, variant_limit: int
+) -> PreparedPromises:
+    """Calculate current promises and every single-card omission.
+
+    Visit each hand slot and calculate the promises with each player's card at
+    that slot left out. Stack those results by slot, then return them together
+    with the ordinary current promises. No hand guards are applied during this
+    calculation.
 
     Args:
-        state: Prepared selected-clue state before any child allocation.
-        variant_limit: Number of original observer rows being projected.
+        state: Current hands and record bank before any child allocation.
+        variant_limit: Number of original observer rows to include.
 
     Returns:
-        Ordinary and omitted-target constraints, preserving the existing fixed
-        hand-slot traversal and parallel target-owner compilation geometry.
+        A PreparedPromises value containing ordinary constraints and every
+        target-omitted projection. Omitted fields prepend [hand_slot,
+        target_owner] to ordinary projection coordinates. Reuse requires
+        unchanged hands, memberships, Route cursors, and variant_limit; guards
+        may change.
     """
 
-    def prepare_slot(unused: None, slot: jax.Array) -> tuple[None, _PromiseProjection]:
-        """Compile one slot's owner batch without expanding the record axis."""
+    def prepare_slot(
+        unused: None, slot: jax.Array
+    ) -> tuple[None, hsm_types.PromiseProjection]:
+        """Calculate every player's omitted card at the current slot.
 
+        Call omitted_slot_promises using the state and variant count from the
+        enclosing function. Return the unused carry unchanged so the scan only
+        collects the result for each hand slot.
+
+        Args:
+            unused: The scan's None carry, returned unchanged.
+            slot: Scalar hand-slot index into the captured state.
+
+        Returns:
+            A tuple (None, promises), with target-owner-first omitted
+            constraints.
+        """
         return unused, omitted_slot_promises(state, variant_limit, slot)
 
     _, omitted = jax.lax.scan(
-        prepare_slot, None, jnp.arange(state.hand_card_ids.shape[-1], dtype=jnp.int32)
+        prepare_slot,
+        None,
+        jnp.arange(state.hand_card_ids.shape[-1], dtype=jnp.int32),
     )
     return PreparedPromises(current_promises(state, variant_limit), omitted)

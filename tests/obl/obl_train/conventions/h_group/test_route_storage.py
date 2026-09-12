@@ -1,4 +1,12 @@
-"""Compact observer-membership Route storage behavior."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check stored routes as views merge and cards leave hands.
+
+Build small states with shared route records and chosen card possibilities.
+Insert, split, advance, and clear those records, then compare their memberships,
+card notes, and saved reasons.
+"""
 
 from __future__ import annotations
 
@@ -7,53 +15,62 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.card_notes import project_card_notes
-from obl.obl_train.conventions.h_group.perspective_state import (
-    condition_revealed_variants,
-    merge_variants,
-    split_all_variants_with_membership,
-)
-from obl.obl_train.conventions.h_group.relationship_lifecycle import (
-    advance_route_lifecycle,
-)
-from obl.obl_train.conventions.h_group.route_store import (
-    clear_route_membership,
-    insert_route,
-)
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.route_state import current_routes
-from obl.obl_train.conventions.h_group.types import (
-    SAVE_FIVE_FLAG,
-    SAVE_TWO_FLAG,
-    ActionKind,
-    CardNoteKind,
-    RouteKind,
-    _PublicTransition,
-)
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import card_notes
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import observer_state
+from obl.obl_train.conventions.h_group import relationship_lifecycle
+from obl.obl_train.conventions.h_group import route_state
+from obl.obl_train.conventions.h_group import route_store
 
 
 def _state() -> object:
-    """Return one reset lane with two Route rows."""
+    """Initialize a two-player state with room for two routes.
 
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    Reset a seed-zero game with fixed player order and add a leading batch axis.
+    Initialize the HSM with the standard two-player layout and a route capacity
+    of two.
+
+    Returns:
+        An initialized HSM state for one two-player game.
+    """
+    environment = jaxmarl.make(
+        "hanabi", num_agents=2, shuffle_player_order=False
+    )
     _, authority = environment.reset(jax.random.PRNGKey(0))
     authority = jax.tree.map(lambda value: value[None], authority)
-    return HSM(Topology.standard(2), route_capacity=2).initialize(authority)
+    return h_group.HSM(
+        game_topology.Topology.standard(2), route_capacity=2
+    ).initialize(authority)
 
 
 def _insert_play_route(
     state: object,
     identity_mask: int,
     variant_bits: int,
-    final_kind: int = int(RouteKind.PLAY),
+    final_kind: int = int(hsm_types.RouteKind.PLAY),
 ) -> object:
-    """Insert one otherwise-identical direct Play Route."""
+    """Insert a route to card five without prerequisites.
 
-    topology = Topology.standard(2)
+    Fill the unused prerequisite and candidate fields with empty values. Insert
+    the supplied identity mask and variant membership for physical card five,
+    using the requested final route kind.
+
+    Args:
+        state: HSM state in which to insert the route.
+        identity_mask: Identity bits assigned to the route focus.
+        variant_bits: Variant-membership bits assigned to the route.
+        final_kind: Encoded final route kind, including any Save reason flags.
+
+    Returns:
+        The HSM state returned by route insertion, including any merged route or
+        overflow flag.
+    """
+    topology = game_topology.Topology.standard(2)
     prerequisites = (1, 4)
     candidates = prerequisites + (topology.hand_size,)
-    return insert_route(
+    return route_store.insert_route(
         state,
         valid=jnp.asarray([True]),
         variant_bits=jnp.asarray([variant_bits], dtype=jnp.uint32),
@@ -73,16 +90,29 @@ def _insert_play_route(
 def _connection_route(
     state: object,
     candidates: tuple[int, ...],
-    final_kind: int = int(RouteKind.PLAY),
+    final_kind: int = int(hsm_types.RouteKind.PLAY),
 ) -> object:
-    """Insert one R1 Prompt route ending in the requested final meaning."""
+    """Insert a route with one Prompt prerequisite.
 
-    hand_size = Topology.standard(2).hand_size
+    Place the supplied physical card IDs in the first prerequisite's candidate
+    list for player zero. Connect that red-one prerequisite to focus card five
+    and leave the other prerequisite fields empty.
+
+    Args:
+        state: HSM state in which to insert the connection.
+        candidates: Ordered physical card IDs that can supply the red-one
+            prerequisite.
+        final_kind: Encoded final route kind, including any Save reason flags.
+
+    Returns:
+        The state returned after inserting the route for variant zero.
+    """
+    hand_size = game_topology.Topology.standard(2).hand_size
     cards = jnp.full((1, 4, hand_size), -1, dtype=jnp.int8)
     cards = cards.at[0, 0, : len(candidates)].set(
         jnp.asarray(candidates, dtype=jnp.int8)
     )
-    return insert_route(
+    return route_store.insert_route(
         state,
         valid=jnp.asarray([True]),
         variant_bits=jnp.asarray([1], dtype=jnp.uint32),
@@ -91,10 +121,12 @@ def _connection_route(
         final_kind=jnp.asarray([final_kind], dtype=jnp.int8),
         prerequisite_masks=jnp.asarray([[1, 0, 0, 0]], dtype=jnp.uint32),
         candidate_card_ids=cards,
-        candidate_counts=jnp.asarray([[len(candidates), 0, 0, 0]], dtype=jnp.int8),
+        candidate_counts=jnp.asarray(
+            [[len(candidates), 0, 0, 0]], dtype=jnp.int8
+        ),
         candidate_indices=jnp.zeros((1, 4), dtype=jnp.int8),
         prerequisite_kinds=jnp.asarray(
-            [[int(RouteKind.PROMPT), 0, 0, 0]], dtype=jnp.int8
+            [[int(hsm_types.RouteKind.PROMPT), 0, 0, 0]], dtype=jnp.int8
         ),
         prerequisite_owners=jnp.asarray([[0, -1, -1, -1]], dtype=jnp.int8),
         prerequisite_count=jnp.asarray([1], dtype=jnp.int8),
@@ -103,14 +135,28 @@ def _connection_route(
 
 def _transition(
     *, revealed: int, successful: bool, fireworks: int
-) -> _PublicTransition:
-    """Build the public fields needed by compact Route lifecycle tests."""
+) -> hsm_types.PublicTransition:
+    """Build a public card-removal transition for route tests.
 
-    return _PublicTransition(
+    Record an accepted removal of player zero's first card and a turn change to
+    player one. Fill the chosen revealed identity, play result, and red firework
+    height while keeping the remaining test fields fixed.
+
+    Args:
+        revealed: Revealed identity index for the removed card.
+        successful: Whether the removed card was played successfully.
+        fireworks: Red firework height after the removal.
+
+    Returns:
+        A one-game public transition with no draw, discards, or terminal flag.
+    """
+    return hsm_types.PublicTransition(
         accepted=jnp.asarray([True]),
         next_player=jnp.asarray([1], dtype=jnp.int8),
         next_hand_card_ids=jnp.zeros((1, 2, 5), dtype=jnp.int8),
-        owner_identity_masks=jnp.full((1, 2, 5), (1 << 25) - 1, dtype=jnp.uint32),
+        owner_identity_masks=jnp.full(
+            (1, 2, 5), (1 << 25) - 1, dtype=jnp.uint32
+        ),
         removed_card_id=jnp.asarray([0], dtype=jnp.int8),
         removed_slot=jnp.asarray([0], dtype=jnp.int8),
         public_fireworks=jnp.asarray([[fireworks, 0, 0, 0, 0]], dtype=jnp.int8),
@@ -125,25 +171,49 @@ def _transition(
 
 
 def _card(identity: int) -> jax.Array:
-    """Return one physical card tensor for an identity index."""
+    """Encode one identity as a color-by-rank card array.
 
+    Create a length-25 one-hot vector for the requested identity. Reshape it
+    into the five-color, five-rank layout used by the environment hands.
+
+    Args:
+        identity: Zero-based identity index in color-major order.
+
+    Returns:
+        A float32 array shaped [5, 5] with one entry set to one.
+    """
     return jax.nn.one_hot(identity, 25, dtype=jnp.float32).reshape(5, 5)
 
 
-def _reveal_case(revealed: int) -> tuple[HSM, object, object]:
-    """Return the exact ``A={x,y}, B={x}, C={x}`` reveal boundary."""
+def _reveal_case(revealed: int) -> tuple[h_group.HSM, object, object]:
+    """Build a hand whose first reveal can remove an observer view.
 
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    Set the first player's physical cards and restrict the first view's first
+    slot to red two or red five. Fix the remaining slot masks so the test can
+    detect conditioning before the hand shifts.
+
+    Args:
+        revealed: Identity placed in player zero's first physical hand slot.
+
+    Returns:
+        A tuple containing the HSM, the one-game authority state, and the
+        initialized HSM state with the chosen guard masks.
+    """
+    environment = jaxmarl.make(
+        "hanabi", num_agents=2, shuffle_player_order=False
+    )
     _, authority = environment.reset(jax.random.PRNGKey(7))
     hands = jnp.zeros_like(authority.player_hands)
     hands = hands.at[0].set(
         jnp.stack((_card(revealed), _card(1), _card(1), _card(2), _card(3)))
     )
-    hands = hands.at[1].set(jnp.stack(tuple(_card(value) for value in range(10, 15))))
+    hands = hands.at[1].set(
+        jnp.stack(tuple(_card(value) for value in range(10, 15)))
+    )
     authority = jax.tree.map(
         lambda value: value[None], authority.replace(player_hands=hands)
     )
-    machine = HSM(Topology.standard(2))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
     state = machine.initialize(authority)
     guards = state.variant_guard_masks[0, 0]
     guards = guards.at[0].set((1 << 1) | (1 << 4))
@@ -156,8 +226,21 @@ def _reveal_case(revealed: int) -> tuple[HSM, object, object]:
 
 
 def _after_reveal(authority: object, *, draw: bool) -> object:
-    """Compact actor zero's hand and optionally append one unknown draw."""
+    """Shift the first hand and optionally add a replacement card.
 
+    Remove player zero's first card and shift its literal knowledge and clue
+    flags with the hand. Fill the last slot with a blue one or an empty card,
+    advance the actor and turn, and increment the dealt count only for a draw.
+
+    Args:
+        authority: One-game authority state before the first card is removed.
+        draw: Whether to place a blue one with unrestricted knowledge in the
+            last slot.
+
+    Returns:
+        A replaced authority state containing the shifted hand and updated turn
+        fields.
+    """
     hands = authority.player_hands.at[:, 0, :-1].set(
         authority.player_hands[:, 0, 1:]
     )
@@ -188,8 +271,12 @@ def _after_reveal(authority: object, *, draw: bool) -> object:
 
 @pytest.mark.jax
 def test_compatible_identity_lanes_share_one_variant_tagged_route() -> None:
-    """Equal future behavior and membership share one compact Route row."""
+    """Check that compatible identity masks share one route row.
 
+    Insert two no-prerequisite routes with the same focus and variant
+    membership. Require one occupied row containing both identity bits and no
+    capacity overflow.
+    """
     merged = _insert_play_route(_insert_play_route(_state(), 1, 1), 1 << 5, 1)
 
     assert int(jnp.sum(merged.route_variant_bits != 0)) == 1
@@ -200,12 +287,18 @@ def test_compatible_identity_lanes_share_one_variant_tagged_route() -> None:
 
 @pytest.mark.jax
 def test_prompt_and_finesse_project_to_distinct_authoritative_lanes() -> None:
-    """Prompt and Finesse retain independent card-note identity masks."""
+    """Check that Prompt and Finesse routes produce separate notes.
 
-    state = _insert_play_route(_state(), 1, 1, int(RouteKind.PROMPT))
-    state = _insert_play_route(state, 1 << 5, 1, int(RouteKind.FINESSE))
+    Insert routes of the two kinds with different identity masks and project
+    their card notes. Require each note kind to contain only the mask assigned
+    to its route.
+    """
+    state = _insert_play_route(_state(), 1, 1, int(hsm_types.RouteKind.PROMPT))
+    state = _insert_play_route(
+        state, 1 << 5, 1, int(hsm_types.RouteKind.FINESSE)
+    )
     domains = jnp.full((1, 1, 2, 5), (1 << 25) - 1, dtype=jnp.uint32)
-    notes = project_card_notes(
+    notes = card_notes.project_card_notes(
         state,
         grounded_masks=domains,
         semantic_identity_masks=domains,
@@ -215,45 +308,61 @@ def test_prompt_and_finesse_project_to_distinct_authoritative_lanes() -> None:
         variant_limit=1,
     ).masks[0, 0, 1, 0]
 
-    assert int(notes[int(CardNoteKind.PROMPT)]) == 1
-    assert int(notes[int(CardNoteKind.FINESSE)]) == 1 << 5
+    assert int(notes[int(hsm_types.CardNoteKind.PROMPT)]) == 1
+    assert int(notes[int(hsm_types.CardNoteKind.FINESSE)]) == 1 << 5
 
 
 @pytest.mark.jax
 def test_distinct_save_provenance_uses_the_existing_route_byte() -> None:
-    """Save flags survive projection and prevent incompatible route merging."""
+    """Check how separate and combined Save reasons are stored.
 
+    Insert separate five-Save and two-Save routes and compare their decoded
+    reason flags with a combined route. Require the existing final-kind array to
+    retain the same storage size.
+    """
     state = _insert_play_route(
-        _state(), 1 << 1, 1, int(RouteKind.SAVE) | SAVE_FIVE_FLAG
+        _state(),
+        1 << 1,
+        1,
+        int(hsm_types.RouteKind.SAVE) | hsm_types.SAVE_FIVE_FLAG,
     )
     state = _insert_play_route(
-        state, 1 << 1, 1, int(RouteKind.SAVE) | SAVE_TWO_FLAG
+        state,
+        1 << 1,
+        1,
+        int(hsm_types.RouteKind.SAVE) | hsm_types.SAVE_TWO_FLAG,
     )
-    routes = current_routes(state, jnp.asarray([0]))
+    routes = route_state.current_routes(state, jnp.asarray([0]))
     active = routes.active[0]
     combined = _insert_play_route(
         _state(),
         1 << 1,
         1,
-        int(RouteKind.SAVE) | SAVE_FIVE_FLAG | SAVE_TWO_FLAG,
+        int(hsm_types.RouteKind.SAVE)
+        | hsm_types.SAVE_FIVE_FLAG
+        | hsm_types.SAVE_TWO_FLAG,
     )
-    combined_routes = current_routes(combined, jnp.asarray([0]))
+    combined_routes = route_state.current_routes(combined, jnp.asarray([0]))
 
     assert int(jnp.sum(active)) == 2
     assert sorted(routes.save_reasons[0, active].tolist()) == [
-        SAVE_FIVE_FLAG,
-        SAVE_TWO_FLAG,
+        hsm_types.SAVE_FIVE_FLAG,
+        hsm_types.SAVE_TWO_FLAG,
     ]
     assert int(combined_routes.save_reasons[0, 0]) == (
-        SAVE_FIVE_FLAG | SAVE_TWO_FLAG
+        hsm_types.SAVE_FIVE_FLAG | hsm_types.SAVE_TWO_FLAG
     )
     assert _state().route_final_kind.nbytes == state.route_final_kind.nbytes
 
 
 @pytest.mark.jax
 def test_exactly_converged_variants_reclaim_the_later_row() -> None:
-    """Equal guards with equal semantic membership converge exactly."""
+    """Check that identical views merge into the earlier row.
 
+    Give two variants the same observer and guard masks and attach one route to
+    both. Merge them and require the later row to become inactive while the
+    route keeps the earlier membership.
+    """
     state = _state()
     state = state.replace(
         variant_outer=state.variant_outer.at[0, 1].set(0),
@@ -263,7 +372,7 @@ def test_exactly_converged_variants_reclaim_the_later_row() -> None:
     )
     state = _insert_play_route(state, 1, 3)
 
-    merged = merge_variants(state)
+    merged = observer_state.merge_variants(state)
 
     assert merged.variant_outer[0, :2].tolist() == [0, -1]
     assert int(merged.route_variant_bits[0, 0]) == 1
@@ -272,8 +381,12 @@ def test_exactly_converged_variants_reclaim_the_later_row() -> None:
 
 @pytest.mark.jax
 def test_one_slot_sibling_guards_recombine_without_losing_correlation() -> None:
-    """Exhausted semantic siblings union only their one differing guard slot."""
+    """Check that views differing in one slot merge their masks.
 
+    Make two otherwise equal views differ between red one and blue one in their
+    first slot. Merge them and require the first slot to keep both possibilities
+    without changing the other slots.
+    """
     state = _state()
     red_one = jnp.uint32(1)
     blue_one = jnp.uint32(1 << 20)
@@ -287,7 +400,7 @@ def test_one_slot_sibling_guards_recombine_without_losing_correlation() -> None:
         .set(second),
     )
 
-    merged = merge_variants(state)
+    merged = observer_state.merge_variants(state)
 
     assert merged.variant_outer[0, :2].tolist() == [0, -1]
     assert int(merged.variant_guard_masks[0, 0, 0]) == int(red_one | blue_one)
@@ -295,15 +408,19 @@ def test_one_slot_sibling_guards_recombine_without_losing_correlation() -> None:
 
 
 @pytest.mark.jax
-def test_proven_infeasible_parent_is_retracted_without_capacity_overflow() -> None:
-    """The allocator retracts a parent whose partitions were all rejected."""
+def test_infeasible_parent_retracts_without_capacity_overflow() -> None:
+    """Check that an unsatisfiable selected view is removed.
 
+    Select a parent variant and supply no valid child partition. Require its row
+    to become inactive, its returned memberships to be empty, and its capacity
+    flag to remain clear.
+    """
     state = _state()
     partitions = jnp.full((1, 32, 1, 5), (1 << 25) - 1, dtype=jnp.uint32)
     valid = jnp.zeros((1, 32, 1), dtype=jnp.bool_)
     selected = jnp.zeros((1, 32), dtype=jnp.bool_).at[0, 0].set(True)
 
-    retracted, memberships = split_all_variants_with_membership(
+    retracted, memberships = observer_state.split_all_variants_with_membership(
         state,
         partition_guard_masks=partitions,
         partition_valid=valid,
@@ -317,8 +434,12 @@ def test_proven_infeasible_parent_is_retracted_without_capacity_overflow() -> No
 
 @pytest.mark.jax
 def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
-    """A reveal contradicting exact O/O support clears variant memberships."""
+    """Check that a reveal removes only the unsupported observer view.
 
+    Attach route and Good Touch records to the first variant, then compare a
+    supported reveal with an unsupported one. Require the unsupported view and
+    its memberships to be cleared while the other observer survives.
+    """
     state = _insert_play_route(_state(), 1, 1)
     state = state.replace(
         good_touch_card_id=state.good_touch_card_id.at[0, 0].set(0),
@@ -328,7 +449,7 @@ def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
     observer_domains = jnp.zeros((1, 2, 10), dtype=jnp.uint32)
     observer_domains = observer_domains.at[0, 0, 0].set(1 << 1)
 
-    supported = condition_revealed_variants(
+    supported = observer_state.condition_revealed_variants(
         state,
         actor=jnp.asarray([0], dtype=jnp.int8),
         removed_slot=jnp.asarray([0], dtype=jnp.int8),
@@ -338,7 +459,7 @@ def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
         variant_limit=2,
     )
 
-    conditioned = condition_revealed_variants(
+    conditioned = observer_state.condition_revealed_variants(
         state,
         actor=jnp.asarray([0], dtype=jnp.int8),
         removed_slot=jnp.asarray([0], dtype=jnp.int8),
@@ -368,8 +489,19 @@ def test_selected_card_action_conditions_reveal_before_compaction(
     draw: bool,
     variant_survives: bool,
 ) -> None:
-    """Public discard/play transitions condition exact support before movement."""
+    """Check reveal filtering before hand slots shift.
 
+    Apply a selected card action to a hand with restricted first-slot
+    possibilities. Compare variant survival, shifted card IDs, and the surviving
+    or cleared guard masks, including the optional new card.
+
+    Args:
+        action_id: Environment action ID: discard slot zero or play slot zero.
+        revealed: Identity index of the card removed from the first slot.
+        draw: Whether the following authority state includes a replacement card.
+        variant_survives: Expected survival of the restricted observer variant
+            after the reveal.
+    """
     machine, before, state = _reveal_case(revealed)
     drawn_card_id = int(before.num_cards_dealt[0])
 
@@ -400,16 +532,24 @@ def test_selected_card_action_conditions_reveal_before_compaction(
 
 @pytest.mark.jax
 def test_save_provenance_survives_split_lifecycle_and_clear() -> None:
-    """Packed Save reasons follow children, activate, and clear atomically."""
+    """Check Save reasons while route memberships split and clear.
 
-    encoded = int(RouteKind.SAVE) | SAVE_FIVE_FLAG | SAVE_TWO_FLAG
+    Split a route's parent view, satisfy its Prompt prerequisite, and read the
+    final Save from each child. Clear the child memberships in turn and require
+    the last removal to reset the route fields.
+    """
+    encoded = (
+        int(hsm_types.RouteKind.SAVE)
+        | hsm_types.SAVE_FIVE_FLAG
+        | hsm_types.SAVE_TWO_FLAG
+    )
     state = _connection_route(_state(), (0,), encoded)
     partitions = jnp.full((1, 2, 2, 5), (1 << 25) - 1, dtype=jnp.uint32)
     partitions = partitions.at[0, 0, 0, 0].set(1)
     partitions = partitions.at[0, 0, 1, 0].set(1 << 5)
     valid = jnp.zeros((1, 2, 2), dtype=jnp.bool_).at[0, 0].set(True)
     selected = jnp.asarray([[True, False]])
-    split, memberships = split_all_variants_with_membership(
+    split, memberships = observer_state.split_all_variants_with_membership(
         state,
         partition_guard_masks=partitions,
         partition_valid=valid,
@@ -417,24 +557,30 @@ def test_save_provenance_survives_split_lifecycle_and_clear() -> None:
     )
     child_bits = int(jnp.bitwise_or.reduce(memberships[0, 0]))
 
-    advanced = advance_route_lifecycle(
+    advanced = relationship_lifecycle.advance_route_lifecycle(
         split,
         jnp.asarray([0]),
-        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=0, successful=True, fireworks=1),
     )
-    first = current_routes(advanced, jnp.asarray([0]))
-    second = current_routes(advanced, jnp.asarray([2]))
-    partial = clear_route_membership(advanced, jnp.asarray([1], dtype=jnp.uint32))
-    reclaimed = clear_route_membership(partial, jnp.asarray([4], dtype=jnp.uint32))
+    first = route_state.current_routes(advanced, jnp.asarray([0]))
+    second = route_state.current_routes(advanced, jnp.asarray([2]))
+    partial = route_store.clear_route_membership(
+        advanced, jnp.asarray([1], dtype=jnp.uint32)
+    )
+    reclaimed = route_store.clear_route_membership(
+        partial, jnp.asarray([4], dtype=jnp.uint32)
+    )
 
     assert child_bits == 5
     assert int(advanced.route_variant_bits[0, 0]) == child_bits
-    assert int(first.kind[0, 0]) == int(RouteKind.SAVE)
-    assert int(second.kind[0, 0]) == int(RouteKind.SAVE)
-    assert int(first.save_reasons[0, 0]) == SAVE_FIVE_FLAG | SAVE_TWO_FLAG
-    assert int(second.save_reasons[0, 0]) == SAVE_FIVE_FLAG | SAVE_TWO_FLAG
+    for routes in (first, second):
+        assert int(routes.kind[0, 0]) == int(hsm_types.RouteKind.SAVE)
+        assert (
+            int(routes.save_reasons[0, 0])
+            == hsm_types.SAVE_FIVE_FLAG | hsm_types.SAVE_TWO_FLAG
+        )
     assert int(partial.route_variant_bits[0, 0]) == 4
     assert int(partial.route_final_kind[0, 0]) == encoded
     assert int(reclaimed.route_variant_bits[0, 0]) == 0
@@ -444,8 +590,11 @@ def test_save_provenance_survives_split_lifecycle_and_clear() -> None:
 
 @pytest.mark.jax
 def test_incompatible_guard_memberships_never_merge() -> None:
-    """Equal future plans with different guard applicability remain separate."""
+    """Check that different variant memberships keep separate routes.
 
+    Insert otherwise equal routes for different variant bits. Require two
+    occupied rows with their original memberships intact.
+    """
     guarded = _insert_play_route(_insert_play_route(_state(), 1, 1), 1, 2)
 
     assert int(jnp.sum(guarded.route_variant_bits != 0)) == 2
@@ -454,19 +603,23 @@ def test_incompatible_guard_memberships_never_merge() -> None:
 
 @pytest.mark.jax
 def test_successful_prompt_advances_to_the_publicly_ready_focus() -> None:
-    """Completing a prerequisite exposes the final focus prescription."""
+    """Check that a successful Prompt exposes the final Play.
 
-    advanced = advance_route_lifecycle(
+    Play the route's only red-one candidate successfully and advance the red
+    firework. Require the route cursor, final kind, priority, owner, and focus
+    card to identify the resulting Play.
+    """
+    advanced = relationship_lifecycle.advance_route_lifecycle(
         _connection_route(_state(), (0,)),
         jnp.asarray([0]),
-        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=0, successful=True, fireworks=1),
     )
-    routes = current_routes(advanced, jnp.asarray([0]))
+    routes = route_state.current_routes(advanced, jnp.asarray([0]))
 
     assert int(advanced.route_cursor[0, 0]) == 1
-    assert int(routes.kind[0, 0]) == int(RouteKind.PLAY)
+    assert int(routes.kind[0, 0]) == int(hsm_types.RouteKind.PLAY)
     assert int(routes.priority[0, 0]) == 2
     assert int(routes.owner[0, 0]) == 1
     assert int(routes.candidate_card_id[0, 0]) == 5
@@ -474,16 +627,20 @@ def test_successful_prompt_advances_to_the_publicly_ready_focus() -> None:
 
 @pytest.mark.jax
 def test_wrong_successful_prompt_advances_to_the_next_candidate() -> None:
-    """A wrong Prompt play keeps the route and advances its candidate cursor."""
+    """Check that a different successful card advances the candidate.
 
-    advanced = advance_route_lifecycle(
+    Reveal a yellow one from the first candidate of a red-one Prompt route.
+    Require the route to keep its membership and move to the second candidate
+    with Prompt priority.
+    """
+    advanced = relationship_lifecycle.advance_route_lifecycle(
         _connection_route(_state(), (0, 1)),
         jnp.asarray([0]),
-        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=5, successful=True, fireworks=0),
     )
-    routes = current_routes(advanced, jnp.asarray([0]))
+    routes = route_state.current_routes(advanced, jnp.asarray([0]))
 
     assert int(advanced.route_candidate_indices[0, 0, 0]) == 1
     assert int(advanced.route_variant_bits[0, 0]) == 1
@@ -492,19 +649,23 @@ def test_wrong_successful_prompt_advances_to_the_next_candidate() -> None:
 
 
 @pytest.mark.jax
-def test_effective_prompt_candidate_advances_only_supporting_membership() -> None:
-    """Variant-specific Prompt skipping retains only the selected meaning."""
+def test_effective_prompt_advances_only_supporting_membership() -> None:
+    """Check route advancement for the view that selects the played card.
 
+    Share a two-candidate Prompt route between two variants and give only the
+    second variant the played card as its effective candidate. Require the route
+    to advance and retain only that variant's membership.
+    """
     base = _state()
     state = _connection_route(base, (0, 1)).replace(
         variant_outer=base.variant_outer.at[0, 1].set(0),
         route_variant_bits=jnp.asarray([[3, 0]], dtype=jnp.uint32),
     )
     effective = jnp.zeros((1, 2, 2), dtype=jnp.int8).at[0, 1, 0].set(1)
-    advanced = advance_route_lifecycle(
+    advanced = relationship_lifecycle.advance_route_lifecycle(
         state,
         jnp.asarray([0]),
-        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([1]),
         _transition(revealed=0, successful=True, fireworks=1),
         effective,
@@ -517,17 +678,21 @@ def test_effective_prompt_candidate_advances_only_supporting_membership() -> Non
 
 @pytest.mark.jax
 def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
-    """A shared Prompt row never mutates beneath an inactive variant."""
+    """Check that advancing a Prompt drops an unavailable view.
 
+    Share a route between two variants but mark only the first as available for
+    projection. Play the first candidate with the wrong identity and require the
+    route to advance its candidate index with only the available membership.
+    """
     base = _state()
     state = _connection_route(base, (0, 1)).replace(
         variant_outer=base.variant_outer.at[0, 1].set(0),
         route_variant_bits=jnp.asarray([[3, 0]], dtype=jnp.uint32),
     )
-    advanced = advance_route_lifecycle(
+    advanced = relationship_lifecycle.advance_route_lifecycle(
         state,
         jnp.asarray([0]),
-        jnp.asarray([int(ActionKind.PLAY)]),
+        jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
         jnp.asarray([0]),
         _transition(revealed=1, successful=True, fireworks=0),
         jnp.zeros((1, 2, 2), dtype=jnp.int8),

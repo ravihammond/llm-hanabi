@@ -1,28 +1,46 @@
-"""Convention Trash distinguishes own identification from other useful copies."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check Trash without using the target card's own Prompt restriction.
+
+Build a yellow Prompt and inspect the possible identities of its own card. Check
+that played identities and another card's promise establish Trash while the
+target's own restriction does not.
+"""
 
 from __future__ import annotations
 
-from dataclasses import fields
+import dataclasses
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.authority import _project_safe_actions
-from obl.obl_train.conventions.h_group.types import CardNoteKind
-from tests.obl.obl_train.conventions.h_group.test_prompt_connections import (
-    _prompt_projection_case,
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import authority as authority_lib
+from obl.obl_train.conventions.h_group import hsm_types
+from tests.obl.obl_train.conventions.h_group import (
+    semantic_test_fixtures as semantic_cases,
 )
 
 
 def _singleton_yellow_prompt_case() -> tuple[object, object, object]:
-    """Build a Y3 Prompt with literal yellow knowledge and another promised Y4."""
+    """Build a Y3 Prompt with broad yellow knowledge and a Y4 focus.
 
-    template, authority, topology = _prompt_projection_case(False)
+    Reuse the stored Prompt layout, mark Y1 as played, and give the supplier
+    only literal yellow knowledge. Set the required identity to Y3 and the
+    connected focus to Y4.
+
+    Returns:
+        A tuple (state, authority, topology) with the stored Prompt, size-one
+        batched engine state, and game layout.
+    """
+    template, authority, topology = semantic_cases.prompt_projection_case(False)
     yellow_identities = (jnp.arange(25) // 5 == 1).astype(jnp.float32)
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(yellow_identities),
+        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
+            yellow_identities
+        ),
         colors_revealed=authority.colors_revealed.at[0, 0, 0, 1].set(1),
         fireworks=authority.fireworks.at[0, 1, 0].set(1),
         player_hands=authority.player_hands.at[0, 0, 0]
@@ -30,10 +48,10 @@ def _singleton_yellow_prompt_case() -> tuple[object, object, object]:
         .at[0, 1, 0]
         .set(jax.nn.one_hot(8, 25).reshape(5, 5)),
     )
-    state = HSM(topology).initialize(authority)
+    state = h_group.HSM(topology).initialize(authority)
     route_fields = {
         field.name: getattr(template, field.name)
-        for field in fields(template)
+        for field in dataclasses.fields(template)
         if field.name.startswith("route_")
     }
     state = state.replace(**route_fields).replace(
@@ -48,19 +66,23 @@ def _singleton_yellow_prompt_case() -> tuple[object, object, object]:
 
 @pytest.mark.jax
 def test_own_prompt_exclusion_is_not_trash_but_other_promises_remain() -> None:
-    """Learning Y3 cannot make Y5 trash; public Y1 and independently held Y4 are."""
+    """Check that a Prompt does not make its other identities Trash.
 
+    Project the controlled yellow supplier and compare broad Grounded with exact
+    Y3 convention support. Check that played Y1 and promised Y4 are Trash while
+    Y5 remains potentially useful.
+    """
     state, authority, topology = _singleton_yellow_prompt_case()
-    views, _ = _project_safe_actions(
+    views, _ = authority_lib.project_safe_actions(
         state, authority, jnp.asarray([[0]]), topology, variant_limit=1
     )
     notes = views.card_notes.masks[0, 0, 0, 0]
     yellow_mask = sum(1 << identity for identity in range(5, 10))
 
     assert bool(views.variant_active[0, 0])
-    assert int(notes[CardNoteKind.GROUNDED]) == yellow_mask
+    assert int(notes[hsm_types.CardNoteKind.GROUNDED]) == yellow_mask
     assert int(views.semantic_identity_masks[0, 0, 0, 0]) == 1 << 7
-    assert int(notes[CardNoteKind.PROMPT]) == 1 << 7
-    assert int(notes[CardNoteKind.TRASH]) & (1 << 5)
-    assert int(notes[CardNoteKind.TRASH]) & (1 << 8)
-    assert not int(notes[CardNoteKind.TRASH]) & (1 << 9)
+    assert int(notes[hsm_types.CardNoteKind.PROMPT]) == 1 << 7
+    assert int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 5)
+    assert int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 8)
+    assert not int(notes[hsm_types.CardNoteKind.TRASH]) & (1 << 9)

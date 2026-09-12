@@ -1,4 +1,12 @@
-"""Batch-native public interface tests for the forward HSM."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check batched HSM action results and selected-state updates.
+
+Evaluate action lists and execute real selected actions through the public HSM
+methods. Check result dimensions, agreement across interpretations, isolated
+game updates, reset behavior, and storage-overflow handling.
+"""
 
 from __future__ import annotations
 
@@ -7,14 +15,26 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from obl.obl_train.conventions.h_group import HSM, HSMClassification, HSMUpdate
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import RouteKind
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
 
 
 def _reset_batch(num_players: int, batch_size: int):
-    """Return one deterministic batched raw JAXMARL reset state."""
+    """Reset a deterministic batch of standard Hanabi games.
 
+    Create an engine without shuffled player order and split a fixed key across
+    the requested games. Reset all games together and return their stacked
+    states.
+
+    Args:
+        num_players: Number of players in each reset game.
+        batch_size: Number of independent games to reset together.
+
+    Returns:
+        A tuple (environment, authority) containing the engine and reset state
+        with a leading batch_size game dimension.
+    """
     environment = jaxmarl.make(
         "hanabi", num_agents=num_players, shuffle_player_order=False
     )
@@ -23,9 +43,22 @@ def _reset_batch(num_players: int, batch_size: int):
     return environment, authority
 
 
-def _first_legal_clue(environment, authority, topology: Topology) -> int:
-    """Return the first authority-legal clue at one reset boundary."""
+def _first_legal_clue(
+    environment, authority, topology: game_topology.Topology
+) -> int:
+    """Find the first legal clue in the first game.
 
+    Read agent zero's legal actions from the first batch entry. Keep the color
+    and rank clue ranges, excluding NOOP, and return the first allowed ID.
+
+    Args:
+        environment: Hanabi engine used to read legal actions.
+        authority: Batched reset state whose first game is inspected.
+        topology: Game layout used to identify clue and NOOP action ranges.
+
+    Returns:
+        The integer ID of the first legal color or rank clue in the first game.
+    """
     legal = environment.get_legal_moves(
         jax.tree.map(lambda value: value[0], authority)
     )["agent_0"].astype(jnp.bool_)
@@ -36,11 +69,15 @@ def _first_legal_clue(environment, authority, topology: Topology) -> int:
 
 @pytest.mark.jax
 def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
-    """A full catalogue has exact masks and no hypothetical next state."""
+    """Check full action-list shapes and illegal-action masking.
 
-    topology = Topology.standard(2)
+    Evaluate every action at reset using the engine's legality mask. Check the
+    three result-array shapes, require false values for illegal actions, and
+    confirm that the result contains no next state.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, authority = _reset_batch(2, 1)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     state = machine.initialize(authority)
     action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
     legal = environment.get_legal_moves(
@@ -49,7 +86,7 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
 
     result = machine.evaluate_actions(state, authority, action_ids, legal)
 
-    assert isinstance(result, HSMClassification)
+    assert isinstance(result, h_group.HSMClassification)
     assert result.follows.shape == (1, topology.action_count)
     assert result.violations.shape == (1, topology.action_count)
     assert result.capacity_overflow.shape == (1, topology.action_count)
@@ -60,12 +97,16 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
 
 
 @pytest.mark.jax
-def test_selected_action_matrix_marks_unsupported_legal_plays_as_violations() -> None:
-    """A `[B,1]` catalogue rejects plays without a convention response."""
+def test_selected_matrix_rejects_unsupported_legal_plays() -> None:
+    """Check that an unsupported play violates in every game.
 
-    topology = Topology.standard(2)
+    Ask for one legal play in each of three reset games. Check the one-action
+    dimensions, false Follow and overflow flags, and true Violation flags for
+    all games.
+    """
+    topology = game_topology.Topology.standard(2)
     _, authority = _reset_batch(2, 3)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     legal = jnp.ones((3, 1), dtype=jnp.bool_)
 
     result = machine.evaluate_actions(
@@ -85,12 +126,16 @@ def test_selected_action_matrix_marks_unsupported_legal_plays_as_violations() ->
 
 
 @pytest.mark.jax
-def test_actor_variants_require_universal_follow_and_preserve_any_violation() -> None:
-    """Mixed variant evidence follows universally and violates existentially."""
+def test_actor_variants_require_universal_follow_and_any_violation() -> None:
+    """Check that every actor interpretation must support a play.
 
-    topology = Topology.standard(2)
+    Give both actor interpretations the same Play Route, then remove it from
+    one. Compare the results and check that the remaining disagreement changes
+    Follow into Violation.
+    """
+    topology = game_topology.Topology.standard(2)
     _, authority = _reset_batch(2, 1)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     state = machine.initialize(authority)
     state = state.replace(
         variant_outer=state.variant_outer.at[0, 2].set(0),
@@ -99,15 +144,21 @@ def test_actor_variants_require_universal_follow_and_preserve_any_violation() ->
         ),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1 | (1 << 2)),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
-        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set(
+            (1 << 25) - 1
+        ),
+        route_final_kind=state.route_final_kind.at[0, 0].set(
+            int(hsm_types.RouteKind.PLAY)
+        ),
     )
     play = jnp.asarray([[topology.hand_size]], dtype=jnp.int32)
     legal = jnp.asarray([[True]])
 
     universal = machine.evaluate_actions(state, authority, play, legal)
     mixed = machine.evaluate_actions(
-        state.replace(route_variant_bits=state.route_variant_bits.at[0, 0].set(1)),
+        state.replace(
+            route_variant_bits=state.route_variant_bits.at[0, 0].set(1)
+        ),
         authority,
         play,
         legal,
@@ -121,12 +172,18 @@ def test_actor_variants_require_universal_follow_and_preserve_any_violation() ->
 
 @pytest.mark.jax
 def test_only_final_following_alternative_blocks_early_game_chop() -> None:
-    """A play that violates in one actor variant cannot block the first chop."""
+    """Check that a disputed play cannot block an Early Game discard.
 
-    topology = Topology.standard(2)
+    Disable clues and give only one actor interpretation a Play meaning. Check
+    that no play follows across all interpretations and that the requested Chop
+    discard remains allowed.
+    """
+    topology = game_topology.Topology.standard(2)
     _, authority = _reset_batch(2, 1)
-    authority = authority.replace(info_tokens=jnp.zeros_like(authority.info_tokens))
-    machine = HSM(topology)
+    authority = authority.replace(
+        info_tokens=jnp.zeros_like(authority.info_tokens)
+    )
+    machine = h_group.HSM(topology)
     state = machine.initialize(authority)
     state = state.replace(
         variant_outer=state.variant_outer.at[0, 2].set(0),
@@ -135,8 +192,12 @@ def test_only_final_following_alternative_blocks_early_game_chop() -> None:
         ),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
-        route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
-        route_final_kind=state.route_final_kind.at[0, 0].set(int(RouteKind.PLAY)),
+        route_identity_mask=state.route_identity_mask.at[0, 0].set(
+            (1 << 25) - 1
+        ),
+        route_final_kind=state.route_final_kind.at[0, 0].set(
+            int(hsm_types.RouteKind.PLAY)
+        ),
     )
 
     result = machine.evaluate_actions(
@@ -159,9 +220,13 @@ def test_only_final_following_alternative_blocks_early_game_chop() -> None:
 
 @pytest.mark.jax
 def test_selected_batch_advances_one_real_state_per_game() -> None:
-    """A `[B,1]` selected call classifies and advances independent games."""
+    """Check real card movement across a selected-action batch.
 
-    topology = Topology.standard(2)
+    Play the first card in two games through the engine and update their HSM
+    states. Check per-game result shapes and the shifted hand IDs with the newly
+    drawn card appended.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, before = _reset_batch(2, 2)
     selected = jnp.full((2,), topology.hand_size, dtype=jnp.int32)
     actions = {
@@ -170,7 +235,7 @@ def test_selected_batch_advances_one_real_state_per_game() -> None:
     }
     keys = jax.random.split(jax.random.PRNGKey(11), 2)
     _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
 
     result = machine.step_selected(
         machine.initialize(before),
@@ -181,7 +246,7 @@ def test_selected_batch_advances_one_real_state_per_game() -> None:
         dones["__all__"],
     )
 
-    assert isinstance(result, HSMUpdate)
+    assert isinstance(result, h_group.HSMUpdate)
     assert result.follows.shape == (2,)
     assert result.violations.shape == (2,)
     assert result.capacity_overflow.shape == (2,)
@@ -194,9 +259,13 @@ def test_selected_batch_advances_one_real_state_per_game() -> None:
 
 @pytest.mark.jax
 def test_selected_step_uses_one_full_width_compiled_path() -> None:
-    """One compiled path handles root-only and high-index live variants."""
+    """Check one executable with both initial and later variant slots.
 
-    topology = Topology.standard(2)
+    Compile a selected update using only starting interpretations. Run it again
+    with an active interpretation in slot ten and compare both compiled results
+    with their ordinary HSM calls.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, before = _reset_batch(2, 1)
     selected = jnp.asarray([topology.hand_size], dtype=jnp.int32)
     actions = {
@@ -205,7 +274,7 @@ def test_selected_step_uses_one_full_width_compiled_path() -> None:
     }
     keys = jax.random.split(jax.random.PRNGKey(13), 1)
     _, after, _, dones, _ = jax.vmap(environment.step)(keys, before, actions)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     root_state = machine.initialize(before)
     state = root_state.replace(
         variant_outer=root_state.variant_outer.at[0, 10].set(0),
@@ -213,7 +282,14 @@ def test_selected_step_uses_one_full_width_compiled_path() -> None:
             root_state.variant_guard_masks[0, 0]
         ),
     )
-    arguments = (state, before, after, selected, jnp.asarray([True]), dones["__all__"])
+    arguments = (
+        state,
+        before,
+        after,
+        selected,
+        jnp.asarray([True]),
+        dones["__all__"],
+    )
     root_arguments = (
         root_state,
         before,
@@ -227,27 +303,28 @@ def test_selected_step_uses_one_full_width_compiled_path() -> None:
     compiled_root = executable(*root_arguments)
     compiled_high = executable(*arguments)
 
-    assert all(
-        jnp.array_equal(observed, expected)
-        for observed, expected in zip(
-            jax.tree.leaves(compiled_root),
-            jax.tree.leaves(machine.step_selected(*root_arguments)),
+    for compiled, inputs in (
+        (compiled_root, root_arguments),
+        (compiled_high, arguments),
+    ):
+        expected = machine.step_selected(*inputs)
+        assert all(
+            jnp.array_equal(actual, wanted)
+            for actual, wanted in zip(
+                jax.tree.leaves(compiled), jax.tree.leaves(expected)
+            )
         )
-    )
-    assert all(
-        jnp.array_equal(observed, expected)
-        for observed, expected in zip(
-            jax.tree.leaves(compiled_high),
-            jax.tree.leaves(machine.step_selected(*arguments)),
-        )
-    )
 
 
 @pytest.mark.jax
 def test_selected_classification_depends_only_on_pre_action_boundary() -> None:
-    """Changing only post-state public fields cannot change classification."""
+    """Check that after-state changes cannot alter action classification.
 
-    topology = Topology.standard(2)
+    Execute a discard, then replace the resulting public board fields with
+    different values. Pass both after-states through the same selected update
+    and compare Follow, Violation, and overflow flags.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, before = _reset_batch(2, 1)
     selected = jnp.asarray([0], dtype=jnp.int32)
     actions = {
@@ -261,7 +338,7 @@ def test_selected_classification_depends_only_on_pre_action_boundary() -> None:
         info_tokens=jnp.zeros_like(after.info_tokens),
         discard_pile=jnp.zeros_like(after.discard_pile),
     )
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     state = machine.initialize(before)
     arguments = (
         state,
@@ -271,23 +348,31 @@ def test_selected_classification_depends_only_on_pre_action_boundary() -> None:
         jnp.asarray([False]),
     )
 
-    original = machine.step_selected(arguments[0], arguments[1], after, *arguments[2:])
+    original = machine.step_selected(
+        arguments[0], arguments[1], after, *arguments[2:]
+    )
     changed = machine.step_selected(
         arguments[0], arguments[1], changed_after, *arguments[2:]
     )
 
     assert changed.follows.tolist() == original.follows.tolist()
     assert changed.violations.tolist() == original.violations.tolist()
-    assert changed.capacity_overflow.tolist() == original.capacity_overflow.tolist()
+    assert (
+        changed.capacity_overflow.tolist()
+        == original.capacity_overflow.tolist()
+    )
 
 
 @pytest.mark.jax
 def test_selected_games_retain_independent_persistent_state() -> None:
-    """A clue in one active lane cannot allocate state in an inactive lane."""
+    """Check that an inactive game's HSM state stays unchanged.
 
-    topology = Topology.standard(2)
+    Select the same clue in two games but enable it only in the first. Compare
+    every stored array in the disabled game with its initial value.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, authority = _reset_batch(2, 2)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     clue = _first_legal_clue(environment, authority, topology)
 
     initial = machine.initialize(authority)
@@ -310,14 +395,20 @@ def test_selected_games_retain_independent_persistent_state() -> None:
 
 @pytest.mark.jax
 def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
-    """Terminal selection replaces all persistent fields with fresh-game state."""
+    """Check that a selected reset replaces all old HSM memory.
 
-    topology = Topology.standard(2)
+    Fill an old state with stale Good Touch, ended Early Game, and overflow
+    facts. Select a fresh reset state and compare every returned array with a
+    direct initialization from that reset.
+    """
+    topology = game_topology.Topology.standard(2)
     _, before = _reset_batch(2, 1)
-    environment = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
+    environment = jaxmarl.make(
+        "hanabi", num_agents=2, shuffle_player_order=False
+    )
     _, fresh = environment.reset(jax.random.PRNGKey(101))
     fresh = jax.tree.map(lambda value: value[None], fresh)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     stale = machine.initialize(before).replace(
         early_game_active=jnp.zeros((1,), dtype=jnp.bool_),
         capacity_overflow=jnp.asarray([True]),
@@ -344,11 +435,15 @@ def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
 
 @pytest.mark.jax
 def test_catalogue_reports_capacity_overflow_without_mutation() -> None:
-    """A candidate clue that cannot allocate a fact is read-only overflow."""
+    """Check that a candidate clue reports overflow without storing it.
 
-    topology = Topology.standard(2)
+    Fill Good Touch storage and evaluate a legal clue. Check that the result
+    reports overflow with neither Follow nor Violation and that the input
+    state's overflow flag stays false.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, authority = _reset_batch(2, 1)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     state = machine.initialize(authority).replace(
         good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32)
     )
@@ -369,12 +464,17 @@ def test_catalogue_reports_capacity_overflow_without_mutation() -> None:
 
 @pytest.mark.jax
 def test_sticky_overflow_does_not_mark_masked_actions() -> None:
-    """Existing lane overflow remains silent outside authority legality."""
+    """Check that illegal actions suppress even stored overflow.
 
-    topology = Topology.standard(2)
+    Set the state's overflow flag and query a disabled action. Require false
+    Follow, Violation, and overflow flags for that action.
+    """
+    topology = game_topology.Topology.standard(2)
     _, authority = _reset_batch(2, 1)
-    machine = HSM(topology)
-    state = machine.initialize(authority).replace(capacity_overflow=jnp.asarray([True]))
+    machine = h_group.HSM(topology)
+    state = machine.initialize(authority).replace(
+        capacity_overflow=jnp.asarray([True])
+    )
 
     result = machine.evaluate_actions(
         state,
@@ -390,9 +490,13 @@ def test_sticky_overflow_does_not_mark_masked_actions() -> None:
 
 @pytest.mark.jax
 def test_selected_capacity_overflow_is_sticky_in_state_and_result() -> None:
-    """A real clue allocation failure marks both selected output and state."""
+    """Check that a real failed allocation records overflow.
 
-    topology = Topology.standard(2)
+    Execute a legal clue with all Good Touch rows occupied, then update the HSM.
+    Check that overflow appears in both the returned classification and next
+    state while Follow and Violation remain false.
+    """
+    topology = game_topology.Topology.standard(2)
     environment, before = _reset_batch(2, 1)
     clue = _first_legal_clue(environment, before, topology)
     actions = {
@@ -401,7 +505,7 @@ def test_selected_capacity_overflow_is_sticky_in_state_and_result() -> None:
     }
     key = jax.random.PRNGKey(23)[None, :]
     _, after, _, dones, _ = jax.vmap(environment.step)(key, before, actions)
-    machine = HSM(topology)
+    machine = h_group.HSM(topology)
     state = machine.initialize(before).replace(
         good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32)
     )
@@ -419,3 +523,27 @@ def test_selected_capacity_overflow_is_sticky_in_state_and_result() -> None:
     assert result.follows.tolist() == [False]
     assert result.violations.tolist() == [False]
     assert result.next_state.capacity_overflow.tolist() == [True]
+
+
+def test_standard_topologies_have_exact_action_geometry() -> None:
+    """Check the hand sizes and action counts for every player count.
+
+    Build the standard layouts for two through five players. Compare their hand
+    sizes, total action counts, and final NOOP IDs with the explicit expected
+    table.
+    """
+    observed = {
+        players: (
+            game_topology.Topology.standard(players).hand_size,
+            game_topology.Topology.standard(players).action_count,
+            game_topology.Topology.standard(players).noop_action_id,
+        )
+        for players in range(2, 6)
+    }
+
+    assert observed == {
+        2: (5, 21, 20),
+        3: (5, 31, 30),
+        4: (4, 39, 38),
+        5: (4, 49, 48),
+    }

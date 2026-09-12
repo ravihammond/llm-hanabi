@@ -1,29 +1,49 @@
-"""Independent complete-assignment checks for target-relative redundancy."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Compare stored-meaning Trash calculations with direct assignments.
+
+Describe small hands with independent Good Touch, Play, Save, Finesse, and
+Prompt records. Translate them into production state and compare each card's
+possible and useful identities after removing that card's own restrictions.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import dataclasses
 import itertools
-from types import SimpleNamespace
+import types
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group.authority import _initialize_state
-from obl.obl_train.conventions.h_group.belief_projection import (
-    _literal_frame_grid,
-    _variant_frames,
-)
-from obl.obl_train.conventions.h_group.copy_grounding import ground_domains
-from obl.obl_train.conventions.h_group.redundancy import project_redundancy
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import HSMState, IDENTITY_BITS, RouteKind
+from obl.obl_train.conventions.h_group import authority as authority_lib
+from obl.obl_train.conventions.h_group import belief_projection
+from obl.obl_train.conventions.h_group import convention_trash
+from obl.obl_train.conventions.h_group import copy_grounding
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class _Case:
-    """Three hidden cards with independent positive records and Prompt groups."""
+    """Store a three-card hand and its independent convention records.
+
+    Keep literal possibilities, hand restrictions, copy counts, and named card
+    meanings. Add candidate groups that must contain a required identity so the
+    same case can drive enumeration and production-state construction.
+
+    Attributes:
+        name: Readable case name used in pytest parameter IDs.
+        domains: Literal identity masks for the three variable cards.
+        records: Tuples of card position, allowed identity mask, and meaning
+            name.
+        groups: Tuples of candidate card positions and their required identity
+            index.
+        guards: Allowed identity masks from the observer interpretation.
+        capacities: Physical copy limits for the three variable identities.
+    """
 
     name: str
     domains: tuple[int, ...] = (7, 7, 7)
@@ -38,12 +58,16 @@ _CASES = (
     _Case("finesse", records=((0, 1, "finesse"), (1, 2, "good_touch"))),
     _Case("good-touch", records=((0, 1, "good_touch"), (1, 2, "good_touch"))),
     _Case("save", records=((0, 1, "save"), (1, 2, "good_touch"))),
-    _Case("singleton-prompt", records=((1, 2, "good_touch"),), groups=(((0,), 0),)),
+    _Case(
+        "singleton-prompt", records=((1, 2, "good_touch"),), groups=(((0,), 0),)
+    ),
     _Case("own-guard", records=((1, 2, "good_touch"),), guards=(1, 7, 7)),
     _Case("other-guard", records=((1, 7, "good_touch"),), guards=(7, 1, 7)),
     _Case("correlated", records=((0, 3, "good_touch"), (1, 3, "good_touch"))),
     _Case(
-        "candidate-usefulness", records=((2, 2, "good_touch"),), groups=(((0, 1), 0),)
+        "candidate-usefulness",
+        records=((2, 2, "good_touch"),),
+        groups=(((0, 1), 0),),
     ),
     _Case("overlapping-groups", groups=(((0, 1), 0), ((1, 2), 0))),
     _Case("unrelated-group", records=((0, 2, "play"),), groups=(((1, 2), 0),)),
@@ -64,8 +88,24 @@ _CASES = (
 def _assignment_follows(
     case: _Case, assignment: tuple[int, ...], target: int | None
 ) -> bool:
-    """Check game and retained convention predicates without compiled masks."""
+    """Check a complete assignment after omitting one target's meanings.
 
+    Check literal choices and physical copies, then apply the other cards' hand
+    restrictions and saved meanings. Require useful promised cards to have
+    distinct identities and enforce groups that do not contain the omitted
+    target.
+
+    Args:
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+        assignment: Three identity indices, one for each variable card.
+        target: Card position whose own restrictions and promises are omitted,
+            or None to enforce all of them.
+
+    Returns:
+        True when the assignment satisfies the literal and remaining convention
+        constraints.
+    """
     for card, identity in enumerate(assignment):
         if not case.domains[card] & (1 << identity):
             return False
@@ -80,7 +120,9 @@ def _assignment_follows(
         if card != target and not allowed & (1 << assignment[card]):
             return False
     promised = {card for card, _, _ in case.records}
-    promised.update(card for candidates, _ in case.groups for card in candidates)
+    promised.update(
+        card for candidates, _ in case.groups for card in candidates
+    )
     promised.discard(target)
     identities = [assignment[card] for card in promised]
     if len(set(identities)) != len(identities):
@@ -94,10 +136,24 @@ def _assignment_follows(
 
 
 def _oracle(case: _Case) -> tuple[list[int], list[int]]:
-    """Enumerate every complete physical assignment for both target roles."""
+    """Enumerate possible and useful identities for every target card.
 
+    Try every three-card assignment after removing each target's own meanings in
+    turn. Keep its possible identities and mark those that no other promised
+    card already uses as useful.
+
+    Args:
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+
+    Returns:
+        A tuple (possible, useful) of three identity-mask lists, one entry for
+        each variable target card.
+    """
     promised = {card for card, _, _ in case.records}
-    promised.update(card for candidates, _ in case.groups for card in candidates)
+    promised.update(
+        card for candidates, _ in case.groups for card in candidates
+    )
     possible, useful = [0] * 3, [0] * 3
     for target in range(3):
         for assignment in itertools.product(range(3), repeat=3):
@@ -112,28 +168,68 @@ def _oracle(case: _Case) -> tuple[list[int], list[int]]:
 
 
 def _literal_arrays(case: _Case) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Pad three variable cards with physically distinct fixed filler cards."""
+    """Build a full two-player hand around the three variable cards.
 
+    Choose one assignment that satisfies every case constraint and append fixed
+    filler cards. Create separate literal and physical identity masks for both
+    hands and pad the physical copy counts to 25 identities.
+
+    Args:
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+
+    Returns:
+        A tuple (owner, physical, capacities): literal and actual identity masks
+        shaped [1, 2, 5], plus physical copy counts shaped [1, 25].
+    """
     assignment = next(
         value
         for value in itertools.product(range(3), repeat=3)
         if _assignment_follows(case, value, None)
     )
     visible = tuple(1 << identity for identity in range(5, 10))
-    owner = jnp.asarray([[case.domains + (1 << 3, 1 << 4), visible]], dtype=jnp.uint32)
+    owner = jnp.asarray(
+        [[case.domains + (1 << 3, 1 << 4), visible]], dtype=jnp.uint32
+    )
     physical = jnp.asarray(
-        [[tuple(1 << identity for identity in assignment) + (1 << 3, 1 << 4), visible]],
+        [
+            [
+                tuple(1 << identity for identity in assignment)
+                + (1 << 3, 1 << 4),
+                visible,
+            ]
+        ],
         dtype=jnp.uint32,
     )
-    capacities = jnp.asarray([case.capacities + (1,) * 7 + (0,) * 15], dtype=jnp.int8)
+    capacities = jnp.asarray(
+        [case.capacities + (1,) * 7 + (0,) * 15], dtype=jnp.int8
+    )
     return owner, physical, capacities
 
 
 def _install_focus(
-    state: HSMState, row: int, card: int, mask: int, kind: RouteKind
-) -> HSMState:
-    """Store one positive focus record for the only inspected observer variant."""
+    state: hsm_types.HSMState,
+    row: int,
+    card: int,
+    mask: int,
+    kind: hsm_types.RouteKind,
+) -> hsm_types.HSMState:
+    """Add a focus meaning for the first observer interpretation.
 
+    Write the given card, identity mask, and Route kind into the selected row.
+    Set its membership to the first observer while keeping the remaining Route
+    fields unchanged.
+
+    Args:
+        state: Size-one batched HSM state being populated for observer zero.
+        row: Unused Route row to receive the focus or supplier group.
+        card: Stable card ID receiving the focus meaning.
+        mask: Identity bits allowed by the focus meaning.
+        kind: Route role to assign to the focus or required supplier step.
+
+    Returns:
+        A new HSM state containing the requested focus Route fields.
+    """
     return state.replace(
         route_variant_bits=state.route_variant_bits.at[0, row].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, row].set(card),
@@ -143,15 +239,31 @@ def _install_focus(
 
 
 def _install_group(
-    state: HSMState,
+    state: hsm_types.HSMState,
     row: int,
     candidates: tuple[int, ...],
     identity: int,
-    kind: RouteKind,
-) -> HSMState:
-    """Store a real prerequisite record connecting to an unrelated visible focus."""
+    kind: hsm_types.RouteKind,
+) -> hsm_types.HSMState:
+    """Add a supplier group before an unrelated visible Play focus.
 
-    state = _install_focus(state, row, 5, 1 << 5, RouteKind.PLAY)
+    Create a Play Route ending at the other player's first card. Fill its first
+    required step with the supplied candidates, identity, role, and owner zero,
+    and set the step count to one.
+
+    Args:
+        state: Size-one batched HSM state being populated for observer zero.
+        row: Unused Route row to receive the focus or supplier group.
+        candidates: Stable card IDs that may supply the required identity.
+        identity: Zero-based identity index required from the candidate group.
+        kind: Route role to assign to the focus or required supplier step.
+
+    Returns:
+        A new HSM state containing the one-step connection and its visible Play
+        focus.
+    """
+    state = _install_focus(state, row, 5, 1 << 5, hsm_types.RouteKind.PLAY)
+    prerequisite_masks = state.route_prerequisite_identity_masks
     return state.replace(
         route_candidate_card_ids=state.route_candidate_card_ids.at[
             0, row, 0, : len(candidates)
@@ -159,74 +271,137 @@ def _install_group(
         route_candidate_counts=state.route_candidate_counts.at[0, row, 0].set(
             len(candidates)
         ),
-        route_prerequisite_identity_masks=state.route_prerequisite_identity_masks.at[
-            0, row, 0
-        ].set(1 << identity),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, row, 0].set(
-            int(kind)
+        route_prerequisite_identity_masks=prerequisite_masks.at[0, row, 0].set(
+            1 << identity
         ),
-        route_prerequisite_owners=state.route_prerequisite_owners.at[0, row, 0].set(0),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, row].set(1),
+        route_prerequisite_kinds=state.route_prerequisite_kinds.at[
+            0, row, 0
+        ].set(int(kind)),
+        route_prerequisite_owners=state.route_prerequisite_owners.at[
+            0, row, 0
+        ].set(0),
+        route_prerequisite_count=state.route_prerequisite_count.at[0, row].set(
+            1
+        ),
     )
 
 
-def _install_records(state: HSMState, case: _Case) -> HSMState:
-    """Encode independent case declarations as production Good Touch and Route records."""
+def _install_records(
+    state: hsm_types.HSMState, case: _Case
+) -> hsm_types.HSMState:
+    """Translate a case's meanings into Good Touch and Route rows.
 
+    Write Good Touch facts directly and represent Play, Save, and Finesse
+    records with the corresponding Route helpers. Append the case's candidate
+    groups as Prompt steps after the individual records.
+
+    Args:
+        state: Size-one batched HSM state being populated for observer zero.
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+
+    Returns:
+        A new HSM state with all individual meanings and candidate groups
+        installed.
+    """
     for row, (card, mask, meaning) in enumerate(case.records):
         if meaning == "good_touch":
             state = state.replace(
-                good_touch_card_id=state.good_touch_card_id.at[0, row].set(card),
-                good_touch_identity_mask=state.good_touch_identity_mask.at[0, row].set(
-                    mask
+                good_touch_card_id=state.good_touch_card_id.at[0, row].set(
+                    card
                 ),
-                good_touch_variant_bits=state.good_touch_variant_bits.at[0, row].set(1),
+                good_touch_identity_mask=state.good_touch_identity_mask.at[
+                    0, row
+                ].set(mask),
+                good_touch_variant_bits=state.good_touch_variant_bits.at[
+                    0, row
+                ].set(1),
             )
         elif meaning == "finesse":
             state = _install_group(
-                state, row, (card,), mask.bit_length() - 1, RouteKind.FINESSE
+                state,
+                row,
+                (card,),
+                mask.bit_length() - 1,
+                hsm_types.RouteKind.FINESSE,
             )
         else:
-            kind = RouteKind.PLAY if meaning == "play" else RouteKind.SAVE
+            kind = (
+                hsm_types.RouteKind.PLAY
+                if meaning == "play"
+                else hsm_types.RouteKind.SAVE
+            )
             state = _install_focus(state, row, card, mask, kind)
-    for row, (candidates, identity) in enumerate(case.groups, start=len(case.records)):
-        state = _install_group(state, row, candidates, identity, RouteKind.PROMPT)
+    for row, (candidates, identity) in enumerate(
+        case.groups, start=len(case.records)
+    ):
+        state = _install_group(
+            state, row, candidates, identity, hsm_types.RouteKind.PROMPT
+        )
     return state
 
 
 def _projection_inputs(case: _Case) -> tuple[object, ...]:
-    """Build actual production state and literal frames without compiling promises."""
+    """Build production state and literal assignments for one case.
 
+    Construct the literal and physical hands, initialize eight Route slots, and
+    install the case's hand restrictions and meanings. Build the first
+    observer's hidden-card frames and solve their literal assignments for the
+    Trash comparison.
+
+    Args:
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+
+    Returns:
+        A tuple (state, grid, literal, physical, unreachable) accepted by
+        project_redundancy. Keep one game and observer, and use an empty
+        public-unreachable mask.
+    """
     owner, physical, capacities = _literal_arrays(case)
-    authority = SimpleNamespace(
+    authority = types.SimpleNamespace(
         player_hands=physical,
-        card_knowledge=(owner[..., None] & IDENTITY_BITS) != 0,
+        card_knowledge=(owner[..., None] & hsm_types.IDENTITY_BITS) != 0,
     )
-    state = _initialize_state(authority, Topology.standard(2), route_capacity=8)
+    state = authority_lib.initialize_state(
+        authority, game_topology.Topology.standard(2), route_capacity=8
+    )
     state = state.replace(
         variant_guard_masks=state.variant_guard_masks.at[0, 0, :3].set(
             jnp.asarray(case.guards, dtype=jnp.uint32)
         )
     )
     state = _install_records(state, case)
-    frames = _literal_frame_grid(state, owner, physical, capacities)
-    grid = _variant_frames(frames, state.variant_outer[:, :1])
-    literal = ground_domains(grid.domains, grid.valid, grid.capacities)
+    frames = belief_projection._literal_frame_grid(
+        state, owner, physical, capacities
+    )
+    grid = belief_projection._variant_frames(frames, state.variant_outer[:, :1])
+    literal = copy_grounding.ground_domains(
+        grid.domains, grid.valid, grid.capacities
+    )
     return state, grid, literal, physical, jnp.zeros((1,), dtype=jnp.uint32)
 
 
-_compiled_projection = jax.jit(project_redundancy)
+_compiled_projection = jax.jit(convention_trash.project_redundancy)
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case.name)
 @pytest.mark.jax
 def test_redundancy_support_matches_complete_assignments(case: _Case) -> None:
-    """Eager and compiled production comparisons equal independently enumerated worlds."""
+    """Compare production target support with complete enumeration.
 
+    Build the production inputs and independently enumerate each target's
+    possible and useful identities. Run both ordinary and compiled projection
+    and compare the first three hand slots with those expected masks.
+
+    Args:
+        case: Named three-card scenario defining literal choices, saved
+            meanings, hand restrictions, and copy limits.
+    """
     arguments = _projection_inputs(case)
     expected_possible, expected_useful = _oracle(case)
 
-    for project in (project_redundancy, _compiled_projection):
+    for project in (convention_trash.project_redundancy, _compiled_projection):
         possible, useful = project(*arguments)
         assert possible[0, 0, 0, :3].tolist() == expected_possible
         assert useful[0, 0, 0, :3].tolist() == expected_useful

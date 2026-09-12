@@ -1,4 +1,12 @@
-"""Shared retained connection meanings and current response readiness."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Read stored Route meanings and find the responses ready to play.
+
+Check stored candidate cards against the identities still possible in each
+observer view. Keep the supported meanings on those cards and mark the first
+available candidate for the Route's current step as ready.
+"""
 
 from __future__ import annotations
 
@@ -7,13 +15,27 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .perspective_state import _variant_membership
-from .route_state import gather_card_values, remaining_prerequisites
-from .types import HSMState, RouteKind
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import observer_state
+from obl.obl_train.conventions.h_group import route_state
 
 
 class RouteProjection(NamedTuple):
-    """Transient Play, Prompt, and Finesse masks and effective cursors."""
+    """Store Route meanings and ready candidates for the current hands.
+
+    Keep Play, Prompt, and Finesse identity sets for cards that remain in a
+    connection. Store ready-response identity sets and the chosen candidate
+    indices separately so callers can distinguish waiting meanings from the next
+    expected play.
+
+    Attributes:
+        meanings: Packed retained identities shaped [B, V, P, H, 3], with final
+            lanes ordered established Play, Prompt, and Finesse.
+        ready_masks: Actionable identities in the same shape and lane order.
+        effective_indices: First supported candidate index shaped [B, V, R];
+            unavailable stages retain their stored index, and completed Routes
+            use zero because they have no current prerequisite.
+    """
 
     meanings: jax.Array
     ready_masks: jax.Array
@@ -21,16 +43,29 @@ class RouteProjection(NamedTuple):
 
 
 def _candidate_support(
-    state: HSMState, support: jax.Array, cards: jax.Array
+    state: hsm_types.HSMState, support: jax.Array, cards: jax.Array
 ) -> jax.Array:
-    """Gather candidate identities in each observer variant."""
+    """Look up each Route candidate's possible identities.
 
+    Repeat the current hands and stored candidate IDs across observer
+    interpretations. Look up the possible identities of each candidate card and
+    put the results back into the original game and interpretation dimensions.
+
+    Args:
+        state: Current Stable Card IDs shaped [B, P, H].
+        support: Packed semantic identity masks shaped [B, V, P, H].
+        cards: Queried Stable Card IDs shaped [B, ...].
+
+    Returns:
+        Identity masks shaped [B, V, ...], with zero for absent or unmatched
+        cards.
+    """
     batch_size, variants = support.shape[:2]
     hands = jnp.broadcast_to(state.hand_card_ids[:, None], support.shape)
     candidates = jnp.broadcast_to(
         cards[:, None], (batch_size, variants) + cards.shape[1:]
     )
-    values = gather_card_values(
+    values = route_state.gather_card_values(
         hands.reshape(batch_size * variants, *hands.shape[2:]),
         support.reshape(batch_size * variants, *support.shape[2:]),
         candidates.reshape(batch_size * variants, *cards.shape[1:]),
@@ -39,16 +74,34 @@ def _candidate_support(
 
 
 def _stage_candidates(
-    state: HSMState, support: jax.Array, position: int
+    state: hsm_types.HSMState, support: jax.Array, position: int
 ) -> tuple[jax.Array, ...]:
-    """Select the first supported candidate without collapsing alternatives."""
+    """Find supported candidates for one required Route step.
 
+    Read the step's candidate cards, stored index, count, and required identity.
+    Keep untried cards that can still have that identity in each observer view.
+    Choose the first available candidate, or retain the stored index if none is
+    available.
+
+    Args:
+        state: Current retained Routes and Stable Card IDs.
+        support: Packed semantic hand support shaped [B, V, P, H].
+        position: Static prerequisite index shared across stored Routes.
+
+    Returns:
+        A tuple (cards, required, available, effective). Cards are [B, R, H],
+        required identity masks are [B, R], availability is [B, V, R, H], and
+        effective indices are [B, V, R]. If none is supported, retain the stored
+        candidate index; availability still records that no candidate qualifies.
+    """
     cards = state.route_candidate_card_ids[:, :, position]
     stored = state.route_candidate_indices[:, :, position]
     count = state.route_candidate_counts[:, :, position]
     required = state.route_prerequisite_identity_masks[:, :, position]
     candidates = jnp.arange(cards.shape[-1], dtype=jnp.int8)
-    retained = (candidates >= stored[..., None]) & (candidates < count[..., None])
+    retained = (candidates >= stored[..., None]) & (
+        candidates < count[..., None]
+    )
     supported = (
         _candidate_support(state, support, cards) & required[:, None, :, None]
     ) != 0
@@ -59,32 +112,68 @@ def _stage_candidates(
 
 
 def _stage_meanings(
-    state: HSMState,
+    state: hsm_types.HSMState,
     membership: jax.Array,
     position: int,
     candidates: tuple[jax.Array, ...],
     shape: tuple[int, ...],
 ) -> tuple[jax.Array, jax.Array]:
-    """Project retained candidates and the currently actionable candidate."""
+    """Build card meanings and readiness for one required step.
 
+    Keep the unfinished steps belonging to each observer interpretation. Visit
+    the Routes and add their required identities to supported candidate cards.
+    Mark only the chosen candidate of the current step as ready to play.
+
+    Args:
+        state: Current Route state and Stable Card IDs.
+        membership: Applicable variant memberships shaped [B, V, R].
+        position: Static prerequisite index shared across Routes.
+        candidates: Ordered tuple returned by _stage_candidates for this stage.
+        shape: Output hand shape (B, V, P, H).
+
+    Returns:
+        A tuple (meanings, ready) of packed identity masks shaped [B, V, P, H,
+        3]. Only the current stage can contribute ready masks; waiting stages
+        retain their meanings in established Play, Prompt, Finesse lane order.
+    """
     cards, required, available, effective = candidates
-    remaining = remaining_prerequisites(state)[:, :, position]
+    remaining = route_state.remaining_prerequisites(state)[:, :, position]
     kind = state.route_prerequisite_kinds[:, :, position]
-    lanes = jnp.arange(3) + int(RouteKind.PLAY)
+    lanes = jnp.arange(3) + int(hsm_types.RouteKind.PLAY)
     applies = membership & remaining[:, None]
     current = position == state.route_cursor
     candidate_axis = jnp.arange(cards.shape[-1])
     selected = candidate_axis == effective[..., None]
     empty = jnp.zeros(shape + (3,), dtype=jnp.uint32)
 
-    def collect(row: int, result: tuple[jax.Array, jax.Array]):
+    def collect(
+        row: int, result: tuple[jax.Array, jax.Array]
+    ) -> tuple[jax.Array, jax.Array]:
+        """Add one Route's meanings and ready response to the result.
+
+        Find the Route's supported candidate cards in the current hands. Add its
+        required identity under the matching Play, Prompt, or Finesse role. Add
+        readiness only for the selected candidate when this is the Route's
+        current step.
+
+        Args:
+            row: Scalar stored-Route index.
+            result: Current (meanings, ready) mask tuple shaped [B, V, P, H, 3].
+
+        Returns:
+            The same-shaped tuple with this Route's applicable identities ORed
+            in.
+        """
         matches = (
-            state.hand_card_ids[:, None, None] == cards[:, None, row, :, None, None]
+            state.hand_card_ids[:, None, None]
+            == cards[:, None, row, :, None, None]
         )
         retained = available[:, :, row, :, None, None] & matches
         found = jnp.any(retained, axis=2) & applies[:, :, row, None, None]
         ready = jnp.any(retained & selected[:, :, row, :, None, None], axis=2)
-        ready &= applies[:, :, row, None, None] & current[:, row, None, None, None]
+        ready &= (
+            applies[:, :, row, None, None] & current[:, row, None, None, None]
+        )
         lane = kind[:, row, None, None, None, None] == lanes
         mask = required[:, row, None, None, None, None]
         return (
@@ -95,15 +184,50 @@ def _stage_meanings(
     return jax.lax.fori_loop(0, cards.shape[1], collect, (empty, empty))
 
 
-def project_routes(state: HSMState, support: jax.Array) -> RouteProjection:
-    """Derive waiting meanings and current response indices in one traversal."""
+def project_routes(
+    state: hsm_types.HSMState, support: jax.Array
+) -> RouteProjection:
+    """Read all remaining Route meanings without changing stored state.
 
+    Find which observer interpretations belong to each Route and start with
+    empty results. Visit every stored required-step position, combine its card
+    meanings and readiness, and keep the candidate index chosen for each Route's
+    current step.
+
+    Args:
+        state: Current retained Routes, memberships, and Stable Card IDs.
+        support: Packed semantic hand support shaped [B, V, P, H].
+
+    Returns:
+        A RouteProjection over the first V stored observer variants. All
+        remaining prerequisite stages contribute meanings; only current
+        effective candidates contribute readiness. This projection does not
+        advance persistent cursors.
+    """
     variants = support.shape[1]
-    membership = _variant_membership(state.route_variant_bits, variants)
+    membership = observer_state.variant_membership(
+        state.route_variant_bits, variants
+    )
     empty = jnp.zeros(support.shape + (3,), dtype=jnp.uint32)
     indices = jnp.zeros(membership.shape, dtype=jnp.int8)
 
     def project(position: int, result: RouteProjection) -> RouteProjection:
+        """Add one required-step position to the Route results.
+
+        Find the supported candidates at this position and build their meanings
+        and ready-response flags. Combine those flags with the accumulated
+        result and copy the chosen index where this position is the current
+        Route step.
+
+        Args:
+            position: Scalar prerequisite index visited by the fixed-bound loop.
+            result: Current accumulated RouteProjection for the captured
+                state/support.
+
+        Returns:
+            A new projection with this stage's meanings and current candidate
+            indices.
+        """
         candidates = _stage_candidates(state, support, position)
         meanings, ready = _stage_meanings(
             state, membership, position, candidates, support.shape
@@ -112,7 +236,9 @@ def project_routes(state: HSMState, support: jax.Array) -> RouteProjection:
         return RouteProjection(
             result.meanings | meanings,
             result.ready_masks | ready,
-            jnp.where(current[:, None], candidates[3], result.effective_indices),
+            jnp.where(
+                current[:, None], candidates[3], result.effective_indices
+            ),
         )
 
     return jax.lax.fori_loop(

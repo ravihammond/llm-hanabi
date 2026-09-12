@@ -1,4 +1,12 @@
-"""Established delayed plays take precedence over rank-two Save meanings."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check when a rank-two clue means Play, two Save, or both.
+
+Build positions with known, uncertain, and unclued prerequisite cards and
+inspect their clue evidence. Compare stored Play routes and recipient Save masks
+when an established connection makes only some twos playable later.
+"""
 
 from __future__ import annotations
 
@@ -7,38 +15,44 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.conventions.h_group import HSM
-from obl.obl_train.conventions.h_group.machine import _evaluate_actions_profiled
-from obl.obl_train.conventions.h_group.profile_evidence import _ProfiledClassification
-from obl.obl_train.conventions.h_group.profiler.configuration import parse_args
-from obl.obl_train.conventions.h_group.profiler.execution import compile_selected_step
-from obl.obl_train.conventions.h_group.profiler.inspection import (
-    _replay_prefix,
-    inspect_boundary,
-)
-from obl.obl_train.conventions.h_group.topology import Topology
-from obl.obl_train.conventions.h_group.types import (
-    ROUTE_KIND_MASK,
-    SAVE_TWO_FLAG,
-    CardNoteKind,
-    HSMState,
-    RouteKind,
-)
-from tests.obl.obl_train.conventions.h_group.test_semantic_examples import (
-    _after_clue,
-    _authority_boundary,
+from llm_hanabi import game_seed
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import profiler_evidence
+from obl.obl_train.conventions.h_group import semantic_model
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import compilation
+from obl.obl_train.conventions.h_group.profiler import configuration
+from tests.obl.obl_train.conventions.h_group import (
+    semantic_test_fixtures as semantic_cases,
 )
 
-_profile_actions = jax.jit(_evaluate_actions_profiled, static_argnames=("topology",))
+_profile_actions = jax.jit(
+    semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+)
 
 
 def _profile_action(
-    authority: object, action_id: int, state: HSMState | None = None
-) -> _ProfiledClassification:
-    """Classify one legal action at a constructed three-player boundary."""
+    authority: object, action_id: int, state: hsm_types.HSMState | None = None
+) -> profiler_evidence.ProfiledClassification:
+    """Evaluate one action with detailed evidence in a three-player game.
 
-    machine = HSM(Topology.standard(3))
+    Initialize the standard three-player HSM unless a state is supplied. Pass
+    one valid action through the compiled profiled evaluator and return its
+    classification and card-note evidence.
+
+    Args:
+        authority: One-game three-player authority state at the boundary to
+            inspect.
+        action_id: Environment action ID to evaluate.
+        state: Existing HSM state for the boundary, or None to initialize a new
+            state.
+
+    Returns:
+        The profiled classification for a single game and a single action.
+    """
+    machine = h_group.HSM(game_topology.Topology.standard(3))
     return _profile_actions(
         machine.initialize(authority) if state is None else state,
         authority,
@@ -49,24 +63,31 @@ def _profile_action(
 
 
 @pytest.fixture(scope="module")
-def donald_clue_states() -> tuple[HSMState, HSMState]:
-    """Return the real convention states before and after Donald's clue."""
+def donald_clue_states() -> tuple[hsm_types.HSMState, hsm_types.HSMState]:
+    """Replay the states before and after the rank-two clue to Donald.
 
+    Reset the five-player seed-zero game and compile its selected-step function.
+    Replay actions 28, 7, 9, 4, and 14, then apply action 39 with the same
+    replay state and random key.
+
+    Returns:
+        A pair containing the HSM states immediately before and after action 39.
+    """
     environment = jaxmarl.make("hanabi", num_agents=5)
-    _, authority = environment.reset(key_from_game_seed(0))
-    machine = HSM(Topology.standard(5))
+    _, authority = environment.reset(game_seed.key_from_game_seed(0))
+    machine = h_group.HSM(game_topology.Topology.standard(5))
     batched = jax.tree.map(lambda value: value[None], authority)
     state = machine.initialize(batched)
-    selected_step = compile_selected_step(machine, state, batched)
-    authority, before, rng = _replay_prefix(
+    selected_step = compilation.compile_selected_step(machine, state, batched)
+    authority, before, rng = boundary_inspection.replay_prefix(
         environment,
         selected_step,
         authority,
         state,
         (28, 7, 9, 4, 14),
-        runtime_key_from_game_seed(0),
+        game_seed.runtime_key_from_game_seed(0),
     )
-    _, after, _ = _replay_prefix(
+    _, after, _ = boundary_inspection.replay_prefix(
         environment, selected_step, authority, before, (39,), rng
     )
     return before, after
@@ -74,9 +95,13 @@ def donald_clue_states() -> tuple[HSMState, HSMState]:
 
 @pytest.mark.jax
 def test_established_blue_one_connection_excludes_two_save() -> None:
-    """Donald's chop clue reuses Bob's B1 Play without gaining a 2 Save meaning."""
+    """Check a rank-two clue backed by an established blue-one play.
 
-    config = parse_args(
+    Inspect action 39 after the fixed five-action history. Compare its direct
+    Play, Good Touch, Save checks, focus, and classification flags, requiring no
+    two-Save meaning and one catalogue HSM call.
+    """
+    config = configuration.parse_args(
         [
             "--inspect-boundary",
             "--preset-actions",
@@ -89,7 +114,7 @@ def test_established_blue_one_connection_excludes_two_save() -> None:
             "5",
         ]
     )
-    report = inspect_boundary(config)
+    report = boundary_inspection.inspect_boundary(config)
     action = next(row for row in report.actions if row["action_id"] == 39)
     expected = {
         "focus_slot": 0,
@@ -113,15 +138,24 @@ def test_established_blue_one_connection_excludes_two_save() -> None:
 
 @pytest.mark.jax
 def test_selected_two_clue_preserves_established_play_without_alice_save(
-    donald_clue_states: tuple[HSMState, HSMState],
+    donald_clue_states: tuple[hsm_types.HSMState, hsm_types.HSMState],
 ) -> None:
-    """Alice retains Bob's B1 connection without saving Donald's B2."""
+    """Check Alice's stored connection after the two clue to Donald.
 
+    Find Alice's routes to Donald's blue-two focus after action 39. Require a
+    Play through Bob's blue-one card, no two-Save flag on those focus routes,
+    and no capacity overflow.
+
+    Args:
+        donald_clue_states: Fixture containing the HSM states before and after
+            action 39 in the fixed seed-zero history.
+    """
     before, after = donald_clue_states
     alice_membership = jnp.bitwise_or.reduce(
         jnp.where(
             after.variant_outer[0] == 0,
-            jnp.uint32(1) << jnp.arange(after.variant_outer.shape[1], dtype=jnp.uint32),
+            jnp.uint32(1)
+            << jnp.arange(after.variant_outer.shape[1], dtype=jnp.uint32),
             jnp.uint32(0),
         )
     )
@@ -131,10 +165,12 @@ def test_selected_two_clue_preserves_established_play_without_alice_save(
         & (after.route_identity_mask[0] & (1 << 21) != 0)
     )
     play_routes = focus_routes & (
-        after.route_final_kind[0] & ROUTE_KIND_MASK == int(RouteKind.PLAY)
+        after.route_final_kind[0] & hsm_types.ROUTE_KIND_MASK
+        == int(hsm_types.RouteKind.PLAY)
     )
     bob_connector = jnp.any(
-        after.route_candidate_card_ids[0, :, 0] == before.hand_card_ids[0, 1, 2],
+        after.route_candidate_card_ids[0, :, 0]
+        == before.hand_card_ids[0, 1, 2],
         axis=1,
     )
 
@@ -142,21 +178,32 @@ def test_selected_two_clue_preserves_established_play_without_alice_save(
     assert bool(
         jnp.any(
             play_routes
-            & (after.route_prerequisite_kinds[0, :, 0] == int(RouteKind.PLAY))
+            & (
+                after.route_prerequisite_kinds[0, :, 0]
+                == int(hsm_types.RouteKind.PLAY)
+            )
             & (after.route_prerequisite_identity_masks[0, :, 0] == 1 << 20)
         )
     )
     assert not bool(
-        jnp.any(focus_routes & (after.route_final_kind[0] & SAVE_TWO_FLAG != 0))
+        jnp.any(
+            focus_routes
+            & (after.route_final_kind[0] & hsm_types.SAVE_TWO_FLAG != 0)
+        )
     )
     assert not bool(jnp.any(after.capacity_overflow))
 
 
 @pytest.mark.jax
 def test_collectively_known_ones_establish_delayed_play() -> None:
-    """Two ambiguous playable cards guarantee R1 without identifying a slot."""
+    """Check a delayed Play supported by jointly known ones.
 
-    authority = _authority_boundary(
+    Give the actor two cards that each allow red one or yellow one in a position
+    whose copy counts establish the needed red one. Preserve those uncertain
+    Grounded masks while requiring a direct Play clue without Prompt
+    or two Save.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (0, 5, 12, 17, 22),
@@ -167,13 +214,17 @@ def test_collectively_known_ones_establish_delayed_play() -> None:
     )
     red_or_yellow_one = jax.nn.one_hot(0, 25) + jax.nn.one_hot(5, 25)
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, :2].set(red_or_yellow_one),
+        card_knowledge=authority.card_knowledge.at[0, 0, :2].set(
+            red_or_yellow_one
+        ),
         ranks_revealed=authority.ranks_revealed.at[0, 0, :2, 0].set(1),
     )
 
     profiled = _profile_action(authority, 21)
 
-    grounded = profiled.evidence.card_note_masks[0, 0, :2, int(CardNoteKind.GROUNDED)]
+    grounded = profiled.evidence.card_note_masks[
+        0, 0, :2, int(hsm_types.CardNoteKind.GROUNDED)
+    ]
     assert grounded.tolist() == [(1 << 0) | (1 << 5)] * 2
     assert profiled.result.follows.tolist() == [[True]]
     assert profiled.result.violations.tolist() == [[False]]
@@ -186,9 +237,14 @@ def test_collectively_known_ones_establish_delayed_play() -> None:
 
 @pytest.mark.jax
 def test_collectively_known_one_still_requires_ready_candidates() -> None:
-    """Knowing some red card is R1 does not make unknown R1/R3 cards playable."""
+    """Check that uncertain readiness keeps a two Save possible.
 
-    authority = _authority_boundary(
+    Give two red-clued actor cards red-one-or-red-three knowledge and adjust the
+    discard count to require a red one somewhere. Keep both Grounded masks
+    uncertain and require the rank-two clue to retain Prompt and two-Save
+    meanings.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (0, 2, 8, 13, 24),
@@ -199,14 +255,18 @@ def test_collectively_known_one_still_requires_ready_candidates() -> None:
     )
     red_one_or_three = jax.nn.one_hot(0, 25) + jax.nn.one_hot(2, 25)
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, :2].set(red_one_or_three),
+        card_knowledge=authority.card_knowledge.at[0, 0, :2].set(
+            red_one_or_three
+        ),
         colors_revealed=authority.colors_revealed.at[0, 0, :2, 0].set(1),
         discard_pile=authority.discard_pile.at[0, 0, 0, 2].set(1),
     )
 
     profiled = _profile_action(authority, 21)
 
-    grounded = profiled.evidence.card_note_masks[0, 0, :2, int(CardNoteKind.GROUNDED)]
+    grounded = profiled.evidence.card_note_masks[
+        0, 0, :2, int(hsm_types.CardNoteKind.GROUNDED)
+    ]
     assert grounded.tolist() == [(1 << 0) | (1 << 2)] * 2
     assert profiled.result.follows.tolist() == [[True]]
     assert profiled.evidence.prompt_route.tolist() == [[True]]
@@ -215,10 +275,20 @@ def test_collectively_known_one_still_requires_ready_candidates() -> None:
 
 @pytest.mark.jax
 @pytest.mark.parametrize("owner_knows_one", [False, True])
-def test_visible_connector_requires_owner_play_readiness(owner_knows_one: bool) -> None:
-    """A visible R1 cancels the save only when Bob can already play it."""
+def test_visible_connector_requires_owner_play_readiness(
+    owner_knows_one: bool,
+) -> None:
+    """Check whether a visible connector removes the two Save.
 
-    authority = _authority_boundary(
+    Place a visible red one before the rank-two clue recipient and vary whether
+    its owner knows it is a one. Require the clue to follow in both cases,
+    retaining two Save only while the connector is not known ready.
+
+    Args:
+        owner_knows_one: Whether the connector owner knows exact red one instead
+            of red one or red two.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (2, 8, 13, 18, 23),
@@ -239,14 +309,20 @@ def test_visible_connector_requires_owner_play_readiness(owner_knows_one: bool) 
 
     assert profiled.result.follows.tolist() == [[True]]
     assert profiled.result.capacity_overflow.tolist() == [[False]]
-    assert profiled.evidence.two_save_meaning.tolist() == [[not owner_knows_one]]
+    assert profiled.evidence.two_save_meaning.tolist() == [
+        [not owner_knows_one]
+    ]
 
 
 @pytest.mark.jax
 def test_unclued_finesse_candidate_preserves_two_save() -> None:
-    """An unclued B1 supports a blue finesse while rank 2 remains a save."""
+    """Check rank and color clues beside an unclued blue-one candidate.
 
-    authority = _authority_boundary(
+    Put an unclued blue one in the intervening hand and a blue-two chop in the
+    recipient's hand. Require the rank-two clue to be a two Save and the blue
+    clue to follow as a Finesse without two Save.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (3, 8, 13, 18, 23),
@@ -269,9 +345,17 @@ def test_unclued_finesse_candidate_preserves_two_save() -> None:
 @pytest.mark.jax
 @pytest.mark.parametrize("hidden_one", [0, 5], ids=["red", "yellow"])
 def test_uncertain_hidden_connector_preserves_two_save(hidden_one: int) -> None:
-    """An unknown R1/Y1 cannot cancel a save using its hidden physical color."""
+    """Check a two Save with an uncertain hidden red-one connector.
 
-    authority = _authority_boundary(
+    Give the actor one rank-clued card that could be red one or yellow one and
+    vary its actual identity. Require the rank-two clue to retain two Save
+    without Prompt or overflow in either deal.
+
+    Args:
+        hidden_one: Physical identity of the hidden card: zero for red one or
+            five for yellow one.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (hidden_one, 2, 12, 17, 22),
@@ -282,7 +366,9 @@ def test_uncertain_hidden_connector_preserves_two_save(hidden_one: int) -> None:
     )
     red_or_yellow_one = jax.nn.one_hot(0, 25) + jax.nn.one_hot(5, 25)
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(red_or_yellow_one),
+        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
+            red_or_yellow_one
+        ),
         ranks_revealed=authority.ranks_revealed.at[0, 0, 0, 0].set(1),
     )
 
@@ -296,9 +382,13 @@ def test_uncertain_hidden_connector_preserves_two_save(hidden_one: int) -> None:
 
 @pytest.mark.jax
 def test_delayed_play_preserves_other_recipient_save_identities() -> None:
-    """Bob keeps R2 as delayed Play and other colors as possible 2 Saves."""
+    """Check that a delayed red-two Play keeps the other two Saves.
 
-    authority = _authority_boundary(
+    Give the actor exact red-one knowledge and apply a rank-two clue to the next
+    player. Keep every two in the focus's Grounded mask, with only red two
+    marked Play and the remaining twos marked two Save.
+    """
+    authority = semantic_cases.authority_boundary(
         3,
         {
             0: (0, 2, 3, 14, 19),
@@ -308,11 +398,13 @@ def test_delayed_play_preserves_other_recipient_save_identities() -> None:
         fireworks=(0, 0, 0, 0, 0),
     )
     authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(jax.nn.one_hot(0, 25)),
+        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
+            jax.nn.one_hot(0, 25)
+        ),
         ranks_revealed=authority.ranks_revealed.at[0, 0, 0, 0].set(1),
     )
-    machine = HSM(Topology.standard(3))
-    after = _after_clue(authority, target=1, rank=1)
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    after = semantic_cases.after_clue(authority, target=1, rank=1)
     update = machine.step_selected(
         machine.initialize(authority),
         authority,
@@ -329,6 +421,9 @@ def test_delayed_play_preserves_other_recipient_save_identities() -> None:
     red_two = 1 << 1
     assert update.follows.tolist() == [True]
     assert update.capacity_overflow.tolist() == [False]
-    assert int(bob_focus[int(CardNoteKind.GROUNDED)]) == rank_twos
-    assert int(bob_focus[int(CardNoteKind.PLAY)]) == red_two
-    assert int(bob_focus[int(CardNoteKind.TWO_SAVE)]) == rank_twos ^ red_two
+    assert int(bob_focus[int(hsm_types.CardNoteKind.GROUNDED)]) == rank_twos
+    assert int(bob_focus[int(hsm_types.CardNoteKind.PLAY)]) == red_two
+    assert (
+        int(bob_focus[int(hsm_types.CardNoteKind.TWO_SAVE)])
+        == rank_twos ^ red_two
+    )

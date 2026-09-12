@@ -1,4 +1,12 @@
-"""Observer-relative play meanings and known-playable evidence."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Find the reasons a card can be played under the conventions.
+
+Read each card's possible identities and stored Play, Prompt, Finesse, and Good
+Touch meanings. Use them to check immediate plays, choose response priority, and
+find established Plays that can support a later connection.
+"""
 
 from __future__ import annotations
 
@@ -7,23 +15,28 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .card_notes import gather_card_values
-from .good_touch_semantics import GoodTouchContext
-from .types import (
-    IDENTITY_BITS,
-    IDENTITY_COLORS,
-    IDENTITY_RANKS,
-    MAX_CARDS,
-    NUM_IDENTITIES,
-    CardNoteKind,
-    RouteKind,
-    _PreAction,
-    _SafeProjection,
-)
+from obl.obl_train.conventions.h_group import good_touch_semantics
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import identity_masks
+from obl.obl_train.conventions.h_group import route_state
 
 
 class PlayReasons(NamedTuple):
-    """Independent reasons attached to one or more current cards."""
+    """Store the separate reasons a current card can be played.
+
+    Keep known playability, direct Play, Prompt, Finesse, and playable Good
+    Touch as separate flags. Later rules can combine ordinary reasons while
+    still giving Prompt and Finesse responses their required priority.
+
+    Attributes:
+        known_playable: Whether support is nonempty, entirely playable, and
+            contains no Trash identity.
+        direct: Whether an active direct Play prescription is ready.
+        prompt: Whether a current Prompt candidate is ready.
+        finesse: Whether a current Finesse candidate is ready.
+        good_touch_playable: Whether a Good Touch meaning establishes a playable
+            card.
+    """
 
     known_playable: jax.Array
     direct: jax.Array
@@ -33,65 +46,149 @@ class PlayReasons(NamedTuple):
 
 
 class ResponsePriority(NamedTuple):
-    """Current Prompt/Finesse obligations in one safe view."""
+    """Record whether the actor should answer a Prompt or a Finesse.
+
+    Keep a flag for an available Prompt and a flag for an available Finesse.
+    When the hand has both kinds of ready response, the Prompt takes priority
+    and the Finesse flag is false.
+
+    Attributes:
+        prompt: Whether the acting player must answer an active Prompt.
+        finesse: Whether Finesse is required in the absence of a Prompt.
+    """
 
     prompt: jax.Array
     finesse: jax.Array
 
 
-def _known_playable(view: _SafeProjection, masks: jax.Array) -> jax.Array:
-    """Return whether every supported identity can play immediately."""
+def _known_playable(
+    view: hsm_types.SafeProjection, masks: jax.Array
+) -> jax.Array:
+    """Check whether every possible identity can be played now.
 
-    supported = (masks[..., None] & IDENTITY_BITS) != 0
-    playable = view.public_fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
+    Compare each possible identity with the next rank needed on its firework
+    stack. Return true only when the card has at least one possible identity and
+    all of them are immediately playable.
+
+    Args:
+        view: Flattened safe views with firework heights for each row.
+        masks: Packed uint32 identity masks shaped [rows, ...] for those views.
+
+    Returns:
+        Boolean flags with the same shape as masks; empty support is false.
+    """
+    supported = (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
+    playable = (
+        view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
+        == hsm_types.IDENTITY_RANKS
+    )
     playable = playable.reshape(
         (playable.shape[0],) + (1,) * (masks.ndim - 1) + (playable.shape[1],)
     )
     return jnp.any(supported, axis=-1) & jnp.all(~supported | playable, axis=-1)
 
 
-def play_reasons(view: _SafeProjection, card_ids: jax.Array) -> PlayReasons:
-    """Return belief- and convention-derived reasons for current cards."""
+def play_reasons(
+    view: hsm_types.SafeProjection, card_ids: jax.Array
+) -> PlayReasons:
+    """Read the current reasons to play each requested card.
 
-    beliefs = gather_card_values(
+    Look up the card's possible identities, convention notes, and ready
+    responses. Check whether all its identities are playable without Trash
+    support, read ready Play, Prompt, and Finesse flags, and check whether its
+    Good Touch identities are all playable.
+
+    Args:
+        view: Safe views with flattened leading rows and current card notes.
+        card_ids: Stable Card IDs shaped [rows, ...], matching the view rows.
+
+    Returns:
+        PlayReasons with Boolean fields shaped like card_ids. Known playability
+        requires nonempty, entirely playable support with no Trash identity;
+        ready Route and Good Touch reasons are reported independently.
+    """
+    beliefs = route_state.gather_card_values(
         view.hand_card_ids, view.semantic_identity_masks, card_ids
     )
-    notes = gather_card_values(view.hand_card_ids, view.card_notes.masks, card_ids)
-    ready = gather_card_values(
+    notes = route_state.gather_card_values(
+        view.hand_card_ids, view.card_notes.masks, card_ids
+    )
+    ready = route_state.gather_card_values(
         view.hand_card_ids, view.card_notes.ready_masks, card_ids
     )
     return PlayReasons(
         known_playable=_known_playable(view, beliefs)
-        & ((beliefs & notes[..., int(CardNoteKind.TRASH)]) == 0),
+        & ((beliefs & notes[..., int(hsm_types.CardNoteKind.TRASH)]) == 0),
         direct=ready[..., 0] != 0,
         prompt=ready[..., 1] != 0,
         finesse=ready[..., 2] != 0,
         good_touch_playable=_known_playable(
-            view, notes[..., int(CardNoteKind.GOOD_TOUCH)]
+            view, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
         ),
     )
 
 
-def response_priority(view: _SafeProjection, actor: jax.Array) -> ResponsePriority:
-    """Return the response required from each acting player."""
+def response_priority(
+    view: hsm_types.SafeProjection, actor: jax.Array
+) -> ResponsePriority:
+    """Choose Prompt before Finesse for each actor's hand.
 
+    Read the ready responses on the actor's cards. Report a Prompt if any card
+    has one; otherwise report a Finesse if any card has a ready Finesse
+    response.
+
+    Args:
+        view: Flattened safe views with ready masks indexed by row, seat, and
+            slot.
+        actor: Acting Seat IDs shaped [rows], one for each view.
+
+    Returns:
+        ResponsePriority containing [rows] Boolean flags. A ready Prompt takes
+        precedence over Finesse within the same row.
+    """
     rows = jnp.arange(actor.shape[0])
     ready = view.card_notes.ready_masks[rows, actor]
-    prompt_lane = int(RouteKind.PROMPT) - int(RouteKind.PLAY)
-    finesse_lane = int(RouteKind.FINESSE) - int(RouteKind.PLAY)
+    prompt_lane = int(hsm_types.RouteKind.PROMPT) - int(
+        hsm_types.RouteKind.PLAY
+    )
+    finesse_lane = int(hsm_types.RouteKind.FINESSE) - int(
+        hsm_types.RouteKind.PLAY
+    )
     prompt = jnp.any(ready[..., prompt_lane] != 0, axis=-1)
     finesse = ~prompt & jnp.any(ready[..., finesse_lane] != 0, axis=-1)
     return ResponsePriority(prompt, finesse)
 
 
 def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
-    """Return whether an ordinary play has an established justification."""
+    """Check whether a card has an ordinary reason to be played.
 
+    Combine direct Play, playable Good Touch, and known-playable flags. A card
+    has ordinary play support when any of those three reasons is present.
+
+    Args:
+        reasons: Boolean play reasons sharing one query shape.
+
+    Returns:
+        Boolean flags in that shape, excluding Prompt and Finesse as independent
+        justifications.
+    """
     return reasons.direct | reasons.good_touch_playable | reasons.known_playable
 
 
 class EstablishedPlayProof(NamedTuple):
-    """Owner guarantees and card eligibility for established Play dependencies."""
+    """Store owners and cards that can supply an established Play.
+
+    Keep owner-level identity flags for plays that are ready now and for Play
+    meanings that are still waiting. Also keep the eligible identities for each
+    card so a later connection can choose a supplier with the required evidence.
+
+    Attributes:
+        ready: Owner identity guarantees from currently justified ordinary
+            plays.
+        retained: Owner guarantees including waiting established Play meanings.
+        retained_card_masks: Identity-specific established Play eligibility for
+            each card.
+    """
 
     ready: jax.Array
     retained: jax.Array
@@ -99,26 +196,52 @@ class EstablishedPlayProof(NamedTuple):
 
 
 def _owner_play_membership(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    context: GoodTouchContext,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    context: good_touch_semantics.GoodTouchContext,
     eligible: jax.Array,
 ) -> jax.Array:
-    """Prove owner identity guarantees with a supplied card-identity eligibility."""
+    """Check which identities each owner can supply as eligible plays.
 
-    hands = summary.hand_card_ids
+    Look for gotten cards known to be an eligible copy of each identity. For the
+    actor's hidden hand, also accept an identity that must be present when every
+    gotten card that could supply it is eligible. Combine these results by
+    owner.
+
+    Args:
+        view: Flattened safe views for the current action interpretations.
+        pre: Matching action inputs identifying the acting seat.
+        context: Good Touch context containing actor-required supplier
+            identities.
+        eligible: Boolean eligibility shaped [rows, players * hand_size, 25].
+
+    Returns:
+        Boolean guarantees shaped [rows, players, 25]. An exactly identified
+        eligible gotten card suffices for any owner. Otherwise, an actor
+        guarantee requires at least one gotten supplier of a required identity
+        and eligibility for every gotten supplier option.
+    """
+    hands = view.hand_card_ids
     cards = hands.reshape(hands.shape[0], -1)
     batch = jnp.arange(cards.shape[0], dtype=jnp.int32)[:, None]
-    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
-    gotten = (cards >= 0) & summary.gotten[batch, safe_cards]
-    domains = summary.subject_identity_masks[batch, safe_cards]
-    membership = (domains[..., None] & IDENTITY_BITS) != 0
-    exact = gotten[..., None] & eligible & (domains[..., None] == IDENTITY_BITS)
-    exact = jnp.any(exact.reshape(hands.shape + (NUM_IDENTITIES,)), axis=2)
+    safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
+    gotten = (cards >= 0) & view.gotten[batch, safe_cards]
+    domains = view.subject_identity_masks[batch, safe_cards]
+    membership = (domains[..., None] & hsm_types.IDENTITY_BITS) != 0
+    exact = (
+        gotten[..., None]
+        & eligible
+        & (domains[..., None] == hsm_types.IDENTITY_BITS)
+    )
+    exact = jnp.any(
+        exact.reshape(hands.shape + (hsm_types.NUM_IDENTITIES,)), axis=2
+    )
     owners = jnp.repeat(jnp.arange(hands.shape[1]), hands.shape[2])
     actor_cards = owners[None, :] == pre.actor[:, None]
     actor_options = gotten[..., None] & actor_cards[..., None] & membership
-    required = (context.actor_required_identity_mask[:, None] & IDENTITY_BITS) != 0
+    required = (
+        context.actor_required_identity_mask[:, None] & hsm_types.IDENTITY_BITS
+    ) != 0
     # Every possible hidden supplier must carry the relevant play evidence;
     # a single visible or independently identified card suffices otherwise.
     actor_proven = (
@@ -131,44 +254,74 @@ def _owner_play_membership(
 
 
 def established_play_membership(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    context: GoodTouchContext,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    context: good_touch_semantics.GoodTouchContext,
 ) -> EstablishedPlayProof:
-    """Separate ready ordinary plays from established waiting Play meanings."""
+    """Find ready plays and Play meanings that can support later cards.
 
-    cards = summary.hand_card_ids.reshape(summary.hand_card_ids.shape[0], -1)
-    ready = ordinary_play_supported(play_reasons(summary, cards))
-    ready = jnp.broadcast_to(ready[..., None], ready.shape + (NUM_IDENTITIES,))
-    notes = gather_card_values(summary.hand_card_ids, summary.card_notes.masks, cards)
-    play_masks = notes[..., int(CardNoteKind.PLAY)]
-    retained = ready | ((play_masks[..., None] & IDENTITY_BITS) != 0)
+    Check ordinary play reasons for every current card. Add stored Play
+    identities to include meanings that are not ready yet. Prove which
+    identities each owner can supply under both sets of choices and keep the
+    eligible identities for each card.
+
+    Args:
+        view: Flattened safe views containing current card support and notes.
+        pre: Matching action inputs identifying the acting seat.
+        context: Prepared Good Touch context for the same views and actions.
+
+    Returns:
+        EstablishedPlayProof with ready and retained guarantees shaped [rows,
+        players, 25], plus retained uint32 card masks shaped [rows, players,
+        hand_size]. Waiting Play notes contribute only to retained support.
+    """
+    cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
+    ready = ordinary_play_supported(play_reasons(view, cards))
+    ready = jnp.broadcast_to(
+        ready[..., None], ready.shape + (hsm_types.NUM_IDENTITIES,)
+    )
+    notes = route_state.gather_card_values(
+        view.hand_card_ids, view.card_notes.masks, cards
+    )
+    play_masks = notes[..., int(hsm_types.CardNoteKind.PLAY)]
+    retained = ready | ((play_masks[..., None] & hsm_types.IDENTITY_BITS) != 0)
     return EstablishedPlayProof(
-        ready=_owner_play_membership(summary, pre, context, ready),
-        retained=_owner_play_membership(summary, pre, context, retained),
-        retained_card_masks=jnp.bitwise_or.reduce(
-            jnp.where(retained, IDENTITY_BITS, jnp.uint32(0)), axis=-1
-        ).reshape(summary.hand_card_ids.shape),
+        ready=_owner_play_membership(view, pre, context, ready),
+        retained=_owner_play_membership(view, pre, context, retained),
+        retained_card_masks=identity_masks.pack_membership(retained).reshape(
+            view.hand_card_ids.shape
+        ),
     )
 
 
 def established_two_play_lanes(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    context: GoodTouchContext,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    context: good_touch_semantics.GoodTouchContext,
 ) -> jax.Array:
-    """Return rank-two identities with an established playable predecessor."""
+    """Find twos whose ones already have a supported play.
 
+    Find identities that an owner can supply as a ready established Play. Keep
+    ones whose color stack has not started, then mark the two of each of those
+    colors.
+
+    Args:
+        view: Flattened safe views with public firework heights.
+        pre: Action inputs aligned with the view rows.
+        context: Prepared Good Touch context for those action interpretations.
+
+    Returns:
+        Boolean flags shaped [rows, 25]. Only rank twos whose rank one is
+        established and whose firework has not started can be true.
+    """
     established = jnp.any(
-        established_play_membership(summary, pre, context).ready, axis=1
+        established_play_membership(view, pre, context).ready, axis=1
     )
     ready_ones = (
         established
-        & (IDENTITY_RANKS == 0)
-        & (summary.public_fireworks[:, IDENTITY_COLORS] == 0)
+        & (hsm_types.IDENTITY_RANKS == 0)
+        & (view.public_fireworks[:, hsm_types.IDENTITY_COLORS] == 0)
     )
-    predecessor_mask = jnp.bitwise_or.reduce(
-        jnp.where(ready_ones, IDENTITY_BITS, jnp.uint32(0)), axis=1
-    )
+    predecessor_mask = identity_masks.pack_membership(ready_ones)
     successor_mask = predecessor_mask << jnp.uint32(1)
-    return (successor_mask[:, None] & IDENTITY_BITS) != 0
+    return (successor_mask[:, None] & hsm_types.IDENTITY_BITS) != 0

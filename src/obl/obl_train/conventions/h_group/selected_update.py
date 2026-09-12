@@ -1,45 +1,63 @@
-"""Atomic accepted-clue insertion and selected-transition lifecycle."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Update convention state after the one action actually taken.
+
+Advance existing Routes and Early Game, retain accepted clue information, and
+add the meanings of following clues. Update card locations and observer
+interpretations, keep Capacity Overflow when an update cannot fit, and replace
+finished games with reset state.
+"""
 
 from __future__ import annotations
 
-from functools import partial
+import functools
 from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 
-from .authority import _initialize_state
-from .clue_update import (
-    _retain_literal_clue_knowledge,
-    apply_following_clue,
-    prepare_following_clue_variants,
-)
-from .perspective_state import (
-    advance_variant_hands,
-    clear_good_touch_cards,
-    condition_revealed_variants,
-    merge_variants,
-    restrict_variant_guards,
-    retain_variants,
-)
-from .relationship_lifecycle import advance_route_lifecycle, retract_impossible_routes
-from .topology import Topology
-from .types import MAX_CARDS, MAX_OBSERVER_VARIANTS, HSMState, _PreAction
+from obl.obl_train.conventions.h_group import authority
+from obl.obl_train.conventions.h_group import batching
+from obl.obl_train.conventions.h_group import clue_update
+from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import observer_state
+from obl.obl_train.conventions.h_group import relationship_lifecycle
 
 if TYPE_CHECKING:
-    from .machine import HSM, _ClassificationWork
+    from obl.obl_train.conventions.h_group import semantic_model
 
 
-def _overflow_by_outer(work: _ClassificationWork, num_players: int) -> jax.Array:
-    """Reduce selected capacity failures for each outer observer."""
+def _overflow_by_outer(
+    work: semantic_model.ClassificationWork, num_players: int
+) -> jax.Array:
+    """Check which observers ran out of space for the selected action.
 
+    Group active interpretations by their outer observer. For each observer,
+    report an existing view overflow or a focused, touching clue whose meaning
+    could not fit in the available capacity.
+
+    Args:
+        work: Selected-action classification with shape [B, 1, V].
+        num_players: Number P of physical observer seats.
+
+    Returns:
+        Boolean [B, P] failures. Active variants contribute existing view
+        overflow or failed capacity analysis for a touched, focused action.
+        Observers without applicable active variants contribute false.
+    """
     variant = work.variants
     active = variant.pre.active.reshape(work.shape)[:, 0]
     outer = variant.pre.view.outer_observer.reshape(work.shape)[:, 0]
     players = jnp.arange(num_players, dtype=jnp.int8)
     applies = active[:, None, :] & (outer[:, None, :] == players[None, :, None])
-    focused = (variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0) & jnp.any(
-        variant.pre.touched_card_mask.reshape(work.shape + (MAX_CARDS,))[:, 0],
+    focused = (
+        variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0
+    ) & jnp.any(
+        variant.pre.touched_card_mask.reshape(
+            work.shape + (hsm_types.MAX_CARDS,)
+        )[:, 0],
         axis=2,
     )
     capacity_ok = variant.analysis.capacity_ok.reshape(work.shape)[:, 0]
@@ -55,39 +73,75 @@ def _gather_selected_variant(
     batch_size: int,
     variants: int,
 ) -> object:
-    """Gather one possibly different selected parent in each game lane."""
+    """Choose one parent interpretation per game from a state tree.
 
+    Visit each array in the flattened tree and restore its separate game and
+    interpretation dimensions. Select the requested parent for each game and
+    return the selected arrays in the same tree structure.
+
+    Args:
+        tree: PyTree whose array leaves have leading dimension B*V.
+        parent: In-range selected parent indices shaped [B].
+        batch_size: Number B of games represented in tree.
+        variants: Number V of variants per game.
+
+    Returns:
+        The same PyTree structure with each array's first axis reduced to B,
+        preserving trailing dimensions and non-array empty tree nodes.
+    """
     batch = jnp.arange(batch_size, dtype=jnp.int32)
 
     def select(value: jax.Array) -> jax.Array:
-        """Select one parent row for each game."""
+        """Take one parent interpretation from each game's array values.
 
+        Reshape the leading rows into games and interpretations while keeping
+        the remaining dimensions. Use the captured parent index for each game to
+        select its values.
+
+        Args:
+            value: Array shaped [B*V, ...] using the enclosing game/variant
+                counts.
+
+        Returns:
+            An array shaped [B, ...] using the enclosing per-game parent
+            indices.
+        """
         reshaped = value.reshape((batch_size, variants) + value.shape[1:])
         return reshaped[batch, parent]
 
     return jax.tree.map(select, tree)
 
 
-def advance_early_game(state: HSMState, transition: object) -> HSMState:
-    """Advance the public phase using only an accepted unclued-card discard.
+def advance_early_game(
+    state: hsm_types.HSMState, transition: object
+) -> hsm_types.HSMState:
+    """End Early Game after an accepted discard of an unclued card.
+
+    Read the transition's discarded_unclued flag for each game. Clear Early Game
+    where that event occurred and keep its current value elsewhere, so a game
+    that has left Early Game stays out of it.
 
     Args:
-        state: Current persistent convention state.
-        transition: Public facts from the actual authority transition.
+        state: Batched persistent state with early_game_active shaped [B].
+        transition: Public transition with acceptance-gated discarded_unclued
+            flags shaped [B].
 
     Returns:
-        State with Early Game ended independently of convention inference.
+        A new state whose Early Game flag is cleared for those discards and
+        never reenabled. Other fields are retained; convention interpretations
+        of the discarded card do not affect this public phase change.
     """
     return state.replace(
-        early_game_active=state.early_game_active & ~transition.discarded_unclued
+        early_game_active=state.early_game_active
+        & ~transition.discarded_unclued
     )
 
 
 def _apply_clue_group(
     item: int,
-    current: HSMState,
+    current: hsm_types.HSMState,
     *,
-    work: _ClassificationWork,
+    work: semantic_model.ClassificationWork,
     flat_memberships: jax.Array,
     group_count: int,
     touch_identity_masks: jax.Array,
@@ -95,9 +149,33 @@ def _apply_clue_group(
     recipient_masks: jax.Array,
     follows: jax.Array,
     ordered: jax.Array,
-) -> HSMState:
-    """Apply one prepared clue group using its parent variant's meanings."""
+) -> hsm_types.HSMState:
+    """Apply one clue meaning group using its parent interpretation.
 
+    Read this group's ordered entry and identify its parent interpretation.
+    Gather the parent's clue analysis, recipient identities, and touch
+    identities. Apply the group's memberships and restrictions only for a valid
+    entry with an active parent when the actor classified the action as
+    following.
+
+    Args:
+        item: Scalar loop index into the final axis of ordered.
+        current: Batched state carrying previous groups' updates.
+        work: Selected-action classification with shape [B, 1, V].
+        flat_memberships: Allocated uint32 child bitsets shaped [B, V*G].
+        group_count: Number G of groups per parent variant.
+        touch_identity_masks: Useful-touch masks shaped [B*V, G, H].
+        filters: Focus identity filters shaped [B, V, G].
+        recipient_masks: Recipient-hand support shaped [B*V, H].
+        follows: Boolean parent-following flags shaped [B, V].
+        ordered: Child indices shaped [B, MAX_OBSERVER_VARIANTS], with V*G
+            sentinels for unused entries.
+
+    Returns:
+        A new state with this child's trusted facts inserted. Sentinel entries
+        are disabled; storage failures are recorded for the caller's rollback.
+        This function is the state-carry body of a bounded JAX fori_loop.
+    """
     batch_size, _, variants = work.shape
     batch = jnp.arange(batch_size, dtype=jnp.int32)
     candidate = ordered[:, item]
@@ -105,15 +183,19 @@ def _apply_clue_group(
     safe_candidate = jnp.where(valid, candidate, 0)
     parent = safe_candidate // group_count
     group = safe_candidate % group_count
-    pre = _gather_selected_variant(work.variants.pre, parent, batch_size, variants)
+    pre = _gather_selected_variant(
+        work.variants.pre, parent, batch_size, variants
+    )
     analysis = _gather_selected_variant(
         work.variants.analysis, parent, batch_size, variants
     )
-    recipient = _gather_selected_variant(recipient_masks, parent, batch_size, variants)
+    recipient = _gather_selected_variant(
+        recipient_masks, parent, batch_size, variants
+    )
     touches = _gather_selected_variant(
         touch_identity_masks, parent, batch_size, variants
     )
-    return apply_following_clue(
+    return clue_update.apply_following_clue(
         current,
         pre,
         analysis,
@@ -126,25 +208,46 @@ def _apply_clue_group(
 
 
 def _apply_following_views(
-    state: HSMState,
-    work: _ClassificationWork,
+    state: hsm_types.HSMState,
+    work: semantic_model.ClassificationWork,
     selected_accepted: jax.Array,
     selected_follows: jax.Array,
-    topology: Topology,
-) -> HSMState:
-    """Insert actor-trusted clue semantics into each grounded outer view."""
+    topology: game_topology.Topology,
+) -> hsm_types.HSMState:
+    """Add a following clue's meanings to the participating views.
 
+    Find the active observer views for the accepted action and use the same
+    actor-level Follow decision in each view. Prepare their new clue
+    interpretations, sort the nonempty meaning groups, and apply each group
+    using its parent's analysis.
+
+    Args:
+        state: Batched state after existing Route lifecycle updates.
+        work: Selected-action classification with shape [B, 1, V], including
+            exact literal and semantic child projections.
+        selected_accepted: Boolean authority acceptance flags shaped [B].
+        selected_follows: Boolean actor-following decisions shaped [B].
+        topology: Static geometry supplying the valid observer seat range.
+
+    Returns:
+        A new state after literal conditioning, atomic child allocation, and
+        insertion of each allocated child's compact meanings. Inactive or
+        invalid observers do not participate. Storage failures set overflow;
+        the enclosing selected update decides whole-update rollback.
+    """
     batch_size, _, variants = work.shape
     flat_pre = work.variants.pre
     flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
     flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
     valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
     flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
-    flat_accepted = selected_accepted[flat_batch] & valid_outer & flat_pre.active
+    flat_accepted = (
+        selected_accepted[flat_batch] & valid_outer & flat_pre.active
+    )
     clue_projection = work.variants.clue_projection
     follows = flat_follows.reshape(batch_size, variants)
     prepared, memberships, filters, recipient_masks, touch_identity_masks = (
-        prepare_following_clue_variants(
+        clue_update.prepare_following_clue_variants(
             state,
             flat_pre,
             clue_projection,
@@ -159,9 +262,9 @@ def _apply_following_views(
     ordered = jnp.sort(
         jnp.where(flat_memberships != 0, candidates[None, :], candidate_count),
         axis=1,
-    )[:, :MAX_OBSERVER_VARIANTS]
+    )[:, : hsm_types.MAX_OBSERVER_VARIANTS]
 
-    apply = partial(
+    apply = functools.partial(
         _apply_clue_group,
         work=work,
         flat_memberships=flat_memberships,
@@ -172,71 +275,119 @@ def _apply_following_views(
         follows=follows,
         ordered=ordered,
     )
-    return jax.lax.fori_loop(0, MAX_OBSERVER_VARIANTS, apply, prepared)
+    return jax.lax.fori_loop(
+        0, hsm_types.MAX_OBSERVER_VARIANTS, apply, prepared
+    )
 
 
-def _select_lanes(
-    choose: jax.Array, selected: HSMState, otherwise: HSMState
-) -> HSMState:
-    """Select complete persistent states independently by game lane."""
-
-    def select(left: jax.Array, right: jax.Array) -> jax.Array:
-        """Choose all fields from the same complete game state."""
-
-        mask = choose.reshape((choose.shape[0],) + (1,) * (left.ndim - 1))
-        return jnp.where(mask, left, right)
-
-    return jax.tree.map(select, selected, otherwise)
-
-
-def _advance_selected_registry(
-    machine: "HSM",
-    state: HSMState,
-    semantic: HSMState,
+def advance_selected_registry(
+    machine: semantic_model.HSM,
+    state: hsm_types.HSMState,
+    semantic: hsm_types.HSMState,
     transition: object,
     actor: jax.Array,
     selected_legal: jax.Array,
     reset_mask: jax.Array,
     authority_after: object,
-) -> HSMState:
-    """Advance public card storage, reclaim semantics, and apply reset."""
+) -> hsm_types.HSMState:
+    """Update current card locations and reset finished games.
 
-    advanced = advance_variant_hands(
+    Move observer hand restrictions after the card leaves or a new card is
+    drawn, then store the new card IDs. Clear meanings for removed cards, remove
+    impossible Routes, and merge matching interpretations. Keep the old state
+    for illegal actions and use fresh initialized state for reset games.
+
+    Args:
+        machine: HSM supplying static topology and Route capacity for resets.
+        state: Original pre-transition state, retained for illegal selections.
+        semantic: State after selected semantic and public lifecycle updates.
+        transition: Public transition with next hand IDs and owner knowledge.
+        actor: Acting seats shaped [B].
+        selected_legal: Boolean [B] flags accepting the advanced state.
+        reset_mask: Boolean [B] flags requesting fresh state after advancement.
+        authority_after: Authority boundary supplying initialization data for
+            reset lanes; those lanes must already represent their new game.
+
+    Returns:
+        A new state with guard compaction, new hand IDs, public restrictions,
+        removed-card cleanup, impossible-Route retraction, and variant merging.
+        Illegal lanes keep state; reset lanes override either outcome with a
+        fresh initialize_state projection from authority_after.
+    """
+    advanced = observer_state.advance_variant_hands(
         semantic,
         actor=actor,
         removed_slot=transition.removed_slot,
         drew=transition.drawn_card_id >= 0,
         accepted=transition.accepted,
     ).replace(hand_card_ids=transition.next_hand_card_ids)
-    advanced = restrict_variant_guards(advanced, transition.owner_identity_masks)
-    advanced = clear_good_touch_cards(advanced, transition.removed_card_id)
-    advanced = retract_impossible_routes(advanced)
-    advanced = merge_variants(advanced, MAX_OBSERVER_VARIANTS)
-    advanced = _select_lanes(selected_legal, advanced, state)
-    reset_state = _initialize_state(
+    advanced = observer_state.restrict_variant_guards(
+        advanced, transition.owner_identity_masks
+    )
+    advanced = observer_state.clear_good_touch_cards(
+        advanced, transition.removed_card_id
+    )
+    advanced = relationship_lifecycle.retract_impossible_routes(advanced)
+    advanced = observer_state.merge_variants(
+        advanced, hsm_types.MAX_OBSERVER_VARIANTS
+    )
+    advanced = batching.select_lanes(selected_legal, advanced, state)
+    reset_state = authority.initialize_state(
         authority_after, machine.topology, machine.route_capacity
     )
-    return _select_lanes(reset_mask, reset_state, advanced)
+    return batching.select_lanes(reset_mask, reset_state, advanced)
 
 
-def _retain_live_variants(state: HSMState, work: _ClassificationWork) -> HSMState:
-    """Reclaim infeasible observer frames before any selected-state allocation."""
+def _retain_live_variants(
+    state: hsm_types.HSMState, work: semantic_model.ClassificationWork
+) -> hsm_types.HSMState:
+    """Remove observer interpretations that the action check ruled out.
 
+    Identify which stored interpretation slots are in use. Keep unused slots and
+    interpretations still marked possible by the current projection, then clear
+    the active interpretations that no longer have a valid meaning.
+
+    Args:
+        state: Batched state containing the classified observer variants.
+        work: Selected-action classification with [B, V] variant_live flags.
+
+    Returns:
+        A new state with occupied but non-live variants and their memberships
+        removed. Unoccupied slots and variants beyond work.shape[2] are kept.
+    """
     live = state.variant_outer[:, : work.shape[2]] >= 0
-    return retain_variants(state, ~live | work.views.variant_live, work.shape[2])
+    return observer_state.retain_variants(
+        state, ~live | work.views.variant_live, work.shape[2]
+    )
 
 
-def _prepare_selected_clue_state(
-    state: HSMState, work: _ClassificationWork, accepted: jax.Array
-) -> HSMState:
-    """Reclaim old and literally contradicted frames before clue allocation."""
+def prepare_selected_clue_state(
+    state: hsm_types.HSMState,
+    work: semantic_model.ClassificationWork,
+    accepted: jax.Array,
+) -> hsm_types.HSMState:
+    """Keep accepted literal clue information after removing bad views.
 
+    Remove observer interpretations already shown to be impossible. Select the
+    active rows for accepted clue actions and retain their literal clue
+    information, even when no convention meaning is added.
+
+    Args:
+        state: Batched state at the classified selected-action boundary.
+        work: Selected-action classification with shape [B, 1, V].
+        accepted: Boolean authority acceptance flags shaped [B].
+
+    Returns:
+        A new state with infeasible existing observers reclaimed and literal
+        clue guards applied through retain_literal_clue_knowledge. Accepted,
+        active clue rows control retraction; no semantic child is allocated.
+    """
     pre = work.variants.pre
     accepted_rows = jnp.broadcast_to(
         accepted[:, None], work.views.variant_active.shape
     ).reshape(-1)
     clues = accepted_rows & pre.active & (pre.action_kind >= 2)
-    prepared, _ = _retain_literal_clue_knowledge(
+    prepared, _ = clue_update.retain_literal_clue_knowledge(
         _retain_live_variants(state, work),
         pre,
         work.variants.clue_projection,
@@ -246,13 +397,30 @@ def _prepare_selected_clue_state(
     return prepared
 
 
-def _selected_lifecycle(
-    state: HSMState,
-    work: _ClassificationWork,
+def selected_lifecycle(
+    state: hsm_types.HSMState,
+    work: semantic_model.ClassificationWork,
     transition: object,
-) -> tuple[HSMState, _PreAction]:
-    """Advance existing routes and Early Game facts for the selected action."""
+) -> tuple[hsm_types.HSMState, hsm_types.PreAction]:
+    """Advance existing Routes and Early Game for the selected action.
 
+    Read the common actor and action fields from the first interpretation in
+    each game. Remove impossible interpretations, update Routes using each
+    view's selected candidates, and end Early Game when the public transition
+    calls for it. Return the updated state and the selected action fields.
+
+    Args:
+        state: Batched state at the selected-action boundary.
+        work: Selected-action classification with shape [B, 1, V], including
+            effective candidates and feasible variant flags.
+        transition: Public consequences of that selected authority step.
+
+    Returns:
+        A tuple (lifecycle_state, selected_pre). lifecycle_state removes
+        infeasible variants and updates Route lifecycle and Early Game.
+        selected_pre is a PreAction with [B] rows gathered from variant zero
+        for its variant-independent action fields; its view need not be active.
+    """
     batch_size = state.hand_card_ids.shape[0]
     selected_pre = _gather_selected_variant(
         work.variants.pre,
@@ -261,7 +429,7 @@ def _selected_lifecycle(
         work.shape[2],
     )
     working = _retain_live_variants(state, work)
-    lifecycle = advance_route_lifecycle(
+    lifecycle = relationship_lifecycle.advance_route_lifecycle(
         working,
         selected_pre.actor,
         selected_pre.action_kind,
@@ -274,16 +442,36 @@ def _selected_lifecycle(
     return lifecycle, selected_pre
 
 
-def _advance_selected_meanings(
-    state: HSMState,
-    work: _ClassificationWork,
+def advance_selected_meanings(
+    state: hsm_types.HSMState,
+    work: semantic_model.ClassificationWork,
     transition: object,
-    topology: Topology,
+    topology: game_topology.Topology,
     variant_limit: int,
-) -> tuple[HSMState, jax.Array, jax.Array]:
-    """Advance trusted meanings atomically and retain allocation failures."""
+) -> tuple[hsm_types.HSMState, jax.Array, jax.Array]:
+    """Apply selected-action meanings and record any capacity failure.
 
-    lifecycle, selected_pre = _selected_lifecycle(state, work, transition)
+    Advance existing Routes and Early Game, then add accepted following-clue
+    meanings and restrict interpretations using the revealed card. Check all
+    observers for capacity failures. If the update cannot fit, keep only the
+    lifecycle changes and retain a sticky Capacity Overflow flag.
+
+    Args:
+        state: Batched pre-transition state aligned with work.
+        work: Selected-action classification with shape [B, 1, V].
+        transition: Public consequences of the actual selected action.
+        topology: Static game geometry matching work and state.
+        variant_limit: Number V of observer frames in the reveal projection.
+
+    Returns:
+        A tuple (semantic_state, actor, allocation_failed). actor is int32 [B]
+        and allocation_failed is boolean [B]. The state includes public
+        lifecycle, trusted clue insertion, and reveal conditioning. Any new
+        allocation or classification capacity failure rolls semantic updates
+        back to the public lifecycle state for that game and sets sticky
+        overflow. Hand registry advancement and resets are handled separately.
+    """
+    lifecycle, selected_pre = selected_lifecycle(state, work, transition)
     actor = selected_pre.actor.astype(jnp.int32)
     outer_overflow = _overflow_by_outer(work, topology.num_players)
     semantic = _apply_following_views(
@@ -293,7 +481,7 @@ def _advance_selected_meanings(
         work.result.follows[:, 0],
         topology,
     )
-    semantic = condition_revealed_variants(
+    semantic = observer_state.condition_revealed_variants(
         semantic,
         actor=actor,
         removed_slot=transition.removed_slot,
@@ -307,7 +495,7 @@ def _advance_selected_meanings(
         | work.result.capacity_overflow[:, 0]
         | jnp.any(outer_overflow, axis=1)
     )
-    semantic = _select_lanes(~allocation_failed, semantic, lifecycle).replace(
-        capacity_overflow=state.capacity_overflow | allocation_failed
-    )
+    semantic = batching.select_lanes(
+        ~allocation_failed, semantic, lifecycle
+    ).replace(capacity_overflow=state.capacity_overflow | allocation_failed)
     return semantic, actor, allocation_failed

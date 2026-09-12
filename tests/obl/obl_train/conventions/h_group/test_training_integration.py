@@ -1,4 +1,12 @@
-"""Batch-native selected-action training integration tests."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check H-group metrics and the training logging wrapper.
+
+Build small two-player games to verify where follow, violation, and overflow
+values are logged. Also check that the logging wrapper can accept an adaptive
+constraint argument without forwarding it to the raw environment.
+"""
 
 from __future__ import annotations
 
@@ -7,22 +15,27 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from obl.obl_train.conventions.h_group import HGroupRuntime, HSMUpdate
-from obl.obl_train.wrappers import ConventionRewardLogWrapper
+from obl.obl_train import wrappers
+from obl.obl_train.conventions import h_group
 
 
 @pytest.mark.jax
 def test_runtime_projects_metrics_only_to_acting_roster_players() -> None:
-    """Selected HSM outputs attach only to each game's acting player."""
+    """Check that metrics are assigned only to each game's acting player.
 
+    Initialize two games, supply opposite follow and violation outcomes, and
+    choose different acting roster players. Compare every output matrix to
+    confirm that nonacting players receive zero metrics and false acting-player
+    flags.
+    """
     environment = jaxmarl.make(
         "hanabi", num_agents=2, shuffle_player_order=False
     )
     keys = jax.random.split(jax.random.PRNGKey(3), 2)
     _, authority = jax.vmap(environment.reset)(keys)
-    runtime = HGroupRuntime.from_environment(environment)
+    runtime = h_group.HGroupRuntime.from_environment(environment)
     state = runtime.initialize(authority)
-    update = HSMUpdate(
+    update = h_group.HSMUpdate(
         state,
         jnp.asarray([True, False]),
         jnp.asarray([False, True]),
@@ -33,7 +46,10 @@ def test_runtime_projects_metrics_only_to_acting_roster_players() -> None:
         update, jnp.asarray([1, 0], dtype=jnp.int32)
     )
 
-    assert metrics["is_acting_player"].tolist() == [[False, True], [True, False]]
+    assert metrics["is_acting_player"].tolist() == [
+        [False, True],
+        [True, False],
+    ]
     assert metrics["hsm_follow"].tolist() == [[0.0, 1.0], [0.0, 0.0]]
     assert metrics["hsm_violation"].tolist() == [[0.0, 0.0], [1.0, 0.0]]
     assert metrics["hsm_capacity_overflow"].tolist() == [
@@ -44,10 +60,15 @@ def test_runtime_projects_metrics_only_to_acting_roster_players() -> None:
 
 @pytest.mark.jax
 def test_h_group_logging_wrapper_does_not_forward_constraint_lambda() -> None:
-    """The raw Hanabi route accepts the production step's lambda argument."""
+    """Check that the logging wrapper accepts an unused constraint value.
 
+    Wrap a two-player environment with constraint forwarding disabled, reset it,
+    and pass an adaptive constraint value to a play step. Assert that the
+    underlying game advances one turn without receiving the unsupported
+    argument.
+    """
     raw = jaxmarl.make("hanabi", num_agents=2, shuffle_player_order=False)
-    environment = ConventionRewardLogWrapper(
+    environment = wrappers.ConventionRewardLogWrapper(
         raw, forward_adaptive_constraint_lambda=False
     )
     _, state = environment.reset(jax.random.PRNGKey(5))

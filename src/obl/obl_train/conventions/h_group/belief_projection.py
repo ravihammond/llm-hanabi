@@ -1,4 +1,19 @@
-"""Exact literal and trusted joint belief projection."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Find possible card identities from literal clues and kept conventions.
+
+Assign identities using only clues and remaining card copies, then add hand
+restrictions and kept H-group promises. Check which assignments still work and
+build card notes. Use project_beliefs to get the combined result. Keep literal
+knowledge separately so it remains available when a convention interpretation
+fails.
+
+Use B games, V stored observer variants, P players, H hand slots, and C =
+MAX_CARDS Stable Card IDs to read the array shapes. Place the outer observer's
+hand before the modeled player's hand in a joint frame of 2H slots; use only the
+first half for equal owners. Return new values without changing input arrays.
+"""
 
 from __future__ import annotations
 
@@ -7,34 +22,35 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .card_notes import (
-    condition_card_notes,
-)
-from .copy_grounding import GroundedDomains, ground_domains, repair_grounding
-from .promise_frames import AssignmentFrames, _conditioned_frames, _gather_owner
-from .promise_preparation import PreparedPromises, current_promises
-from .redundancy import project_redundancy
-from .route_projection import project_routes
-from .trash_semantics import unreachable_identity_mask
-from .types import (
-    IDENTITY_BITS,
-    MAX_CARDS,
-    HSMState,
-    _BeliefProjection,
-    _CardNoteProjection,
-    _GroundingContext,
-    _OwnerGrounding,
-    _PromiseProjection,
-)
+from obl.obl_train.conventions.h_group import card_notes
+from obl.obl_train.conventions.h_group import convention_trash
+from obl.obl_train.conventions.h_group import copy_grounding
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import promise_frames
+from obl.obl_train.conventions.h_group import promise_preparation
+from obl.obl_train.conventions.h_group import route_projection
+from obl.obl_train.conventions.h_group import trash_semantics
 
 
 class _OwnerBeliefs(NamedTuple):
-    """Owner-relative support, concrete notes, and effective Route cursors."""
+    """Store possible identities, card notes, and Routes for each owner.
+
+    Keep literal card support separate from support after convention promises.
+    It also stores which observer variants remain possible and which Route
+    candidates are currently supported.
+
+    Attributes:
+        grounded: Literal identity masks shaped [B, V, P, H].
+        semantic: Trusted identity masks on the same hand coordinates.
+        feasible: Stored-and-feasible outer-observer flags shaped [B, V].
+        notes: Concrete meanings and response readiness on the hand coordinates.
+        effective_indices: Supported candidate indices shaped [B, V, routes].
+    """
 
     grounded: jax.Array
     semantic: jax.Array
     feasible: jax.Array
-    notes: _CardNoteProjection
+    notes: hsm_types.CardNoteProjection
     effective_indices: jax.Array
 
 
@@ -44,31 +60,74 @@ def scatter_hand_values(
     *,
     fill: int | bool,
 ) -> jax.Array:
-    """Scatter current hand-slot values onto the Stable Card axis."""
+    """Put hand-slot values at their Stable Card IDs.
 
+    Flatten the player and slot axes within each game and create a Stable Card
+    array filled with the requested default. Write each supplied hand value at
+    its card ID and return the updated array.
+
+    Args:
+        hand_card_ids: Integer indices shaped [B, P, H]. JAX indexing applies,
+            including negative-index wrapping and dropping out-of-range updates.
+        values: Values with the same shape as hand_card_ids.
+        fill: Initial value for Stable Card IDs receiving no update.
+
+    Returns:
+        An array shaped [B, C], preserving values.dtype. Multiple updates to one
+        index follow JAX scatter-set semantics; inputs remain unchanged.
+    """
     batch_size = hand_card_ids.shape[0]
     cards = hand_card_ids.reshape(batch_size, -1)
     flat_values = values.reshape(batch_size, -1)
-    result = jnp.full((batch_size, MAX_CARDS), fill, dtype=values.dtype)
+    result = jnp.full(
+        (batch_size, hsm_types.MAX_CARDS), fill, dtype=values.dtype
+    )
     batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     return result.at[batch, cards].set(flat_values, mode="drop")
 
 
 def _physical_counts_by_owner(physical_domains: jax.Array) -> jax.Array:
-    """Count exact physical hand identities per owner."""
+    """Count each actual card identity in each player's hand.
 
-    membership = physical_domains[..., None] == IDENTITY_BITS
+    Compare every packed card mask with the 25 single-identity bits. Sum matches
+    over hand slots, counting only cards whose mask contains exactly that one
+    identity.
+
+    Args:
+        physical_domains: Packed identity masks shaped [B, P, H]; only singleton
+            masks contribute a count.
+
+    Returns:
+        Int8 copy counts shaped [B, P, 25].
+    """
+    membership = physical_domains[..., None] == hsm_types.IDENTITY_BITS
     return jnp.sum(membership, axis=2, dtype=jnp.int8)
 
 
 def _literal_frame_grid(
-    state: HSMState,
+    state: hsm_types.HSMState,
     owner_domains: jax.Array,
     physical_domains: jax.Array,
     public_capacities: jax.Array,
-) -> AssignmentFrames:
-    """Build each distinct ``[observer, modeled owner]`` frame once."""
+) -> promise_frames.AssignmentFrames:
+    """Build the cards and copy limits for every observer-owner pair.
 
+    Place the observer's hand before the modeled owner's hand, omitting the
+    second hand when both owners are the same. Start from literal card knowledge
+    and subtract copies visible in all other hands from the available-copy
+    limits.
+
+    Args:
+        state: HSMState whose current hand card IDs have shape [B, P, H].
+        owner_domains: Literal owner identity masks shaped [B, P, H].
+        physical_domains: Exact physical identity masks shaped [B, P, H].
+        public_capacities: Copies not publicly used, shaped [B, 25].
+
+    Returns:
+        AssignmentFrames indexed [B, outer_observer, modeled_owner]. Each frame
+        has 2H cards and excludes outside visible hands from its capacities.
+        Equal outer and modeled owners leave the second hand half invalid.
+    """
     batch_size, num_players, hand_size = state.hand_card_ids.shape
     shape = (batch_size, num_players, num_players, hand_size)
     outer_cards = jnp.broadcast_to(state.hand_card_ids[:, :, None], shape)
@@ -86,31 +145,77 @@ def _literal_frame_grid(
     visible = jnp.sum(counts, axis=1, dtype=jnp.int8)[:, None, None]
     visible -= counts[:, :, None]
     visible -= jnp.where(distinct[..., None], counts[:, None], jnp.int8(0))
-    capacities = jnp.maximum(public_capacities[:, None, None] - visible, jnp.int8(0))
-    return AssignmentFrames(
+    capacities = jnp.maximum(
+        public_capacities[:, None, None] - visible, jnp.int8(0)
+    )
+    return promise_frames.AssignmentFrames(
         domains, valid, capacities, outer_cards, owner_cards, distinct
     )
 
 
 def _gather_outer(values: jax.Array, outer: jax.Array) -> jax.Array:
-    """Gather a distinct-observer axis into the stored variant axis."""
+    """Read observer-indexed values for each stored variant.
 
+    Use each variant's observer seat to select a row from the supplied values.
+    Clip unused observer indices for the lookup; callers still need their active
+    flags to ignore those placeholder rows.
+
+    Args:
+        values: Data shaped [B, observers, ...].
+        outer: Observer indices shaped [B, V], clipped to the valid observer
+            range.
+
+    Returns:
+        Data shaped [B, V, ...]. Unused variants therefore gather a placeholder
+        observer; callers must apply their variant-validity masks separately.
+    """
     batch = jnp.arange(values.shape[0], dtype=jnp.int32)[:, None]
     safe = jnp.clip(outer.astype(jnp.int32), 0, values.shape[1] - 1)
     return values[batch, safe]
 
 
-def _variant_frames(frames: AssignmentFrames, outer: jax.Array) -> AssignmentFrames:
-    """Gather literal frame data for every semantic variant."""
+def _variant_frames(
+    frames: promise_frames.AssignmentFrames, outer: jax.Array
+) -> promise_frames.AssignmentFrames:
+    """Select each stored variant's literal assignment data.
 
-    return AssignmentFrames(*(_gather_outer(value, outer) for value in frames))
+    Read the observer seat of each stored variant and use it to select every
+    array in the literal frame table. Keep the modeled-owner and card axes after
+    the new variant axis.
+
+    Args:
+        frames: Literal frames indexed [B, outer_observer, modeled_owner].
+        outer: Stored outer-observer indices shaped [B, V].
+
+    Returns:
+        AssignmentFrames indexed [B, V, modeled_owner], with invalid observer
+        indices clipped for gathering but not marked feasible by this helper.
+    """
+    return promise_frames.AssignmentFrames(
+        *(_gather_outer(value, outer) for value in frames)
+    )
 
 
 def _owner_hand_masks(
-    grid: AssignmentFrames, identity_masks: jax.Array, hand_size: int
+    grid: promise_frames.AssignmentFrames,
+    identity_masks: jax.Array,
+    hand_size: int,
 ) -> jax.Array:
-    """Select each modeled owner's own-hand half from joint frames."""
+    """Read the modeled owner's half of each joint card assignment.
 
+    Use the second hand when the observer and modeled owner differ. When they
+    are the same player, use the first hand because the duplicate second half is
+    not part of the assignment.
+
+    Args:
+        grid: AssignmentFrames specifying whether the two frame owners differ.
+        identity_masks: Joint-frame masks shaped [B, V, P, 2H].
+        hand_size: H, the width of each hand half.
+
+    Returns:
+        Masks shaped [B, V, P, H], using the first half for equal owners and the
+        second half for distinct owners.
+    """
     return jnp.where(
         grid.distinct[..., None],
         identity_masks[..., hand_size:],
@@ -121,41 +226,81 @@ def _owner_hand_masks(
 def _scatter_view_cards(
     result: jax.Array, card_ids: jax.Array, values: jax.Array
 ) -> jax.Array:
-    """Scatter batched variant card rows onto Stable Card IDs once."""
+    """Write variant values at present Stable Card IDs.
 
+    Flatten games and variants into rows and replace negative card IDs with an
+    out-of-range index. Write the supplied values into the destination while
+    dropping those absent-card updates, then restore the original array shape.
+
+    Args:
+        result: Initial destination values shaped [B, V, C].
+        card_ids: Stable Card IDs shaped [B, V, ...]; negative IDs are absent.
+        values: Values with the same shape as card_ids.
+
+    Returns:
+        A new array with result's shape and supplied card updates. Negative and
+        out-of-range IDs are dropped; valid repeated IDs use scatter-set
+        semantics.
+    """
     batch_size, variant_count = card_ids.shape[:2]
     rows = batch_size * variant_count
     cards = card_ids.reshape(rows, -1)
     flat_values = values.reshape(rows, -1)
     valid = cards >= 0
-    cards = jnp.where(valid, cards, MAX_CARDS)
+    cards = jnp.where(valid, cards, hsm_types.MAX_CARDS)
     flat_values = jnp.where(valid, flat_values, jnp.zeros((), values.dtype))
     row = jnp.arange(rows, dtype=jnp.int32)[:, None]
     scattered = (
-        result.reshape(rows, MAX_CARDS).at[row, cards].set(flat_values, mode="drop")
+        result.reshape(rows, hsm_types.MAX_CARDS)
+        .at[row, cards]
+        .set(flat_values, mode="drop")
     )
     return scattered.reshape(result.shape)
 
 
 def _stable_subject_masks(
-    state: HSMState,
-    grid: AssignmentFrames,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
     identity_masks: jax.Array,
     physical_domains: jax.Array,
     subject: jax.Array,
 ) -> jax.Array:
-    """Scatter one subject frame into leak-free Stable Card domains."""
+    """Build Stable Card masks for what the subject can know.
 
-    batch_size, variants = state.variant_outer[:, : identity_masks.shape[1]].shape
+    Start with visible physical cards in the Stable Card array. Replace the
+    observer's hidden hand and any separate subject hand with identities allowed
+    by their joint assignment, leaving other visible hands unchanged.
+
+    Args:
+        state: Current Stable Card IDs and stored outer-observer coordinates.
+        grid: Joint frames indexed [B, V, modeled_owner].
+        identity_masks: Exact joint support shaped [B, V, P, 2H].
+        physical_domains: Physical identity masks shaped [B, P, H].
+        subject: Valid modeled-subject seat index per game, shaped [B].
+
+    Returns:
+        Masks shaped [B, V, C]. Visible hands retain physical identities; outer
+        and subject hidden hands are overwritten with the selected joint
+        support.
+    """
+    batch_size, variants = state.variant_outer[
+        :, : identity_masks.shape[1]
+    ].shape
     hand_size = state.hand_card_ids.shape[2]
-    selected = _gather_owner(identity_masks, subject)
-    physical = scatter_hand_values(state.hand_card_ids, physical_domains, fill=0)
-    result = jnp.broadcast_to(physical[:, None], (batch_size, variants, MAX_CARDS))
+    selected = promise_frames.gather_owner(identity_masks, subject)
+    physical = scatter_hand_values(
+        state.hand_card_ids, physical_domains, fill=0
+    )
+    result = jnp.broadcast_to(
+        physical[:, None], (batch_size, variants, hsm_types.MAX_CARDS)
+    )
     result = _scatter_view_cards(
         result, grid.outer_cards[:, :, 0], selected[..., :hand_size]
     )
     modeled = state.hand_card_ids[jnp.arange(batch_size), subject]
-    modeled = jnp.broadcast_to(modeled[:, None], grid.outer_cards[:, :, 0].shape)
+    modeled = jnp.broadcast_to(
+        modeled[:, None], grid.outer_cards[:, :, 0].shape
+    )
     distinct = state.variant_outer[:, :variants] != subject[:, None]
     return _scatter_view_cards(
         result,
@@ -165,22 +310,45 @@ def _stable_subject_masks(
 
 
 def _grounding_context(
-    state: HSMState,
-    grid: AssignmentFrames,
-    semantic_support: GroundedDomains,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    semantic_support: copy_grounding.GroundedDomains,
     promised: jax.Array,
     promise_capacities: jax.Array,
     promise_minimums: jax.Array,
     raw_promised: jax.Array,
     subject: jax.Array,
     recipient: jax.Array,
-) -> _GroundingContext:
-    """Gather repairable joint witnesses for action semantics."""
+) -> hsm_types.GroundingContext:
+    """Collect saved assignments for the subject, observer, and recipient.
 
+    Put each modeled owner's possible cards, copy limits, and assignments into
+    one table. Select the three requested owners, place useful-promise flags at
+    Stable Card IDs, and keep the full owner table for later action checks.
+
+    Args:
+        state: Current Stable Card IDs and observer-variant indices.
+        grid: Joint-frame validity and physical capacities indexed [B, V, P].
+        semantic_support: Exact identities allowed by kept conventions and
+            matching for those frames.
+        promised: Useful-promise flags shaped [B, V, P, 2H].
+        promise_capacities: Maximum useful copies shaped [B, V, P, 25].
+        promise_minimums: Minimum useful copies with the same capacity shape.
+        raw_promised: Per-hand promise flags shaped [B, V, P, H].
+        subject: Modeled-subject seat indices shaped [B].
+        recipient: Modeled-recipient seat indices shaped [B].
+
+    Returns:
+        A GroundingContext carrying the three selected joint card assignments,
+        Stable Card promise flags [B, V, C], and all modeled-owner card
+        assignments for reuse.
+    """
     variants = semantic_support.identity_masks.shape[1]
     outer = state.variant_outer[:, :variants]
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, grid.owner_cards.shape[2] - 1)
-    owners = _OwnerGrounding(
+    safe_outer = jnp.clip(
+        outer.astype(jnp.int32), 0, grid.owner_cards.shape[2] - 1
+    )
+    owners = hsm_types.OwnerGrounding(
         semantic_support.identity_masks,
         grid.valid,
         grid.capacities,
@@ -192,63 +360,121 @@ def _grounding_context(
     )
 
     def gather(owner: jax.Array) -> tuple[jax.Array, ...]:
-        """Select one modeled owner's already-solved witness."""
-        return tuple(_gather_owner(value, owner) for value in owners)
+        """Read one owner's assignment fields from the saved table.
+
+        Use the supplied owner seats to select the same modeled-owner row from
+        each field. Return those fields in OwnerGrounding order, keeping the
+        game, variant, and card or identity axes.
+
+        Args:
+            owner: Valid modeled-owner seat indices shaped [B] or [B, V].
+
+        Returns:
+            A tuple (domains, valid, capacities, feasible, matching, promised,
+            promise_capacities, promise_minimums) in OwnerGrounding field order.
+            Every field retains leading [B, V] coordinates and its card or
+            identity axis, with the modeled-owner axis removed.
+        """
+        return tuple(
+            promise_frames.gather_owner(value, owner) for value in owners
+        )
 
     subject_values = gather(subject)
     observer_values = gather(safe_outer)
     recipient_values = gather(recipient)
     hands = jnp.broadcast_to(state.hand_card_ids[:, None], raw_promised.shape)
     stable_promised = _scatter_view_cards(
-        jnp.zeros(outer.shape + (MAX_CARDS,), dtype=jnp.bool_),
+        jnp.zeros(outer.shape + (hsm_types.MAX_CARDS,), dtype=jnp.bool_),
         hands,
         raw_promised,
     )
-    return _GroundingContext(
-        *subject_values, *observer_values, *recipient_values, stable_promised, owners
+    return hsm_types.GroundingContext(
+        *subject_values,
+        *observer_values,
+        *recipient_values,
+        stable_promised,
+        owners,
     )
 
 
 def _literal_fallback(
-    state: HSMState,
-    frames: AssignmentFrames,
-    literal_distinct: GroundedDomains,
+    state: hsm_types.HSMState,
+    frames: promise_frames.AssignmentFrames,
+    literal_distinct: copy_grounding.GroundedDomains,
     unreachable: jax.Array,
     subject: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
-    """Project literal Grounded and Trash without a semantic variant."""
+    """Keep the subject's literal card knowledge and public trash.
 
+    Select the subject as the outer observer in the literal assignments and read
+    each modeled player's own hand. Return those supported identities together
+    with the subset already made useless by the public board.
+
+    Args:
+        state: Current state supplying hand width.
+        frames: Literal frames indexed [B, outer_observer, modeled_owner].
+        literal_distinct: Exact grounding of frames before convention promises.
+        unreachable: Packed public Trash identities shaped [B].
+        subject: Acting-subject seat indices shaped [B].
+
+    Returns:
+        A tuple (grounded, trash), each shaped [B, P, H], from the subject's
+        literal perspective. Trash intersects that support with public Trash.
+    """
     outer = subject[:, None]
     grid = _variant_frames(frames, outer)
-    literal = jax.tree.map(lambda value: _gather_outer(value, outer), literal_distinct)
+    literal = jax.tree.map(
+        lambda value: _gather_outer(value, outer), literal_distinct
+    )
     hand_size = state.hand_card_ids.shape[2]
     grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)[:, 0]
     return grounded, grounded & unreachable[:, None, None]
 
 
 def _repair_semantic_support(
-    state: HSMState,
-    grid: AssignmentFrames,
-    literal: GroundedDomains,
-    raw: _PromiseProjection,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    literal: copy_grounding.GroundedDomains,
+    raw: hsm_types.PromiseProjection,
     physical_domains: jax.Array,
     unreachable: jax.Array,
     outer: jax.Array,
-) -> tuple[GroundedDomains, jax.Array, jax.Array, jax.Array]:
-    """Repair one trusted variant relation from its literal witness."""
+) -> tuple[copy_grounding.GroundedDomains, jax.Array, jax.Array, jax.Array]:
+    """Recheck card assignments after adding kept convention promises.
 
-    domains, promised, capacities, minimums, visible = _conditioned_frames(
-        state,
-        grid,
-        literal,
-        raw,
-        unreachable[:, None, None],
-        physical_domains,
-        unreachable,
+    Combine the original literal assignments with hand restrictions, useful-card
+    promises, and visible-copy limits. Repair the remaining assignments only in
+    stored variants whose literal cards and visible promises are possible.
+
+    Args:
+        state: Current observer guards and retained convention state.
+        grid: Joint frames indexed [B, V, modeled_owner].
+        literal: Exact literal grounding for the same frames.
+        raw: Compiled per-hand promises for the first V stored variants.
+        physical_domains: Exact physical masks shaped [B, P, H].
+        unreachable: Packed public Trash identities shaped [B].
+        outer: Stored outer-observer coordinates shaped [B, V]; -1 is unused.
+
+    Returns:
+        A tuple (support, promised, capacities, minimums): repaired
+        GroundedDomains, useful-promise flags [B, V, P, 2H], and useful-copy
+        upper/lower bounds [B, V, P, 25]. Unused variants and impossible visible
+        promises are infeasible.
+    """
+    domains, promised, capacities, minimums, visible = (
+        promise_frames.conditioned_frames(
+            state,
+            grid,
+            literal,
+            raw,
+            unreachable[:, None, None],
+            physical_domains,
+            unreachable,
+        )
     )
     stored = outer >= 0
     base_feasible = literal.feasible & stored[..., None] & visible
-    semantic_support = repair_grounding(
+    semantic_support = copy_grounding.repair_grounding(
         domains,
         grid.valid,
         grid.capacities,
@@ -263,28 +489,53 @@ def _repair_semantic_support(
 
 
 def _project_owner_beliefs(
-    state: HSMState,
-    grid: AssignmentFrames,
-    literal: GroundedDomains,
-    semantic_support: GroundedDomains,
-    raw: _PromiseProjection,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    literal: copy_grounding.GroundedDomains,
+    semantic_support: copy_grounding.GroundedDomains,
+    raw: hsm_types.PromiseProjection,
     trash: jax.Array,
     outer: jax.Array,
     redundancy: tuple[jax.Array, jax.Array],
 ) -> _OwnerBeliefs:
-    """Condition owner masks and project retained Routes exactly once."""
+    """Build owner card notes from the remaining possible assignments.
 
+    Read each owner's literal and convention-supported hand identities and clear
+    impossible convention rows. Find supported Route candidates, then use those
+    candidates and the card masks to calculate notes and response readiness.
+
+    Args:
+        state: Current retained Routes and observer-variant state.
+        grid: Joint frames indexed [B, V, modeled_owner].
+        literal: Exact literal grounding for the joint frames.
+        semantic_support: Exact grounding after trusted promises and guards.
+        raw: Compiled per-hand promises for the same variants.
+        trash: Public Trash masks broadcastable to [B, V, P].
+        outer: Stored outer-observer coordinates shaped [B, V].
+        redundancy: Ordered (ordinary, useful) comparison masks, each [B, V, P,
+            H].
+
+    Returns:
+        _OwnerBeliefs with literal masks kept separate from trusted masks and
+        convention notes enabled only in feasible observer/owner frames.
+    """
     stored = outer >= 0
     hand_size = state.hand_card_ids.shape[2]
     grounded = _owner_hand_masks(grid, literal.identity_masks, hand_size)
-    conditioned = _owner_hand_masks(grid, semantic_support.identity_masks, hand_size)
+    conditioned = _owner_hand_masks(
+        grid, semantic_support.identity_masks, hand_size
+    )
     grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
-    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
-    observer_feasible = _gather_owner(semantic_support.feasible, jnp.clip(outer, 0))
+    conditioned = jnp.where(
+        semantic_support.feasible[..., None], conditioned, 0
+    )
+    observer_feasible = promise_frames.gather_owner(
+        semantic_support.feasible, jnp.clip(outer, 0)
+    )
     feasible = stored & observer_feasible
     active = feasible[..., None] & semantic_support.feasible
-    routes = project_routes(state, conditioned)
-    notes = condition_card_notes(
+    routes = route_projection.project_routes(state, conditioned)
+    notes = card_notes.condition_card_notes(
         raw,
         grounded_masks=grounded,
         semantic_identity_masks=conditioned,
@@ -299,22 +550,48 @@ def _project_owner_beliefs(
 
 
 def _assemble_beliefs(
-    state: HSMState,
-    grid: AssignmentFrames,
-    semantic_support: GroundedDomains,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    semantic_support: copy_grounding.GroundedDomains,
     constraints: tuple[jax.Array, jax.Array, jax.Array],
-    raw: _PromiseProjection,
+    raw: hsm_types.PromiseProjection,
     owner: _OwnerBeliefs,
     fallback: tuple[jax.Array, jax.Array],
     physical_domains: jax.Array,
     subject: jax.Array,
     recipient: jax.Array,
-) -> _BeliefProjection:
-    """Collect owner notes, literal fallback, and reusable subject witnesses."""
+) -> hsm_types.BeliefProjection:
+    """Put card identities, notes, and saved assignments into one result.
 
-    return _BeliefProjection(
+    Build the subject's Stable Card masks from visible hands and allowed hidden
+    identities. Combine them with owner notes, literal fallback values, and the
+    selected subject, observer, and recipient assignments.
+
+    Args:
+        state: Current Stable Card IDs and observer variants.
+        grid: Joint frames indexed [B, V, modeled_owner].
+        semantic_support: Repaired semantic grounding for those frames.
+        constraints: Tuple (promised, capacities, minimums) from semantic
+            repair.
+        raw: Compiled per-hand promise projection.
+        owner: Per-owner Grounded/semantic masks, notes, and Route indices.
+        fallback: Tuple (literal_grounded, literal_trash), each [B, P, H].
+        physical_domains: Exact physical masks shaped [B, P, H].
+        subject: Acting-subject seat indices shaped [B].
+        recipient: Recipient seat indices shaped [B].
+
+    Returns:
+        A BeliefProjection combining safe Stable Card domains, owner hand views,
+        shared across variants literal fallback, and reusable grounding card
+        assignments.
+    """
+    return hsm_types.BeliefProjection(
         subject_identity_masks=_stable_subject_masks(
-            state, grid, semantic_support.identity_masks, physical_domains, subject
+            state,
+            grid,
+            semantic_support.identity_masks,
+            physical_domains,
+            subject,
         ),
         grounded_masks=owner.grounded,
         semantic_identity_masks=owner.semantic,
@@ -336,22 +613,48 @@ def _assemble_beliefs(
 
 
 def _project_convention_beliefs(
-    state: HSMState,
-    grid: AssignmentFrames,
-    literal: GroundedDomains,
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    literal: copy_grounding.GroundedDomains,
     physical_domains: jax.Array,
     unreachable: jax.Array,
-    prepared_promises: PreparedPromises | None,
-) -> tuple[_PromiseProjection, GroundedDomains, tuple[jax.Array, ...], _OwnerBeliefs]:
-    """Derive trusted support and owner notes from complete literal frames."""
+    prepared_promises: promise_preparation.PreparedPromises | None,
+) -> tuple[
+    hsm_types.PromiseProjection,
+    copy_grounding.GroundedDomains,
+    tuple[jax.Array, ...],
+    _OwnerBeliefs,
+]:
+    """Check kept promises and calculate convention card notes.
 
+    Read or prepare the current promises, then repair the literal assignments
+    under those promises and hand restrictions. Calculate the separate trash
+    comparisons and use the resulting card support to build each owner's notes.
+
+    Args:
+        state: Current retained convention state and observer guards.
+        grid: Joint frames indexed [B, V, modeled_owner].
+        literal: Exact literal grounding for those frames.
+        physical_domains: Exact physical masks shaped [B, P, H].
+        unreachable: Packed public Trash identities shaped [B].
+        prepared_promises: Optional bank with unchanged hands, memberships,
+            Route cursors, and variant width; guard-only changes are allowed.
+
+    Returns:
+        A tuple (raw, support, constraints, owner): compiled promises, repaired
+        semantic grounding, the (promised, capacities, minimums) constraint
+        tuple, and projected owner beliefs. Redundancy comparisons do not prune
+        variants.
+    """
     variant_limit = literal.identity_masks.shape[1]
     outer = state.variant_outer[:, :variant_limit]
-    raw = current_promises(state, variant_limit, prepared_promises)
+    raw = promise_preparation.current_promises(
+        state, variant_limit, prepared_promises
+    )
     semantic_support, *constraints = _repair_semantic_support(
         state, grid, literal, raw, physical_domains, unreachable, outer
     )
-    redundancy = project_redundancy(
+    redundancy = convention_trash.project_redundancy(
         state,
         grid,
         literal,
@@ -373,7 +676,7 @@ def _project_convention_beliefs(
 
 
 def project_beliefs(
-    state: HSMState,
+    state: hsm_types.HSMState,
     owner_domains: jax.Array,
     physical_domains: jax.Array,
     public_capacities: jax.Array,
@@ -383,22 +686,54 @@ def project_beliefs(
     recipient: jax.Array,
     variant_limit: int,
     *,
-    prepared_promises: PreparedPromises | None = None,
-) -> _BeliefProjection:
-    """Project beliefs, optionally reusing raw promises across guard-only changes."""
+    prepared_promises: promise_preparation.PreparedPromises | None = None,
+) -> hsm_types.BeliefProjection:
+    """Calculate literal knowledge and convention beliefs for player views.
 
+    Build and solve the literal card assignments before selecting the stored
+    observer variants. Apply convention promises, calculate card notes and
+    literal fallback masks, and combine them with the subject's allowed card
+    knowledge.
+
+    Args:
+        state: Current Stable Card IDs, retained promises, and observer guards.
+        owner_domains: Literal owner identity masks shaped [B, P, H].
+        physical_domains: Exact physical identity masks shaped [B, P, H].
+        public_capacities: Copies not publicly used, shaped [B, 25].
+        fireworks: Public color heights shaped [B, 5].
+        discards: Public discarded-copy counts shaped [B, 5, 5] or [B, 25].
+        subject: Valid acting-subject seat index per game, shaped [B].
+        recipient: Valid recipient seat index per game, shaped [B].
+        variant_limit: Number V of leading stored observer variants to project.
+        prepared_promises: Optional compatible bank for guard-only reuse; hands,
+            memberships, Route cursors, and variant_limit must match its
+            capture.
+
+    Returns:
+        A BeliefProjection with hand fields [B, V, P, H], subject Stable Card
+        masks [B, V, C], and literal fallback [B, P, H]. Displayed Grounded
+        masks exclude convention promises. Physical truth is retained only for
+        hands visible in the selected joint perspective. Stored H-group state is
+        unchanged.
+    """
     frames = _literal_frame_grid(
         state, owner_domains, physical_domains, public_capacities
     )
-    literal_distinct = ground_domains(frames.domains, frames.valid, frames.capacities)
+    literal_distinct = copy_grounding.ground_domains(
+        frames.domains, frames.valid, frames.capacities
+    )
     outer = state.variant_outer[:, :variant_limit]
     grid = _variant_frames(frames, outer)
-    literal = jax.tree.map(lambda value: _gather_outer(value, outer), literal_distinct)
-    unreachable = unreachable_identity_mask(fireworks, discards)
+    literal = jax.tree.map(
+        lambda value: _gather_outer(value, outer), literal_distinct
+    )
+    unreachable = trash_semantics.unreachable_identity_mask(fireworks, discards)
     raw, semantic_support, constraints, owner = _project_convention_beliefs(
         state, grid, literal, physical_domains, unreachable, prepared_promises
     )
-    fallback = _literal_fallback(state, frames, literal_distinct, unreachable, subject)
+    fallback = _literal_fallback(
+        state, frames, literal_distinct, unreachable, subject
+    )
     return _assemble_beliefs(
         state,
         grid,

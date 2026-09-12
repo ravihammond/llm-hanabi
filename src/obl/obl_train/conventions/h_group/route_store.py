@@ -1,19 +1,43 @@
-"""Canonical fixed-capacity storage for observer-tagged Routes."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Store Routes, share matching records, and free unused entries.
+
+Create fixed-size Route arrays and insert complete records into them. Merge
+focus identities when every other required field matches, report overflow when
+no entry is free, and restore cleared entries to the same empty values used at
+initialization.
+"""
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
-from .types import MAX_PREREQUISITES, HSMState
+from obl.obl_train.conventions.h_group import hsm_types
 
 
 def empty_routes(
     batch_size: int, route_capacity: int, hand_size: int
-) -> dict[str, jnp.ndarray]:
-    """Create canonical empty compact Route arrays."""
+) -> dict[str, jax.Array]:
+    """Create empty arrays for every stored Route field.
 
+    Size the arrays for the requested games, Route slots, required steps, and
+    candidate cards. Fill missing card and owner IDs with -1 and initialize
+    memberships, identity bits, counts, and cursors to zero.
+
+    Args:
+        batch_size: Number B of independent games.
+        route_capacity: Number R of Route slots per game.
+        hand_size: Number H of candidate slots per prerequisite.
+
+    Returns:
+        Field-name mapping with leading shape [B, R]. Prerequisite fields add
+        axis K, and candidate card IDs add [K, H]. Memberships, counts, masks,
+        kinds, and cursors are zero; card IDs and owners are -1.
+    """
     shape = (batch_size, route_capacity)
-    prerequisites = shape + (MAX_PREREQUISITES,)
+    prerequisites = shape + (hsm_types.MAX_PREREQUISITES,)
     return {
         "route_variant_bits": jnp.zeros(shape, dtype=jnp.uint32),
         "route_focus_card_id": jnp.full(shape, -1, dtype=jnp.int8),
@@ -24,22 +48,39 @@ def empty_routes(
         ),
         "route_candidate_counts": jnp.zeros(prerequisites, dtype=jnp.int8),
         "route_candidate_indices": jnp.zeros(prerequisites, dtype=jnp.int8),
-        "route_prerequisite_identity_masks": jnp.zeros(prerequisites, dtype=jnp.uint32),
+        "route_prerequisite_identity_masks": jnp.zeros(
+            prerequisites, dtype=jnp.uint32
+        ),
         "route_prerequisite_kinds": jnp.zeros(prerequisites, dtype=jnp.int8),
-        "route_prerequisite_owners": jnp.full(prerequisites, -1, dtype=jnp.int8),
+        "route_prerequisite_owners": jnp.full(
+            prerequisites, -1, dtype=jnp.int8
+        ),
         "route_prerequisite_count": jnp.zeros(shape, dtype=jnp.int8),
         "route_cursor": jnp.zeros(shape, dtype=jnp.int8),
     }
 
 
 def _write_slot(
-    array: jnp.ndarray,
-    slot: jnp.ndarray,
-    enabled: jnp.ndarray,
-    value: jnp.ndarray,
-) -> jnp.ndarray:
-    """Conditionally write one Route slot in each game lane."""
+    array: jax.Array,
+    slot: jax.Array,
+    enabled: jax.Array,
+    value: jax.Array,
+) -> jax.Array:
+    """Replace one selected array entry in each enabled game.
 
+    Read the current value at each game's selected slot. Cast the incoming value
+    to the array's type and write it only where the game is enabled, leaving the
+    other selected entries as they were.
+
+    Args:
+        array: Stored values shaped [B, R, ...].
+        slot: Valid Route indices shaped [B].
+        enabled: Boolean write flags shaped [B].
+        value: Replacement values shaped [B, ...], cast to array.dtype.
+
+    Returns:
+        An array of the same shape with disabled lanes unchanged.
+    """
     batch = jnp.arange(array.shape[0], dtype=jnp.int32)
     current = array[batch, slot]
     mask = enabled.reshape((enabled.shape[0],) + (1,) * (current.ndim - 1))
@@ -48,164 +89,222 @@ def _write_slot(
     )
 
 
-def _equal_field(stored: jnp.ndarray, incoming: jnp.ndarray) -> jnp.ndarray:
-    """Compare every stored row with one incoming batched value."""
+def _equal_field(stored: jax.Array, incoming: jax.Array) -> jax.Array:
+    """Compare an incoming Route field with every stored entry.
 
+    Compare the incoming value for each game with the corresponding field in all
+    its Route slots. When a field has several values, require all of them to
+    match before marking the stored entry as equal.
+
+    Args:
+        stored: Field values shaped [B, R, ...].
+        incoming: Values shaped [B, ...] with matching trailing axes.
+
+    Returns:
+        Boolean equality shaped [B, R], reduced over all trailing axes.
+    """
     equal = stored == incoming[:, None, ...]
     if equal.ndim > 2:
         equal = jnp.all(equal, axis=tuple(range(2, equal.ndim)))
     return equal
 
 
-def _matching_route(
-    summary: HSMState,
-    *,
-    variant_bits: jnp.ndarray,
-    focus_card_id: jnp.ndarray,
-    final_kind: jnp.ndarray,
-    prerequisite_masks: jnp.ndarray,
-    candidate_card_ids: jnp.ndarray,
-    candidate_counts: jnp.ndarray,
-    candidate_indices: jnp.ndarray,
-    prerequisite_kinds: jnp.ndarray,
-    prerequisite_owners: jnp.ndarray,
-    prerequisite_count: jnp.ndarray,
-) -> jnp.ndarray:
-    """Match identical future behavior and exact guard applicability."""
+def _route_fields(state: hsm_types.HSMState) -> dict[str, jax.Array]:
+    """Collect the stored Route arrays by field name.
 
-    fields = (
-        (summary.route_variant_bits, variant_bits),
-        (summary.route_focus_card_id, focus_card_id),
-        (summary.route_final_kind, final_kind),
-        (summary.route_prerequisite_identity_masks, prerequisite_masks),
-        (summary.route_candidate_card_ids, candidate_card_ids),
-        (summary.route_candidate_counts, candidate_counts),
-        (summary.route_candidate_indices, candidate_indices),
-        (summary.route_prerequisite_kinds, prerequisite_kinds),
-        (summary.route_prerequisite_owners, prerequisite_owners),
-        (summary.route_prerequisite_count, prerequisite_count),
+    Read the Route membership, focus, identity, candidate, and required-step
+    arrays from the state. Return them in one dictionary so insertion and
+    clearing handle the same set of fields.
+
+    Args:
+        state: Batched HSMState containing the canonical Route fields.
+
+    Returns:
+        A new dictionary referencing the state's Route arrays, without copying
+        their data or including other state fields.
+    """
+    return {
+        "route_variant_bits": state.route_variant_bits,
+        "route_focus_card_id": state.route_focus_card_id,
+        "route_identity_mask": state.route_identity_mask,
+        "route_final_kind": state.route_final_kind,
+        "route_candidate_card_ids": state.route_candidate_card_ids,
+        "route_candidate_counts": state.route_candidate_counts,
+        "route_candidate_indices": state.route_candidate_indices,
+        "route_prerequisite_identity_masks": (
+            state.route_prerequisite_identity_masks
+        ),
+        "route_prerequisite_kinds": state.route_prerequisite_kinds,
+        "route_prerequisite_owners": state.route_prerequisite_owners,
+        "route_prerequisite_count": state.route_prerequisite_count,
+        "route_cursor": state.route_cursor,
+    }
+
+
+def _insert_route_fields(
+    state: hsm_types.HSMState,
+    valid: jax.Array,
+    incoming: dict[str, jax.Array],
+) -> hsm_types.HSMState:
+    """Merge a matching Route or write a complete new record.
+
+    Look for an unstarted Route with the same memberships and required-step
+    data. If one matches, combine its focus identities with the incoming
+    identities. Otherwise write all fields to the first free slot; when no slot
+    is free, keep the records and set Capacity Overflow.
+
+    Args:
+        state: Batched state with R fixed-capacity Route slots.
+        valid: Boolean insertion requests shaped [B].
+        incoming: Complete Route field mapping with one value per game; each
+            value omits the stored Route axis.
+
+    Returns:
+        A new state. Matching unadvanced Routes must agree in every field
+        except focus identity mask and cursor; their identity masks are ORed.
+        Otherwise, a nonzero membership uses the first free slot. A requested
+        allocation without space leaves its Route data unchanged and sets
+        sticky capacity_overflow; the caller owns whole-update rollback.
+    """
+    stored = _route_fields(state)
+    matching = (state.route_variant_bits != 0) & (state.route_cursor == 0)
+    for name, value in incoming.items():
+        if name not in {"route_identity_mask", "route_cursor"}:
+            matching &= _equal_field(stored[name], value)
+    has_match = jnp.any(matching, axis=1)
+    merge_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
+    batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
+    merged_identity = (
+        state.route_identity_mask[batch, merge_slot]
+        | incoming["route_identity_mask"]
     )
-    same = (summary.route_variant_bits != 0) & (summary.route_cursor == 0)
-    for stored, incoming in fields:
-        same &= _equal_field(stored, incoming)
-    return same
+    stored["route_identity_mask"] = _write_slot(
+        state.route_identity_mask,
+        merge_slot,
+        valid & has_match,
+        merged_identity,
+    )
+    free = state.route_variant_bits == 0
+    has_free = jnp.any(free, axis=1)
+    slot = jnp.argmax(free.astype(jnp.int8), axis=1)
+    requested = valid & (incoming["route_variant_bits"] != 0) & ~has_match
+    written = {
+        name: _write_slot(value, slot, requested & has_free, incoming[name])
+        for name, value in stored.items()
+    }
+    return state.replace(
+        **written,
+        capacity_overflow=state.capacity_overflow | (requested & ~has_free),
+    )
 
 
 def insert_route(
-    summary: HSMState,
+    state: hsm_types.HSMState,
     *,
-    valid: jnp.ndarray,
-    variant_bits: jnp.ndarray,
-    focus_card_id: jnp.ndarray,
-    identity_mask: jnp.ndarray,
-    final_kind: jnp.ndarray,
-    prerequisite_masks: jnp.ndarray,
-    candidate_card_ids: jnp.ndarray,
-    candidate_counts: jnp.ndarray,
-    candidate_indices: jnp.ndarray,
-    prerequisite_kinds: jnp.ndarray,
-    prerequisite_owners: jnp.ndarray,
-    prerequisite_count: jnp.ndarray,
-) -> HSMState:
-    """Merge a compatible identity lane or allocate one complete Route."""
+    valid: jax.Array,
+    variant_bits: jax.Array,
+    focus_card_id: jax.Array,
+    identity_mask: jax.Array,
+    final_kind: jax.Array,
+    prerequisite_masks: jax.Array,
+    candidate_card_ids: jax.Array,
+    candidate_counts: jax.Array,
+    candidate_indices: jax.Array,
+    prerequisite_kinds: jax.Array,
+    prerequisite_owners: jax.Array,
+    prerequisite_count: jax.Array,
+) -> hsm_types.HSMState:
+    """Store one proposed Route per game.
 
-    route_args = {
-        "variant_bits": variant_bits,
-        "focus_card_id": focus_card_id,
-        "final_kind": final_kind,
-        "prerequisite_masks": prerequisite_masks,
-        "candidate_card_ids": candidate_card_ids,
-        "candidate_counts": candidate_counts,
-        "candidate_indices": candidate_indices,
-        "prerequisite_kinds": prerequisite_kinds,
-        "prerequisite_owners": prerequisite_owners,
-        "prerequisite_count": prerequisite_count,
+    Collect the supplied memberships, focus meaning, required plays, and
+    candidate cards into a complete record with a zero cursor. Pass that record
+    to the shared insertion code, which merges compatible identities or uses a
+    free slot.
+
+    Args:
+        state: Current batched state with R fixed-capacity Route slots.
+        valid: Boolean insertion requests shaped [B].
+        variant_bits: uint32 observer membership bitsets shaped [B].
+        focus_card_id: Stable focus card IDs shaped [B].
+        identity_mask: uint32 focus identity masks shaped [B].
+        final_kind: Encoded final Play or Save kinds and Save flags shaped [B].
+        prerequisite_masks: Required uint32 identity masks shaped [B, K].
+        candidate_card_ids: Ordered Stable Card IDs shaped [B, K, H].
+        candidate_counts: Retained candidate counts shaped [B, K].
+        candidate_indices: Current candidate indices shaped [B, K].
+        prerequisite_kinds: Established Play, Prompt, or Finesse kinds [B, K].
+        prerequisite_owners: Owner seats shaped [B, K], with -1 for unused rows.
+        prerequisite_count: Required stage counts shaped [B], at most K.
+
+    Returns:
+        A new state with merged or inserted Routes starting at cursor zero.
+        Insertion requires nonzero membership. A lane without a compatible
+        Route or free slot retains its Routes and sets sticky capacity_overflow
+        for the caller's atomic rollback.
+    """
+    incoming = {
+        "route_variant_bits": variant_bits,
+        "route_focus_card_id": focus_card_id,
+        "route_identity_mask": identity_mask,
+        "route_final_kind": final_kind,
+        "route_prerequisite_identity_masks": prerequisite_masks,
+        "route_candidate_card_ids": candidate_card_ids,
+        "route_candidate_counts": candidate_counts,
+        "route_candidate_indices": candidate_indices,
+        "route_prerequisite_kinds": prerequisite_kinds,
+        "route_prerequisite_owners": prerequisite_owners,
+        "route_prerequisite_count": prerequisite_count,
+        "route_cursor": jnp.zeros_like(prerequisite_count),
     }
-    matching = _matching_route(summary, **route_args)
-    has_match = jnp.any(matching, axis=1)
-    merge_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
-    batch = jnp.arange(summary.hand_card_ids.shape[0], dtype=jnp.int32)
-    merged_identity = summary.route_identity_mask[batch, merge_slot] | identity_mask
-    identity_masks = _write_slot(
-        summary.route_identity_mask, merge_slot, valid & has_match, merged_identity
-    )
-    free = summary.route_variant_bits == 0
-    has_free = jnp.any(free, axis=1)
-    slot = jnp.argmax(free.astype(jnp.int8), axis=1)
-    insert = valid & (variant_bits != 0) & ~has_match & has_free
-    values = {
-        "route_variant_bits": (variant_bits, summary.route_variant_bits),
-        "route_focus_card_id": (focus_card_id, summary.route_focus_card_id),
-        "route_identity_mask": (identity_mask, identity_masks),
-        "route_final_kind": (final_kind, summary.route_final_kind),
-        "route_prerequisite_identity_masks": (
-            prerequisite_masks,
-            summary.route_prerequisite_identity_masks,
-        ),
-        "route_candidate_card_ids": (
-            candidate_card_ids,
-            summary.route_candidate_card_ids,
-        ),
-        "route_candidate_counts": (
-            candidate_counts,
-            summary.route_candidate_counts,
-        ),
-        "route_candidate_indices": (
-            candidate_indices,
-            summary.route_candidate_indices,
-        ),
-        "route_prerequisite_kinds": (
-            prerequisite_kinds,
-            summary.route_prerequisite_kinds,
-        ),
-        "route_prerequisite_owners": (
-            prerequisite_owners,
-            summary.route_prerequisite_owners,
-        ),
-        "route_prerequisite_count": (
-            prerequisite_count,
-            summary.route_prerequisite_count,
-        ),
-        "route_cursor": (jnp.zeros_like(prerequisite_count), summary.route_cursor),
-    }
-    written = {
-        name: _write_slot(stored, slot, insert, incoming)
-        for name, (incoming, stored) in values.items()
-    }
-    failed = valid & (variant_bits != 0) & ~has_match & ~has_free
-    return summary.replace(
-        **written, capacity_overflow=summary.capacity_overflow | failed
-    )
+    return _insert_route_fields(state, valid, incoming)
 
 
-def clear_route_membership(summary: HSMState, clear_bits: jnp.ndarray) -> HSMState:
-    """Clear selected variant memberships and reclaim empty Route rows."""
+def clear_route_rows(
+    state: hsm_types.HSMState, clear: jax.Array
+) -> hsm_types.HSMState:
+    """Reset selected Route records to their empty values.
 
-    bits = summary.route_variant_bits & ~clear_bits[:, None]
-    keep = bits != 0
-    return summary.replace(
-        route_variant_bits=bits,
-        route_focus_card_id=jnp.where(keep, summary.route_focus_card_id, -1),
-        route_identity_mask=jnp.where(keep, summary.route_identity_mask, 0),
-        route_final_kind=jnp.where(keep, summary.route_final_kind, 0),
-        route_candidate_card_ids=jnp.where(
-            keep[..., None, None], summary.route_candidate_card_ids, -1
-        ),
-        route_candidate_counts=jnp.where(
-            keep[..., None], summary.route_candidate_counts, 0
-        ),
-        route_candidate_indices=jnp.where(
-            keep[..., None], summary.route_candidate_indices, 0
-        ),
-        route_prerequisite_identity_masks=jnp.where(
-            keep[..., None], summary.route_prerequisite_identity_masks, 0
-        ),
-        route_prerequisite_kinds=jnp.where(
-            keep[..., None], summary.route_prerequisite_kinds, 0
-        ),
-        route_prerequisite_owners=jnp.where(
-            keep[..., None], summary.route_prerequisite_owners, -1
-        ),
-        route_prerequisite_count=jnp.where(keep, summary.route_prerequisite_count, 0),
-        route_cursor=jnp.where(keep, summary.route_cursor, 0),
+    Create the empty Route arrays for the current game and hand sizes. For every
+    Route field, replace the selected records with those empty values and keep
+    all other records unchanged.
+
+    Args:
+        state: Current batched convention state.
+        clear: Boolean [B, R] mask selecting complete Route rows to reclaim.
+
+    Returns:
+        A new state with every selected Route field reset as in empty_routes.
+        Other state fields, including capacity_overflow, are retained.
+    """
+    empty = empty_routes(
+        state.hand_card_ids.shape[0],
+        state.route_variant_bits.shape[1],
+        state.hand_card_ids.shape[2],
     )
+    cleared = {}
+    for name, value in _route_fields(state).items():
+        mask = clear.reshape(clear.shape + (1,) * (value.ndim - clear.ndim))
+        cleared[name] = jnp.where(mask, empty[name], value)
+    return state.replace(**cleared)
+
+
+def clear_route_membership(
+    state: hsm_types.HSMState, clear_bits: jax.Array
+) -> hsm_types.HSMState:
+    """Remove selected observer memberships from every Route.
+
+    Clear the requested membership bits in each game's Route records. Reset any
+    record that no longer belongs to an observer interpretation so its slot can
+    be reused.
+
+    Args:
+        state: Current batched convention state.
+        clear_bits: uint32 [B] bitsets of observer variants to remove from every
+            Route in each game.
+
+    Returns:
+        A new state with the memberships removed and all zero-membership Route
+        rows reset to canonical empty values. Other fields are retained.
+    """
+    bits = state.route_variant_bits & ~clear_bits[:, None]
+    return clear_route_rows(state.replace(route_variant_bits=bits), bits == 0)

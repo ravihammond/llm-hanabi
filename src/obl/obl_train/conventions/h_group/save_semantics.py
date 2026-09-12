@@ -1,50 +1,85 @@
-"""Documented focused Saves and action-local Save Principle."""
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Check the Save meanings of a clue focused on Chop.
+
+Compare the focus card's possible identities with the rules for Five Saves, Two
+Saves, and critical cards. Combine these checks with Play meanings, the
+recipient's Chop, and Good Touch facts to find the identities accepted by Save
+Principle.
+"""
 
 from __future__ import annotations
 
-import jax.numpy as jnp
 from flax import struct
+import jax
+import jax.numpy as jnp
 
-from .copy_grounding import public_copy_capacities
-from .good_touch_semantics import GoodTouchProjection
-from .route_state import card_owner_and_slot
-from .trash_semantics import trash_identity_membership
-from .types import (
-    IDENTITY_BITS,
-    IDENTITY_COLORS,
-    IDENTITY_RANKS,
-    MAX_CARDS,
-    ActionKind,
-    _PreAction,
-    _SafeProjection,
-)
+from obl.obl_train.conventions.h_group import copy_grounding
+from obl.obl_train.conventions.h_group import good_touch_semantics
+from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import route_state
+from obl.obl_train.conventions.h_group import trash_semantics
 
 
 @struct.dataclass
 class SaveProjection:
-    """Independent identity lanes accepted by Save Principle."""
+    """Store the Save checks for each possible focus identity.
 
-    valid: jnp.ndarray
-    supported: jnp.ndarray
-    protective: jnp.ndarray
-    five_class: jnp.ndarray
-    two_class: jnp.ndarray
-    critical_class: jnp.ndarray
-    five_save: jnp.ndarray
-    two_save: jnp.ndarray
-    critical_save: jnp.ndarray
+    Keep the possible identities and their Five Save, Two Save, and critical-
+    card checks separately. Record which protective meanings also pass the clue
+    and recipient checks so the classifier can explain its Save decision.
+
+    Attributes:
+        valid: Supported focus identities satisfying Save Principle.
+        supported: Focus identities present in the actor's safe view.
+        protective: Identities protected by Play, five, two, or critical Save.
+        five_class: Identities eligible for the rank-five Save class.
+        two_class: Identities eligible for the rank-two Save class.
+        critical_class: Identities eligible for the critical Save class.
+        five_save: Accepted supported identities with a five Save meaning.
+        two_save: Accepted supported identities with a two Save meaning.
+        critical_save: Accepted supported identities with a critical Save
+            meaning.
+    """
+
+    valid: jax.Array
+    supported: jax.Array
+    protective: jax.Array
+    five_class: jax.Array
+    two_class: jax.Array
+    critical_class: jax.Array
+    five_save: jax.Array
+    two_save: jax.Array
+    critical_save: jax.Array
 
 
-def _focus_on_chop(summary: _SafeProjection, pre: _PreAction) -> jnp.ndarray:
-    """Return whether focus is the recipient's ordinary pre-clue chop."""
+def _focus_on_chop(
+    view: hsm_types.SafeProjection, pre: hsm_types.PreAction
+) -> jax.Array:
+    """Check whether the clue focuses on the recipient's Chop.
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    hand_size = summary.hand_card_ids.shape[2]
+    Read the recipient's Chop slot and find the card in that slot. Compare its
+    card ID with the clue's focus, returning false when the recipient has no
+    Chop.
+
+    Args:
+        view: Flattened safe views with hands and positional Chop slots.
+        pre: Matching clue inputs with recipient Seat IDs and focus Stable Card
+            IDs.
+
+    Returns:
+        One Boolean per row, false when the recipient has no Chop.
+    """
+    batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
+    hand_size = view.hand_card_ids.shape[2]
     target = jnp.clip(
-        pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
+        pre.target_player.astype(jnp.int32),
+        0,
+        view.hand_card_ids.shape[1] - 1,
     )
-    hands = summary.hand_card_ids[batch, target]
-    chop_slot = summary.chop_slots[batch, target]
+    hands = view.hand_card_ids[batch, target]
+    chop_slot = view.chop_slots[batch, target]
     chop_card = jnp.take_along_axis(
         hands, jnp.clip(chop_slot, 0, hand_size - 1)[:, None], axis=1
     )[:, 0]
@@ -52,87 +87,176 @@ def _focus_on_chop(summary: _SafeProjection, pre: _PreAction) -> jnp.ndarray:
 
 
 def critical_identity_membership(
-    summary: _SafeProjection, trash: jnp.ndarray
-) -> jnp.ndarray:
-    """Return identities currently critical under the shared Save rule."""
+    view: hsm_types.SafeProjection, trash: jax.Array
+) -> jax.Array:
+    """Find unplayable non-five identities with one copy left.
 
-    playable = summary.public_fireworks[:, IDENTITY_COLORS] == IDENTITY_RANKS
+    Count the copies left after public plays and discards. Keep identities with
+    exactly one remaining copy, then exclude fives, identities playable now, and
+    identities marked as Trash.
+
+    Args:
+        view: Flattened safe views containing public firework and discard
+            counts.
+        trash: Boolean Trash membership shaped [rows, 25].
+
+    Returns:
+        Boolean critical-Save eligibility shaped [rows, 25], before intersecting
+        with focus support or clue-kind requirements.
+    """
+    playable = (
+        view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
+        == hsm_types.IDENTITY_RANKS
+    )
     return (
-        (public_copy_capacities(summary.public_fireworks, summary.public_discards) == 1)
-        & (IDENTITY_RANKS[None, :] != 4)
+        (
+            copy_grounding.public_copy_capacities(
+                view.public_fireworks, view.public_discards
+            )
+            == 1
+        )
+        & (hsm_types.IDENTITY_RANKS[None, :] != 4)
         & ~playable
         & ~trash
     )
 
 
 def _two_save_eligible(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    identity_bits: jnp.ndarray,
-) -> jnp.ndarray:
-    """Apply the exact-visible-copy and documented double-chop exception."""
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    identity_bits: jax.Array,
+) -> jax.Array:
+    """Check whether known duplicates allow a Two Save.
 
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
-    other_live = (card_owner >= 0) & (card_axis[None, :] != pre.focus_card_id[:, None])
-    support = summary.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
+    Find other current cards known to have the proposed identity and check
+    whether they are on Chop. Allow the Save when there is no known duplicate,
+    or when all known duplicates are on Chop and none is off Chop.
+
+    Args:
+        view: Flattened safe views with subject identity masks and Chop slots.
+        pre: Matching clue inputs whose focus is excluded from duplicate checks.
+        identity_bits: One-bit uint32 masks for the identities being checked.
+
+    Returns:
+        Boolean eligibility shaped [rows, identities]. A known duplicate
+        disallows the Save unless all known duplicate copies are on Chop.
+    """
+    card_axis = jnp.arange(hsm_types.MAX_CARDS, dtype=jnp.int32)
+    card_owner, _ = route_state.card_owner_and_slot(view.hand_card_ids)
+    other_live = (card_owner >= 0) & (
+        card_axis[None, :] != pre.focus_card_id[:, None]
+    )
+    support = (
+        view.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
+    )
     visible_other = other_live[:, :, None] & support
 
-    hands = summary.hand_card_ids
+    hands = view.hand_card_ids
     hand_size = hands.shape[2]
-    chop_slots = summary.chop_slots
+    chop_slots = view.chop_slots
     chop_cards = jnp.take_along_axis(
         hands,
         jnp.clip(chop_slots, 0, hand_size - 1)[..., None],
         axis=2,
     )[..., 0]
     chop_cards = jnp.where(chop_slots < hand_size, chop_cards, -1)
-    card_is_chop = jnp.any(card_axis[None, None, :] == chop_cards[:, :, None], axis=1)
-    duplicate_on_chop = jnp.any(visible_other & card_is_chop[:, :, None], axis=1)
-    duplicate_off_chop = jnp.any(visible_other & ~card_is_chop[:, :, None], axis=1)
+    card_is_chop = jnp.any(
+        card_axis[None, None, :] == chop_cards[:, :, None], axis=1
+    )
+    duplicate_on_chop = jnp.any(
+        visible_other & card_is_chop[:, :, None], axis=1
+    )
+    duplicate_off_chop = jnp.any(
+        visible_other & ~card_is_chop[:, :, None], axis=1
+    )
     visible_duplicate = jnp.any(visible_other, axis=1)
     return ~visible_duplicate | (duplicate_on_chop & ~duplicate_off_chop)
 
 
-def save_principle_lanes(
-    summary: _SafeProjection,
-    pre: _PreAction,
-    play_lanes: jnp.ndarray,
-    good_touch: GoodTouchProjection,
-    delayed_play_lanes: jnp.ndarray,
-) -> SaveProjection:
-    """Classify complete per-identity Save Principle support."""
+def _save_clue_eligible(
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    good_touch: good_touch_semantics.GoodTouchProjection,
+) -> jax.Array:
+    """Check whether a clue can be considered as a Save.
 
-    supported = (pre.focus_visible_identity_mask[:, None] & IDENTITY_BITS) != 0
-    heights = summary.public_fireworks[:, IDENTITY_COLORS]
-    playable = heights == IDENTITY_RANKS
-    trash = trash_identity_membership(summary, pre.focus_card_id)
-    remaining = public_copy_capacities(
-        summary.public_fireworks, summary.public_discards
-    )
-    critical = critical_identity_membership(summary, trash)
-    five_save = (
-        (IDENTITY_RANKS == 4)
-        & ~playable
-        & (pre.action_kind[:, None] == int(ActionKind.REVEAL_RANK))
-        & (pre.clue_value[:, None] == 4)
-    )
-    two_save = (
-        (IDENTITY_RANKS == 1)
-        & (remaining == 2)
-        & (heights < 1)
-        & ~delayed_play_lanes
-        & _two_save_eligible(summary, pre, IDENTITY_BITS)
-        & (pre.action_kind[:, None] == int(ActionKind.REVEAL_RANK))
-        & (pre.clue_value[:, None] == 1)
-    )
-    protective = play_lanes | five_save | two_save | critical
+    Require a clue focused on the recipient's current Chop. Reject it when Good
+    Touch marks the focus as bad or the recipient already has a Known Trash
+    card.
+
+    Args:
+        view: Flattened safe views at the pre-clue boundary.
+        pre: Matching action inputs with recipient and focus coordinates.
+        good_touch: Good Touch projection with focus-bad and recipient Known
+            Trash facts.
+
+    Returns:
+        One Boolean per row, requiring a clue focused on Chop, an acceptable
+        focus, and no known-Trash card in the recipient hand.
+    """
     base = (
-        (pre.action_kind >= int(ActionKind.REVEAL_COLOR))
-        & _focus_on_chop(summary, pre)
+        (pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
+        & _focus_on_chop(view, pre)
         & ~good_touch.focus_bad
         & ~jnp.any(good_touch.known_trash_by_card, axis=-1)
     )
+    return base
+
+
+def save_principle_lanes(
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    play_lanes: jax.Array,
+    good_touch: good_touch_semantics.GoodTouchProjection,
+    delayed_play_lanes: jax.Array,
+) -> SaveProjection:
+    """Check Save Principle for each possible focus identity.
+
+    Read the focus identities, firework heights, remaining copies, and Trash
+    facts. Check the Five Save, Two Save, and critical-card rules, and include
+    Play meanings as protective choices. Keep protective identities that also
+    pass the clue, Chop, and Good Touch checks.
+
+    Args:
+        view: Flattened safe views with public copy and firework facts.
+        pre: Matching clue inputs and their visible focus support.
+        play_lanes: Boolean established Play support shaped [rows, 25].
+        good_touch: Good Touch projection for the same proposed clues.
+        delayed_play_lanes: Boolean delayed Play support shaped [rows, 25],
+            excluding those identities from two-Save eligibility.
+
+    Returns:
+        SaveProjection containing [rows, 25] Boolean fields. Class eligibility
+        is kept separate from supported, clue-eligible Save meanings; valid
+        combines eligible protective Play and Save identities.
+    """
+    supported = (
+        pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS
+    ) != 0
+    heights = view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
+    playable = heights == hsm_types.IDENTITY_RANKS
+    trash = trash_semantics.trash_identity_membership(view, pre.focus_card_id)
+    remaining = copy_grounding.public_copy_capacities(
+        view.public_fireworks, view.public_discards
+    )
+    critical = critical_identity_membership(view, trash)
+    five_save = (
+        (hsm_types.IDENTITY_RANKS == 4)
+        & ~playable
+        & (pre.action_kind[:, None] == int(hsm_types.ActionKind.REVEAL_RANK))
+        & (pre.clue_value[:, None] == 4)
+    )
+    two_save = (
+        (hsm_types.IDENTITY_RANKS == 1)
+        & (remaining == 2)
+        & (heights < 1)
+        & ~delayed_play_lanes
+        & _two_save_eligible(view, pre, hsm_types.IDENTITY_BITS)
+        & (pre.action_kind[:, None] == int(hsm_types.ActionKind.REVEAL_RANK))
+        & (pre.clue_value[:, None] == 1)
+    )
+    protective = play_lanes | five_save | two_save | critical
+    base = _save_clue_eligible(view, pre, good_touch)
     eligible = base[:, None] & supported & ~trash
     valid = eligible & protective
     return SaveProjection(
