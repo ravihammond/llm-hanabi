@@ -39,13 +39,17 @@ usefulness. Remaining groups are recompiled from records because overlapping
 minimums combine through a maximum. Unrelated groups remain enforced, and
 promoting the target cannot make it satisfy their obligations.
 
-The shared matching implementation computes target support twice: as an
-ordinary physical copy and as an additional useful copy. Convention Trash is
-the first support minus the second. Starting from literal domains, rather than
-already narrowed semantic marginals, removes consequences of the target's own
-meaning consistently for direct Play, Prompt, and Finesse. A supporting card
-never makes itself redundant; physical impossibility alone establishes no
-duplicate deduction.
+The shared matching implementation repairs the ordinary counterfactual
+frame once, then projects physical-copy and additional-useful-copy support
+from the same exact residual graph. Convention Trash is the first support
+minus the second. This equivalence uses the zero-or-one useful-copy capacities
+and excludes remaining positive-minimum identities from an unpromised
+target's useful eligibility. Promotion cannot make an infeasible ordinary
+frame feasible by satisfying an unrelated Prompt obligation. Starting from
+literal domains, rather than already narrowed semantic marginals, removes
+consequences of the target's own meaning consistently for direct Play, Prompt,
+and Finesse. A supporting card never makes itself redundant; physical
+impossibility alone establishes no duplicate deduction.
 
 Across surviving variants, union ordinary comparison support and union useful
 comparison support before taking their difference. An impossible comparison
@@ -56,9 +60,10 @@ leave Grounded and actual positive meanings unchanged, cannot prune Observer
 Variants, and are recomputed when cards or meanings change.
 
 This decision amends its original otherwise-eligible baseline and prohibition
-on additional matching passes. Paired comparisons add bounded transient work
-through the existing matching implementation. A fixed loop over hand slots
-can batch both comparison lanes without per-identity solves or persistent
+on additional matching passes. A fixed loop over hand slots reconstructs each
+target's counterfactual frame and batches owners and variants through one
+repair. The shared residual graph supplies both comparison supports without
+a second ordinary/useful matching lane, per-identity solves, or persistent
 matching state. Runtime and peak memory must be measured; the extra work is
 not assumed negligible. The profiler still makes one classification call and
 does not perform its own belief calculation.
@@ -69,10 +74,25 @@ semantics consume that projection directly. The profiler publishes Grounded
 and concrete convention notes, not a generic convention-conditioned belief.
 `HSMState` gains no belief, world, matching-cache, or correlation storage.
 
-Execution always uses the stored width of 32 Observer Variants with fixed-bound
-JAX control flow. There is no data-dependent 10/32 dispatch, although inactive
-rows remain masked. This guarantees one static operation graph, not equal wall
-clock time on every device.
+Execution uses the stored width of 32 Observer Variants and fixed-shape JAX
+arrays. There is no data-dependent 10/32 dispatch; inactive rows remain masked.
+Matching and alternative-action loops have fixed bounds. Conditional guard
+exploration still uses a pending-work loop: the 32 retained-variant limit does
+not bound how many rejected interpretations may be examined. Consequently,
+fixed-bound execution of the entire update remains an unresolved limitation.
+
+Guard exploration preserves each parent's traversal order while validating
+independent outer observers together. Each observer retains its complete
+same-observer variant bank during validation. Shared capacity accounting and
+atomic overflow handling remain unchanged; scheduling does not truncate search
+or change complete-meaning acceptance.
+
+Streamed guard validation prepares ordinary and omitted-target raw promises
+once, using the shared promise compiler. Those constraints depend on hands,
+record memberships and Route cursors, which remain unchanged during that
+search. Guard-dependent grounding and redundancy support are still recomputed.
+The prepared bank is transient; allocated children and final projections
+compile fresh constraints after record memberships may have changed.
 
 Boundary output moves directly to `hsm-profiler-boundary-v6`: `Grounded` keeps
 its literal/copy-only meaning, the public note tensor contains nine concrete

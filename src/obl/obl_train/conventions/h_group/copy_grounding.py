@@ -10,11 +10,8 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from .grounding_support import (
-    _replacement_allowed,
-    _supported_identity_masks,
-    _terminal_identities,
-)
+from .grounding_support import _supported_identity_masks
+from .matching_paths import MatchingProblem, _augment_matching
 from .types import (
     IDENTITY_BITS,
     IDENTITY_COLORS,
@@ -44,358 +41,172 @@ def public_copy_capacities(
     return jnp.maximum(remaining, 0)
 
 
-def _find_augmenting_path(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-    matching: jax.Array,
-    loads: jax.Array,
-    promise_loads: jax.Array,
-    root: jax.Array,
-    active: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Find one deterministic promise-aware augmenting path."""
-    card_count = domains.shape[0]
-    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
-    root_bit = jnp.left_shift(jnp.uint32(1), root.astype(jnp.uint32))
-    layers = jnp.zeros((card_count,), dtype=jnp.uint32)
-    initial = (
-        jnp.where(active, root_bit, jnp.uint32(0)),
-        jnp.where(active, root_bit, jnp.uint32(0)),
-        jnp.int32(0),
-        jnp.int32(0),
-        layers,
-        jnp.asarray(False),
-    )
-
-    def expand(depth, state):
-        frontier, seen_cards, endpoint, end_depth, path, found = state
-        exploring = active & ~found & (frontier != 0)
-        path = path.at[depth].set(jnp.where(exploring, frontier, 0))
-        in_frontier = (frontier & card_bits) != 0
-        adjacent_unpromised = jnp.bitwise_or.reduce(
-            jnp.where(in_frontier & ~promised, domains, jnp.uint32(0))
-        )
-        adjacent_promised = jnp.bitwise_or.reduce(
-            jnp.where(in_frontier & promised, domains, jnp.uint32(0))
-        )
-        free = _terminal_identities(
-            adjacent_unpromised,
-            jnp.asarray(False),
-            capacities,
-            loads,
-            promise_capacities,
-            promise_loads,
-        ) | _terminal_identities(
-            adjacent_promised,
-            jnp.asarray(True),
-            capacities,
-            loads,
-            promise_capacities,
-            promise_loads,
-        )
-        found_now = exploring & (free != 0)
-        free_index = jnp.argmax((free & IDENTITY_BITS) != 0).astype(jnp.int32)
-        safe_matching = jnp.clip(matching.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
-        matched_bits = jnp.left_shift(jnp.uint32(1), safe_matching.astype(jnp.uint32))
-        replace_unpromised = _replacement_allowed(
-            safe_matching,
-            jnp.asarray(False),
-            promised,
-            promise_capacities,
-            promise_minimums,
-            promise_loads,
-        )
-        replace_promised = _replacement_allowed(
-            safe_matching,
-            jnp.asarray(True),
-            promised,
-            promise_capacities,
-            promise_minimums,
-            promise_loads,
-        )
-        discovered = (
-            card_valid
-            & (matching >= 0)
-            & ((seen_cards & card_bits) == 0)
-            & (
-                (replace_unpromised & ((matched_bits & adjacent_unpromised) != 0))
-                | (replace_promised & ((matched_bits & adjacent_promised) != 0))
-            )
-        )
-        next_cards = jnp.bitwise_or.reduce(
-            jnp.where(discovered, card_bits, jnp.uint32(0))
-        )
-        return (
-            jnp.where(exploring & ~found_now, next_cards, jnp.uint32(0)),
-            seen_cards | jnp.where(exploring, next_cards, jnp.uint32(0)),
-            jnp.where(found_now, free_index, endpoint),
-            jnp.where(found_now, depth, end_depth),
-            path,
-            found | found_now,
-        )
-
-    _, _, endpoint, end_depth, layers, found = lax.fori_loop(
-        0, card_count, expand, initial
-    )
-    return endpoint, end_depth, layers, found
-
-
-def _apply_augmenting_path(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-    matching: jax.Array,
-    loads: jax.Array,
-    promise_loads: jax.Array,
-    path: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Flip a discovered path while respecting its typed edges."""
-
-    endpoint, end_depth, layers, found = path
-    card_count = domains.shape[0]
-    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
-
-    def flip(step, state):
-        current_matching, identity, displaced_promised, physical, promise = state
-        use_step = found & (step <= end_depth)
-        depth = jnp.maximum(end_depth - step, 0)
-        safe_identity = jnp.clip(identity, 0, NUM_IDENTITIES - 1)
-        identity_bit = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
-        terminal = (loads[safe_identity] < capacities[safe_identity]) & (
-            promise_loads[safe_identity] + promised.astype(jnp.int8)
-            <= promise_capacities[safe_identity]
-        )
-        replacement = _replacement_allowed(
-            safe_identity,
-            promised,
-            displaced_promised,
-            promise_capacities,
-            promise_minimums,
-            promise_loads,
-        )
-        typed = jnp.where(step == 0, terminal, replacement)
-        candidates = layers[depth] & jnp.bitwise_or.reduce(
-            jnp.where(
-                card_valid & typed & ((domains & identity_bit) != 0),
-                card_bits,
-                jnp.uint32(0),
-            )
-        )
-        card = jnp.argmax((candidates & card_bits) != 0).astype(jnp.int32)
-        previous = current_matching[card].astype(jnp.int32)
-        safe_previous = jnp.clip(previous, 0, NUM_IDENTITIES - 1)
-        changed = current_matching.at[card].set(identity.astype(jnp.int8))
-        add = use_step.astype(jnp.int8)
-        remove = (use_step & (previous >= 0)).astype(jnp.int8)
-        physical = physical.at[safe_identity].add(add)
-        physical = physical.at[safe_previous].add(-remove)
-        promised_add = add * promised[card].astype(jnp.int8)
-        promised_remove = remove * promised[card].astype(jnp.int8)
-        promise = promise.at[safe_identity].add(promised_add)
-        promise = promise.at[safe_previous].add(-promised_remove)
-        return (
-            jnp.where(use_step, changed, current_matching),
-            jnp.where(use_step, previous, identity),
-            jnp.where(use_step, promised[card], displaced_promised),
-            physical,
-            promise,
-        )
-
-    matching, _, _, loads, promise_loads = lax.fori_loop(
-        0,
-        card_count,
-        flip,
-        (matching, endpoint, jnp.asarray(False), loads, promise_loads),
-    )
-    return matching, loads, promise_loads
-
-
-def _augment_matching(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-    matching: jax.Array,
-    loads: jax.Array,
-    promise_loads: jax.Array,
-    root: jax.Array,
-    active: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Apply one deterministic grouped-capacity augmenting path."""
-
-    path = _find_augmenting_path(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-        matching,
-        loads,
-        promise_loads,
-        root,
-        active,
-    )
-    matching, loads, promise_loads = _apply_augmenting_path(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-        matching,
-        loads,
-        promise_loads,
-        path,
-    )
-    return matching, loads, promise_loads, path[-1]
-
-
-def _complete_matching(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-    initial: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+def _project_matching(
+    problem: MatchingProblem,
+    initial: tuple[jax.Array, ...],
     *,
-    project_duplicate_trash: bool = False,
+    project_duplicate_trash: bool,
 ) -> GroundedDomains:
-    """Complete and project a matching from a lower-feasible seed."""
+    """Project one completed witness through the shared exact residual support.
 
-    card_count = domains.shape[0]
-    if card_count == 0:
-        return GroundedDomains(
-            domains,
-            initial[-1],
-            jnp.zeros((0,), jnp.int8),
-            domains if project_duplicate_trash else None,
-        )
-    positive = jnp.bitwise_or.reduce(
-        jnp.where(capacities > 0, IDENTITY_BITS, jnp.uint32(0))
-    )
-    domains = jnp.where(card_valid, domains & positive, jnp.uint32(0))
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
+        initial: Seeded assignments, physical loads, useful loads, and feasibility.
+        project_duplicate_trash: Whether to derive useful-copy support from the same residual graph.
 
-    def assign(card, state):
-        current, current_loads, current_promise_loads, feasible = state
-        needs_assignment = card_valid[card] & (current[card] < 0)
-        active = feasible & needs_assignment
-        current, current_loads, current_promise_loads, found = _augment_matching(
-            domains,
-            card_valid,
-            capacities,
-            promised,
-            promise_capacities,
-            promise_minimums,
-            current,
-            current_loads,
-            current_promise_loads,
-            card,
-            active,
-        )
-        return (
-            current,
-            current_loads,
-            current_promise_loads,
-            feasible & (~needs_assignment | found),
-        )
+    Returns:
+        Exact supported identities, feasibility, and the completed witness.
+    """
 
-    matching, loads, promise_loads, feasible = lax.fori_loop(
-        0, card_count, assign, initial
-    )
-    feasible &= jnp.all(promise_loads >= promise_minimums)
+    matching, loads, promise_loads, feasible = initial
+    feasible &= jnp.all(promise_loads >= problem.promise_minimums)
     supported, duplicates = _supported_identity_masks(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
+        *problem,
         matching,
         loads,
         promise_loads,
         feasible,
         project_duplicate_trash=project_duplicate_trash,
     )
-    matching = jnp.where(feasible & card_valid, matching, jnp.int8(-1))
+    matching = jnp.where(feasible & problem.card_valid, matching, jnp.int8(-1))
     return GroundedDomains(supported, feasible, matching, duplicates)
 
 
-def _minimum_seed(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Match required promise slots to distinct promised cards."""
+def _positive_domains(problem: MatchingProblem) -> MatchingProblem:
+    """Remove identities with no remaining physical copies from present cards.
 
-    card_count = domains.shape[0]
-    slots = jnp.arange(card_count, dtype=jnp.int8)
-    cumulative = jnp.cumsum(promise_minimums, dtype=jnp.int8)
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
 
-    def advance(identity, current):
-        return current + (slots >= cumulative[identity]).astype(jnp.int8)
+    Returns:
+        The same constraints with physically exhausted identities removed.
+    """
 
-    slot_identities = lax.fori_loop(
-        0, NUM_IDENTITIES, advance, jnp.zeros((card_count,), dtype=jnp.int8)
+    positive = jnp.bitwise_or.reduce(
+        jnp.where(problem.capacities > 0, IDENTITY_BITS, jnp.uint32(0))
     )
-    slot_valid = slots < jnp.sum(promise_minimums)
+    domains = jnp.where(problem.card_valid, problem.domains & positive, jnp.uint32(0))
+    return problem._replace(domains=domains)
+
+
+def _complete_matching(
+    problem: MatchingProblem,
+    initial: tuple[jax.Array, ...],
+    *,
+    project_duplicate_trash: bool = False,
+) -> GroundedDomains:
+    """Complete and project a matching from a lower-feasible seed.
+
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
+        initial: Seeded assignments, physical loads, useful loads, and feasibility.
+        project_duplicate_trash: Whether to derive useful-copy support from the same residual graph.
+
+    Returns:
+        Exact support and a witness after all fixed assignment steps.
+    """
+
+    card_count = problem.domains.shape[0]
+    if card_count == 0:
+        return GroundedDomains(
+            problem.domains,
+            initial[-1],
+            jnp.zeros((0,), jnp.int8),
+            problem.domains if project_duplicate_trash else None,
+        )
+    problem = _positive_domains(problem)
+
+    def assign(card: jax.Array, state: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+        """Assign one present unmatched card in the original fixed card order."""
+        current, loads, promise_loads, feasible = state
+        needed = problem.card_valid[card] & (current[card] < 0)
+        current, loads, promise_loads, found = _augment_matching(
+            problem, current, loads, promise_loads, card, feasible & needed
+        )
+        return current, loads, promise_loads, feasible & (~needed | found)
+
+    assigned = lax.fori_loop(0, card_count, assign, initial)
+    return _project_matching(
+        problem, assigned, project_duplicate_trash=project_duplicate_trash
+    )
+
+
+def _minimum_slot_domains(problem: MatchingProblem) -> tuple[jax.Array, ...]:
+    """Build the exact reversed matching problem for demanded promise slots.
+
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
+
+    Returns:
+        Slot identities, slot validity, and reversed candidate masks.
+    """
+
+    card_count = problem.domains.shape[0]
+    slots = jnp.arange(card_count, dtype=jnp.int8)
+    cumulative = jnp.cumsum(problem.promise_minimums, dtype=jnp.int8)
+
+    slot_identities = jnp.sum(
+        slots[:, None] >= cumulative[None, :], axis=1, dtype=jnp.int8
+    )
+    slot_valid = slots < jnp.sum(problem.promise_minimums)
     card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
 
-    def build_slot(slot, current):
-        identity = jnp.clip(slot_identities[slot], 0, NUM_IDENTITIES - 1)
-        identity_bit = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
-        eligible = card_valid & promised & ((domains & identity_bit) != 0)
-        mask = jnp.bitwise_or.reduce(jnp.where(eligible, card_bits, jnp.uint32(0)))
-        return current.at[slot].set(jnp.where(slot_valid[slot], mask, 0))
-
-    slot_domains = lax.fori_loop(
-        0, card_count, build_slot, jnp.zeros((card_count,), dtype=jnp.uint32)
+    identities = jnp.clip(slot_identities, 0, NUM_IDENTITIES - 1)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    eligible = (
+        problem.card_valid[None, :]
+        & problem.promised[None, :]
+        & ((problem.domains[None, :] & identity_bits[:, None]) != 0)
     )
+    slot_domains = jnp.bitwise_or.reduce(
+        jnp.where(eligible, card_bits[None, :], jnp.uint32(0)), axis=1
+    )
+    return slot_identities, slot_valid, jnp.where(slot_valid, slot_domains, 0)
+
+
+def _minimum_seed(problem: MatchingProblem) -> tuple[jax.Array, ...]:
+    """Match required promise slots to distinct promised cards.
+
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
+
+    Returns:
+        Seeded assignments, physical and useful loads, and seed feasibility.
+    """
+
+    card_count = problem.domains.shape[0]
+    slot_identities, slot_valid, slot_domains = _minimum_slot_domains(problem)
     reverse_capacities = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8)
     reverse_capacities = reverse_capacities.at[:card_count].set(1)
     empty_matching = jnp.full((card_count,), -1, dtype=jnp.int8)
     zero_loads = jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8)
-    demand = _complete_matching(
+    demand_problem = MatchingProblem(
         slot_domains,
         slot_valid,
         reverse_capacities,
         jnp.zeros((card_count,), dtype=jnp.bool_),
         jnp.ones((NUM_IDENTITIES,), dtype=jnp.int8),
         jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
-        (empty_matching, zero_loads, zero_loads, jnp.asarray(True)),
     )
-    initial = (empty_matching, zero_loads, zero_loads)
-
-    def place(slot, current):
-        matching, loads, promise_loads = current
-        card = jnp.clip(demand.matching[slot].astype(jnp.int32), 0, card_count - 1)
-        identity = jnp.clip(
-            slot_identities[slot].astype(jnp.int32), 0, NUM_IDENTITIES - 1
-        )
-        use = demand.feasible & slot_valid[slot]
-        matching = matching.at[card].set(
-            jnp.where(use, identity.astype(jnp.int8), matching[card])
-        )
-        loads = loads.at[identity].add(use.astype(jnp.int8))
-        promise_loads = promise_loads.at[identity].add(use.astype(jnp.int8))
-        return matching, loads, promise_loads
-
-    matching, loads, promise_loads = lax.fori_loop(0, card_count, place, initial)
-    valid_bounds = (promise_minimums <= promise_capacities) & (
-        promise_minimums <= capacities
+    demand = _complete_matching(
+        demand_problem, (empty_matching, zero_loads, zero_loads, jnp.asarray(True))
+    )
+    cards = jnp.clip(demand.matching.astype(jnp.int32), 0, card_count - 1)
+    identities = jnp.clip(slot_identities.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    use = demand.feasible & slot_valid
+    # Unit capacities in the reversed problem give each used slot a distinct
+    # card. Invert that one-to-one assignment without sequential scatters.
+    by_card = use[:, None] & (cards[:, None] == jnp.arange(card_count)[None, :])
+    matching = jnp.max(
+        jnp.where(by_card, identities[:, None].astype(jnp.int8), jnp.int8(-1)),
+        axis=0,
+        initial=jnp.int8(-1),
+    )
+    by_identity = identities[:, None] == jnp.arange(NUM_IDENTITIES)[None, :]
+    loads = jnp.sum(by_identity & use[:, None], axis=0, dtype=jnp.int8)
+    promise_loads = loads
+    valid_bounds = (problem.promise_minimums <= problem.promise_capacities) & (
+        problem.promise_minimums <= problem.capacities
     )
     return matching, loads, promise_loads, demand.feasible & jnp.all(valid_bounds)
 
@@ -423,8 +234,25 @@ def _ground_frame(
     seed_minimums: bool,
     project_duplicate_trash: bool = False,
 ) -> GroundedDomains:
-    """Ground one jointly constrained hidden-card frame."""
+    """Ground one jointly constrained hidden-card frame.
 
+    Args:
+        domains: Packed candidate identities for each card.
+        card_valid: Which cards are present in the matching frame.
+        capacities: Remaining physical copies by identity.
+        promised: Which cards consume useful-copy capacity.
+        promise_capacities: Maximum useful copies by identity.
+        promise_minimums: Required useful copies by identity.
+        seed_minimums: Whether the fixed lower-bound seeding stage is required.
+        project_duplicate_trash: Whether to derive useful-copy support from the same residual graph.
+
+    Returns:
+        Exact supported identities and one feasible matching when it exists.
+    """
+
+    problem = MatchingProblem(
+        domains, card_valid, capacities, promised, promise_capacities, promise_minimums
+    )
     card_count = domains.shape[0]
     if card_count == 0:
         return GroundedDomains(
@@ -433,25 +261,9 @@ def _ground_frame(
             jnp.zeros((0,), jnp.int8),
             domains if project_duplicate_trash else None,
         )
-    initial = _empty_matching(card_count)
-    if seed_minimums:
-        initial = _minimum_seed(
-            domains,
-            card_valid,
-            capacities,
-            promised,
-            promise_capacities,
-            promise_minimums,
-        )
+    initial = _minimum_seed(problem) if seed_minimums else _empty_matching(card_count)
     return _complete_matching(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-        initial,
-        project_duplicate_trash=project_duplicate_trash,
+        problem, initial, project_duplicate_trash=project_duplicate_trash
     )
 
 
@@ -465,39 +277,90 @@ def _retain_matching(
     base_matching: jax.Array,
     initial: tuple[jax.Array, jax.Array, jax.Array],
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Retain the maximal prefix-safe subset of one witness."""
+    """Retain the same greedy witness with parallel typed prefix counts.
 
-    card_count = domains.shape[0]
+    Args:
+        domains: Packed allowed identities for every frame card.
+        card_valid: Present frame cards.
+        capacities: Maximum physical copies by identity.
+        promised: Which cards consume useful-copy capacity.
+        promise_capacities: Maximum useful copies by identity.
+        base_feasible: Whether the previous witness can supply retained edges.
+        base_matching: Previous identity assignment for each card.
+        initial: Seeded matching, physical loads, and promised loads.
 
-    def retain(card, state):
-        matching, loads, promise_loads = state
-        identity = jnp.clip(
-            base_matching[card].astype(jnp.int32), 0, NUM_IDENTITIES - 1
-        )
-        identity_bit = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
-        candidate = (
-            base_feasible
-            & card_valid[card]
-            & (base_matching[card] >= 0)
-            & (base_matching[card] < NUM_IDENTITIES)
-            & ((domains[card] & identity_bit) != 0)
-            & (matching[card] < 0)
-        )
-        fits = (loads[identity] < capacities[identity]) & (
-            promise_loads[identity] + promised[card].astype(jnp.int8)
-            <= promise_capacities[identity]
-        )
-        keep = candidate & fits
-        matching = matching.at[card].set(
-            jnp.where(keep, base_matching[card], matching[card])
-        )
-        loads = loads.at[identity].add(keep.astype(jnp.int8))
-        promise_loads = promise_loads.at[identity].add(
-            (keep & promised[card]).astype(jnp.int8)
-        )
-        return matching, loads, promise_loads
+    Returns:
+        The same matching and loads as scanning candidates in card order.
+    """
 
-    return lax.fori_loop(0, card_count, retain, initial)
+    matching, loads, promise_loads = initial
+    identity = jnp.clip(base_matching.astype(jnp.int32), 0, NUM_IDENTITIES - 1)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
+    candidate = (
+        base_feasible
+        & card_valid
+        & (base_matching >= 0)
+        & (base_matching < NUM_IDENTITIES)
+        & ((domains & identity_bits) != 0)
+        & (matching < 0)
+    )
+    slots = jnp.arange(domains.shape[0])
+    prefix = (identity[:, None] == identity[None, :]) & (
+        slots[None, :] <= slots[:, None]
+    )
+    promise_rank = jnp.sum(prefix & (candidate & promised)[None, :], axis=1)
+    promise_budget = (
+        promise_capacities[identity].astype(jnp.int32) - promise_loads[identity]
+    )
+    # An invalid promise seed also rejects unpromised candidates in the old
+    # greedy scan; retain that behavior before evaluating physical capacity.
+    eligible = (
+        candidate
+        & (promise_budget >= 0)
+        & (~promised | (promise_rank <= promise_budget))
+    )
+    physical_rank = jnp.sum(prefix & eligible[None, :], axis=1)
+    keep = eligible & (
+        physical_rank <= capacities[identity].astype(jnp.int32) - loads[identity]
+    )
+    membership = identity[:, None] == jnp.arange(NUM_IDENTITIES)[None, :]
+    loads += jnp.sum(membership & keep[:, None], axis=0, dtype=jnp.int8)
+    promise_loads += jnp.sum(
+        membership & (keep & promised)[:, None], axis=0, dtype=jnp.int8
+    )
+    return jnp.where(keep, base_matching, matching), loads, promise_loads
+
+
+def _repair_unmatched(
+    problem: MatchingProblem,
+    initial: tuple[jax.Array, ...],
+    max_repairs: int,
+) -> tuple[jax.Array, ...]:
+    """Repair unmatched cards using the original fixed augmentation budget.
+
+    Args:
+        problem: Packed card domains and physical and useful-copy bounds.
+        initial: Seeded assignments, physical loads, useful loads, and feasibility.
+        max_repairs: Fixed maximum number of attempted augmentations.
+
+    Returns:
+        Assignments, loads, and feasibility after the fixed repair budget.
+    """
+
+    def repair(_, state):
+        """Try the first unmatched card, preserving inactive-row no-op masks."""
+        current, loads, promise_loads, feasible = state
+        unmatched = problem.card_valid & (current < 0)
+        present = jnp.any(unmatched)
+        root = jnp.argmax(unmatched).astype(jnp.int32)
+        current, loads, promise_loads, found = _augment_matching(
+            problem, current, loads, promise_loads, root, feasible & present
+        )
+        return current, loads, promise_loads, feasible & (~present | found)
+
+    result = lax.fori_loop(0, max_repairs, repair, initial)
+    feasible = result[-1] & ~jnp.any(problem.card_valid & (result[0] < 0))
+    return (*result[:3], feasible)
 
 
 def _repair_frame(
@@ -514,7 +377,24 @@ def _repair_frame(
     *,
     project_duplicate_trash: bool = False,
 ) -> GroundedDomains:
-    """Repair one matching after candidate edges have been deleted."""
+    """Repair one matching after candidate edges have been deleted.
+
+    Args:
+        domains: Packed candidate identities for each card.
+        card_valid: Which cards are present in the matching frame.
+        capacities: Remaining physical copies by identity.
+        promised: Which cards consume useful-copy capacity.
+        promise_capacities: Maximum useful copies by identity.
+        promise_minimums: Required useful copies by identity.
+        base_feasible: Whether the previous witness is feasible.
+        base_matching: Previous assignments available for retention.
+        max_repairs: Fixed maximum number of attempted augmentations.
+        seed_minimums: Whether the fixed lower-bound seeding stage is required.
+        project_duplicate_trash: Whether to derive useful-copy support from the same residual graph.
+
+    Returns:
+        Exact supported identities and the repaired witness when feasible.
+    """
 
     card_count = domains.shape[0]
     if card_count == 0:
@@ -524,13 +404,8 @@ def _repair_frame(
             jnp.zeros((0,), jnp.int8),
             domains if project_duplicate_trash else None,
         )
-    positive = jnp.bitwise_or.reduce(
-        jnp.where(capacities > 0, IDENTITY_BITS, jnp.uint32(0))
-    )
-    domains = jnp.where(card_valid, domains & positive, jnp.uint32(0))
-    seed = _empty_matching(card_count)
-    if seed_minimums:
-        seed = _minimum_seed(
+    problem = _positive_domains(
+        MatchingProblem(
             domains,
             card_valid,
             capacities,
@@ -538,8 +413,10 @@ def _repair_frame(
             promise_capacities,
             promise_minimums,
         )
-    matching, loads, promise_loads = _retain_matching(
-        domains,
+    )
+    seed = _minimum_seed(problem) if seed_minimums else _empty_matching(card_count)
+    retained = _retain_matching(
+        problem.domains,
         card_valid,
         capacities,
         promised,
@@ -548,55 +425,11 @@ def _repair_frame(
         base_matching,
         seed[:3],
     )
-
-    def repair(_, state):
-        current, current_loads, current_promise_loads, feasible = state
-        unmatched = card_valid & (current < 0)
-        present = jnp.any(unmatched)
-        root = jnp.argmax(unmatched).astype(jnp.int32)
-        current, current_loads, current_promise_loads, found = _augment_matching(
-            domains,
-            card_valid,
-            capacities,
-            promised,
-            promise_capacities,
-            promise_minimums,
-            current,
-            current_loads,
-            current_promise_loads,
-            root,
-            feasible & present,
-        )
-        return (
-            current,
-            current_loads,
-            current_promise_loads,
-            feasible & (~present | found),
-        )
-
-    matching, loads, promise_loads, feasible = lax.fori_loop(
-        0,
-        max_repairs,
-        repair,
-        (matching, loads, promise_loads, base_feasible & seed[-1]),
+    initial = (*retained, base_feasible & seed[-1])
+    repaired = _repair_unmatched(problem, initial, max_repairs)
+    return _project_matching(
+        problem, repaired, project_duplicate_trash=project_duplicate_trash
     )
-    feasible &= ~jnp.any(card_valid & (matching < 0))
-    feasible &= jnp.all(promise_loads >= promise_minimums)
-    supported, duplicates = _supported_identity_masks(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-        matching,
-        loads,
-        promise_loads,
-        feasible,
-        project_duplicate_trash=project_duplicate_trash,
-    )
-    matching = jnp.where(feasible & card_valid, matching, jnp.int8(-1))
-    return GroundedDomains(supported, feasible, matching, duplicates)
 
 
 def _flatten_inputs(

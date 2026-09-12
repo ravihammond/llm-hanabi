@@ -5,7 +5,10 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
+
+from .types import _PreAction
 
 
 class RuleKind(IntEnum):
@@ -18,7 +21,7 @@ class RuleKind(IntEnum):
     GOOD_TOUCH = 4
     SAVE_PRINCIPLE = 5
     EARLY_GAME = 6
-    TRASH_BEFORE_CHOP = 7
+    DISCARD = 7
 
 
 NUM_RULES = len(RuleKind)
@@ -50,3 +53,40 @@ def reduce_hierarchy(
     violates = jnp.any(rule_violation, axis=-1)
     follows = jnp.any(rule_follow, axis=-1) & ~violates
     return HierarchyResult(follows=follows, violates=violates)
+
+
+def actor_variant_mask(pre: _PreAction, shape: tuple[int, int, int]) -> jax.Array:
+    """Select active interpretations belonging to the acting subject.
+
+    Args:
+        pre: Flattened action and observer inputs.
+        shape: Game, action, and observer-variant dimensions.
+
+    Returns:
+        A Boolean mask with the supplied dimensions.
+    """
+
+    active = pre.active & (pre.view.outer_observer == pre.view.subject_player)
+    return active.reshape(shape)
+
+
+def all_actor_variants(
+    value: jax.Array, pre: _PreAction, shape: tuple[int, int, int]
+) -> jax.Array:
+    """Require each Boolean fact in every active actor interpretation.
+
+    Args:
+        value: Facts with flattened game/action/variant rows and optional tails.
+        pre: Inputs identifying active actor interpretations.
+        shape: Game, action, and observer-variant dimensions.
+
+    Returns:
+        Universally established facts with the variant dimension removed.
+        Actions without any active interpretation have no established facts.
+    """
+
+    active = actor_variant_mask(pre, shape)
+    tail = value.shape[1:]
+    mask = active.reshape(shape + (1,) * len(tail))
+    universal = jnp.all(~mask | value.reshape(shape + tail), axis=2)
+    return universal & jnp.any(active, axis=2).reshape(shape[:2] + (1,) * len(tail))

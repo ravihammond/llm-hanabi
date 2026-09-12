@@ -48,7 +48,7 @@ class _PartitionInputs(NamedTuple):
     predicates: _CluePredicates
     projection: _CluePromiseProjection
     selected: jax.Array
-    evaluate_meaning: Callable
+    prepare_meaning: Callable
     evaluate_all_meanings: Callable
 
 
@@ -154,11 +154,13 @@ def _single_parent_outers(inputs: _PartitionInputs) -> jax.Array:
     return jnp.all(~inputs.selected | (count == 1), axis=-1)
 
 
-def _physical_leaf(state: HSMState, parent: jax.Array, guards: jax.Array) -> jax.Array:
-    """Collect matching-feasible guards without charging semantic work yet."""
+def _physical_leaf(
+    state: HSMState, parents: jax.Array, guards: jax.Array, selected: jax.Array
+) -> jax.Array:
+    """Collect feasible terminal guards before charging semantic work."""
 
-    del state, parent
-    return jnp.ones(guards.shape[0], dtype=jnp.bool_)
+    del state, parents, guards
+    return selected
 
 
 def _validate_packed_children(
@@ -203,9 +205,16 @@ def _complete_child_plan(inputs: _PartitionInputs) -> _ChildPlan:
         lambda: physical,
     )
     remaining = inputs.selected & ~packed[:, None]
+
+    def stream() -> _ChildPlan:
+        """Prepare immutable raw constraints only for an actual streamed search."""
+
+        evaluate = inputs.prepare_meaning(inputs.state)
+        return _plan_children(inputs, remaining, evaluate)
+
     streamed = jax.lax.cond(
         jnp.any(remaining),
-        lambda: _plan_children(inputs, remaining, inputs.evaluate_meaning),
+        stream,
         lambda: validated,
     )
 
@@ -235,7 +244,7 @@ def refine_clue_variants(
     analysis: ClueAnalysis,
     enabled: jax.Array,
     projection: _CluePromiseProjection,
-    evaluate_meaning: Callable,
+    prepare_meaning: Callable,
     evaluate_all_meanings: Callable,
 ) -> tuple[HSMState, jax.Array]:
     """Allocate complete conditional clue meanings in one atomic operation.
@@ -247,8 +256,8 @@ def refine_clue_variants(
         analysis: Supported focus and prerequisite identity evidence.
         enabled: Games whose giver has accepted the original clue meaning.
         projection: Original validated focus-group guards and feasibility.
-        evaluate_meaning: Validate a terminal guard using scratch projections
-            conditioned across every compatible same-observer alternative.
+        prepare_meaning: Build a streamed validator for the unchanged parent
+            record bank, retaining all same-observer conditional alternatives.
         evaluate_all_meanings: Validate independently partitioned observer rows
             together, using the same complete semantic projection.
 
@@ -272,7 +281,7 @@ def refine_clue_variants(
         predicates,
         projection,
         selected,
-        evaluate_meaning,
+        prepare_meaning,
         evaluate_all_meanings,
     )
     refined = jax.lax.cond(

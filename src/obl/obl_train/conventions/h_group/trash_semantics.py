@@ -40,6 +40,20 @@ def known_trash_by_slot(summary: _SafeProjection) -> jnp.ndarray:
     return (summary.hand_card_ids >= 0) & all_identities_are_trash(support, trash)
 
 
+def known_trash_for_subject(views: _SafeProjection) -> jnp.ndarray:
+    """Establish definite card trash before applying hand-wide decisions.
+
+    Args:
+        views: Native safe projections indexed by game and observer variant.
+
+    Returns:
+        Boolean facts indexed by game, player, and hand slot.
+    """
+    active = views.variant_active & (views.outer_observer == views.subject_player)
+    certain = jnp.all(~active[..., None, None] | known_trash_by_slot(views), axis=1)
+    return certain & jnp.any(active, axis=1)[:, None, None]
+
+
 def unreachable_identity_mask(
     fireworks: jnp.ndarray,
     discard_counts: jnp.ndarray,

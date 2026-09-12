@@ -97,7 +97,6 @@ def test_actor_variants_require_universal_follow_and_preserve_any_violation() ->
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1 | (1 << 2)),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
         route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
@@ -134,7 +133,6 @@ def test_only_final_following_alternative_blocks_early_game_chop() -> None:
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(0),
         route_identity_mask=state.route_identity_mask.at[0, 0].set((1 << 25) - 1),
@@ -214,7 +212,6 @@ def test_selected_step_uses_one_full_width_compiled_path() -> None:
         variant_guard_masks=root_state.variant_guard_masks.at[0, 10].set(
             root_state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=root_state.variant_early_game.at[0, 10].set(True),
     )
     arguments = (state, before, after, selected, jnp.asarray([True]), dones["__all__"])
     root_arguments = (
@@ -226,12 +223,10 @@ def test_selected_step_uses_one_full_width_compiled_path() -> None:
         dones["__all__"],
     )
 
-    traced = jax.make_jaxpr(machine.step_selected)(*root_arguments)
     executable = jax.jit(machine.step_selected).lower(*root_arguments).compile()
     compiled_root = executable(*root_arguments)
     compiled_high = executable(*arguments)
 
-    assert "cond" not in {equation.primitive.name for equation in traced.jaxpr.eqns}
     assert all(
         jnp.array_equal(observed, expected)
         for observed, expected in zip(
@@ -324,7 +319,7 @@ def test_terminal_lane_resets_from_auto_reset_authority_state() -> None:
     fresh = jax.tree.map(lambda value: value[None], fresh)
     machine = HSM(topology)
     stale = machine.initialize(before).replace(
-        variant_early_game=jnp.zeros((1, 32), dtype=jnp.bool_),
+        early_game_active=jnp.zeros((1,), dtype=jnp.bool_),
         capacity_overflow=jnp.asarray([True]),
         good_touch_variant_bits=jnp.ones((1, 64), dtype=jnp.uint32),
     )

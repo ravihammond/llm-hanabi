@@ -169,9 +169,10 @@ _Avoid_: Dynamic player axis, reusable all-player executable
 **HSMState**:
 The bounded persistent current convention state for a batch of games,
 including stable hand card IDs, symbolic observer variants, compact Good Touch
-facts, membership-tagged Routes, and a sticky Capacity Overflow bit. Literal
-knowledge and public game facts are projected from authority rather than
-duplicated. Grounded beliefs, semantic support, and matching witnesses are
+facts, membership-tagged Routes, one public Early Game bit per game, and a
+sticky Capacity Overflow bit. Literal knowledge and current public board facts
+are projected from authority rather than duplicated. Grounded beliefs,
+semantic support, and matching witnesses are
 transient; the state contains none of them, replay history, or search state.
 _Avoid_: HSM Archive State, event log, checkpoint tape
 
@@ -269,11 +270,13 @@ notes and action classifications; it is not a displayed belief.
 _Avoid_: Public card note, probability distribution, independent filtering
 
 **Convention Trash**:
-A Grounded identity made redundant by other cards' trusted promises. A paired
-comparison omits the target's own convention restrictions and asks whether it
-can be an ordinary physical copy and whether it can supply an additional
-useful copy. Convention Trash contains identities possible in the first
-comparison but unsupported in the second across surviving Observer Variants.
+A Grounded identity made redundant by other cards' trusted promises. A
+target-relative comparison omits the target's own convention restrictions and
+asks whether it can be an ordinary physical copy and whether it can supply an
+additional useful copy. One exact repaired matching supplies both supports
+through its shared residual graph. Convention Trash contains identities
+possible in the first comparison but unsupported in the second across
+surviving Observer Variants.
 The comparison preserves physical capacities, other cards' promises, and
 unrelated Prompt groups, including correlations between ambiguous cards. A
 card never makes itself redundant; its own Play, Prompt, Finesse, Save, or Good
@@ -295,10 +298,35 @@ Source or dense card-meaning table.
 _Avoid_: Clue history, Source, untagged observer meaning
 
 **Early Game**:
-The observer-relative period before any current non-Trash chop card has been
-discarded. It is retained on each Observer Variant; known-Trash discards do not
-end it.
-_Avoid_: Period before any discard, no-discard opening
+The public period before an accepted discard of any literally unclued card.
+The per-game `early_game_active` bit ends even when that card is known Trash
+or is not chop, and even when the discard violates conventions. Discarding a
+literally clued card does not end it. Candidate inspection never changes it;
+reset starts it again. Sharing this public phase shares no private knowledge.
+_Avoid_: Observer-relative phase, first non-Trash chop, no-discard opening
+
+**Chop**:
+The occupied HSM Hand Slot with the lowest slot number among literally
+unclued cards. It depends on slot position and positive literal clues, not
+Stable Card ID, card age, Trash, or retained convention meanings. A known-Trash
+card can also be chop. An entirely literally clued hand has no chop.
+_Avoid_: Oldest Stable Card ID, first non-Trash card, preferred discard
+
+**Early Game Blocked**:
+The per-discard `early_game_blocked` check indicating that the opening rule
+blocks a non-known-Trash chop while the public phase is active and an eligible
+alternative exists. Known-Trash discards are exempt from this check, although
+an accepted unclued Trash discard ends the public phase.
+Prompt and Finesse plays and Save Principle clues cannot contribute a
+discard-blocking alternative, including when they also have another meaning.
+_Avoid_: Public phase flag, passing check
+
+**Blocked Finesse / Blocked Save**:
+Informational discard metrics for an available Finesse response or an available
+Save Principle clue to another player. They cannot veto a discard directly or
+through its Early Game check. Blocked Save does not mean the discarded card
+has a retained Save note.
+_Avoid_: Discard rejection, saved-card target
 
 **Good Touch**:
 The clue principle requiring newly touched cards to be supported as useful or
@@ -309,7 +337,8 @@ _Avoid_: Focus-only clue validation, MCVP
 
 **Save Principle**:
 The priority rule recognizing a clue that newly protects a meaningful chop
-when the current route and Trash conditions justify it.
+when the current route and Trash conditions justify it. It does not veto
+discard actions, directly or through Early Game alternatives.
 _Avoid_: Generic clue usefulness, combined Good Touch exception
 
 **Play Connection**:
@@ -325,11 +354,14 @@ A retained Play Connection obligation assigned to the unique owner of
 qualifying already-clued connector candidates. It communicates a play that
 the owner would otherwise hold. Waiting candidates retain their meanings;
 only the current stage's effective candidate supplies an actionable response.
+The response does not veto discard actions or contribute a discard-blocking
+Early Game alternative.
 _Avoid_: Possible-owner Prompt, search branch
 
 **Finesse**:
 A Play route that asks an unclued connector candidate to play before the focus
-becomes ready.
+becomes ready. It does not veto discard actions or contribute a discard-blocking
+Early Game alternative.
 _Avoid_: Generic play order, hypothetical candidate state
 
 **Connection Candidate**:
@@ -386,7 +418,8 @@ _Avoid_: Preset Game Corpus, saved board, selected next action
 **Timed Turn**:
 The host-observed synchronized duration of one compiled selected-action HSM
 call for the timing workload's fixed-width game batch. Compilation and raw
-authority advancement are excluded.
+authority advancement are excluded. All HSM inputs are synchronized before
+the timer starts, and all HSM outputs are synchronized before it stops.
 _Avoid_: Per-game latency, pure device-kernel time, rollout step duration
 
 **Physical Truth Overlay**:

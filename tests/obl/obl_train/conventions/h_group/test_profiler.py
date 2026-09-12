@@ -18,13 +18,13 @@ from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.profiler.command import main
 from obl.obl_train.conventions.h_group.profiler.configuration import ProfilerConfig
 from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
-from obl.obl_train.conventions.h_group.profiler.report import structured_boundary
 from obl.obl_train.conventions.h_group.profiler.rollout import (
     _validate_corpus,
     time_rollout,
 )
 from obl.obl_train.conventions.h_group.profiler.text import render_boundary
-from profiler_test_support import _boundary_config, _note
+from profiler_test_support import _boundary_config
+from profiler_test_support import _note  # noqa: F401 - shared test helper re-export
 
 
 class _FakeTerminal(io.StringIO):
@@ -243,7 +243,8 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
 
     assert tuple(row["heading"] for row in actions[0]["explanations"]) == (
         "Target",
-        "Priority",
+        "Checks",
+        "Blocked",
     )
     assert tuple(
         fact["label"] for row in actions[0]["explanations"] for fact in row["facts"]
@@ -251,11 +252,13 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         "Known trash",
         "Chop",
         "Trash before chop",
-        "Play/clue before first chop",
+        "Early game",
+        "Finesse",
+        "Save",
     )
     assert all(
         tuple(row["heading"] for row in actions[action_id]["explanations"])
-        == ("Target", "Priority")
+        == ("Target", "Checks", "Blocked")
         for action_id in range(4)
     )
     assert tuple(row["heading"] for row in actions[4]["explanations"]) == ("Meaning",)
@@ -332,7 +335,7 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
 
     assert {fact["label"]: fact["established"] for fact in checks} == {
         "Trash before chop": True,
-        "Play/clue before first chop": False,
+        "Early game": True,
     }
     assert discard["follows"] is False
     assert discard["violations"] is True
@@ -606,9 +609,9 @@ def _assert_prefix_transitions(inputs, outputs, report) -> None:
 def _assert_action_breakdown_text(output, report) -> None:
     """Detailed explanations survive the ordinary compact note delivery path."""
     assert "  Target: Known trash " in output
-    assert "  Priority: Trash before chop " in output
+    assert "  Checks: Trash before chop " in output
     assert "  Meaning: Direct " in output
-    assert "Play/clue before first chop —" in output
+    assert "Early game ✗" in output
     assert "  Focus: Card 0 (R4)" in output
     assert "  Meaning: Play " in output
     assert "  Play via: Direct " in output

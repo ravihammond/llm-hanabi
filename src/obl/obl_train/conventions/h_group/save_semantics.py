@@ -44,12 +44,7 @@ def _focus_on_chop(summary: _SafeProjection, pre: _PreAction) -> jnp.ndarray:
         pre.target_player.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1
     )
     hands = summary.hand_card_ids[batch, target]
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = summary.gotten[batch[:, None], safe_cards]
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    chop_slot = jnp.min(
-        jnp.where((hands >= 0) & ~gotten, slots[None, :], hand_size), axis=1
-    )
+    chop_slot = summary.chop_slots[batch, target]
     chop_card = jnp.take_along_axis(
         hands, jnp.clip(chop_slot, 0, hand_size - 1)[:, None], axis=1
     )[:, 0]
@@ -77,7 +72,6 @@ def _two_save_eligible(
 ) -> jnp.ndarray:
     """Apply the exact-visible-copy and documented double-chop exception."""
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     card_owner, _ = card_owner_and_slot(summary.hand_card_ids)
     other_live = (card_owner >= 0) & (card_axis[None, :] != pre.focus_card_id[:, None])
@@ -86,18 +80,13 @@ def _two_save_eligible(
 
     hands = summary.hand_card_ids
     hand_size = hands.shape[2]
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = summary.gotten[batch[:, None, None], safe_cards]
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    chop_slots = jnp.min(
-        jnp.where((hands >= 0) & ~gotten, slots[None, None, :], hand_size),
-        axis=2,
-    )
+    chop_slots = summary.chop_slots
     chop_cards = jnp.take_along_axis(
         hands,
         jnp.clip(chop_slots, 0, hand_size - 1)[..., None],
         axis=2,
     )[..., 0]
+    chop_cards = jnp.where(chop_slots < hand_size, chop_cards, -1)
     card_is_chop = jnp.any(card_axis[None, None, :] == chop_cards[:, :, None], axis=1)
     duplicate_on_chop = jnp.any(visible_other & card_is_chop[:, :, None], axis=1)
     duplicate_off_chop = jnp.any(visible_other & ~card_is_chop[:, :, None], axis=1)

@@ -8,11 +8,11 @@ import jax
 import jax.numpy as jnp
 
 from .card_notes import (
-    compile_promises,
     condition_card_notes,
 )
 from .copy_grounding import GroundedDomains, ground_domains, repair_grounding
 from .promise_frames import AssignmentFrames, _conditioned_frames, _gather_owner
+from .promise_preparation import PreparedPromises, current_promises
 from .redundancy import project_redundancy
 from .route_projection import project_routes
 from .trash_semantics import unreachable_identity_mask
@@ -23,6 +23,7 @@ from .types import (
     _BeliefProjection,
     _CardNoteProjection,
     _GroundingContext,
+    _OwnerGrounding,
     _PromiseProjection,
 )
 
@@ -179,18 +180,20 @@ def _grounding_context(
     variants = semantic_support.identity_masks.shape[1]
     outer = state.variant_outer[:, :variants]
     safe_outer = jnp.clip(outer.astype(jnp.int32), 0, grid.owner_cards.shape[2] - 1)
+    owners = _OwnerGrounding(
+        semantic_support.identity_masks,
+        grid.valid,
+        grid.capacities,
+        semantic_support.feasible,
+        semantic_support.matching,
+        promised,
+        promise_capacities,
+        promise_minimums,
+    )
 
     def gather(owner: jax.Array) -> tuple[jax.Array, ...]:
-        return (
-            _gather_owner(semantic_support.identity_masks, owner),
-            _gather_owner(grid.valid, owner),
-            _gather_owner(grid.capacities, owner),
-            _gather_owner(semantic_support.feasible, owner),
-            _gather_owner(semantic_support.matching, owner),
-            _gather_owner(promised, owner),
-            _gather_owner(promise_capacities, owner),
-            _gather_owner(promise_minimums, owner),
-        )
+        """Select one modeled owner's already-solved witness."""
+        return tuple(_gather_owner(value, owner) for value in owners)
 
     subject_values = gather(subject)
     observer_values = gather(safe_outer)
@@ -202,7 +205,7 @@ def _grounding_context(
         raw_promised,
     )
     return _GroundingContext(
-        *subject_values, *observer_values, *recipient_values, stable_promised
+        *subject_values, *observer_values, *recipient_values, stable_promised, owners
     )
 
 
@@ -338,16 +341,24 @@ def _project_convention_beliefs(
     literal: GroundedDomains,
     physical_domains: jax.Array,
     unreachable: jax.Array,
+    prepared_promises: PreparedPromises | None,
 ) -> tuple[_PromiseProjection, GroundedDomains, tuple[jax.Array, ...], _OwnerBeliefs]:
     """Derive trusted support and owner notes from complete literal frames."""
 
     variant_limit = literal.identity_masks.shape[1]
     outer = state.variant_outer[:, :variant_limit]
-    raw = compile_promises(state, variant_limit)
+    raw = current_promises(state, variant_limit, prepared_promises)
     semantic_support, *constraints = _repair_semantic_support(
         state, grid, literal, raw, physical_domains, unreachable, outer
     )
-    redundancy = project_redundancy(state, grid, literal, physical_domains, unreachable)
+    redundancy = project_redundancy(
+        state,
+        grid,
+        literal,
+        physical_domains,
+        unreachable,
+        prepared_promises=prepared_promises,
+    )
     owner = _project_owner_beliefs(
         state,
         grid,
@@ -371,8 +382,10 @@ def project_beliefs(
     subject: jax.Array,
     recipient: jax.Array,
     variant_limit: int,
+    *,
+    prepared_promises: PreparedPromises | None = None,
 ) -> _BeliefProjection:
-    """Project literal Grounded beliefs and trusted semantic support."""
+    """Project beliefs, optionally reusing raw promises across guard-only changes."""
 
     frames = _literal_frame_grid(
         state, owner_domains, physical_domains, public_capacities
@@ -383,7 +396,7 @@ def project_beliefs(
     literal = jax.tree.map(lambda value: _gather_outer(value, outer), literal_distinct)
     unreachable = unreachable_identity_mask(fireworks, discards)
     raw, semantic_support, constraints, owner = _project_convention_beliefs(
-        state, grid, literal, physical_domains, unreachable
+        state, grid, literal, physical_domains, unreachable, prepared_promises
     )
     fallback = _literal_fallback(state, frames, literal_distinct, unreachable, subject)
     return _assemble_beliefs(

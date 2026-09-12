@@ -33,8 +33,10 @@ explicit signal if bounded state cannot represent the update.
 
 ## Decision
 
-`HSMState` stores only bounded current physical, literal, source, and route
-facts. No replay history or search exists in the runtime HSM.
+`HSMState` stores bounded current card IDs, observer variants, Good Touch facts,
+Routes, a public Early Game bit per game, and Capacity Overflow. Literal
+knowledge and current board facts are projected from authority. No replay
+history or search exists in the runtime HSM.
 
 The HSM has three operations:
 
@@ -54,10 +56,29 @@ Two-, three-, four-, and five-player standard Hanabi compile separately with
 their own hand size and action width. MCVP has no configuration switch or
 global clue-classification rule. A private Minimum Value Boolean independently
 records whether a clue gets a new useful card in every surviving interpretation.
-Its only runtime effect is that an otherwise following clue blocks the first
-non-Trash chop discard only when it also meets Minimum Value. Low-value clues
-retain their existing Follow/Violation classification. This adds no persistent
-state or public classification mask.
+Its only runtime effect is that an otherwise following eligible clue can
+block a non-known-Trash chop discard during Early Game only when it also meets
+Minimum Value. An otherwise following eligible play can also block that
+discard. Prompt and Finesse plays and Save Principle clues are excluded as
+whole alternative actions, including when they also carry another meaning.
+Low-value clues retain their existing Follow/Violation classification.
+Minimum Value adds no persistent state or public classification mask.
+
+Discard targets and checks use one shared calculation. Chop is the occupied
+slot with the lowest number among cards without positive literal clues;
+Stable Card ID, age, Trash, and retained meanings do not alter it. Known Trash
+is a separate knowledge predicate and may overlap chop. A discard follows
+only when it targets Known Trash or Chop, respects Trash Before Chop, and is
+not Early Game blocked, subject to authority legality and Capacity Overflow.
+Prompt, Finesse, and Save evidence cannot veto discard directly or indirectly.
+
+Early Game is a public `early_game_active` bit, initially true. Any accepted
+discard of a literally unclued card ends it, including known-Trash, non-chop,
+and convention-violating discards. Clued-card discards do not end it. The
+candidate check is `early_game_blocked = early_game_active & chop &
+~known_trash & qualifying_alternative`; candidate inspection cannot change the
+phase. This deliberately replaces the former observer-relative non-Trash-chop
+boundary and discard response vetoes. Other observer knowledge remains private.
 
 Runtime HSM code performs no corpus, deck, seat, legality, chronology, or
 semantic-parity verification. Tests and offline validation own those proofs.
@@ -77,6 +98,15 @@ classification. It still contains no search or explanation solve.
 
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
+
+The CPU performance gate uses ten parallel games: total synchronized compiled
+HSM time divided by the sum of their actual action counts must be below
+100 milliseconds per game-turn; below 50 milliseconds is preferred. Padded
+inactive slots do not increase that denominator. Report batch-call latency
+separately, and compare repeated identical workloads with the fixed baseline.
+Optimizations must preserve fixed-shape parallel JAX execution without
+per-game early exits. Persistent state and compiled scratch-buffer memory
+are measured separately from Python and compiler process memory.
 
 Committed profiler corpora map entry `N` to Game Seed `N` for each topology.
 They must match plain Hanabi.live Deck Order, initial hands, Seat Order, and

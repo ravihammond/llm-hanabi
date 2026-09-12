@@ -172,28 +172,3 @@ def established_two_play_lanes(
     )
     successor_mask = predecessor_mask << jnp.uint32(1)
     return (successor_mask[:, None] & IDENTITY_BITS) != 0
-
-
-def candidate_play_results(
-    view: _SafeProjection, actor: jax.Array
-) -> tuple[jax.Array, jax.Array]:
-    """Classify every card play before observer-variant reduction."""
-
-    batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
-    safe_actor = jnp.clip(actor.astype(jnp.int32), 0, view.hand_card_ids.shape[1] - 1)
-    cards = view.hand_card_ids[batch, safe_actor]
-    reasons = play_reasons(view, cards)
-    priority = response_priority(view, actor)
-    valid = cards >= 0
-    ordinary = ordinary_play_supported(reasons)
-    play = valid & ordinary
-    prompt = valid & priority.prompt[:, None] & reasons.prompt
-    finesse = valid & priority.finesse[:, None] & reasons.finesse
-    follows = jnp.stack((play, prompt, finesse), axis=2)
-    supported = ordinary | reasons.prompt | reasons.finesse
-    violations = valid & (
-        ~supported
-        | (priority.prompt[:, None] & ~reasons.prompt)
-        | (priority.finesse[:, None] & ~reasons.finesse)
-    )
-    return follows, violations

@@ -18,7 +18,7 @@ from obl.obl_train.conventions.h_group.topology import Topology
 from obl.obl_train.conventions.h_group.types import CardNoteKind
 
 _COMPACT_STATE_BYTE_CEILING = 5_400
-_EXPECTED_STATE_BYTES = {2: 5_387, 3: 5_392, 4: 5_009, 5: 5_013}
+_EXPECTED_STATE_BYTES = {2: 5_356, 3: 5_361, 4: 4_978, 5: 4_982}
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
@@ -161,4 +161,4 @@ def test_1024_selected_games_execute_as_one_batched_jax_call(num_players: int) -
     assert result.violations.shape == (batch_size,)
     assert result.capacity_overflow.shape == (batch_size,)
     assert not bool(jnp.any(result.capacity_overflow))
-    assert result.next_state.variant_early_game.shape == (batch_size, 32)
+    assert result.next_state.early_game_active.shape == (batch_size,)

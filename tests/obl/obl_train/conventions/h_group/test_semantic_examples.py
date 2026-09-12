@@ -731,9 +731,9 @@ def test_grounded_clue_contradiction_retains_literal_observer_frame() -> None:
 
 @pytest.mark.jax
 def test_early_game_chop_discard_is_vetoed_while_a_play_clue_remains() -> None:
-    """Early Game requires giving the visible direct-play clue before discard."""
+    """An ordinary play clue away from chop blocks an Early Game discard."""
 
-    authority = _boundary((0, 24, 23, 22, 21), fireworks=(0, 0, 0, 0, 0))
+    authority = _boundary((24, 0, 23, 22, 21), fireworks=(0, 0, 0, 0, 0))
     machine = HSM(Topology.standard(2))
 
     result = machine.evaluate_actions(
@@ -748,8 +748,8 @@ def test_early_game_chop_discard_is_vetoed_while_a_play_clue_remains() -> None:
 
 
 @pytest.mark.jax
-def test_real_chop_discard_ends_early_game_for_each_observer_variant() -> None:
-    """Observer-relative Early Game advances on the accepted public discard."""
+def test_real_chop_discard_ends_public_early_game() -> None:
+    """Public Early Game ends on the accepted unclued discard."""
 
     authority = _boundary((24, 23, 22, 21, 19), fireworks=(0, 0, 0, 0, 0))
     machine = HSM(Topology.standard(2))
@@ -763,7 +763,7 @@ def test_real_chop_discard_ends_early_game_for_each_observer_variant() -> None:
         jnp.asarray([False]),
     )
 
-    assert update.next_state.variant_early_game[0, :2].tolist() == [False, False]
+    assert update.next_state.early_game_active.tolist() == [False]
 
 
 @pytest.mark.parametrize(
@@ -771,10 +771,10 @@ def test_real_chop_discard_ends_early_game_for_each_observer_variant() -> None:
     (("known_trash", True, False), ("clued", False, True)),
 )
 @pytest.mark.jax
-def test_non_chop_discards_preserve_early_game(
+def test_literal_clues_determine_whether_discards_end_early_game(
     discard_kind: str, follows: bool, violates: bool
 ) -> None:
-    """Known-Trash and clued-card discards do not end Early Game."""
+    """Unclued known-Trash discards end Early Game; clued discards preserve it."""
 
     fireworks = (1, 0, 0, 0, 0) if discard_kind == "known_trash" else (0,) * 5
     authority = _boundary((24, 23, 22, 21, 19), fireworks=fireworks)
@@ -808,8 +808,7 @@ def test_non_chop_discards_preserve_early_game(
 
     assert update.follows.tolist() == [follows]
     assert update.violations.tolist() == [violates]
-    active = update.next_state.variant_outer[0] >= 0
-    assert bool(jnp.all(update.next_state.variant_early_game[0, active]))
+    assert update.next_state.early_game_active.tolist() == [discard_kind == "clued"]
 
 
 @pytest.mark.jax

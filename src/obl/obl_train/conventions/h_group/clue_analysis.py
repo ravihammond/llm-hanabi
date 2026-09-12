@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .hand_geometry import select_focus_slots
+
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -106,22 +108,7 @@ def _canonical_focus(
     safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
     touched = (hands >= 0) & touched_cards[batch[:, None], safe_cards]
     gotten = summary.gotten[batch[:, None], safe_cards]
-    newly_touched = touched & ~gotten
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    chop_slot = jnp.min(
-        jnp.where((hands >= 0) & ~gotten, slots[None, :], hand_size), axis=1
-    )
-    new_count = jnp.sum(newly_touched, axis=1)
-    leftmost_new = jnp.max(jnp.where(newly_touched, slots[None, :], -1), axis=1)
-    leftmost_retouch = jnp.max(jnp.where(touched, slots[None, :], -1), axis=1)
-    chop_touched = jnp.take_along_axis(
-        touched, jnp.clip(chop_slot, 0, hand_size - 1)[:, None], axis=1
-    )[:, 0]
-    focus_slot = jnp.where(
-        new_count == 0,
-        leftmost_retouch,
-        jnp.where((new_count >= 2) & chop_touched, chop_slot, leftmost_new),
-    )
+    focus_slot = select_focus_slots(touched, gotten, summary.chop_slots[batch, target])
     focus = jnp.take_along_axis(
         hands, jnp.clip(focus_slot, 0, hand_size - 1)[:, None], axis=1
     )[:, 0]

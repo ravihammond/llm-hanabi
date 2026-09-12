@@ -95,7 +95,6 @@ def _variant_boundary(*, different_ranks=False, memberships=(1, 4)):
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
         route_variant_bits=state.route_variant_bits.at[0, :2].set(
             jnp.asarray(memberships, dtype=jnp.uint32)
         ),
@@ -215,7 +214,10 @@ def test_recipient_value_is_independent_of_other_clue_rules(
     assert result.result.violations.tolist() == [[not follows]]
     assert result.result.capacity_overflow.tolist() == [[False]]
     if follows:
-        assert _inspect(state, authority, 0).result.violations.tolist() == [[True]]
+        assert result.evidence.save_principle.tolist() == [[True]]
+        discard = _inspect(state, authority, 0)
+        assert discard.evidence.early_game_blocked.tolist() == [[False]]
+        assert discard.result.follows.tolist() == [[True]]
 
 
 @pytest.mark.jax
@@ -278,7 +280,6 @@ def test_no_surviving_interpretation_cannot_establish_minimum_value():
     state = state.replace(
         variant_outer=jnp.full_like(state.variant_outer, -1),
         variant_guard_masks=jnp.zeros_like(state.variant_guard_masks),
-        variant_early_game=jnp.zeros_like(state.variant_early_game),
         route_variant_bits=jnp.zeros_like(state.route_variant_bits),
     )
     result = _inspect(state, authority, 15)
@@ -425,7 +426,7 @@ def test_four_player_clue_value_uses_absolute_recipient_in_all_phases(early_game
     authority = authority.replace(cur_player_idx=jnp.asarray([[0.0, 0.0, 0.0, 1.0]]))
     state = HSM(Topology.standard(4)).initialize(authority)
     state = state.replace(
-        variant_early_game=jnp.full_like(state.variant_early_game, early_game)
+        early_game_active=jnp.full_like(state.early_game_active, early_game)
     )
 
     for action in (8, 23):
@@ -437,7 +438,7 @@ def test_four_player_clue_value_uses_absolute_recipient_in_all_phases(early_game
 
 
 @pytest.mark.jax
-def test_real_first_chop_matches_candidate_and_ends_actor_early_game():
+def test_real_first_chop_matches_candidate_and_ends_public_early_game():
     """The actual turn-12 discard agrees with inspection and advances its phase."""
 
     runtime = BoundaryRuntime(
@@ -471,6 +472,6 @@ def test_real_first_chop_matches_candidate_and_ends_actor_early_game():
     before_actor = state.variant_outer == actor
     after_actor = update.next_state.variant_outer == actor
     assert bool(jnp.any(before_actor)) and bool(jnp.any(after_actor))
-    assert bool(jnp.all(~before_actor | state.variant_early_game))
-    assert not bool(jnp.any(after_actor & update.next_state.variant_early_game))
-    assert sum(leaf.nbytes for leaf in jax.tree.leaves(update.next_state)) == 5013
+    assert state.early_game_active.tolist() == [True]
+    assert update.next_state.early_game_active.tolist() == [False]
+    assert sum(leaf.nbytes for leaf in jax.tree.leaves(update.next_state)) == 4982

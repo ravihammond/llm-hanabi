@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 from .types import (
-    MAX_CARDS,
     MAX_GOOD_TOUCH_FACTS,
     MAX_OBSERVER_VARIANTS,
     FULL_IDENTITY_MASK,
@@ -31,7 +30,6 @@ def initialize_variants(owner_masks: jnp.ndarray) -> dict[str, jnp.ndarray]:
     return {
         "variant_outer": outer,
         "variant_guard_masks": guards,
-        "variant_early_game": outer >= 0,
     }
 
 
@@ -112,7 +110,6 @@ def _commit_variant_split(
     replace: jnp.ndarray,
     next_outer: jnp.ndarray,
     next_guards: jnp.ndarray,
-    next_early: jnp.ndarray,
     selected_bits: jnp.ndarray,
     child_bits: jnp.ndarray,
 ) -> HSMState:
@@ -131,7 +128,6 @@ def _commit_variant_split(
         variant_guard_masks=jnp.where(
             replace[..., None], next_guards, summary.variant_guard_masks
         ),
-        variant_early_game=jnp.where(replace, next_early, summary.variant_early_game),
         good_touch_variant_bits=jnp.where(
             capacity_ok[:, None], next_fact_bits, summary.good_touch_variant_bits
         ),
@@ -142,24 +138,16 @@ def _commit_variant_split(
     )
 
 
-def split_all_variants_with_membership(
-    summary: HSMState,
-    *,
-    partition_guard_masks: jnp.ndarray,
-    partition_valid: jnp.ndarray,
-    selected_parents: jnp.ndarray,
-) -> tuple[HSMState, jnp.ndarray]:
-    """Allocate every selected parent's already-proven exact partitions."""
+def _allocate_partition_slots(
+    variant_outer: jnp.ndarray,
+    selected: jnp.ndarray,
+    feasible: jnp.ndarray,
+) -> tuple[jnp.ndarray, ...]:
+    """Allocate child memberships atomically, reusing each parent's first slot."""
 
-    batch_size, parent_count, partition_count, hand_size = partition_guard_masks.shape
-    storage_count = summary.variant_outer.shape[1]
+    batch_size, parent_count, _ = feasible.shape
+    storage_count = variant_outer.shape[1]
     parents = jnp.arange(parent_count, dtype=jnp.int32)
-    outer = summary.variant_outer[:, :parent_count]
-    guards = (
-        summary.variant_guard_masks[:, :parent_count, None, :] & partition_guard_masks
-    )
-    selected = selected_parents & (outer >= 0)
-    feasible = partition_valid & selected[..., None]
     child_order = jnp.cumsum(feasible, axis=2)
     first = feasible & (child_order == 1)
     extra = feasible & (child_order > 1)
@@ -167,7 +155,7 @@ def split_all_variants_with_membership(
     dropped = selected & (child_count == 0)
     dropped_slots = jnp.pad(dropped, ((0, 0), (0, storage_count - parent_count)))
     storage_slots = jnp.arange(storage_count, dtype=jnp.int32)
-    free = (summary.variant_outer < 0) | dropped_slots
+    free = (variant_outer < 0) | dropped_slots
     free_order = jnp.sort(
         jnp.where(free, storage_slots[None, :], storage_count), axis=1
     )
@@ -187,6 +175,29 @@ def split_all_variants_with_membership(
     )
     target = jnp.arange(storage_count, dtype=jnp.int32)
     writes_target = write[..., None] & (child_slots[..., None] == target)
+    return membership, writes_target, dropped_slots, capacity_ok
+
+
+def split_all_variants_with_membership(
+    summary: HSMState,
+    *,
+    partition_guard_masks: jnp.ndarray,
+    partition_valid: jnp.ndarray,
+    selected_parents: jnp.ndarray,
+) -> tuple[HSMState, jnp.ndarray]:
+    """Allocate every selected parent's already-proven exact partitions."""
+
+    parent_count = partition_guard_masks.shape[1]
+    parents = jnp.arange(parent_count, dtype=jnp.int32)
+    outer = summary.variant_outer[:, :parent_count]
+    guards = (
+        summary.variant_guard_masks[:, :parent_count, None, :] & partition_guard_masks
+    )
+    selected = selected_parents & (outer >= 0)
+    feasible = partition_valid & selected[..., None]
+    membership, writes_target, dropped_slots, capacity_ok = _allocate_partition_slots(
+        summary.variant_outer, selected, feasible
+    )
     has_write = jnp.any(writes_target, axis=(1, 2))
     next_outer = jnp.max(
         jnp.where(writes_target, outer[:, :, None, None], -1), axis=(1, 2)
@@ -198,8 +209,6 @@ def split_all_variants_with_membership(
         ),
         axis=1,
     )
-    parent_early = summary.variant_early_game[:, :parent_count]
-    next_early = jnp.any(writes_target & parent_early[:, :, None, None], axis=(1, 2))
     child_bits = jnp.bitwise_or.reduce(membership, axis=2)
     parent_bits = jnp.left_shift(jnp.uint32(1), parents.astype(jnp.uint32))
     selected_bits = jnp.bitwise_or.reduce(
@@ -212,7 +221,6 @@ def split_all_variants_with_membership(
         replace=replace,
         next_outer=next_outer,
         next_guards=next_guards,
-        next_early=next_early,
         selected_bits=selected_bits,
         child_bits=child_bits,
     )
@@ -230,10 +238,10 @@ def _variant_membership(
     return (bits[:, None, :] & variant_bits[None, :, None]) != 0
 
 
-def merge_variants(
-    summary: HSMState, variant_limit: int = MAX_OBSERVER_VARIANTS
-) -> HSMState:
-    """Reclaim variants when their exact guarded union stays conjunctive."""
+def _mergeable_variant_pairs(
+    summary: HSMState, variant_limit: int
+) -> tuple[jnp.ndarray, ...]:
+    """Find matching semantic rows differing in at most one guard slot."""
 
     outer = summary.variant_outer[:, :variant_limit]
     stored_guards = summary.variant_guard_masks[:, :variant_limit]
@@ -244,10 +252,6 @@ def merge_variants(
     active = (outer >= 0) & guard_nonempty
     same_semantics = active[:, :, None] & active[:, None, :]
     same_semantics &= outer[:, :, None] == outer[:, None, :]
-    same_semantics &= (
-        summary.variant_early_game[:, :variant_limit, None]
-        == summary.variant_early_game[:, None, :variant_limit]
-    )
     fact_membership = _variant_membership(
         summary.good_touch_variant_bits, variant_limit
     )
@@ -263,13 +267,27 @@ def merge_variants(
     variants = jnp.arange(variant_limit, dtype=jnp.int32)
     earlier = variants[None, :, None] < variants[None, None, :]
     compatible = same_semantics & (difference_count <= 1) & earlier
+    return active, compatible, guard_difference, difference_count
+
+
+def _assign_variant_merges(
+    active: jnp.ndarray,
+    compatible: jnp.ndarray,
+    guard_difference: jnp.ndarray,
+    difference_count: jnp.ndarray,
+) -> jnp.ndarray:
+    """Assign children to roots while varying only one guard slot per root."""
+
+    variant_limit = active.shape[1]
+    hand_size = guard_difference.shape[-1]
+    variants = jnp.arange(variant_limit, dtype=jnp.int32)
     has_predecessor = jnp.any(compatible, axis=1)
     roots = active & ~has_predecessor
-    slots = jnp.arange(summary.variant_guard_masks.shape[2], dtype=jnp.int32)
+    slots = jnp.arange(hand_size, dtype=jnp.int32)
     differing_slots = jnp.where(
         compatible[..., None] & guard_difference,
         slots[None, None, None, :],
-        summary.variant_guard_masks.shape[2],
+        hand_size,
     )
     preferred_slot = jnp.min(differing_slots, axis=(2, 3))
     same_slot = jnp.any(
@@ -281,7 +299,21 @@ def merge_variants(
     targets = jnp.min(
         jnp.where(mergeable, variants[None, :, None], variant_limit), axis=1
     )
-    assigned = mergeable & (variants[None, :, None] == targets[:, None, :])
+    return mergeable & (variants[None, :, None] == targets[:, None, :])
+
+
+def merge_variants(
+    summary: HSMState, variant_limit: int = MAX_OBSERVER_VARIANTS
+) -> HSMState:
+    """Reclaim variants when their exact guarded union stays conjunctive."""
+
+    active, compatible, guard_difference, difference_count = _mergeable_variant_pairs(
+        summary, variant_limit
+    )
+    assigned = _assign_variant_merges(
+        active, compatible, guard_difference, difference_count
+    )
+    stored_guards = summary.variant_guard_masks[:, :variant_limit]
     merged = jnp.any(assigned, axis=2)
     removed = jnp.any(assigned, axis=1)
     contributors = assigned | jnp.eye(variant_limit, dtype=jnp.bool_)[None]
@@ -307,7 +339,6 @@ def merge_variants(
     return summary.replace(
         variant_outer=jnp.where(keep, summary.variant_outer, -1).astype(jnp.int8),
         variant_guard_masks=jnp.where(keep[..., None], guards, jnp.uint32(0)),
-        variant_early_game=summary.variant_early_game & keep,
         good_touch_variant_bits=(summary.good_touch_variant_bits & keep_bits[:, None]),
         route_variant_bits=summary.route_variant_bits & keep_bits[:, None],
     )
@@ -336,7 +367,6 @@ def retain_variants(
         variant_guard_masks=jnp.where(
             full_keep[..., None], summary.variant_guard_masks, jnp.uint32(0)
         ),
-        variant_early_game=summary.variant_early_game & full_keep,
         good_touch_variant_bits=summary.good_touch_variant_bits & keep_bits[:, None],
         route_variant_bits=summary.route_variant_bits & keep_bits[:, None],
     )

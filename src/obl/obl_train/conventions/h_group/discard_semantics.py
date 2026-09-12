@@ -1,53 +1,48 @@
-"""Trash, chop, and bounded Early-Game discard semantics."""
+"""Actor-known discard targets and checks computed once per boundary."""
 
-from __future__ import annotations
+from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
-from .types import (
-    MAX_CARDS,
-    ActionKind,
-    _PreAction,
-    _SafeProjection,
-)
-from .route_state import card_owner_and_slot
-from .trash_semantics import known_trash_by_slot
+from .types import _SafeProjection
 
 
-def classify_discard(
-    summary: _SafeProjection, pre: _PreAction
-) -> tuple[jnp.ndarray, ...]:
-    """Classify known Trash or the ordinary chop from semantic support."""
+class DiscardFacts(NamedTuple):
+    """Same-call target facts for each requested action and each modeled hand."""
 
-    batch = jnp.arange(summary.early_game.shape[0], dtype=jnp.int32)
-    hand_size = summary.hand_card_ids.shape[2]
-    actor = jnp.clip(pre.actor.astype(jnp.int32), 0, summary.hand_card_ids.shape[1] - 1)
-    hands = summary.hand_card_ids[batch, actor]
-    known_trash = known_trash_by_slot(summary)[batch, actor]
-    safe_cards = jnp.clip(hands, 0, MAX_CARDS - 1)
-    gotten = summary.gotten[batch[:, None], safe_cards]
-    slots = jnp.arange(hand_size, dtype=jnp.int32)
-    chop_slot = jnp.min(
-        jnp.where(
-            (hands >= 0) & ~gotten & ~known_trash,
-            slots[None, :],
-            hand_size,
-        ),
-        axis=1,
-    )
-    safe_selected = jnp.clip(pre.card_id.astype(jnp.int32), 0, MAX_CARDS - 1)
-    _, card_slot = card_owner_and_slot(summary.hand_card_ids)
-    selected_slot = card_slot[batch, safe_selected]
-    selected_known_trash = known_trash[batch, jnp.clip(selected_slot, 0, hand_size - 1)]
-    selected_chop = (selected_slot == chop_slot) & (chop_slot < hand_size)
-    target = jnp.where(
-        jnp.any(known_trash, axis=1), selected_known_trash, selected_chop
-    )
-    is_discard = pre.action_kind == int(ActionKind.DISCARD)
-    eligible = pre.active & is_discard & (selected_slot >= 0)
-    return (
-        eligible & target,
-        eligible & ~target,
-        eligible & selected_known_trash,
-        eligible & selected_chop,
-    )
+    known_trash: jax.Array
+    chop: jax.Array
+    trash_before_chop: jax.Array
+    known_trash_by_card: jax.Array
+
+
+def discard_facts(
+    views: _SafeProjection,
+    action_ids: jax.Array,
+    legal_mask: jax.Array,
+    known_by_card: jax.Array,
+) -> DiscardFacts:
+    """Gather discard evidence after establishing the acting subject's knowledge.
+
+    Args:
+        views: Native boundary projections indexed by game and variant.
+        action_ids: Canonical action IDs indexed by game and query.
+        legal_mask: Authority legality for those action IDs.
+        known_by_card: Established actor trash facts by game, player, and slot.
+
+    Returns:
+        Independent targets and their target-conditioned trash priority.
+    """
+    batch = jnp.arange(action_ids.shape[0])
+    actor = views.subject_player[:, 0].astype(jnp.int32)
+    known_hand = known_by_card[batch, actor]
+    hand_size = known_hand.shape[-1]
+    slots = jnp.clip(action_ids, 0, hand_size - 1)
+    hands = views.hand_card_ids[:, 0][batch, actor]
+    valid = legal_mask & (action_ids >= 0) & (action_ids < hand_size)
+    valid &= jnp.take_along_axis(hands, slots, axis=1) >= 0
+    known = valid & jnp.take_along_axis(known_hand, slots, axis=1)
+    chop = valid & (action_ids == views.chop_slots[:, 0][batch, actor, None])
+    has_trash = jnp.any(known_hand, axis=1, keepdims=True)
+    return DiscardFacts(known, chop, known | (chop & ~has_trash), known_by_card)

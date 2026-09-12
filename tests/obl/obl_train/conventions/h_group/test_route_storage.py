@@ -120,6 +120,7 @@ def _transition(
         revealed_identity=jnp.asarray([revealed], dtype=jnp.int8),
         play_successful=jnp.asarray([successful]),
         drawn_card_id=jnp.asarray([-1], dtype=jnp.int8),
+        discarded_unclued=jnp.asarray([False]),
     )
 
 

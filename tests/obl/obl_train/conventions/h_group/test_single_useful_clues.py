@@ -125,7 +125,6 @@ def _additional_observer_variant(state: object) -> object:
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
     )
 
 
@@ -172,7 +171,7 @@ def test_rank_two_clue_reserves_green_two_and_marks_its_side_trash() -> None:
     assert actions[2]["follows"] and actions[2]["known_trash"]
     assert after.hsm_call_count == 1
     assert not after.existing_capacity_overflow
-    assert after.hsm_state_bytes == 5013
+    assert after.hsm_state_bytes == 4982
     assert (
         "Card 2 (R2):\n  Grounded: R2,Y2,G2,W2\n  Trash: R2,Y2,G2,W2\nCard 3"
         in render_boundary(after)

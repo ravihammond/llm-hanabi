@@ -86,7 +86,7 @@ class HSMState:
     hand_card_ids: jax.Array
     variant_outer: jax.Array
     variant_guard_masks: jax.Array
-    variant_early_game: jax.Array
+    early_game_active: jax.Array
     good_touch_card_id: jax.Array
     good_touch_identity_mask: jax.Array
     good_touch_variant_bits: jax.Array
@@ -103,6 +103,19 @@ class HSMState:
     route_prerequisite_count: jax.Array
     route_cursor: jax.Array
     capacity_overflow: jax.Array
+
+
+class _OwnerGrounding(NamedTuple):
+    """Already-solved witnesses indexed by game, variant, and modeled owner."""
+
+    domains: jax.Array
+    valid: jax.Array
+    capacities: jax.Array
+    feasible: jax.Array
+    matching: jax.Array
+    promised: jax.Array
+    promise_capacities: jax.Array
+    promise_minimums: jax.Array
 
 
 @struct.dataclass
@@ -134,6 +147,7 @@ class _GroundingContext:
     recipient_promise_capacities: jax.Array
     recipient_promise_minimums: jax.Array
     stable_promised: jax.Array
+    owners: _OwnerGrounding | None
 
 
 @struct.dataclass
@@ -200,6 +214,7 @@ class _SafeProjection:
     variant_live: jax.Array
     variant_active: jax.Array
     hand_card_ids: jax.Array
+    chop_slots: jax.Array
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
     semantic_identity_masks: jax.Array
@@ -252,6 +267,7 @@ class _PublicTransition:
     revealed_identity: jax.Array
     play_successful: jax.Array
     drawn_card_id: jax.Array
+    discarded_unclued: jax.Array
 
 
 class HSMClassification(NamedTuple):

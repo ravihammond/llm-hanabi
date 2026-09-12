@@ -1,0 +1,14 @@
+For this:
+
+uv run hsm-profiler --inspect-boundary 
+--preset-actions 28,7,9,4,14,46,4,12,5,26,16,5,0,7,4,23,31,6,2,7,29,7,5,2,13,0,20,7,2,32,1,4,42,2,17,1,3,4,4,4,16,5,7,4,4,37,5,7,4 --num-players 5 --seed 0 --turn 26
+print out to me:
+
+Turn X, <player name>, <action in plain text>
+Turn <X + 1>, <player name>, <action in plain text>
+
+for actions, i mean "Play card X", "Discard card X", "Clue X to <other player name>"
+
+Make sure the starting player for the first turn is alice, and it makes sense who the <other player name> is.
+
+Number the turns starting from 1

@@ -31,6 +31,20 @@ Follow. Both human and JSON reports expose that same universally reduced value
 in every game phase. The classifier's Early Game gate consumes the same value;
 presentation adds no second calculation or public classification mask.
 
+Discard details expose independent Known Trash and Chop targets, followed by
+Checks rather than Priority. The displayed Early Game flag is the candidate's
+`early_game_blocked` value: true means the opening rule blocks this discard.
+It is not the per-game `early_game_active` phase. Known-Trash discards are
+exempt from that check even when an unclued Trash discard ends the phase.
+Targets and checks are retained from the calculation that determines Follow.
+
+Blocked Finesse and Blocked Save are informational metrics only. The former
+describes an available Finesse response; the latter describes an available
+Save Principle clue to another player, not a Save note on the discarded card.
+Neither metric feeds discard classification or its eligible alternatives.
+Prompt and Finesse plays and Save Principle clues are excluded from those
+alternatives even when another meaning also applies to the same action.
+
 This amendment does not permit replay-and-solve history, hypothetical
 candidate states or transitions, global MCVP enforcement, exact search, a
 second semantic implementation, a second semantic evaluation, or rich training

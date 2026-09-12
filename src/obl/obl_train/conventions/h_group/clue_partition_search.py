@@ -28,11 +28,12 @@ class _GuardPlan(NamedTuple):
 
 
 class _GuardStack(NamedTuple):
-    """Depth-first pending guards, without any allocated variant state."""
+    """One pending depth-first traversal per game and outer observer."""
 
     guards: jax.Array
     next_predicate: jax.Array
     size: jax.Array
+    parents: jax.Array
 
 
 class _SearchInputs(NamedTuple):
@@ -46,9 +47,12 @@ class _SearchInputs(NamedTuple):
 
 
 def _inherit(values: jax.Array, origins: jax.Array) -> jax.Array:
-    """Gather original observer witnesses for each proposed child."""
+    """Gather original witnesses while keeping inactive parent sentinels safe."""
 
-    return values[jnp.arange(origins.shape[0])[:, None], origins]
+    return values[
+        jnp.arange(origins.shape[0])[:, None],
+        jnp.clip(origins, 0, values.shape[1] - 1),
+    ]
 
 
 def _split_identity_guard(
@@ -83,7 +87,9 @@ def _feasible_children(
 ) -> jax.Array:
     """Check prospective guards against the original exact matching witness."""
 
-    grounding = jax.tree.map(partial(_inherit, origins=origins), views.grounding)
+    grounding = jax.tree.map(
+        partial(_inherit, origins=origins), views.grounding.replace(owners=None)
+    )
     domains = grounding.observer_domains
     restriction = jnp.pad(
         guards,
@@ -152,153 +158,209 @@ def _initial_plan(
     return _GuardPlan(guards, valid, overflow)
 
 
-def _initial_stack(
-    inputs: _SearchInputs, parent: int, selected: jax.Array
-) -> _GuardStack:
-    """Reserve only enough pending-guard storage for the predicate depth."""
+def _next_parents(
+    inputs: _SearchInputs, selected: jax.Array, parents: jax.Array
+) -> jax.Array:
+    """Find each outer observer's next selected parent in original row order."""
+
+    variants = jnp.arange(selected.shape[1], dtype=jnp.int32)
+    outer = jnp.arange(parents.shape[1], dtype=jnp.int32)
+    eligible = selected[:, None] & (variants > parents[..., None])
+    eligible &= (
+        inputs.state.variant_outer[:, None, : selected.shape[1]] == outer[None, :, None]
+    )
+    return jnp.min(jnp.where(eligible, variants, selected.shape[1]), axis=-1)
+
+
+def _initial_stack(inputs: _SearchInputs, selected: jax.Array) -> _GuardStack:
+    """Start each outer's first selected parent with a bounded DFS stack."""
 
     batch_size, _, predicates, hand_size = inputs.eligible.shape
+    owners = inputs.state.hand_card_ids.shape[1]
+    parents = _next_parents(
+        inputs, selected, jnp.full((batch_size, owners), -1, dtype=jnp.int32)
+    )
     depth = predicates * hand_size + 1
-    guards = jnp.zeros((batch_size, depth, hand_size), dtype=jnp.uint32)
-    guards = guards.at[:, 0].set(inputs.state.variant_guard_masks[:, parent])
+    guards = jnp.zeros((batch_size, owners, depth, hand_size), dtype=jnp.uint32)
+    guards = guards.at[:, :, 0].set(_inherit(inputs.state.variant_guard_masks, parents))
     return _GuardStack(
         guards,
-        jnp.zeros((batch_size, depth), dtype=jnp.int32),
-        selected.astype(jnp.int32),
+        jnp.zeros((batch_size, owners, depth), dtype=jnp.int32),
+        (parents < selected.shape[1]).astype(jnp.int32),
+        parents,
     )
 
 
 def _next_predicate(
-    inputs: _SearchInputs, parent: int, guards: jax.Array, start: jax.Array
+    inputs: _SearchInputs, parents: jax.Array, guards: jax.Array, start: jax.Array
 ) -> jax.Array:
-    """Select the first still-unresolved predicate in the current guard."""
+    """Select each outer's first unresolved predicate in its current guard."""
 
-    domains = inputs.views.grounding.observer_domains[:, parent, : guards.shape[-1]]
+    domains = _inherit(inputs.views.grounding.observer_domains, parents)
     ambiguous = _ambiguous_predicates(
-        domains & guards, inputs.identities[:, parent], inputs.eligible[:, parent]
-    ).reshape(guards.shape[0], -1)
+        domains[..., : guards.shape[-1]] & guards,
+        _inherit(inputs.identities, parents),
+        _inherit(inputs.eligible, parents),
+    ).reshape(guards.shape[:2] + (-1,))
     positions = jnp.arange(ambiguous.shape[-1], dtype=jnp.int32)
-    eligible = ambiguous & (positions >= start[:, None])
-    return jnp.min(jnp.where(eligible, positions, ambiguous.shape[-1]), axis=1)
+    eligible = ambiguous & (positions >= start[..., None])
+    return jnp.min(jnp.where(eligible, positions, ambiguous.shape[-1]), axis=-1)
 
 
-def _append_leaf(
-    plan: _GuardPlan, parent: int, guards: jax.Array, accepted: jax.Array
+def _append_leaves(
+    plan: _GuardPlan, parents: jax.Array, guards: jax.Array, accepted: jax.Array
 ) -> _GuardPlan:
-    """Charge capacity only for a complete feasible clue interpretation."""
+    """Charge distinct parents' complete leaves against shared remaining capacity."""
 
-    count = jnp.sum(plan.valid[:, parent], axis=1)
-    available = jnp.sum(plan.valid, axis=(1, 2)) < MAX_OBSERVER_VARIANTS
-    append = accepted & available & ~plan.overflow
+    batch = jnp.arange(parents.shape[0])[:, None]
+    safe_parents = jnp.clip(parents, 0, plan.valid.shape[1] - 1)
+    count = jnp.sum(plan.valid[batch, safe_parents], axis=-1)
+    remaining = MAX_OBSERVER_VARIANTS - jnp.sum(plan.valid, axis=(1, 2))
+    rank = jnp.cumsum(accepted.astype(jnp.int32), axis=1)
+    append = accepted & (rank <= remaining[:, None]) & ~plan.overflow[:, None]
+    # Active parents are distinct. Dropped indices prevent inactive seats from
+    # overwriting an active parent's leaf through a clipped sentinel index.
+    destinations = jnp.where(append, parents, plan.valid.shape[1])
     slot = jnp.minimum(count, MAX_OBSERVER_VARIANTS - 1)
-    batch = jnp.arange(guards.shape[0])
-    stored = plan.guards[batch, parent, slot]
-    planned = plan.guards.at[batch, parent, slot].set(
-        jnp.where(append[:, None], guards, stored)
-    )
-    valid = plan.valid.at[batch, parent, slot].set(
-        plan.valid[batch, parent, slot] | append
-    )
-    return _GuardPlan(planned, valid, plan.overflow | (accepted & ~available))
+    planned = plan.guards.at[batch, destinations, slot].set(guards, mode="drop")
+    valid = plan.valid.at[batch, destinations, slot].set(True, mode="drop")
+    overflow = plan.overflow | (jnp.sum(accepted, axis=1) > remaining)
+    return _GuardPlan(planned, valid, overflow)
 
 
 def _push_children(
     stack: _GuardStack, children: jax.Array, valid: jax.Array, predicate: jax.Array
 ) -> _GuardStack:
-    """Push feasible children in reverse order for matching-first traversal."""
+    """Push each outer's feasible children for matching-first DFS traversal."""
 
-    batch = jnp.arange(children.shape[0])
+    batch = jnp.arange(children.shape[0])[:, None]
+    outer = jnp.arange(children.shape[1])[None]
     for child in (1, 0):
-        slot = jnp.minimum(stack.size, stack.guards.shape[1] - 1)
-        guards = stack.guards.at[batch, slot].set(
+        slot = jnp.minimum(stack.size, stack.guards.shape[2] - 1)
+        guards = stack.guards.at[batch, outer, slot].set(
             jnp.where(
-                valid[:, child, None], children[:, child], stack.guards[batch, slot]
+                valid[..., child, None],
+                children[..., child, :],
+                stack.guards[batch, outer, slot],
             )
         )
-        cursor = stack.next_predicate.at[batch, slot].set(
-            jnp.where(valid[:, child], predicate + 1, stack.next_predicate[batch, slot])
+        cursor = stack.next_predicate.at[batch, outer, slot].set(
+            jnp.where(
+                valid[..., child],
+                predicate + 1,
+                stack.next_predicate[batch, outer, slot],
+            )
         )
-        stack = _GuardStack(guards, cursor, stack.size + valid[:, child])
+        stack = _GuardStack(
+            guards, cursor, stack.size + valid[..., child], stack.parents
+        )
     return stack
 
 
 def _branch_guard(
     inputs: _SearchInputs,
-    parent: int,
     stack: _GuardStack,
     guards: jax.Array,
     predicate: jax.Array,
     selected: jax.Array,
 ) -> _GuardStack:
-    """Repair both predicate branches without allocating observer variants."""
+    """Repair each outer's predicate branches using its original witnesses."""
 
     hand_size = guards.shape[-1]
-    batch = jnp.arange(guards.shape[0])
     identity_slot = jnp.minimum(predicate // hand_size, inputs.identities.shape[-1] - 1)
-    identity = inputs.identities[batch, parent, identity_slot]
+    identity = jnp.take_along_axis(
+        _inherit(inputs.identities, stack.parents), identity_slot[..., None], axis=-1
+    )[..., 0]
     children = _split_identity_guard(guards, predicate % hand_size, identity)
-    origins = jnp.full((guards.shape[0], 1), parent, dtype=jnp.int32)
-    valid = _feasible_children(
-        inputs.views, origins, children[:, None], selected[:, None]
-    )[:, 0]
+    valid = _feasible_children(inputs.views, stack.parents, children, selected)
     return _push_children(stack, children, valid, predicate)
 
 
-def _visit_guard(
-    carry: tuple[_GuardStack, _GuardPlan], *, inputs: _SearchInputs, parent: int
+def _advance_parents(
+    stack: _GuardStack,
+    plan: _GuardPlan,
+    inputs: _SearchInputs,
+    selected: jax.Array,
 ) -> tuple[_GuardStack, _GuardPlan]:
-    """Expand one feasible guard or validate its complete terminal meaning."""
+    """Finish empty traversals and start each outer's next original parent."""
+
+    finished = (stack.size == 0) & (stack.parents < selected.shape[1])
+    finished &= ~plan.overflow[:, None]
+    literal_only = finished & ~jnp.any(_inherit(plan.valid, stack.parents), axis=-1)
+    plan = _append_leaves(
+        plan,
+        stack.parents,
+        _inherit(inputs.state.variant_guard_masks, stack.parents),
+        literal_only,
+    )
+    parents = jnp.where(
+        finished, _next_parents(inputs, selected, stack.parents), stack.parents
+    )
+    started = finished & (parents < selected.shape[1]) & ~plan.overflow[:, None]
+    guards = stack.guards.at[:, :, 0].set(
+        jnp.where(
+            started[..., None],
+            _inherit(inputs.state.variant_guard_masks, parents),
+            stack.guards[:, :, 0],
+        )
+    )
+    cursor = stack.next_predicate.at[:, :, 0].set(
+        jnp.where(started, 0, stack.next_predicate[:, :, 0])
+    )
+    size = jnp.where(plan.overflow[:, None], 0, stack.size + started)
+    return _GuardStack(guards, cursor, size, parents), plan
+
+
+def _visit_guard(
+    carry: tuple[_GuardStack, _GuardPlan], *, inputs: _SearchInputs, selected: jax.Array
+) -> tuple[_GuardStack, _GuardPlan]:
+    """Validate distinct-outer leaves together while preserving each outer's DFS."""
 
     stack, plan = carry
-    batch = jnp.arange(stack.size.shape[0])
+    batch = jnp.arange(stack.size.shape[0])[:, None]
+    outer = jnp.arange(stack.size.shape[1])[None]
     slot = jnp.maximum(stack.size - 1, 0)
-    guards = stack.guards[batch, slot]
+    guards = stack.guards[batch, outer, slot]
     predicate = _next_predicate(
-        inputs, parent, guards, stack.next_predicate[batch, slot]
+        inputs, stack.parents, guards, stack.next_predicate[batch, outer, slot]
     )
     live = stack.size > 0
     limit = inputs.eligible.shape[-2] * inputs.eligible.shape[-1]
     terminal = live & (predicate == limit)
-    stack = stack._replace(size=stack.size - live.astype(jnp.int32))
+    # Keep each terminal guard at its stack top while other outers branch.
+    # The immutable scratch state makes these pending meanings independent.
+    ready = jnp.all(~live | terminal)
+    consumed = live & (~terminal | ready)
+    stack = stack._replace(size=stack.size - consumed.astype(jnp.int32))
 
     def accept(current: _GuardPlan) -> _GuardPlan:
-        """Retain terminal guards only after complete semantic validation."""
+        """Condition one guard per outer and charge every accepted leaf."""
 
-        valid = inputs.evaluate_meaning(inputs.state, parent, guards)
-        return _append_leaf(current, parent, guards, terminal & valid)
+        valid = inputs.evaluate_meaning(inputs.state, stack.parents, guards, terminal)
+        return _append_leaves(current, stack.parents, guards, terminal & valid)
 
-    plan = jax.lax.cond(jnp.any(terminal), accept, lambda value: value, plan)
-    branch = live & ~terminal & ~plan.overflow
+    plan = jax.lax.cond(ready & jnp.any(terminal), accept, lambda value: value, plan)
+    branch = live & ~terminal & ~plan.overflow[:, None]
     stack = jax.lax.cond(
         jnp.any(branch),
-        lambda value: _branch_guard(inputs, parent, value, guards, predicate, branch),
+        lambda value: _branch_guard(inputs, value, guards, predicate, branch),
         lambda value: value,
         stack,
     )
-    return stack._replace(size=jnp.where(plan.overflow, 0, stack.size)), plan
+    return _advance_parents(stack, plan, inputs, selected)
 
 
-def _search_parent(
-    parent: int, plan: _GuardPlan, *, inputs: _SearchInputs, selected: jax.Array
+def _search_guards(
+    plan: _GuardPlan, *, inputs: _SearchInputs, selected: jax.Array
 ) -> _GuardPlan:
-    """Stream one parent's feasible predicate leaves into the shared plan."""
+    """Traverse one stack per outer without splitting its inherited variants."""
 
-    enabled = selected[:, parent] & ~plan.overflow
-
-    def search(current: _GuardPlan) -> _GuardPlan:
-        """Traverse pending guards while preserving exact parent witnesses."""
-
-        stack = _initial_stack(inputs, parent, enabled)
-        visit = partial(_visit_guard, inputs=inputs, parent=parent)
-        return jax.lax.while_loop(
-            lambda carry: jnp.any(carry[0].size > 0), visit, (stack, current)
-        )[1]
-
-    planned = jax.lax.cond(jnp.any(enabled), search, lambda value: value, plan)
-    literal_only = enabled & ~jnp.any(planned.valid[:, parent], axis=-1)
-    return _append_leaf(
-        planned, parent, inputs.state.variant_guard_masks[:, parent], literal_only
-    )
+    enabled = selected & ~plan.overflow[:, None]
+    stack = _initial_stack(inputs, enabled)
+    visit = partial(_visit_guard, inputs=inputs, selected=enabled)
+    return jax.lax.while_loop(
+        lambda carry: jnp.any(carry[0].size > 0), visit, (stack, plan)
+    )[1]
 
 
 def guard_refinement_parents(
@@ -335,8 +397,9 @@ def plan_guard_children(
         eligible: Observer slots to which each predicate can apply.
         enabled: Parents belonging to originally following selected clues.
         projection: Original complete focused-meaning partitions.
-        evaluate_meaning: Validate a terminal parent guard while conditioning
-            every compatible same-observer interpretation in scratch state.
+        evaluate_meaning: Validate selected terminal parents shaped [B, P], with
+            guards [B, P, H] and a selected mask [B, P]. Each column belongs
+            to one distinct outer; every same-outer interpretation remains.
 
     Returns:
         Planned guards, valid children, changed games, and final overflow flags.
@@ -345,6 +408,5 @@ def plan_guard_children(
     selected = guard_refinement_parents(state, views, identities, eligible, enabled)
     plan = _initial_plan(state, projection, selected)
     inputs = _SearchInputs(state, views, identities, eligible, evaluate_meaning)
-    search = partial(_search_parent, inputs=inputs, selected=selected)
-    plan = jax.lax.fori_loop(0, selected.shape[1], search, plan)
+    plan = _search_guards(plan, inputs=inputs, selected=selected)
     return plan.guards, plan.valid, jnp.any(selected, axis=1), plan.overflow

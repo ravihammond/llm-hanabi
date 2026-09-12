@@ -143,7 +143,7 @@ def test_initialize_retains_only_guarded_root_variants() -> None:
     assert state.variant_outer[0, 2:].tolist() == [-1] * 30
     assert state.variant_guard_masks.shape == (1, 32, 5)
     assert state.variant_guard_masks[0, :2].tolist() == [[(1 << 25) - 1] * 5] * 2
-    assert state.variant_early_game[0, :2].tolist() == [True, True]
+    assert state.early_game_active.tolist() == [True]
     assert not hasattr(state, "literal_identity_masks")
     assert not hasattr(state, "meaning_identity_masks")
     assert not hasattr(state, "source_active")
@@ -523,7 +523,6 @@ def test_trusted_variants_union_support_and_intersect_convention_trash() -> None
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(
             jnp.asarray([0, 1], dtype=jnp.int8)
         ),
@@ -580,7 +579,6 @@ def _conditional_duplicate_case(
     state = state.replace(
         variant_outer=state.variant_outer.at[0, 2].set(0),
         variant_guard_masks=guards,
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
         good_touch_card_id=state.good_touch_card_id.at[0, :2].set(0),
         good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(
             jnp.asarray(
@@ -723,7 +721,7 @@ def test_duplicate_discard_knowledge_is_recomputed_when_its_source_leaves(
         state, before, jax.tree.map(lambda value: value[None], after_target),
         jnp.asarray([1]), jnp.asarray([True]), jnp.asarray([False]),
     )
-    assert bool(target_update.next_state.variant_early_game[0, 0]) is not mixed_support
+    assert target_update.next_state.early_game_active.tolist() == [False]
 
     retracted = state.replace(good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits))
     views, _ = _project_safe_actions(retracted, before, jnp.asarray([[1]]), topology)
@@ -742,7 +740,6 @@ def test_profiler_retains_literal_beliefs_without_a_semantic_variant() -> None:
     state = HSM(topology).initialize(authority).replace(
         variant_outer=jnp.full((1, 32), -1, dtype=jnp.int8),
         variant_guard_masks=jnp.zeros((1, 32, 5), dtype=jnp.uint32),
-        variant_early_game=jnp.zeros((1, 32), dtype=jnp.bool_),
     )
 
     profiled = _evaluate_actions_profiled(

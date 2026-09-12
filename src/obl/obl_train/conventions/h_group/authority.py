@@ -9,10 +9,12 @@ import jax.numpy as jnp
 
 from .belief_projection import project_beliefs, scatter_hand_values
 from .copy_grounding import public_copy_capacities
+from .hand_geometry import select_chop_slots
 from .perspective_state import (
     empty_good_touch_facts,
     initialize_variants,
 )
+from .promise_preparation import PreparedPromises
 from .route_state import effective_gotten
 from .route_store import empty_routes
 from .topology import Topology
@@ -82,6 +84,7 @@ def _initialize_state(
     owner_masks = _pack_identities(authority_state.card_knowledge)
     return HSMState(
         hand_card_ids=_initial_hand_ids(batch_size, topology),
+        early_game_active=jnp.ones((batch_size,), dtype=jnp.bool_),
         **initialize_variants(owner_masks),
         **empty_good_touch_facts(batch_size),
         **empty_routes(batch_size, route_capacity, topology.hand_size),
@@ -89,19 +92,33 @@ def _initialize_state(
     )
 
 
-def _current_hand_facts(
-    state: HSMState, authority_state: object
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return raw owner domains, Stable Card touches, and physical domains."""
-
-    owner_domains = _pack_identities(authority_state.card_knowledge)
-    revealed = jnp.any(
+def _literal_clued_slots(authority_state: object) -> jax.Array:
+    """Project public positive clue markers without semantic inference."""
+    return jnp.any(
         (authority_state.colors_revealed != 0) | (authority_state.ranks_revealed != 0),
         axis=-1,
     )
+
+
+def _current_hand_facts(
+    state: HSMState, authority_state: object
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Project hand domains, literal touches, and positional chop together.
+
+    Args:
+        state: Current stable card registry for each game.
+        authority_state: Authority boundary containing physical hands and clues.
+
+    Returns:
+        Owner domains, stable-card touch flags, physical domains, and chop slots.
+    """
+
+    owner_domains = _pack_identities(authority_state.card_knowledge)
+    revealed = _literal_clued_slots(authority_state)
     gotten = scatter_hand_values(state.hand_card_ids, revealed, fill=False)
     physical = _pack_identities(authority_state.player_hands)
-    return owner_domains, gotten, physical
+    chop = select_chop_slots(state.hand_card_ids, revealed)
+    return owner_domains, gotten, physical, chop
 
 
 def _broadcast_literal_fallbacks(
@@ -199,10 +216,13 @@ def _project_safe_views(
     *,
     all_outer: bool,
     variant_limit: int,
+    prepared_promises: PreparedPromises | None = None,
 ) -> _SafeProjection:
     """Build exact observer variants without exposing raw authority."""
 
-    owner_domains, owner_gotten, physical = _current_hand_facts(state, authority_state)
+    owner_domains, owner_gotten, physical, chop = _current_hand_facts(
+        state, authority_state
+    )
     public_fireworks, public_discards = _public_card_counts(authority_state)
     gotten = effective_gotten(state, owner_gotten, variant_limit)
     beliefs = project_beliefs(
@@ -215,6 +235,7 @@ def _project_safe_views(
         subject,
         recipient,
         variant_limit,
+        prepared_promises=prepared_promises,
     )
     shape = state.variant_outer[:, :variant_limit].shape
     public_tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(jnp.int8)
@@ -222,7 +243,10 @@ def _project_safe_views(
         **_variant_belief_fields(
             state, beliefs, gotten, subject, all_outer, variant_limit
         ),
-        early_game=state.variant_early_game[:, :variant_limit],
+        chop_slots=jnp.broadcast_to(
+            chop[:, None], shape + (state.hand_card_ids.shape[1],)
+        ),
+        early_game=jnp.broadcast_to(state.early_game_active[:, None], shape),
         route_slots_available=jnp.broadcast_to(
             jnp.sum(state.route_variant_bits == 0, axis=1)[:, None], shape
         ),
@@ -322,6 +346,7 @@ def _project_safe_actions(
     *,
     all_outer: bool = False,
     variant_limit: int = MAX_OBSERVER_VARIANTS,
+    prepared_promises: PreparedPromises | None = None,
 ) -> tuple[_SafeProjection, _ActionFacts]:
     """Project safe observer views and public action facts once."""
 
@@ -343,9 +368,38 @@ def _project_safe_actions(
             recipient,
             all_outer=all_outer,
             variant_limit=variant_limit,
+            prepared_promises=prepared_promises,
         ),
         actions,
     )
+
+
+def _alternative_action_facts(
+    state: HSMState,
+    authority_state: object,
+    topology: Topology,
+) -> tuple[jax.Array, _ActionFacts, jax.Array]:
+    """Decode legal play and clue candidates without repeating belief projection.
+
+    Args:
+        state: Persistent state holding current public card identifiers.
+        authority_state: Game state holding public legality and clue touches.
+        topology: Static game geometry.
+
+    Returns:
+        Candidate identifiers, decoded facts, and legal play/clue masks.
+    """
+
+    ids = jnp.arange(topology.hand_size, topology.noop_action_id, dtype=jnp.int32)
+    ids = jnp.broadcast_to(ids, (state.hand_card_ids.shape[0], ids.shape[0]))
+    actions = _decode_actions(state, authority_state, ids, topology)
+    is_play = actions.action_kind == int(ActionKind.PLAY)
+    touched = actions.touched_slots & (actions.target_card_ids >= 0)
+    tokens = jnp.sum(authority_state.info_tokens, axis=-1) > 0
+    legal = jnp.where(
+        is_play, actions.card_id >= 0, tokens[:, None] & jnp.any(touched, axis=-1)
+    )
+    return ids, actions, legal & ~authority_state.terminal[:, None]
 
 
 def _advance_hand_ids(
@@ -378,6 +432,38 @@ def _advance_hand_ids(
     )
 
 
+def _removed_card_facts(
+    state: HSMState,
+    authority_before: object,
+    actor: jax.Array,
+    slot: jax.Array,
+    card_action: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return the selected removal's card ID, revealed identity, and clue flag.
+
+    Args:
+        state: Current stable hand card registry.
+        authority_before: Authority state before the selected action.
+        actor: Acting seat in each game lane.
+        slot: Selected hand slot before removal.
+        card_action: Whether each action plays or discards a card.
+
+    Returns:
+        Card IDs and identities masked to removals, and positive literal clues.
+    """
+    batch = jnp.arange(actor.shape[0], dtype=jnp.int32)
+    selected_slot = jnp.clip(slot, 0, state.hand_card_ids.shape[-1] - 1)
+    removed_id = state.hand_card_ids[batch, actor, selected_slot]
+    physical = authority_before.player_hands[batch, actor, selected_slot]
+    revealed = jnp.argmax(physical.reshape(physical.shape[0], NUM_IDENTITIES), axis=1)
+    selected_clued = _literal_clued_slots(authority_before)[batch, actor, selected_slot]
+    return (
+        jnp.where(card_action, removed_id, -1).astype(jnp.int8),
+        jnp.where(card_action, revealed, -1).astype(jnp.int8),
+        selected_clued,
+    )
+
+
 def _project_public_transition(
     state: HSMState,
     authority_before: object,
@@ -396,23 +482,19 @@ def _project_public_transition(
     slot = jnp.where(
         is_play, selected_action_ids - topology.hand_size, selected_action_ids
     ).astype(jnp.int32)
-    batch = jnp.arange(selected_action_ids.shape[0], dtype=jnp.int32)
-    removed_id = state.hand_card_ids[
-        batch, actor, jnp.clip(slot, 0, topology.hand_size - 1)
-    ]
-    physical = authority_before.player_hands[
-        batch, actor, jnp.clip(slot, 0, topology.hand_size - 1)
-    ]
-    revealed = jnp.argmax(physical.reshape(physical.shape[0], NUM_IDENTITIES), axis=1)
     card_action = is_discard | is_play
-    revealed = jnp.where(card_action, revealed, -1).astype(jnp.int8)
-    removed_id = jnp.where(card_action, removed_id, -1).astype(jnp.int8)
+    removed_id, revealed, selected_clued = _removed_card_facts(
+        state, authority_before, actor, slot, card_action
+    )
     drew = authority_after.num_cards_dealt > authority_before.num_cards_dealt
     drawn = jnp.where(drew, authority_before.num_cards_dealt, -1).astype(jnp.int8)
     next_hands = _advance_hand_ids(state, actor, slot, drawn, accepted & card_action)
     before_score = jnp.sum(authority_before.fireworks, axis=(1, 2))
     after_score = jnp.sum(authority_after.fireworks, axis=(1, 2))
     fireworks, discards = _public_card_counts(authority_after)
+    discarded_unclued = (
+        accepted & is_discard & (slot >= 0) & (removed_id >= 0) & ~selected_clued
+    )
     return _PublicTransition(
         accepted,
         jnp.argmax(authority_after.cur_player_idx, axis=1).astype(jnp.int8),
@@ -427,4 +509,5 @@ def _project_public_transition(
         revealed,
         is_play & (after_score > before_score),
         drawn,
+        discarded_unclued,
     )

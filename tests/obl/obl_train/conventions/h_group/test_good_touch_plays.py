@@ -139,7 +139,6 @@ def test_good_touch_play_requires_justification_in_every_variant(
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
             state.variant_guard_masks[0, 0].at[0].set(second_domain)
         ),
-        variant_early_game=state.variant_early_game.at[0, 2].set(True),
     )
     state = _promise(_promise(state, 1), second_promise, record=1, variants=4)
     profiled = _inspect(state, authority)

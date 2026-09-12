@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from time import perf_counter
 from typing import Any
 
@@ -14,7 +15,7 @@ from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
 
 from ..machine import HSM
 from ..topology import Topology
-from ..types import HSMState
+from ..types import HSMState, HSMUpdate
 from .configuration import ProfilerConfig
 from .corpus import load_corpus
 from .execution import compile_selected_step
@@ -27,6 +28,8 @@ def _select_lanes(choose: jax.Array, selected: Any, otherwise: Any) -> Any:
     """Freeze inactive authority lanes after their games complete."""
 
     def select(left: jax.Array, right: jax.Array) -> jax.Array:
+        """Apply the shared game mask across one authority array."""
+
         mask = choose.reshape((choose.shape[0],) + (1,) * (left.ndim - 1))
         return jnp.where(mask, left, right)
 
@@ -163,17 +166,13 @@ def _run_turns(
             _environment_actions(environment, acting_roster, selected),
         )
         after = _select_lanes(active, stepped, authority)
-        started = perf_counter()
-        update = jax.block_until_ready(
-            compiled(
-                state,
-                authority,
-                after,
-                selected,
-                active & legal,
-                jnp.zeros_like(active),
-            )
+        step_arguments = (
+            state, authority, after, selected, active & legal, jnp.zeros_like(active)
         )
+        # Exclude unfinished authority work and input preparation from HSM time.
+        jax.block_until_ready(step_arguments)
+        started = perf_counter()
+        update = jax.block_until_ready(compiled(*step_arguments))
         duration = perf_counter() - started
         timed_turns.append({"turn": turn, "duration_seconds": duration})
         totals[0] += int(jnp.sum(update.follows & active))

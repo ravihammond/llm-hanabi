@@ -218,47 +218,40 @@ def _literal_hand_restriction(
     return cards, restriction
 
 
-def _literal_clue_grounding(
+def _literal_observer_guards(
     pre: _PreAction,
     grounding: _GroundingContext,
-    accepted: jnp.ndarray,
-) -> tuple[GroundedDomains, jnp.ndarray, jnp.ndarray]:
-    """Apply the complete literal clue to each recipient O/O frame."""
+    recipient: GroundedDomains,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Reuse literal recipient support for the identical observer frame.
 
-    outer = jnp.clip(
-        pre.view.outer_observer.astype(jnp.int32),
-        0,
-        pre.view.hand_card_ids.shape[1] - 1,
-    )
-    cards, restriction = _literal_hand_restriction(pre, outer)
+    Args:
+        pre: Flattened action and observer inputs.
+        grounding: Existing observer and recipient witnesses before the clue.
+        recipient: Recipient witness after applying the complete literal clue.
+
+    Returns:
+        Observer hand guards, literal feasibility, and whether the clue applies
+        to the observer's own hand.
+    """
+
     applies = (
-        accepted
-        & pre.active
+        pre.active
         & (pre.action_kind >= int(2))
         & (pre.target_player == pre.view.outer_observer)
     )
-    restrictions = jnp.where(applies[:, None], restriction, FULL_IDENTITY_MASK)
-    hand_size = cards.shape[-1]
-    domains = grounding.observer_domains.at[..., :hand_size].set(
-        grounding.observer_domains[..., :hand_size] & restrictions
-    )
-    repaired = repair_grounding(
-        domains,
-        grounding.observer_valid,
-        grounding.observer_capacities,
-        pre.active & grounding.observer_feasible,
-        grounding.observer_matching,
-        max_repairs=hand_size,
-        promised=grounding.observer_promised,
-        promise_capacities=grounding.observer_promise_capacities,
-        promise_minimums=grounding.observer_promise_minimums,
-    )
+    hand_size = pre.view.hand_card_ids.shape[-1]
+    # Equal owners share the same witness; a clue to another owner leaves the
+    # observer-only frame unchanged.
     guards = jnp.where(
         applies[:, None],
-        repaired.identity_masks[..., :hand_size],
+        recipient.identity_masks[..., :hand_size],
         FULL_IDENTITY_MASK,
     )
-    return repaired, guards, applies
+    feasible = pre.active & jnp.where(
+        applies, recipient.feasible, grounding.observer_feasible
+    )
+    return guards, feasible, applies
 
 
 def _literal_recipient_grounding(
@@ -672,18 +665,35 @@ def project_clue_promises(
     analysis: ClueAnalysis,
     grounding: _GroundingContext,
     good_touch_trusted: jnp.ndarray,
+    *,
+    semantic_group_limit: int = MAX_SEMANTIC_GROUPS,
 ) -> _CluePromiseProjection:
-    """Project one hypothetical clue into exact feasible child meanings."""
+    """Project one hypothetical clue into exact feasible child meanings.
+
+    Args:
+        pre: Flattened legal action inputs and enabled observer variants.
+        analysis: Canonical clue meanings before promise conditioning.
+        grounding: Existing observer and recipient matching witnesses.
+        good_touch_trusted: Whether the actor accepts the clue across variants.
+        semantic_group_limit: Static number of child groups required by the
+            caller. One is valid only when active observers cannot be recipients.
+
+    Returns:
+        Exact literal, semantic, and independent Good Touch feasibility.
+    """
 
     guards, valid, filters, _ = _semantic_partitions(pre, analysis, pre.active)
-    literal, literal_guards, observer_applies = _literal_clue_grounding(
-        pre, grounding, pre.active
-    )
+    guards = guards[:, :semantic_group_limit]
+    valid = valid[:, :semantic_group_limit]
+    filters = filters[:, :semantic_group_limit]
     recipient, recipient_masks = _literal_recipient_grounding(
         pre, grounding, pre.active
     )
+    literal_guards, literal_feasible, observer_applies = _literal_observer_guards(
+        pre, grounding, recipient
+    )
     guards &= literal_guards[:, None]
-    valid &= literal.feasible[:, None]
+    valid &= literal_feasible[:, None]
     promise_filters = jnp.concatenate(
         (filters, jnp.zeros((filters.shape[0], 1), dtype=jnp.uint32)), axis=1
     )
@@ -698,18 +708,18 @@ def project_clue_promises(
         touch_identity_masks,
         promise_filters,
     )
-    valid &= promise_feasible[:, :MAX_SEMANTIC_GROUPS]
+    valid &= promise_feasible[:, :semantic_group_limit]
     valid &= recipient.feasible[:, None]
     return _CluePromiseProjection(
         guards,
         valid,
         filters,
         literal_guards,
-        literal.feasible,
+        literal_feasible,
         observer_applies,
         recipient_masks,
         recipient.feasible,
-        touch_identity_masks[:, :MAX_SEMANTIC_GROUPS],
+        touch_identity_masks[:, :semantic_group_limit],
         good_touch_trusted,
         promise_feasible[:, -1] & recipient.feasible,
     )

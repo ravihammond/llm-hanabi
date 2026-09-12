@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from .hierarchy import RuleKind
+from .hierarchy import RuleKind, actor_variant_mask, all_actor_variants
 from .route_state import card_owner_and_slot
-from .trash_semantics import known_trash_by_slot, trash_masks
+from .trash_semantics import trash_masks
 from .types import (
     MAX_CARDS,
     CardNoteKind,
@@ -46,6 +46,10 @@ class _ProfilerEvidence(NamedTuple):
     capacity_overflow: jax.Array
     minimum_value: jax.Array
     known_trash_by_card: jax.Array
+    trash_before_chop: jax.Array
+    early_game_blocked: jax.Array
+    finesse_available: jax.Array
+    save_available: jax.Array
 
 
 class _ProfiledClassification(NamedTuple):
@@ -59,7 +63,7 @@ def _variant_any(value: jax.Array, work: _ClassificationWork) -> jax.Array:
     """Reduce a flattened Boolean projection over active variants."""
 
     shape = work.shape + value.shape[1:]
-    active = work.variants.pre.active.reshape(work.shape)
+    active = actor_variant_mask(work.variants.pre, work.shape)
     mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
     return jnp.any(mask & value.reshape(shape), axis=2)
 
@@ -67,13 +71,7 @@ def _variant_any(value: jax.Array, work: _ClassificationWork) -> jax.Array:
 def _variant_all(value: jax.Array, work: _ClassificationWork) -> jax.Array:
     """Require a Boolean projection in every active actor variant."""
 
-    shape = work.shape + value.shape[1:]
-    active = work.variants.pre.active.reshape(work.shape)
-    mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
-    universal = jnp.all(~mask | value.reshape(shape), axis=2)
-    return universal & jnp.any(active, axis=2).reshape(
-        active.shape[:2] + (1,) * (value.ndim - 1)
-    )
+    return all_actor_variants(value, work.variants.pre, work.shape)
 
 
 def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
@@ -116,22 +114,6 @@ def _profile_card_notes(views: _SafeProjection) -> tuple[jax.Array, jax.Array]:
     return notes, ready
 
 
-def _profile_known_trash(views: _SafeProjection) -> jax.Array:
-    """Return definite known-trash cards for the inspected observer.
-
-    Args:
-        views: Existing projections indexed by game, variant, seat, and slot.
-
-    Returns:
-        A Boolean array indexed by game, seat, and slot.
-    """
-    active = views.variant_active & (views.outer_observer == views.subject_player)
-    known_trash = known_trash_by_slot(views)
-    every_variant = jnp.all(~active[..., None, None] | known_trash, axis=1)
-    has_variant = jnp.any(active, axis=1)
-    return every_variant & has_variant[:, None, None]
-
-
 def _profile_focus(work: _ClassificationWork) -> tuple[jax.Array, jax.Array]:
     """Project focus-card coordinates from active action variants."""
 
@@ -147,6 +129,19 @@ def _profile_focus(work: _ClassificationWork) -> tuple[jax.Array, jax.Array]:
         jnp.where(pre.active, focus_slot, -1).reshape(work.shape), axis=2
     )
     return focus_id, focus_slot
+
+
+def _profile_rule_evidence(work: _ClassificationWork) -> tuple[jax.Array, jax.Array]:
+    """Reduce existing rule evidence over active action variants."""
+
+    variant = work.variants
+    rule_shape = work.shape + (len(RuleKind),)
+    active = actor_variant_mask(variant.pre, work.shape)
+    rule_follows = _variant_all(variant.rule_follows, work)
+    rule_violations = jnp.any(
+        active[..., None] & variant.rule_violations.reshape(rule_shape), axis=2
+    )
+    return rule_follows, rule_violations
 
 
 def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
@@ -167,19 +162,12 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
     direct |= jnp.any(plan.valid & established, axis=-1)
     connected = jnp.any(variant.analysis.connection_lanes, axis=1)
     card_notes, ready_masks = _profile_card_notes(work.views)
-    rule_shape = work.shape + (len(RuleKind),)
-    active = variant.pre.active.reshape(work.shape)
-    rule_follows = jnp.all(
-        ~active[..., None] | variant.rule_follows.reshape(rule_shape), axis=2
-    )
-    rule_violations = jnp.any(
-        active[..., None] & variant.rule_violations.reshape(rule_shape), axis=2
-    )
+    rule_follows, rule_violations = _profile_rule_evidence(work)
     return _ProfilerEvidence(
         rule_follows,
         rule_violations,
-        _variant_all(variant.known_trash, work),
-        _variant_all(variant.chop, work),
+        work.discard.known_trash,
+        work.discard.chop,
         focus_id,
         focus_slot,
         _variant_any(direct, work),
@@ -196,5 +184,9 @@ def _profile_evidence(work: _ClassificationWork) -> _ProfilerEvidence:
         ready_masks,
         work.result.capacity_overflow,
         work.minimum_value,
-        _profile_known_trash(work.views),
+        work.discard.known_trash_by_card,
+        work.discard.trash_before_chop,
+        rule_violations[..., int(RuleKind.EARLY_GAME)],
+        work.finesse_available,
+        work.alternatives.save_available,
     )

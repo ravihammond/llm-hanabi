@@ -13,9 +13,18 @@ Semantic modules receive only observer-relative candidate identities, literal
 self-knowledge, current meanings, and public game facts.
 
 Unresolved relationships are retained as at most 32 symbolic outer-observer
-variants. Each variant stores an outer seat, a conjunction of hand identity
-masks subject to exact copy-count and Hall feasibility, and observer-relative
-Early Game state. The HSM retains neither complete worlds nor replay history.
+variants. Each variant stores an outer seat and a conjunction of hand identity
+masks subject to exact copy-count and Hall feasibility. Early Game is instead
+one public `early_game_active` bit per game, broadcast into transient safe
+projections. It is not copied, compared, split, merged, or pruned with variants.
+The HSM retains neither complete worlds nor replay history.
+
+An accepted discard ends Early Game when the discarded card had no positive
+literal clue before removal. This includes known-Trash and non-chop discards,
+regardless of convention classification. A clued-card discard does not end
+the phase, and reset restores it. This public lifecycle update survives
+semantic allocation failure; it does not depend on surviving variants or
+propagate any player's private knowledge.
 
 Good Touch facts and Routes are stored once and tagged with `uint32` variant
 membership. Sources are removed. Current Play, Save, Prompt, and Finesse
@@ -27,7 +36,9 @@ Prompt and Finesse obligations. Established Play depends on the modeled
 owner's knowledge before the clue, not the giver's physical-card view, and
 creates no Prompt minimum. One transient projection separates retained
 meanings from actionable responses. Waiting stages and candidates can retain
-meaning without being ready; response priority is scoped to the acting player.
+meaning without being ready; response priority is scoped to the acting player
+and does not veto discard actions. Prompt and Finesse responses and Save
+Principle clues are also excluded from discard-blocking Early Game alternatives.
 Successful intermediate dependencies advance the Route rather than completing
 its focus. This adds no persistent state or public note kind.
 

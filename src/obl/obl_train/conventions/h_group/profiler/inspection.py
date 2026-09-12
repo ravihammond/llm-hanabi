@@ -278,15 +278,9 @@ def _status(label: str, established: bool | None) -> dict[str, Any]:
 def _discard_explanations(
     action_id: int,
     evidence: Any,
-    rule_follows: tuple[bool, ...],
-    rule_violations: tuple[bool, ...],
 ) -> tuple[dict[str, Any], ...]:
-    """Return uniform target and priority evidence for one discard."""
+    """Return the same target and check facts that classify each discard."""
 
-    trash_row = int(RuleKind.TRASH_BEFORE_CHOP)
-    early_row = int(RuleKind.EARLY_GAME)
-    trash_applies = rule_follows[trash_row] or rule_violations[trash_row]
-    early_applies = rule_follows[early_row] or rule_violations[early_row]
     return (
         {
             "heading": "Target",
@@ -296,16 +290,23 @@ def _discard_explanations(
             ),
         },
         {
-            "heading": "Priority",
+            "heading": "Checks",
             "facts": (
                 _status(
                     "Trash before chop",
-                    rule_follows[trash_row] if trash_applies else None,
+                    bool(evidence.trash_before_chop[0, action_id]),
                 ),
                 _status(
-                    "Play/clue before first chop",
-                    rule_follows[early_row] if early_applies else None,
+                    "Early game",
+                    bool(evidence.early_game_blocked[0, action_id]),
                 ),
+            ),
+        },
+        {
+            "heading": "Blocked",
+            "facts": (
+                _status("Finesse", bool(evidence.finesse_available[0])),
+                _status("Save", bool(evidence.save_available[0])),
             ),
         },
     )
@@ -341,7 +342,7 @@ def _action_explanations(
 
     if action_id < topology.hand_size:
         return (
-            _discard_explanations(action_id, evidence, rule_follows, rule_violations),
+            _discard_explanations(action_id, evidence),
             (),
         )
     if action_id < 2 * topology.hand_size:
@@ -475,6 +476,8 @@ def _action_evidence(evidence: Any, action_id: int) -> dict[str, bool]:
             "capacity_overflow",
             "known_trash",
             "chop",
+            "trash_before_chop",
+            "early_game_blocked",
             "direct_route",
             "prompt_route",
             "finesse_route",

@@ -401,7 +401,6 @@ def _fill_actor_variants(state: HSMState, count: int) -> HSMState:
         variant_guard_masks=state.variant_guard_masks.at[0, 3:count].set(
             state.variant_guard_masks[0, 0]
         ),
-        variant_early_game=state.variant_early_game.at[0, 3:count].set(True),
         good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(
             (1 << count) - 1
         ),

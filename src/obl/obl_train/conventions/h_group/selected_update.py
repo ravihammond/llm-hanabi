@@ -68,22 +68,19 @@ def _gather_selected_variant(
     return jax.tree.map(select, tree)
 
 
-def _advance_variant_early_game(
-    state: HSMState,
-    work: _ClassificationWork,
-    accepted: jax.Array,
-) -> HSMState:
-    """End Early Game in variants that observe a real non-Trash chop discard."""
+def advance_early_game(state: HSMState, transition: object) -> HSMState:
+    """Advance the public phase using only an accepted unclued-card discard.
 
-    batch_size, _, variants = work.shape
-    active = work.variants.pre.active.reshape(work.shape)[:, 0]
-    known_trash = work.variants.known_trash.reshape(work.shape)[:, 0]
-    chop = work.variants.chop.reshape(work.shape)[:, 0]
-    ended = accepted[:, None] & active & chop & ~known_trash
-    ended = jnp.pad(
-        ended, ((0, 0), (0, MAX_OBSERVER_VARIANTS - variants)), constant_values=False
+    Args:
+        state: Current persistent convention state.
+        transition: Public facts from the actual authority transition.
+
+    Returns:
+        State with Early Game ended independently of convention inference.
+    """
+    return state.replace(
+        early_game_active=state.early_game_active & ~transition.discarded_unclued
     )
-    return state.replace(variant_early_game=state.variant_early_game & ~ended)
 
 
 def _apply_clue_group(
@@ -273,7 +270,7 @@ def _selected_lifecycle(
         work.views.effective_route_indices,
         work.views.variant_active,
     )
-    lifecycle = _advance_variant_early_game(lifecycle, work, transition.accepted)
+    lifecycle = advance_early_game(lifecycle, transition)
     return lifecycle, selected_pre
 
 

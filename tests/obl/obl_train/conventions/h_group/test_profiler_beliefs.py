@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import pytest
 
 from hanabi_live.profiler_notes import format_card_note
-from obl.obl_train.conventions.h_group.profile_evidence import _profile_known_trash
+from obl.obl_train.conventions.h_group.trash_semantics import known_trash_for_subject
 from obl.obl_train.conventions.h_group.profiler.inspection import inspect_boundary
 from obl.obl_train.conventions.h_group.profiler.report import structured_boundary
 from obl.obl_train.conventions.h_group.profiler.text import render_boundary
@@ -21,16 +21,16 @@ def test_known_trash_requires_every_active_observer_variant(num_players) -> None
     views = _known_trash_views(num_players)
     # Each hand covers agreement, partial Trash, empty support, and an absent card.
     expected = [True, False, False, False] + ([True] if num_players <= 3 else [])
-    assert _profile_known_trash(views).tolist() == [[expected] * num_players]
+    assert known_trash_for_subject(views).tolist() == [[expected] * num_players]
     views.semantic_identity_masks = views.semantic_identity_masks.at[0, 1, 0, 0].set(33)
-    assert not bool(_profile_known_trash(views)[0, 0, 0])
+    assert not bool(known_trash_for_subject(views)[0, 0, 0])
     views.variant_active = jnp.array([[True, False, False]])
-    assert bool(_profile_known_trash(views)[0, 0, 0])
+    assert bool(known_trash_for_subject(views)[0, 0, 0])
     views.variant_active = jnp.array([[False, False, False]])
-    assert not bool(jnp.any(_profile_known_trash(views)))
+    assert not bool(jnp.any(known_trash_for_subject(views)))
     views.variant_active = jnp.array([[True, True, True]])
     views.subject_player = jnp.array([[1, 1, 1]])
-    assert not bool(jnp.any(_profile_known_trash(views)))
+    assert not bool(jnp.any(known_trash_for_subject(views)))
 
 
 def _known_trash_views(num_players):
