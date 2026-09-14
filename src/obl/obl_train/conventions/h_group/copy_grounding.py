@@ -24,6 +24,7 @@ import jax
 from jax import lax
 import jax.numpy as jnp
 
+from obl.obl_train.conventions.h_group import grounding_batches
 from obl.obl_train.conventions.h_group import grounding_support
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import identity_masks
@@ -74,6 +75,7 @@ def public_copy_capacities(
     Returns:
         Remaining physical-copy counts shaped [..., 25], clamped at zero.
     """
+    # Subtract public plays and discards from the standard deck counts.
     played = (
         fireworks[..., hsm_types.IDENTITY_COLORS] > hsm_types.IDENTITY_RANKS
     )
@@ -107,6 +109,7 @@ def _project_matching(
         GroundedDomains for this frame, rejecting unsatisfied promise minima.
         Infeasible or absent cards receive zero support and unmatched sentinels.
     """
+    # Check the required copies before projecting supported card identities.
     matching, loads, promise_loads, feasible = initial
     feasible &= jnp.all(promise_loads >= problem.promise_minimums)
     supported, duplicates = grounding_support.supported_identity_masks(
@@ -137,6 +140,7 @@ def _positive_domains(
         A new problem with identities of nonpositive physical capacity removed;
         all fields other than domains retain their values.
     """
+    # Remove identities that cannot fit even one remaining physical copy.
     positive = identity_masks.pack_membership(problem.capacities > 0)
     domains = jnp.where(
         problem.card_valid, problem.domains & positive, jnp.uint32(0)
@@ -169,6 +173,7 @@ def _complete_matching(
         required assignment attempt marks the frame infeasible. Empty frames
         preserve the seed's feasibility and return empty card arrays.
     """
+    # Fill missing assignments while preserving each successful earlier choice.
     card_count = problem.domains.shape[0]
     if card_count == 0:
         return GroundedDomains(
@@ -197,6 +202,7 @@ def _complete_matching(
             The updated tuple, retaining failed feasibility and skipping absent
             or already-matched cards.
         """
+        # Try the next missing card without disturbing completed assignments.
         current, loads, promise_loads, feasible = state
         needed = problem.card_valid[card] & (current[card] < 0)
         current, loads, promise_loads, found = matching_paths.augment_matching(
@@ -229,6 +235,7 @@ def _minimum_slot_domains(
         original card indices, not physical identities. Unused slots have zero
         domains.
     """
+    # Reserve enough eligible positions to satisfy required useful copies.
     card_count = problem.domains.shape[0]
     slots = jnp.arange(card_count, dtype=jnp.int8)
     cumulative = jnp.cumsum(problem.promise_minimums, dtype=jnp.int8)
@@ -242,7 +249,9 @@ def _minimum_slot_domains(
     )
 
     identities = jnp.clip(slot_identities, 0, hsm_types.NUM_IDENTITIES - 1)
-    identity_bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+    identity_bits = jnp.left_shift(
+        jnp.uint32(1), identities.astype(jnp.uint32)
+    )
     eligible = (
         problem.card_valid[None, :]
         & problem.promised[None, :]
@@ -299,7 +308,9 @@ def _minimum_seed(
     use = demand.feasible & slot_valid
     # Unit capacities in the reversed problem give each used slot a distinct
     # card. Invert that one-to-one assignment without sequential scatters.
-    by_card = use[:, None] & (cards[:, None] == jnp.arange(card_count)[None, :])
+    by_card = use[:, None] & (
+        cards[:, None] == jnp.arange(card_count)[None, :]
+    )
     matching = jnp.max(
         jnp.where(by_card, identities[:, None].astype(jnp.int8), jnp.int8(-1)),
         axis=0,
@@ -335,6 +346,7 @@ def _empty_matching(card_count: int) -> tuple[jax.Array, ...]:
         A tuple (matching, physical_loads, useful_loads, feasible), containing
         [N] unmatched sentinels, two zero [25] count vectors, and scalar True.
     """
+    # Begin with no assigned cards and no consumed copies.
     zero_loads = jnp.zeros((hsm_types.NUM_IDENTITIES,), dtype=jnp.int8)
     return (
         jnp.full((card_count,), -1, dtype=jnp.int8),
@@ -377,6 +389,7 @@ def _ground_frame(
         support; otherwise every present card must be matched to publish nonzero
         support.
     """
+    # Build one matching problem before assigning its available cards.
     problem = matching_paths.MatchingProblem(
         domains,
         card_valid,
@@ -394,7 +407,9 @@ def _ground_frame(
             domains if project_duplicate_trash else None,
         )
     initial = (
-        _minimum_seed(problem) if seed_minimums else _empty_matching(card_count)
+        _minimum_seed(problem)
+        if seed_minimums
+        else _empty_matching(card_count)
     )
     return _complete_matching(
         problem, initial, project_duplicate_trash=project_duplicate_trash
@@ -455,7 +470,8 @@ def _retain_matching(
     )
     promise_rank = jnp.sum(prefix & (candidate & promised)[None, :], axis=1)
     promise_budget = (
-        promise_capacities[identity].astype(jnp.int32) - promise_loads[identity]
+        promise_capacities[identity].astype(jnp.int32)
+        - promise_loads[identity]
     )
     # An invalid promise seed also rejects unpromised candidates in the old
     # greedy scan; retain that behavior before evaluating physical capacity.
@@ -502,6 +518,7 @@ def _repair_unmatched(
         the budget ends makes the returned feasibility false.
     """
 
+    # Repair only missing present cards within the supplied attempt budget.
     def repair(_, state):
         """Try to fit the first present card that is still unassigned.
 
@@ -518,6 +535,7 @@ def _repair_unmatched(
             The updated tuple, unchanged when no card needs work, with
             feasibility cleared if a required assignment attempt fails.
         """
+        # Choose one unassigned card and try to extend the current matching.
         current, loads, promise_loads, feasible = state
         unmatched = problem.card_valid & (current < 0)
         present = jnp.any(unmatched)
@@ -559,6 +577,7 @@ def _prepare_repair(
         [25], and scalar. Keep the original assignment order and do not change
         any input arrays.
     """
+    # Reserve required copies before retaining compatible old assignments.
     problem = _positive_domains(problem)
     seed = (
         _minimum_seed(problem)
@@ -673,6 +692,7 @@ def _flatten_inputs(
         promise_capacities, promise_minimums). Returned arrays prepend one flat
         frame axis F=product(leading_shape) to their card or identity axis.
     """
+    # Keep each independent card set together while flattening its batch axes.
     leading_shape = domains.shape[:-1]
     card_count = domains.shape[-1]
     frame_count = math.prod(leading_shape)
@@ -715,6 +735,7 @@ def _normalize_promises(
         flags and int8 useful-copy upper/lower bounds. Inputs retain their
         values.
     """
+    # Give every frame explicit promise flags and useful-copy limits.
     promised_array = jnp.asarray(
         False if promised is None else promised, dtype=jnp.bool_
     )
@@ -753,6 +774,7 @@ def _reshape_result(
         GroundedDomains with card fields [..., N] and feasibility [...],
         preserving None when duplicate support was not requested.
     """
+    # Restore the caller's original batch axes without changing any assignments.
     return GroundedDomains(
         identity_masks=result.identity_masks.reshape(
             (*leading_shape, card_count)
@@ -807,6 +829,7 @@ def ground_domains(
         Duplicate masks are None unless requested; when present they identify
         ordinary support unable to provide another useful copy.
     """
+    # Normalize the copy constraints before solving each independent card set.
     seed_minimums = promise_minimums is not None
     promised, promise_capacities, promise_minimums = _normalize_promises(
         domains, capacities, promised, promise_capacities, promise_minimums
@@ -873,6 +896,7 @@ def repair_grounding(
         frame infeasible. Matching inputs remain unchanged, and duplicate masks
         are None unless requested.
     """
+    # Preserve old witnesses while repairing only previously possible frames.
     seed_minimums = promise_minimums is not None
     promised, promise_capacities, promise_minimums = _normalize_promises(
         domains, capacities, promised, promise_capacities, promise_minimums
@@ -889,12 +913,20 @@ def repair_grounding(
     frame_count = math.prod(leading)
     flat_feasible = base_feasible.reshape((frame_count,))
     flat_matching = base_matching.reshape((frame_count, card_count))
-    result = _repair_frames(
-        matching_paths.MatchingProblem(*arrays),
-        flat_feasible,
-        flat_matching,
+    repair = functools.partial(
+        _repair_frames,
         max_repairs=max_repairs,
         seed_minimums=seed_minimums,
         project_duplicate_trash=project_duplicate_trash,
+    )
+    problems = matching_paths.MatchingProblem(*arrays)
+    failed = GroundedDomains(
+        jnp.zeros_like(problems.domains),
+        jnp.zeros_like(flat_feasible),
+        jnp.full(flat_matching.shape, -1, dtype=jnp.int8),
+        jnp.zeros_like(problems.domains) if project_duplicate_trash else None,
+    )
+    result = grounding_batches.repair_frames(
+        repair, problems, flat_feasible, flat_matching, failed
     )
     return _reshape_result(result, leading, card_count)

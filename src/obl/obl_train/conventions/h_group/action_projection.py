@@ -40,6 +40,7 @@ def _empty_last_axis(value: jax.Array) -> jax.Array:
     Returns:
         An array with value.shape[:-1] followed by a zero-length final axis.
     """
+    # Drop unused payload while preserving the surrounding array layout.
     return value[..., :0]
 
 
@@ -63,9 +64,10 @@ def _without_matching_buffers(
         semantic display fields remain. Keep the original views for
         action_grounding.
     """
+    # Keep reusable facts while removing assignments that actions never read.
     grounding = views.grounding
 
-    views = views.replace(
+    return views.replace(
         grounding=grounding.replace(
             owners=None,
             subject_domains=_empty_last_axis(grounding.subject_domains),
@@ -81,7 +83,9 @@ def _without_matching_buffers(
             ),
             observer_domains=_empty_last_axis(grounding.observer_domains),
             observer_valid=_empty_last_axis(grounding.observer_valid),
-            observer_capacities=_empty_last_axis(grounding.observer_capacities),
+            observer_capacities=_empty_last_axis(
+                grounding.observer_capacities
+            ),
             observer_matching=_empty_last_axis(grounding.observer_matching),
             observer_promised=_empty_last_axis(grounding.observer_promised),
             observer_promise_capacities=_empty_last_axis(
@@ -104,12 +108,11 @@ def _without_matching_buffers(
                 grounding.recipient_promise_minimums
             ),
             stable_promised=_empty_last_axis(grounding.stable_promised),
-        )
+        ),
+        effective_route_indices=_empty_last_axis(
+            views.effective_route_indices
+        ),
     )
-    views = views.replace(
-        effective_route_indices=_empty_last_axis(views.effective_route_indices)
-    )
-    return views
 
 
 def _flatten_views(
@@ -130,6 +133,7 @@ def _flatten_views(
         order. Unused saved assignment arrays and the saved owner assignments
         are removed first; remaining trailing axes are preserved.
     """
+    # Trim unused buffers before repeating views across candidate actions.
     views = _without_matching_buffers(views)
     batch_size, variant_count = views.variant_active.shape
 
@@ -147,6 +151,7 @@ def _flatten_views(
         Returns:
             An array shaped [B*A*V, ...] in game/action/variant order.
         """
+        # Broadcast the saved view without allocating new convention state.
         expanded = jnp.broadcast_to(
             value[:, None], (batch_size, action_width) + value.shape[1:]
         )
@@ -179,6 +184,7 @@ def _focus_identity_mask(
         uint32 masks shaped [B, A, V], intersecting each gathered focus domain
         with the action's color or rank clue. No focus-validity mask is applied.
     """
+    # Restrict the focus to identities consistent with the literal clue.
     batch_size, action_width = actions.actor.shape
     variants = views.variant_active.shape[1]
     identity = jnp.broadcast_to(
@@ -219,11 +225,17 @@ def _action_variant_arrays(
         clues, and positional chop. Missing focuses have card and slot -1 and
         identity mask zero; valid masks are conditioned on the literal clue.
     """
+    # Apply the focus rule using each interpretation's retained card meanings.
     batch_size, action_width = actions.actor.shape
     variants = views.variant_active.shape[1]
     target_cards = jnp.broadcast_to(
         actions.target_card_ids[:, :, None, :],
-        (batch_size, action_width, variants, actions.target_card_ids.shape[-1]),
+        (
+            batch_size,
+            action_width,
+            variants,
+            actions.target_card_ids.shape[-1],
+        ),
     )
     safe_cards = jnp.clip(target_cards, 0, hsm_types.MAX_CARDS - 1)
     gotten = jnp.broadcast_to(
@@ -276,6 +288,7 @@ def build_pre(
         clues and chop. Saved assignment arrays are removed from the embedded
         view; retain original views for card assignment reuse.
     """
+    # Align public action facts with the same safe observer interpretations.
     batch_size, action_width = legal_mask.shape
     variants = views.variant_active.shape[1]
     flat_view = _flatten_views(views, action_width)
@@ -294,6 +307,7 @@ def build_pre(
         Returns:
             An array shaped [B*A*V, ...] in game/action/variant order.
         """
+        # Broadcast saved facts in the same game/action/variant order.
         shaped = jnp.broadcast_to(
             value[:, :, None], value.shape[:2] + (variants,) + value.shape[2:]
         )
@@ -307,7 +321,9 @@ def build_pre(
     ).reshape(-1, hsm_types.MAX_CARDS)
     return hsm_types.PreAction(
         flat_view,
-        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(-1),
+        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(
+            -1
+        ),
         expand(actions.actor),
         expand(actions.action_kind),
         expand(actions.card_id),
@@ -338,6 +354,7 @@ def _boundary_pre(
         Activity comes from view; action, card, target, clue, and focus indices
         are -1, with false touches and zero focus masks.
     """
+    # Supply only boundary facts for the shared Good Touch calculation.
     batch_size = view.variant_active.shape[0]
     return hsm_types.PreAction(
         view,
@@ -371,10 +388,13 @@ def flatten_boundary_views(
         preserving stored assignment arrays and trailing axes but dropping the
         saved assignments for every owner. The input projection is unchanged.
     """
+    # Keep selected assignments while removing the unneeded full owner table.
     batch_size, variants = views.variant_active.shape
     views = views.replace(grounding=views.grounding.replace(owners=None))
     return jax.tree.map(
-        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
+        lambda value: value.reshape(
+            (batch_size * variants,) + value.shape[2:]
+        ),
         views,
     )
 
@@ -415,6 +435,7 @@ def condition_action_clues(
         ValueError: views no longer contains the saved assignments for every
             owner.
     """
+    # Establish giver agreement before testing the new recipient promises.
     variant_limit = views.variant_active.shape[1]
     shape = action_shape + (variant_limit,)
     giver_variant = pre.active & (
@@ -469,6 +490,7 @@ def action_grounding(
         ValueError: The saved assignments for every owner has already been
             discarded.
     """
+    # Reuse the saved owner assignments instead of solving each action again.
     variants = views.variant_active.shape[1]
     rows = action_shape[0] * action_shape[1] * variants
 
@@ -486,6 +508,7 @@ def action_grounding(
             An array shaped [N, ...] in game/action/variant order, using the
             enclosing action_shape and variant count.
         """
+        # Broadcast saved facts in the same game/action/variant order.
         expanded = jnp.broadcast_to(
             value[:, None], action_shape + value.shape[1:]
         )
@@ -502,9 +525,9 @@ def action_grounding(
     batch = jnp.arange(action_shape[0])[:, None, None]
     variant = jnp.arange(variants)[None, None, :]
     selected = {
-        f"recipient_{name}": value[batch, variant, target].reshape(
-            (rows,) + value.shape[3:]
-        )
+        (name if name == "stable_promised" else f"recipient_{name}"): value[
+            batch, variant, target
+        ].reshape((rows,) + value.shape[3:])
         for name, value in zip(owners._fields, owners)
     }
     return grounding.replace(**selected)
@@ -528,6 +551,7 @@ def boundary_context(
         shared across actions semantic context without creating an action axis;
         use expand_action_context to reuse it for a requested action set.
     """
+    # Prepare the boundary's Good Touch facts once for all requested actions.
     boundary = flatten_boundary_views(views)
     pre = _boundary_pre(boundary, views.subject_player.reshape(-1))
     return good_touch_semantics.good_touch_context(
@@ -556,6 +580,7 @@ def expand_action_context(
         same trailing axes. Existing context values are broadcast without
         rerunning semantic analysis.
     """
+    # Reuse the boundary context by broadcasting it across the action axis.
     batch_size, variants = variant_shape
 
     def expand(value: jax.Array) -> jax.Array:
@@ -571,6 +596,7 @@ def expand_action_context(
         Returns:
             An array shaped [B*A*V, ...] in game/action/variant order.
         """
+        # Broadcast saved facts in the same game/action/variant order.
         native = value.reshape(variant_shape + value.shape[1:])
         expanded = jnp.broadcast_to(
             native[:, None], (batch_size, action_width) + native.shape[1:]

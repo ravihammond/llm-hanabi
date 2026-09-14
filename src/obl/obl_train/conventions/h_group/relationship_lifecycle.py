@@ -13,7 +13,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from obl.obl_train.conventions.h_group import conditional_finesse
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import play_semantics
 from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import route_store
 
@@ -35,6 +37,7 @@ def _fulfilled_prerequisites(
         Boolean [B, R, K] flags. A nonempty prerequisite is fulfilled only when
         every identity allowed by its mask has already been played.
     """
+    # Match each prerequisite against publicly completed ranks.
     masks = state.route_prerequisite_identity_masks
     supported = (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
     heights = fireworks[:, None, None, hsm_types.IDENTITY_COLORS]
@@ -59,6 +62,7 @@ def _public_cursor(
         int8 cursors shaped [B, R]. A fully fulfilled Route receives its
         prerequisite_count; Route activity and previous cursors are not gates.
     """
+    # Stop at the first prerequisite that public fireworks have not met.
     positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     required = positions < state.route_prerequisite_count[..., None]
     pending = required & ~_fulfilled_prerequisites(state, fireworks)
@@ -82,6 +86,7 @@ def _required_identity(state: hsm_types.HSMState) -> jax.Array:
         uint32 masks shaped [B, R], gathered after clipping cursors to [0, K).
         Completed and inactive Routes are not masked; callers gate their use.
     """
+    # Read the identity at the current stored stage.
     cursor = jnp.clip(
         state.route_cursor.astype(jnp.int32),
         0,
@@ -120,6 +125,7 @@ def _candidate_progress(
         matches is boolean [B, R], comparing the reveal to the required mask,
         without applicability masking. No state is changed here.
     """
+    # Only a successful wrong Prompt can try another candidate.
     safe_identity = jnp.clip(
         transition.revealed_identity.astype(jnp.int32),
         0,
@@ -128,7 +134,9 @@ def _candidate_progress(
     revealed_bit = jnp.left_shift(jnp.uint32(1), safe_identity)
     matches = (_required_identity(state) & revealed_bit[:, None]) != 0
     prompt = routes.kind == int(hsm_types.RouteKind.PROMPT)
-    wrong = applicable & selected & prompt & transition.play_successful[:, None]
+    wrong = (
+        applicable & selected & prompt & transition.play_successful[:, None]
+    )
     wrong &= ~matches
     cursor = jnp.clip(
         state.route_cursor.astype(jnp.int32),
@@ -160,13 +168,14 @@ def _ended_routes(
     candidate_advance: jax.Array,
     matches: jax.Array,
     play_successful: jax.Array,
+    finesse_answered: jax.Array | bool = False,
 ) -> jax.Array:
     """Check which Routes end because of the selected action.
 
     End a Save when its focus is used and a direct Play when its focus is
     played. End a connection after a failed play, a wrong Finesse, or a wrong
-    Prompt with no next candidate. Also end it when its owner acts without
-    playing the expected card.
+    Prompt with no next candidate. A refused Prompt ends, while an established
+    Finesse remains required when its owner acts elsewhere.
 
     Args:
         kind: Current Route kinds, broadcastable to applicable.shape.
@@ -177,12 +186,13 @@ def _ended_routes(
         candidate_advance: Flags that a wrong Prompt can try another candidate.
         matches: Flags that the revealed identity meets the prescription.
         play_successful: Public success flags broadcastable to applicable.shape.
+        finesse_answered: Whether a higher-priority response deferred Prompts.
 
     Returns:
         Boolean endings with applicable.shape. Applicable focus removals end
         Saves; selected focus plays end direct Plays. Failed or exhausted
-        connections end, as do connections whose owner does not play the
-        prescribed candidate. All argument flags broadcast to the same shape.
+        connections end, as do refused Prompts. A surviving Finesse remains
+        after refusal. All argument flags broadcast to the same shape.
     """
     connection = kind >= int(hsm_types.RouteKind.PROMPT)
     selected_save = (
@@ -208,7 +218,13 @@ def _ended_routes(
             )
         )
     )
-    expired = applicable & connection & ~selected
+    # Acting elsewhere does not release a surviving finesse obligation.
+    expired = (
+        applicable
+        & (kind == int(hsm_types.RouteKind.PROMPT))
+        & ~selected
+        & ~jnp.asarray(finesse_answered, dtype=jnp.bool_)
+    )
     return selected_save | direct | bad_connection | expired
 
 
@@ -220,6 +236,7 @@ def advance_route_lifecycle(
     transition: hsm_types.PublicTransition,
     effective_indices: jax.Array | None = None,
     variant_active: jax.Array | None = None,
+    response: play_semantics.ResponsePriority | None = None,
 ) -> hsm_types.HSMState:
     """Advance or remove Routes after the current public action.
 
@@ -238,6 +255,7 @@ def advance_route_lifecycle(
             R].
             Supply together with variant_active for observer-specific updates.
         variant_active: Optional boolean feasible-observer flags shaped [B, V].
+        response: Shared [B, V] priority for observer-specific advancement.
 
     Returns:
         A new state with candidate progress, public prerequisite cursors, and
@@ -247,6 +265,19 @@ def advance_route_lifecycle(
         Empty Routes are reclaimed; the hand registry is unchanged.
     """
     if effective_indices is not None and variant_active is not None:
+        # Each observer advances normal waiting while keeping a refused duty.
+        finesse_answered = jnp.zeros_like(variant_active)
+        if response is not None:
+            state = conditional_finesse.advance_waiting(
+                state,
+                actor,
+                transition.accepted,
+                response.required_finesse_card_ids,
+                variant_active,
+            )
+            finesse_answered = play_semantics.answers_finesse(
+                response, action_kind[:, None], card_id[:, None]
+            )
         return _advance_variant_routes(
             state,
             actor,
@@ -255,13 +286,41 @@ def advance_route_lifecycle(
             transition,
             effective_indices,
             variant_active,
+            finesse_answered,
         )
 
+    return _advance_stored_routes(
+        state, actor, action_kind, card_id, transition
+    )
+
+
+def _advance_stored_routes(
+    state: hsm_types.HSMState,
+    actor: jax.Array,
+    action_kind: jax.Array,
+    card_id: jax.Array,
+    transition: hsm_types.PublicTransition,
+) -> hsm_types.HSMState:
+    """Advance stored candidates when no observer projection was supplied.
+
+    Args:
+        state: Batched Route state before the public action.
+        actor: Acting seats shaped [B].
+        action_kind: Canonical action kinds shaped [B].
+        card_id: Selected stable IDs shaped [B], or -1 for clues.
+        transition: Accepted public event and resulting fireworks.
+
+    Returns:
+        State with stored candidate progress and completed Route stages.
+    """
+    # Resolve the recorded cards through the same public-event rules.
     zero_variant = jnp.zeros((state.hand_card_ids.shape[0],), dtype=jnp.int32)
     routes = route_state.current_routes(state, zero_variant)
     active = state.route_variant_bits != 0
     applicable = (
-        active & transition.accepted[:, None] & (routes.owner == actor[:, None])
+        active
+        & transition.accepted[:, None]
+        & (routes.owner == actor[:, None])
     )
     selected = (action_kind[:, None] == int(hsm_types.ActionKind.PLAY)) & (
         routes.candidate_card_id == card_id[:, None]
@@ -305,6 +364,7 @@ def _effective_candidate_cards(
         candidate of their current stage; completed Routes use the focus.
         Route membership and feasibility are not masked here.
     """
+    # Read each interpretation's supported current card by stable ID.
     cursor = jnp.clip(
         state.route_cursor.astype(jnp.int32),
         0,
@@ -335,6 +395,7 @@ def _variant_route_events(
     card_id: jax.Array,
     transition: hsm_types.PublicTransition,
     effective_indices: jax.Array,
+    finesse_answered: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Check Prompt progress and Route endings in each observer view.
 
@@ -352,12 +413,14 @@ def _variant_route_events(
         transition: Public event containing revealed identities and play
             success.
         effective_indices: Supported current candidate indices shaped [B, V, R].
+        finesse_answered: Higher-priority response flags shaped [B, V].
 
     Returns:
         A tuple (advance, ended) of boolean [B, V, R] masks. advance identifies
         successful wrong Prompt plays with another candidate; ended identifies
         resolved, invalidated, or expired memberships. State is unchanged.
     """
+    # Compare the actual play with the observer's retained instruction.
     selected = (
         action_kind[:, None, None] == int(hsm_types.ActionKind.PLAY)
     ) & (
@@ -394,6 +457,7 @@ def _variant_route_events(
         advance,
         matches,
         transition.play_successful[:, None, None],
+        finesse_answered[..., None],
     )
     return advance, ended
 
@@ -419,6 +483,7 @@ def _advance_candidate_indices(
         the maximum of its stored index and every advancing effective index
         plus one; other stages and Routes keep their existing indices.
     """
+    # Keep shared candidate progress monotonic across surviving memberships.
     next_index = jnp.max(
         jnp.where(advance, effective_indices + 1, jnp.int8(0)), axis=1
     )
@@ -459,6 +524,7 @@ def _finish_variant_routes(
         A new state with live Route cursors recomputed from fireworks and
         zero-membership Routes restored to canonical empty storage.
     """
+    # Advance live routes from public fireworks before reclaiming empty rows.
     public_cursor = _public_cursor(changed, transition.public_fireworks)
     changed = changed.replace(
         route_cursor=jnp.where(
@@ -476,6 +542,7 @@ def _advance_variant_routes(
     transition: hsm_types.PublicTransition,
     effective_indices: jax.Array,
     variant_active: jax.Array,
+    finesse_answered: jax.Array,
 ) -> hsm_types.HSMState:
     """Apply the public action to each observer's Route meanings.
 
@@ -493,6 +560,7 @@ def _advance_variant_routes(
             board.
         effective_indices: Supported current candidate indices shaped [B, V, R].
         variant_active: Boolean observer-feasibility flags shaped [B, V].
+        finesse_answered: Observer-specific answered Finesse flags [B, V].
 
     Returns:
         A new state with ended and unprojectable owner-acted memberships
@@ -500,6 +568,7 @@ def _advance_variant_routes(
         successor, and cursors advanced from public fireworks. Empty Routes
         are reclaimed; unrelated memberships remain.
     """
+    # Match the public action against each applicable observer membership.
     variants = jnp.arange(effective_indices.shape[1], dtype=jnp.uint32)
     bits = jnp.left_shift(jnp.uint32(1), variants)
     membership = (state.route_variant_bits[:, None] & bits[None, :, None]) != 0
@@ -520,6 +589,7 @@ def _advance_variant_routes(
         card_id,
         transition,
         effective_indices,
+        finesse_answered,
     )
     unprojectable = owner_acted & ~variant_active[..., None]
     removed_bits = jnp.bitwise_or.reduce(
@@ -541,7 +611,8 @@ def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
 
     Look up the current owner of every stored candidate card. Keep candidates at
     or after the stored candidate index that are still in the expected owner's
-    hand, then report whether each step has any candidate left.
+    hand, or in any original candidate's hand for a conditional response.
+    Report whether each step has any candidate left.
 
     Args:
         state: Batched state containing current hand IDs, candidate lists,
@@ -560,9 +631,17 @@ def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
     ]
     card_owner = owner[batch, safe_cards]
     expected = state.route_prerequisite_owners[..., None]
+    conditional = state.route_prerequisite_kinds[..., None] == int(
+        hsm_types.RouteKind.CONDITIONAL_FINESSE
+    )
+    owner_matches = jnp.where(
+        conditional, card_owner >= 0, card_owner == expected
+    )
     candidate = jnp.arange(cards.shape[3], dtype=jnp.int8)
     not_tried = candidate >= state.route_candidate_indices[..., None]
-    valid = (cards >= 0) & (card_owner == expected) & not_tried
+    retained = candidate < state.route_candidate_counts[..., None]
+    # A pending response keeps its original live cards without naming an owner.
+    valid = (cards >= 0) & owner_matches & not_tried & retained
     return jnp.any(valid, axis=3)
 
 
@@ -585,8 +664,11 @@ def retract_impossible_routes(
         or any unfinished stage has no untried candidate still held by its
         prescribed owner. Other Routes and non-Route fields are retained.
     """
+    # Retire relationships whose focus or required original cards are gone.
     owner, _ = route_state.card_owner_and_slot(state.hand_card_ids)
-    safe_focus = jnp.clip(state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1)
+    safe_focus = jnp.clip(
+        state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1
+    )
     batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)[:, None]
     focus_live = owner[batch, safe_focus] >= 0
     positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)

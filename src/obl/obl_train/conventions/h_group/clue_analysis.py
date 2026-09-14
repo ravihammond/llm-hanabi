@@ -89,6 +89,7 @@ def direct_clue_routes(
         focus support [N, 25]. The first two are false for non-clues or invalid
         focus geometry; support is returned independently of action validity.
     """
+    # Compare the supported focus ranks with the next public playable ranks.
     supported = (
         pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS
     ) != 0
@@ -102,7 +103,9 @@ def direct_clue_routes(
         & jnp.any(pre.touched_card_mask, axis=1)
         & (pre.target_player >= 0)
     )
-    route_valid = is_clue[:, None] & focus_valid[:, None] & supported & playable
+    route_valid = (
+        is_clue[:, None] & focus_valid[:, None] & supported & playable
+    )
     recognized = jnp.any(supported, axis=1) & jnp.all(
         ~supported | playable, axis=1
     )
@@ -131,6 +134,7 @@ def _good_touch_fact_count(
         useful identity support in the recipient's view. Existing facts are
         excluded.
     """
+    # Count only new useful touches that require retained fact storage.
     batch = jnp.arange(view.hand_card_ids.shape[0], dtype=jnp.int32)
     target = jnp.clip(
         pre.target_player.astype(jnp.int32),
@@ -168,6 +172,7 @@ def _canonical_focus(
     Returns:
         Int8 Stable Card IDs [N] selected by the focus rule, or -1 for no focus.
     """
+    # Apply the same focus geometry to the alternative clue's touches.
     batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
     hand_size = view.hand_card_ids.shape[2]
     target = jnp.clip(
@@ -209,9 +214,13 @@ def _sibling_clue_pre(
         focus, and a boolean [N] indicating singleton original focus support.
         Other PreAction fields are inherited from pre.
     """
+    # Build the opposite clue while preserving the same observer information.
     identity = jnp.argmax(
         (
-            (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS)
+            (
+                pre.focus_visible_identity_mask[:, None]
+                & hsm_types.IDENTITY_BITS
+            )
             != 0
         ).astype(jnp.int8),
         axis=1,
@@ -273,6 +282,7 @@ def _stack_geometry(
         Geometry whose leaves have shape [N, 2, ...], with the selected clue at
         candidate 0 and the sibling at candidate 1.
     """
+    # Keep the selected clue and its alternative together for shared checks.
     return jax.tree.map(
         lambda left, right: jnp.stack((left, right), axis=1),
         selected,
@@ -297,6 +307,7 @@ def _projection_at(
     Returns:
         Good Touch evidence with that candidate axis removed from every leaf.
     """
+    # Read one clue's result from the shared paired calculation.
     return jax.tree.map(lambda value: value[:, candidate], projection)
 
 
@@ -338,6 +349,8 @@ def _clue_meanings(
     direct, _, supported = direct_clue_routes(view, pre)
     plan = connection_semantics.connection_plan(view, pre, topology, context)
     connections = connection_semantics.expand_connection_lanes(plan)
+    # The lower focus shares its conditional connection instead of a ready Play.
+    direct &= ~connections
     save = save_semantics.save_principle_lanes(
         view, pre, direct | connections, good_touch, delayed_play_lanes
     )
@@ -370,6 +383,7 @@ def _clue_capacity_available(
         Boolean [N] requiring enough slots for one direct Route when applicable,
         every distinct connection, each supported Save class, and touch facts.
     """
+    # Account for every required meaning before accepting bounded storage.
     save_slots = (
         jnp.any(save.five_save, axis=1).astype(jnp.int8)
         + jnp.any(save.two_save, axis=1).astype(jnp.int8)
@@ -415,6 +429,7 @@ def _side_bad_save_override(
         non-bad focus, bad side touches, and no clean sibling that protects the
         same focus under a shared Save identity.
     """
+    # Compare protective meanings before forgiving an otherwise bad side touch.
     urgent_save = jnp.any(save.valid, axis=1)
     same_protection = jnp.any(save.valid & sibling_save.valid, axis=1)
     clean_sibling = (
@@ -459,6 +474,7 @@ def _paired_good_touch(
         the sibling's, each with its original N leading rows and no candidate
         axis. Both projections retain their giver/recipient view axis.
     """
+    # Prepare both clue geometries once for their common usefulness check.
     geometry = _stack_geometry(
         good_touch_semantics.selected_clue_geometry(view, pre),
         good_touch_semantics.selected_clue_geometry(view, sibling_pre),
@@ -497,6 +513,7 @@ def analyze_clue(
         analysis; prospective promise feasibility is applied separately by
         clue_promises.condition_clue_analysis. Inputs remain unchanged.
     """
+    # Combine connection, protection, and usefulness evidence for this clue.
     sibling_pre, exact_focus = _sibling_clue_pre(view, pre)
     good_touch, sibling_good_touch = _paired_good_touch(
         view, pre, sibling_pre, context

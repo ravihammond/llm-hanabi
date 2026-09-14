@@ -288,7 +288,9 @@ _Avoid_: Semantic exclusion, identity useful in another comparison variant
 **Route**:
 A bounded current Save, Play, Prompt, or Finesse prescription with a stable
 focus, candidates, prerequisites, cursor, and exact Observer Variant
-membership.
+membership. Conditional finesse connections retain their original eligible
+cards and response window in this bounded machinery; waiting cannot recruit a
+replacement draw or turn every possible supplier into a promise.
 _Avoid_: Search path, action sequence, replay connection graph
 
 **Good Touch Fact**:
@@ -320,6 +322,8 @@ clues. One action must qualify across every surviving actor interpretation.
 The flag is independent of the public phase and proposed discard target.
 During Early Game it blocks a non-known-Trash chop discard; known-Trash
 discards are exempt, although an accepted unclued Trash discard ends the phase.
+This exemption applies to the opening restriction. A Required Finesse Response
+blocks every competing discard in every phase.
 _Avoid_: Legal action count, public phase flag, passing discard check
 
 **Good Touch**:
@@ -351,8 +355,32 @@ _Avoid_: Possible-owner Prompt, search branch
 
 **Finesse**:
 A Play route that asks an unclued connector candidate to play before the focus
-becomes ready.
+becomes ready. An eligible Prompt takes precedence when interpreting the same
+missing connector; an unrelated Prompt cannot displace a Required Finesse
+Response.
 _Avoid_: Generic play order, hypothetical candidate state
+
+**Required Finesse Response**:
+The finesse play the acting player infers they must make now from their own
+information and observed actions. Among multiple required cards, the highest
+current HSM Hand Slot is leftmost and takes priority; Stable Card IDs preserve
+the obligations but do not order them. Only that play Follows. Every competing
+legal action violates with finesse-block evidence, without urgency or endgame
+exceptions. Refusal alone never removes an established obligation, including
+one deferred by another required finesse. Authority legality stays unchanged.
+_Avoid_: Highest Stable Card ID, oldest obligation, every possible connector
+
+**Conditional Finesse**:
+An observer-relative connection whose possible finesse response depends on an
+earlier player's response opportunity. Keep the identity and blocking Stable
+Card ID together; the condition alone creates no unconditional identity
+restriction, useful-copy promise, gotten status, or required response. The
+same connection can preserve a recipient's lower or higher focus identity
+until observed actions resolve it, subject to Grounded Belief. A successful
+connecting play advances the prerequisite independently of Follow. The
+profiler displays a structured note such as "R1 if Cathy does not play Card x",
+resolving the original reference to its current owner and HSM Hand Slot.
+_Avoid_: Unconditional Finesse note, hidden-owner hypothesis, fixed slot label
 
 **Connection Candidate**:
 A current card that could satisfy one Prompt or Finesse prerequisite.
@@ -410,6 +438,10 @@ The host-observed synchronized duration of one compiled selected-action HSM
 call for the timing workload's fixed-width game batch. Compilation and raw
 authority advancement are excluded. All HSM inputs are synchronized before
 the timer starts, and all HSM outputs are synchronized before it stops.
+Every measured warmed HSM call in the acceptance workloads must take less than
+100 milliseconds; an average over turns or games cannot hide a failing call.
+The user deferred this runtime gate for the finesse changes; measured calls
+still exceeded 100 milliseconds, so completion does not claim the target passed.
 _Avoid_: Per-game latency, pure device-kernel time, rollout step duration
 
 **Physical Truth Overlay**:

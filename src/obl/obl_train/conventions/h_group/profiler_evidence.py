@@ -76,6 +76,8 @@ class ProfilerEvidence(NamedTuple):
             the queried action.
         actions_available: Boolean [B] qualifying play or clue availability,
             independent of the public phase and queried action.
+        conditional_finesses: Paired identity and blocking-card annotations
+            shaped [games, variants, players, routes] for kept actor views.
     """
 
     rule_follows: jax.Array
@@ -102,6 +104,7 @@ class ProfilerEvidence(NamedTuple):
     trash_before_chop: jax.Array
     early_game_active: jax.Array
     actions_available: jax.Array
+    conditional_finesses: hsm_types.ConditionalFinesseProjection
 
 
 class ProfiledClassification(NamedTuple):
@@ -142,6 +145,7 @@ def _variant_any(
         actor interpretation has the fact. Inactive and other-player views
         do not contribute; no kept actor view means false.
     """
+    # Restore the action axes before discarding other observers' interpretations.
     shape = work.shape + value.shape[1:]
     active = rule_hierarchy.actor_variant_mask(work.variants.pre, work.shape)
     mask = active.reshape(active.shape + (1,) * (value.ndim - 1))
@@ -167,6 +171,7 @@ def _variant_all(
         Boolean facts shaped [games, actions, ...], true only with at least
         one kept actor view and agreement across all those views.
     """
+    # Share the classifier's agreement rule so empty observer cohorts stay false.
     return rule_hierarchy.all_actor_variants(
         value, work.variants.pre, work.shape
     )
@@ -217,7 +222,9 @@ def profile_card_notes(
     )
     possibly_useful = jnp.bitwise_or.reduce(
         jnp.where(
-            active[..., None, None], views.card_notes.redundancy_useful_masks, 0
+            active[..., None, None],
+            views.card_notes.redundancy_useful_masks,
+            0,
         ),
         axis=1,
     )
@@ -240,6 +247,32 @@ def profile_card_notes(
     return notes, ready
 
 
+def _profile_conditions(
+    views: hsm_types.SafeProjection,
+) -> hsm_types.ConditionalFinesseProjection:
+    """Retain the actor's conditional identities with their original blockers.
+
+    Args:
+        views: Current player-safe projection with game and variant axes.
+
+    Returns:
+        Paired conditional records on their original [B, V, P, R] axes.
+        Inactive and other-observer records use absent card IDs and zero masks.
+    """
+    # Filter whole records; combining identities and blockers separately loses
+    # which earlier response each possible identity depends on.
+    active = views.variant_active & (
+        views.outer_observer == views.subject_player
+    )
+    condition = views.conditional_finesses
+    active = active[..., None, None]
+    return hsm_types.ConditionalFinesseProjection(
+        card_ids=jnp.where(active, condition.card_ids, -1),
+        identity_masks=jnp.where(active, condition.identity_masks, 0),
+        blocker_card_ids=jnp.where(active, condition.blocker_card_ids, -1),
+    )
+
+
 def _profile_focus(
     work: semantic_model.ClassificationWork,
 ) -> tuple[jax.Array, jax.Array]:
@@ -259,6 +292,7 @@ def _profile_focus(
         largest value in active rows for each field. A card ID of -1 means
         no focus; ignore its slot in that case.
     """
+    # Resolve retained focus IDs against the current hand, not the original slot.
     pre = work.variants.pre
     focus_id = jnp.max(
         jnp.where(pre.active, pre.focus_card_id, jnp.int8(-1)).reshape(
@@ -294,6 +328,7 @@ def _profile_rule_evidence(
         NUM_RULES]. Follow needs every kept actor view and at least one such
         view; Violation needs any kept actor view.
     """
+    # Keep per-rule disagreement visible using the classifier's actor cohort.
     variant = work.variants
     rule_shape = work.shape + (len(rule_hierarchy.RuleKind),)
     active = rule_hierarchy.actor_variant_mask(variant.pre, work.shape)
@@ -324,6 +359,7 @@ def _clue_route_evidence(
         prompt and finesse identify newly required steps; connected records
         any supported connected Play meaning.
     """
+    # Explain the already-computed clue paths without interpreting the clue again.
     plan = analysis.connection_plan
     plan_active = plan.valid[..., None]
     prompt = jnp.any(
@@ -333,14 +369,21 @@ def _clue_route_evidence(
     )
     finesse = jnp.any(
         plan_active
-        & (plan.prerequisite_kinds == int(hsm_types.RouteKind.FINESSE)),
+        & (
+            (plan.prerequisite_kinds == int(hsm_types.RouteKind.FINESSE))
+            | (
+                plan.prerequisite_kinds
+                == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+            )
+        ),
         axis=(1, 2),
     )
     direct = jnp.any(analysis.direct_play_lanes, axis=1)
     positions = jnp.arange(plan.prerequisite_kinds.shape[-1])
     remaining = positions < plan.prerequisite_count[..., None]
     established = jnp.all(
-        ~remaining | (plan.prerequisite_kinds == int(hsm_types.RouteKind.PLAY)),
+        ~remaining
+        | (plan.prerequisite_kinds == int(hsm_types.RouteKind.PLAY)),
         axis=-1,
     )
     direct |= jnp.any(plan.valid & established, axis=-1)
@@ -366,6 +409,7 @@ def profile_evidence(
         card notes. Rule facts add a RuleKind dimension. Building this
         result does not advance state or check the actions again.
     """
+    # Assemble retained facts once; presentation consumes this result directly.
     variant = work.variants
     focus_id, focus_slot = _profile_focus(work)
     direct, prompt, finesse, connected = _clue_route_evidence(variant.analysis)
@@ -398,4 +442,5 @@ def profile_evidence(
         work.discard.trash_before_chop,
         work.views.early_game[:, 0],
         work.actions_available,
+        _profile_conditions(work.views),
     )

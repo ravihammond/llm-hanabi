@@ -23,6 +23,7 @@ from obl.obl_train.conventions.h_group import authority as authority_lib
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import profiler_evidence
+from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group.profiler import action_report
 from obl.obl_train.conventions.h_group.profiler import compilation
 from obl.obl_train.conventions.h_group.profiler import configuration
@@ -59,6 +60,7 @@ def batch(value: Any) -> Any:
         A pytree with the same structure and a leading dimension of one on
         each leaf.
     """
+    # Give each authority leaf the single-game axis expected by the HSM.
     return jax.tree.map(lambda item: item[None], value)
 
 
@@ -79,6 +81,7 @@ def acting_legal(environment: Any, state: Any) -> tuple[int, int, jax.Array]:
         A tuple (seat, roster_player, legal), containing physical Seat ID,
         roster player index, and a Boolean [actions] legality array.
     """
+    # Translate the acting physical seat to the engine's roster-indexed agent.
     seat = int(jnp.argmax(state.cur_player_idx))
     roster_player = int(state.seat_order[seat])
     legal = environment.get_legal_moves(state)[
@@ -109,6 +112,7 @@ def environment_actions(
         broadcast input shape. Nonacting roster players receive the final
         NOOP action ID.
     """
+    # Only the acting agent receives the action; everyone else receives NOOP.
     selected = jnp.asarray(action_id, dtype=jnp.int32)
     noop = jnp.asarray(environment.num_moves - 1, dtype=jnp.int32)
     return {
@@ -153,6 +157,7 @@ def replay_prefix(
         ValueError: An action is illegal or the prefix continues after
             terminal.
     """
+    # Advance each real action through authority before updating its HSM state.
     step = environment.step_env if authority_step is None else authority_step
     for index, action_id in enumerate(actions):
         turn = int(authority_state.turn)
@@ -233,6 +238,8 @@ def compile_and_run_catalogue(
             topology, hsm_state, authority, action_ids, legal_mask
         )
         compilation_seconds = time.perf_counter() - started
+    # Match selected-step timing by finishing input preparation first.
+    jax.block_until_ready((hsm_state, authority, action_ids, legal_mask))
     started = time.perf_counter()
     profiled = jax.block_until_ready(
         compiled(hsm_state, authority, action_ids, legal_mask)
@@ -260,6 +267,7 @@ def state_bytes(state: hsm_types.HSMState) -> int:
         The summed byte size of lane zero's leaves, excluding Python
         objects, compiled executables, and temporary device allocations.
     """
+    # Count retained arrays separately from the executable's temporary buffers.
     return sum(
         int(leaf[0].size * leaf.dtype.itemsize)
         for leaf in jax.tree.leaves(state)
@@ -280,6 +288,7 @@ def _identity_text(mask: int) -> str:
         Compact labels such as R1,Y2 using R,Y,G,W,B color order and
         one-based displayed ranks; the empty mask produces an empty string.
     """
+    # Use one identity order for both ordinary notes and conditional meanings.
     colors = ("R", "Y", "G", "W", "B")
     identities = [
         f"{colors[index // 5]}{index % 5 + 1}"
@@ -287,6 +296,86 @@ def _identity_text(mask: int) -> str:
         if mask & (1 << index)
     ]
     return ",".join(identities)
+
+
+def _conditional_notes(
+    hsm_state: hsm_types.HSMState,
+    evidence: profiler_evidence.ProfilerEvidence,
+) -> dict[int, tuple[dict[str, Any], ...]]:
+    """Format paired response conditions at their cards' current positions.
+
+    Args:
+        hsm_state: Current size-one batched HSM state with stable hand IDs.
+        evidence: Same-boundary facts filtered to the observer's kept views.
+
+    Returns:
+        Conditional notes indexed by the responding card's stable ID. Records
+        sharing both responder and blocker combine their identity masks.
+    """
+    # Resolve every original reference once, then omit cards no longer in a hand.
+    owners, slots = jax.device_get(
+        route_state.card_owner_and_slot(hsm_state.hand_card_ids)
+    )
+    conditions = jax.device_get(evidence.conditional_finesses)
+    paired_masks = {}
+    for card_id, mask, blocker in zip(
+        conditions.card_ids[0].flat,
+        conditions.identity_masks[0].flat,
+        conditions.blocker_card_ids[0].flat,
+    ):
+        card_id, mask, blocker = int(card_id), int(mask), int(blocker)
+        if card_id < 0 or blocker < 0 or not mask:
+            continue
+        if owners[0, card_id] < 0 or owners[0, blocker] < 0:
+            continue
+        key = (card_id, blocker)
+        paired_masks[key] = paired_masks.get(key, 0) | mask
+
+    # Only identical references share a note; different conditions stay separate.
+    notes = {}
+    for (card_id, blocker), mask in paired_masks.items():
+        note = {
+            "label": "Conditional Finesse",
+            "identity_mask": mask,
+            "possibilities": _identity_text(mask),
+            "condition": {
+                "kind": "non_response",
+                "card_id": blocker,
+                "seat": int(owners[0, blocker]),
+                "hand_slot": int(slots[0, blocker]),
+            },
+        }
+        notes[card_id] = notes.get(card_id, ()) + (note,)
+    return notes
+
+
+def _card_notes(
+    masks: Any, conditional: tuple[dict[str, Any], ...]
+) -> tuple[dict[str, Any], ...]:
+    """Place concrete and conditional meanings in the report's display order.
+
+    Args:
+        masks: One card's existing identity masks in CardNoteKind order.
+        conditional: Paired conditional notes already formatted for this card.
+
+    Returns:
+        Grounded and nonempty meanings, with conditional notes after Finesse.
+    """
+    # Conditional meanings remain structured instead of becoming identity masks.
+    notes = []
+    for kind, label in _CARD_NOTE_LABELS:
+        mask = int(masks[int(kind)])
+        if kind == hsm_types.CardNoteKind.GROUNDED or mask:
+            notes.append(
+                {
+                    "label": label,
+                    "identity_mask": mask,
+                    "possibilities": _identity_text(mask),
+                }
+            )
+        if kind == hsm_types.CardNoteKind.FINESSE:
+            notes.extend(conditional)
+    return tuple(notes)
 
 
 def _beliefs(
@@ -317,8 +406,10 @@ def _beliefs(
         known_trash; Grounded is always included and other empty notes are
         omitted.
     """
+    # Keep physical labels separate from the observer's retained note evidence.
     physical_hands = authority_lib.project_physical_truth(authority_state)
     known_trash = jax.device_get(evidence.known_trash_by_card[0])
+    conditional = _conditional_notes(hsm_state, evidence)
     rows = []
     for seat in range(environment.num_agents):
         for slot in range(environment.hand_size):
@@ -326,16 +417,7 @@ def _beliefs(
             if card_id < 0:
                 continue
             masks = evidence.card_note_masks[0, seat, slot]
-            notes = tuple(
-                {
-                    "label": label,
-                    "identity_mask": int(masks[int(kind)]),
-                    "possibilities": _identity_text(int(masks[int(kind)])),
-                }
-                for kind, label in _CARD_NOTE_LABELS
-                if kind == hsm_types.CardNoteKind.GROUNDED
-                or int(masks[int(kind)]) != 0
-            )
+            notes = _card_notes(masks, conditional.get(card_id, ()))
             rows.append(
                 {
                     "seat": seat,
@@ -375,6 +457,7 @@ def _player_rows(
         to roster player indices; the others contain player-coordinate rows
         and physical card rows, both ordered by seat.
     """
+    # Display names follow seats, while card truth stays a presentation overlay.
     roster_by_seat = tuple(
         int(authority_state.seat_order[seat])
         for seat in range(environment.num_agents)
@@ -424,6 +507,7 @@ def _physical_turn_order(
         A tuple containing every name exactly once, wrapping at the final
         seat.
     """
+    # Rotate physical seats without changing the roster-to-seat assignment.
     return tuple(
         names_by_seat[seat]
         for seat in hanabi_render.iter_seats(len(names_by_seat), first_seat)
@@ -452,6 +536,7 @@ def inspect_boundary(
         ValueError: The topology is unsupported, a prefix action is illegal,
             or the prefix continues after terminal.
     """
+    # Reach the requested real boundary before making its one catalogue call.
     runtime = runtime_lib.BoundaryRuntime(config)
     for action_id in config.preset_actions:
         runtime.advance(action_id)
@@ -492,6 +577,7 @@ def project_boundary(
         A tuple (fields, seconds) containing the host field dictionary
         accepted by boundary_report and the measured projection duration.
     """
+    # Format the completed calculation; none of these rows reruns semantics.
     projection_started = time.perf_counter()
     names_by_seat = tuple(
         _PLAYER_NAMES[(seat - first_seat) % config.num_players]
@@ -559,6 +645,7 @@ def boundary_report(
     Returns:
         The complete boundary report, including capacity and work counters.
     """
+    # Attach measured work and boundary metadata to the completed display rows.
     return report.BoundaryReport(
         run_seed=config.seed,
         game_index=config.game_index,

@@ -47,11 +47,14 @@ def _overflow_by_outer(
         overflow or failed capacity analysis for a touched, focused action.
         Observers without applicable active variants contribute false.
     """
+    # Collect failed allocations by observer before changing their meanings.
     variant = work.variants
     active = variant.pre.active.reshape(work.shape)[:, 0]
     outer = variant.pre.view.outer_observer.reshape(work.shape)[:, 0]
     players = jnp.arange(num_players, dtype=jnp.int8)
-    applies = active[:, None, :] & (outer[:, None, :] == players[None, :, None])
+    applies = active[:, None, :] & (
+        outer[:, None, :] == players[None, :, None]
+    )
     focused = (
         variant.pre.focus_card_id.reshape(work.shape)[:, 0] >= 0
     ) & jnp.any(
@@ -61,7 +64,9 @@ def _overflow_by_outer(
         axis=2,
     )
     capacity_ok = variant.analysis.capacity_ok.reshape(work.shape)[:, 0]
-    view_overflow = variant.pre.view.capacity_overflow.reshape(work.shape)[:, 0]
+    view_overflow = variant.pre.view.capacity_overflow.reshape(work.shape)[
+        :, 0
+    ]
     return jnp.any(
         applies & (view_overflow | (focused & ~capacity_ok))[:, None], axis=2
     )
@@ -89,6 +94,7 @@ def _gather_selected_variant(
         The same PyTree structure with each array's first axis reduced to B,
         preserving trailing dimensions and non-array empty tree nodes.
     """
+    # Gather each game's requested parent interpretation.
     batch = jnp.arange(batch_size, dtype=jnp.int32)
 
     def select(value: jax.Array) -> jax.Array:
@@ -106,6 +112,7 @@ def _gather_selected_variant(
             An array shaped [B, ...] using the enclosing per-game parent
             indices.
         """
+        # Select that parent while preserving every trailing fact dimension.
         reshaped = value.reshape((batch_size, variants) + value.shape[1:])
         return reshaped[batch, parent]
 
@@ -131,6 +138,7 @@ def advance_early_game(
         never reenabled. Other fields are retained; convention interpretations
         of the discarded card do not affect this public phase change.
     """
+    # Use accepted public discards to update the opening phase.
     return state.replace(
         early_game_active=state.early_game_active
         & ~transition.discarded_unclued
@@ -176,6 +184,7 @@ def _apply_clue_group(
         are disabled; storage failures are recorded for the caller's rollback.
         This function is the state-carry body of a bounded JAX fori_loop.
     """
+    # Recover the group's parent before inserting its trusted meaning.
     batch_size, _, variants = work.shape
     batch = jnp.arange(batch_size, dtype=jnp.int32)
     candidate = ordered[:, item]
@@ -235,6 +244,7 @@ def _apply_following_views(
         invalid observers do not participate. Storage failures set overflow;
         the enclosing selected update decides whole-update rollback.
     """
+    # Apply accepted Follow decisions to observer-safe clue groups.
     batch_size, _, variants = work.shape
     flat_pre = work.variants.pre
     flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
@@ -275,9 +285,9 @@ def _apply_following_views(
         follows=follows,
         ordered=ordered,
     )
-    return jax.lax.fori_loop(
-        0, hsm_types.MAX_OBSERVER_VARIANTS, apply, prepared
-    )
+    # Sorted empty entries cannot insert facts, so stop after the last real one.
+    allocated_count = jnp.max(jnp.sum(ordered < candidate_count, axis=1))
+    return jax.lax.fori_loop(0, allocated_count, apply, prepared)
 
 
 def advance_selected_registry(
@@ -314,6 +324,7 @@ def advance_selected_registry(
         Illegal lanes keep state; reset lanes override either outcome with a
         fresh initialize_state projection from authority_after.
     """
+    # Update stable card locations only for accepted public actions.
     advanced = observer_state.advance_variant_hands(
         semantic,
         actor=actor,
@@ -355,6 +366,7 @@ def _retain_live_variants(
         A new state with occupied but non-live variants and their memberships
         removed. Unoccupied slots and variants beyond work.shape[2] are kept.
     """
+    # Remove interpretations whose current owner grounding is infeasible.
     live = state.variant_outer[:, : work.shape[2]] >= 0
     return observer_state.retain_variants(
         state, ~live | work.views.variant_live, work.shape[2]
@@ -382,6 +394,7 @@ def prepare_selected_clue_state(
         clue guards applied through retain_literal_clue_knowledge. Accepted,
         active clue rows control retraction; no semantic child is allocated.
     """
+    # Check selected clue storage before retaining any partial meaning.
     pre = work.variants.pre
     accepted_rows = jnp.broadcast_to(
         accepted[:, None], work.views.variant_active.shape
@@ -421,6 +434,7 @@ def selected_lifecycle(
         selected_pre is a PreAction with [B] rows gathered from variant zero
         for its variant-independent action fields; its view need not be active.
     """
+    # Reuse classification's observer facts for the real transition.
     batch_size = state.hand_card_ids.shape[0]
     selected_pre = _gather_selected_variant(
         work.variants.pre,
@@ -437,6 +451,7 @@ def selected_lifecycle(
         transition,
         work.views.effective_route_indices,
         work.views.variant_active,
+        work.response,
     )
     lifecycle = advance_early_game(lifecycle, transition)
     return lifecycle, selected_pre
@@ -471,6 +486,7 @@ def advance_selected_meanings(
         back to the public lifecycle state for that game and sets sticky
         overflow. Hand registry advancement and resets are handled separately.
     """
+    # Retain trusted meanings and roll back incomplete allocations.
     lifecycle, selected_pre = selected_lifecycle(state, work, transition)
     actor = selected_pre.actor.astype(jnp.int32)
     outer_overflow = _overflow_by_outer(work, topology.num_players)

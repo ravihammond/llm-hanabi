@@ -39,12 +39,36 @@ including on known-Trash discards and after Early Game. A tick records truth,
 not permission to discard. Targets and checks come from the same calculation
 that determines Follow.
 
-Boundary JSON schema version 8 exposes `early_game_active` and
+Boundary JSON schema version 9 retains `early_game_active` and
 `actions_available` as Booleans, with no companion availability count or list
-of action IDs. Action records remove `early_game_blocked` without an alias.
-Profiler evidence also removes the `finesse_available` and `save_available`
-metrics that supplied the Blocked explanation row. Human and JSON explanations
-remove that row.
+of action IDs. It retains the removal of `early_game_blocked`,
+`finesse_available`, and `save_available`. A finesse block is instead taken
+from the existing `FINESSE_RESPONSE` violation evidence for that action.
+Human and JSON reports expose this overriding reason while keeping factual
+meanings such as Direct or Chop independent of final Follow.
+
+Conditional Finesse is a structured profiler annotation from the shared
+response projection. It preserves a possible identity together with the Stable
+Card ID whose nonresponse would establish the obligation. For example, the
+text is `Conditional Finesse: R1 if Cathy does not play Card x`. The annotation
+resolves `x` and the player name from the referenced card's current hand
+position and the report's seat mapping. Real transitions resolve conditions
+from their original card references before removal; presentation must never
+substitute an absent reference with Card 0, Card -1, or a replacement draw.
+
+The note retains `label`, `identity_mask`, and `possibilities`, with a
+`condition` object containing `kind: non_response`, `card_id`, `seat`, and
+`hand_slot`. Projection and deduplication preserve each identity/condition
+association across observer variants. Independently unioned identity masks
+and blocker IDs cannot represent this meaning. Existing consumers must not
+export conditional annotations as unconditional identity knowledge.
+
+This annotation adds no identity-only CardNoteKind channel, stored note
+string, ownership enumeration, or public training mask. The same bounded
+response facts distinguish conditional meaning, established obligation, and
+required response across semantic consumers. The new convention logic uses
+fixed array operations without new loops or search; existing update and
+matching loops remain.
 
 This amendment does not permit replay-and-solve history, hypothetical
 candidate states or transitions, global MCVP enforcement, exact search, a

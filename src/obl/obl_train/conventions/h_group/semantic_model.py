@@ -48,10 +48,12 @@ class _BoundaryFacts(NamedTuple):
     Attributes:
         good_touch: Reusable Good Touch context with B * V flattened rows.
         known_trash_by_card: Boolean [B, P, H] actor-established Known Trash.
+        response: Observer-established response priority shaped [B, V].
     """
 
     good_touch: good_touch_semantics.GoodTouchContext
     known_trash_by_card: jax.Array
+    response: play_semantics.ResponsePriority
 
 
 class _VariantWork(NamedTuple):
@@ -99,6 +101,7 @@ class ClassificationWork(NamedTuple):
             card.
         actions_available: Boolean [B] qualifying alternative availability,
             initially false before alternative inspection.
+        response: Shared observer response priority for lifecycle handling.
     """
 
     views: hsm_types.SafeProjection
@@ -108,35 +111,40 @@ class ClassificationWork(NamedTuple):
     minimum_value: jax.Array
     discard: discard_semantics.DiscardFacts
     actions_available: jax.Array
+    response: play_semantics.ResponsePriority
 
 
 def _response_rule_bits(
-    view: hsm_types.SafeProjection, pre: hsm_types.PreAction
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    priority: play_semantics.ResponsePriority,
 ) -> tuple[jax.Array, jax.Array]:
     """Check whether actions obey required Prompt and Finesse responses.
 
     Read the ready card notes and find which card the action plays. Mark a
-    matching play as following its response rule. Mark other active non-discard
-    actions as violations when a Prompt or Finesse response is required.
+    matching play as following its response rule. A required Finesse blocks
+    every competing action; a Prompt retains its separate discard policy.
 
     Args:
         view: Safe projection with N flattened action/variant rows and ready
             notes.
         pre: Aligned selected-action facts and active-row mask.
+        priority: Established boundary responses expanded to these rows.
 
     Returns:
         A tuple of boolean Follow and Violation arrays [N, len(RuleKind)]. Only
         Prompt and Finesse response columns are set. Matching plays follow their
-        response rule; other active non-discard actions violate a required
-        response. Discard priorities are handled separately.
+        response rule. Competing active actions violate a required Finesse,
+        while Prompt response checks continue to exempt discards.
     """
     hands = view.hand_card_ids
     prompt_cards = (hands >= 0) & (view.card_notes.ready_masks[..., 1] != 0)
-    finesse_cards = (hands >= 0) & (view.card_notes.ready_masks[..., 2] != 0)
-    prompt, finesse = play_semantics.response_priority(view, pre.actor)
+    prompt, finesse = priority.prompt, priority.finesse
     selected = hands == pre.card_id[:, None, None]
     selected_prompt = jnp.any(selected & prompt_cards, axis=(1, 2))
-    selected_finesse = jnp.any(selected & finesse_cards, axis=(1, 2))
+    finesse_answered = play_semantics.answers_finesse(
+        priority, pre.action_kind, pre.card_id
+    )
     is_play = pre.action_kind == int(hsm_types.ActionKind.PLAY)
     is_discard = pre.action_kind == int(hsm_types.ActionKind.DISCARD)
     response_required = pre.active & ~is_discard
@@ -145,14 +153,15 @@ def _response_rule_bits(
         pre.active & prompt & is_play & selected_prompt
     )
     follows = follows.at[:, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)].set(
-        pre.active & finesse & is_play & selected_finesse
+        pre.active & finesse_answered
     )
     violations = violations.at[
         :, int(rule_hierarchy.RuleKind.PROMPT_RESPONSE)
     ].set(response_required & prompt & ~(is_play & selected_prompt))
+    # Once the finesse is required, even an otherwise useful discard waits.
     violations = violations.at[
         :, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
-    ].set(response_required & finesse & ~(is_play & selected_finesse))
+    ].set(pre.active & finesse & ~finesse_answered)
     return follows, violations
 
 
@@ -179,6 +188,7 @@ def _clue_rule_bits(
         mixed support remains undecided. Insufficient clue capacity suppresses
         these bits. Active actor filtering occurs during variant reduction.
     """
+    # Keep clue meaning evidence separate from response-priority vetoes.
     supported = analysis.supported_focus_lanes
     recognized = (
         analysis.direct_play_lanes
@@ -230,6 +240,7 @@ def _variant_rules(
     pre: hsm_types.PreAction,
     analysis: clue_analysis.ClueAnalysis,
     discard: discard_semantics.DiscardFacts,
+    response: play_semantics.ResponsePriority,
 ) -> tuple[jax.Array, ...]:
     """Check play, discard, response, and clue rules for each variant.
 
@@ -242,19 +253,22 @@ def _variant_rules(
         pre: Aligned action facts and active-row mask.
         analysis: Promise-conditioned clue evidence for these rows.
         discard: Actor-established discard checks broadcast and flattened to N.
+        response: Boundary response priority broadcast and flattened to N.
 
     Returns:
         A tuple containing Follow bits [N, len(RuleKind)], Violation bits of the
         same shape, and Good Touch playable flags [N]. All arrays are boolean.
         Rule priority and actor-variant reduction are deferred to _reduce_variants.
     """
+    # Collect ordinary convention evidence alongside the shared response
+    # decision.
     known_trash, chop = discard.known_trash, discard.chop
     is_discard = pre.active & (
         pre.action_kind == int(hsm_types.ActionKind.DISCARD)
     )
     discard_follow = is_discard & (known_trash | chop)
     discard_violation = is_discard & ~discard.trash_before_chop
-    rule_follow, rule_violation = _response_rule_bits(view, pre)
+    rule_follow, rule_violation = _response_rule_bits(view, pre, response)
     clue_follow, clue_violation = _clue_rule_bits(view, pre, analysis)
     rule_follow |= clue_follow
     rule_violation |= clue_violation
@@ -302,6 +316,8 @@ def _reduce_variants(
         such variant sets overflow and suppresses both classification masks for
         that action.
     """
+    # Only the acting player's surviving interpretations decide
+    # classification.
     batch_size, action_width, _ = shape
     flat_active = variant_work.pre.active & (
         variant_work.pre.view.outer_observer
@@ -378,6 +394,7 @@ def _prepare_action_clues(
         have N = B * A * V rows; Minimum Value is measured before proposed
         promise conditioning and reduced across actor interpretations.
     """
+    # Reuse the boundary facts while preparing each requested clue.
     shape = action_ids.shape + (views.variant_active.shape[1],)
     action_context = action_projection.expand_action_context(
         context.good_touch, views.variant_active.shape, action_ids.shape[1]
@@ -433,6 +450,7 @@ def _classify_projected_actions(
         evidence, and false action availability. No Early Game discard gate has
         been applied, and no stored H-group state is changed.
     """
+    # Prepare each action once, then combine its observer-safe rule evidence.
     variant_limit = views.variant_active.shape[1]
     shape = action_ids.shape + (variant_limit,)
     pre, analysis, clue_projection, value = _prepare_action_clues(
@@ -442,7 +460,13 @@ def _classify_projected_actions(
         views, action_ids, legal_mask, context.known_trash_by_card
     )
     rule_follow, rule_violation, good_touch_playable = _variant_rules(
-        pre.view, pre, analysis, _expand_discard(discard, variant_limit)
+        pre.view,
+        pre,
+        analysis,
+        _expand_discard(discard, variant_limit),
+        play_semantics.expand_response_priority(
+            context.response, action_ids.shape[1]
+        ),
     )
     variants = _VariantWork(
         pre,
@@ -460,6 +484,7 @@ def _classify_projected_actions(
         value,
         discard,
         jnp.zeros((action_ids.shape[0],), dtype=jnp.bool_),
+        context.response,
     )
 
 
@@ -471,11 +496,11 @@ def _scan_actions_available(
     context: _BoundaryFacts,
     enabled: jax.Array,
 ) -> jax.Array:
-    """Check all legal play and clue alternatives in groups of four.
+    """Find a qualifying play or clue in groups of four.
 
     Read the available action IDs and split them into equally sized groups,
-    padding the final group with disabled actions. Classify each group using the
-    same player views and keep whether any qualifying action is available.
+    padding the final group with disabled actions. Reuse the boundary views and
+    skip further classification once each enabled game has a qualifying action.
 
     Args:
         state: Persistent convention state for B games at the current boundary.
@@ -488,10 +513,9 @@ def _scan_actions_available(
         enabled: Boolean [B] games requiring complete alternative inspection.
 
     Returns:
-        Boolean [B] qualifying action availability. Disabled games remain false.
-        A JAX scan visits every real play/clue candidate even after a match;
-        padded candidates are illegal.
+        Boolean [B] availability; disabled games and padded actions stay false.
     """
+    # Reuse solved views while inspecting legal alternatives in small groups.
     ids, actions, legal = authority_lib.alternative_action_facts(
         state, authority, topology
     )
@@ -501,19 +525,14 @@ def _scan_actions_available(
     def action_tiles(value: jax.Array) -> jax.Array:
         """Split one candidate array into equally sized action groups.
 
-        Pad the action axis with zeros, reshape it into groups of four, and move
-        the group axis to the front. The matching legality array keeps padded
-        actions from contributing to the scan.
-
         Args:
             value: Candidate array [B, candidates, ...] with the captured action
                 width.
 
         Returns:
-            Array [tiles, B, tile_width, ...] with zero padding at the end. The
-            caller tiles legality alongside values so padded entries cannot
-            contribute.
+            Array [tiles, B, tile_width, ...] with disabled padding at the end.
         """
+        # Keep padding aligned with legality as action groups move to the front.
         widths = ((0, 0), (0, padding)) + ((0, 0),) * (value.ndim - 2)
         padded = jnp.pad(value, widths)
         shape = (value.shape[0], -1, tile_width) + value.shape[2:]
@@ -527,10 +546,7 @@ def _scan_actions_available(
         available: jax.Array,
         candidate: tuple[jax.Array, authority_lib.ActionFacts, jax.Array],
     ) -> tuple[jax.Array, None]:
-        """Add one action group's alternatives to the running result.
-
-        Classify the group's actions from the actor's views and find its
-        qualifying actions. Combine availability with the previous scan result.
+        """Inspect this group only for games still needing a qualifying action.
 
         Args:
             available: Boolean [B] availability accumulated from previous tiles.
@@ -538,21 +554,27 @@ def _scan_actions_available(
                 and boolean legality [B, tile_width].
 
         Returns:
-            A tuple containing availability OR-ed with this tile's qualifying
-            alternatives and None, since the enclosing JAX scan needs no
-            per-tile output.
+            Updated availability and no per-group output.
         """
         tile_ids, tile_actions, tile_legal = candidate
-        work = _classify_projected_actions(
-            views,
-            tile_actions,
-            tile_ids,
-            tile_legal,
-            topology,
-            context,
-            actor_only=True,
+        # A found witness completes this game's availability check.
+        outstanding = enabled & ~available
+        found = jax.lax.cond(
+            jnp.any(outstanding),
+            lambda: early_game_semantics.actions_available(
+                _classify_projected_actions(
+                    views,
+                    tile_actions,
+                    tile_ids,
+                    tile_legal & outstanding[:, None],
+                    topology,
+                    context,
+                    actor_only=True,
+                )
+            ),
+            lambda: jnp.zeros_like(available),
         )
-        return available | early_game_semantics.actions_available(work), None
+        return available | found, None
 
     initial = jnp.zeros((ids.shape[0],), dtype=jnp.bool_)
     available, _ = jax.lax.scan(inspect, initial, candidates)
@@ -576,6 +598,7 @@ def _complete_catalogue(
         Boolean [B] complete-coverage flags. Equal width alone is insufficient;
         duplicated or missing action IDs make the corresponding game false.
     """
+    # Check whether the supplied IDs cover every real alternative.
     if action_ids.shape[1] != topology.action_count:
         return jnp.zeros(action_ids.shape[0], dtype=jnp.bool_)
     return jnp.all(
@@ -617,6 +640,7 @@ def _actions_available(
         scan only for games requiring an Early Game chop check or profiler
         evidence; other games retain availability from the requested actions.
     """
+    # Reuse complete catalogues before asking the shared alternative scan.
     nontrash_chop = work.discard.chop & ~work.discard.known_trash
     needs_discard_check = work.views.early_game[:, 0] & jnp.any(
         nontrash_chop, axis=-1
@@ -655,6 +679,7 @@ def _apply_early_game_check(
         no Follow evidence. It retains alternatives for diagnostics and leaves
         the input work unchanged.
     """
+    # Apply the opening discard rule after ordinary alternatives are known.
     blocked = (
         work.discard.chop
         & ~work.discard.known_trash
@@ -712,6 +737,7 @@ def _classify_action_matrix(
         Early Game discard check and overflow suppression without changing
         state.
     """
+    # Solve this boundary once so candidate and selected paths share facts.
     views, actions = authority_lib.project_safe_actions(
         state,
         authority_state,
@@ -723,6 +749,7 @@ def _classify_action_matrix(
     context = _BoundaryFacts(
         action_projection.boundary_context(views),
         trash_semantics.known_trash_for_subject(views),
+        play_semantics.response_priority(views, views.subject_player[:, 0]),
     )
     work = _classify_projected_actions(
         views,
@@ -764,6 +791,7 @@ def _expand_discard(
         rows. The known_trash_by_card field is retained without expansion.
     """
 
+    # Carry the actor's discard evidence into each interpretation.
     def expand(value: jax.Array) -> jax.Array:
         """Repeat one discard check for all variants and flatten it.
 
@@ -777,6 +805,7 @@ def _expand_discard(
         Returns:
             Boolean [B * A * variants] in game, action, then variant order.
         """
+        # Repeat only these small facts in action-and-variant order.
         return jnp.broadcast_to(
             value[..., None], value.shape + (variants,)
         ).reshape(-1)
@@ -817,6 +846,7 @@ def evaluate_actions_profiled(
         inspect all alternatives for factual action availability. Stored H-group
         state is unchanged.
     """
+    # Build profiler explanations from the work that classified the actions.
     work = _classify_action_matrix(
         state,
         authority_state,
@@ -866,6 +896,8 @@ class HSM:
             active Early Game, and no capacity overflow. Game engine arrays
             remain unchanged.
         """
+        # Derive stable cards and fresh convention memory from the reset
+        # boundary.
         return authority_lib.initialize_state(
             authority_state, self.topology, self.route_capacity
         )
@@ -903,6 +935,8 @@ class HSM:
             have neither Follow nor Violation. State and game engine arrays are
             unchanged.
         """
+        # Keep evaluation read-only by returning the shared classification
+        # result.
         return _classify_action_matrix(
             state, authority_state, action_ids, legal_mask, self.topology
         ).result
@@ -944,6 +978,7 @@ class HSM:
             classifications still describe the supplied pre-action query. Inputs
             are never mutated.
         """
+        # Pass the accepted engine transition to the shared update pipeline.
         work = _classify_action_matrix(
             state,
             authority_before,

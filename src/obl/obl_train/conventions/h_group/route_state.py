@@ -62,6 +62,7 @@ def card_owner_and_slot(
         A tuple (owner, slot) of int8 arrays shaped [B, C]. Each identifies the
         current coordinates of a card, or -1 when that card is absent.
     """
+    # Locate each original physical card in the current hands.
     card_axis = jnp.arange(hsm_types.MAX_CARDS, dtype=jnp.int8)
     matches = hand_card_ids[..., None] == card_axis
     present = jnp.any(matches, axis=(1, 2))
@@ -95,6 +96,7 @@ def _current_stage_card(
         candidate indices are clipped to the candidate axis before gathering;
         unused stages retain their stored sentinel values.
     """
+    # Read the candidate at the current prerequisite and candidate cursor.
     candidates = jnp.take_along_axis(
         state.route_candidate_card_ids, cursor[..., None, None], axis=2
     )[..., 0, :]
@@ -132,6 +134,7 @@ def current_routes(
         owner. Only active is variant-filtered; other fields remain populated
         for inactive Routes and must be interpreted with that mask.
     """
+    # Gather each active route's current owner, card, and required identity.
     batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
     bit = jnp.left_shift(jnp.uint32(1), variant_index.astype(jnp.uint32))
     active = (state.route_variant_bits & bit[:, None]) != 0
@@ -149,7 +152,9 @@ def current_routes(
     )[..., 0]
     candidate, required = _current_stage_card(state, cursor)
     card_owner, _ = card_owner_and_slot(state.hand_card_ids)
-    safe_focus = jnp.clip(state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1)
+    safe_focus = jnp.clip(
+        state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1
+    )
     final_owner = card_owner[batch[:, None], safe_focus]
     final_kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
     current_kind = jnp.where(stage, kind, final_kind).astype(jnp.int8)
@@ -163,7 +168,9 @@ def current_routes(
         current_kind,
         hsm_types.ROUTE_PRIORITY_TABLE[current_kind.astype(jnp.int32)],
         jnp.where(stage, owner, final_owner).astype(jnp.int8),
-        jnp.where(stage, candidate, state.route_focus_card_id).astype(jnp.int8),
+        jnp.where(stage, candidate, state.route_focus_card_id).astype(
+            jnp.int8
+        ),
         jnp.where(stage, required, state.route_identity_mask),
         save_reasons,
     )
@@ -183,6 +190,7 @@ def remaining_prerequisites(state: hsm_types.HSMState) -> jax.Array:
         A boolean [B, R, K] mask covering positions from cursor inclusive to
         prerequisite_count exclusive, without filtering Route membership.
     """
+    # Keep only unfinished prerequisites from the public route cursor onward.
     positions = jnp.arange(state.route_candidate_indices.shape[-1])
     return (positions >= state.route_cursor[..., None]) & (
         positions < state.route_prerequisite_count[..., None]
@@ -193,6 +201,7 @@ def effective_gotten(
     state: hsm_types.HSMState,
     literal_gotten: jax.Array,
     variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
+    inferred_finesses: jax.Array | None = None,
 ) -> jax.Array:
     """Add retained Finesse cards to the literally gotten cards.
 
@@ -204,6 +213,7 @@ def effective_gotten(
         state: Batched state containing observer-tagged Route candidates.
         literal_gotten: Boolean public clue flags shaped [B, C].
         variant_limit: Number V of leading observer variants to project.
+        inferred_finesses: Optional owner-established Finesse masks [B, V, P, H].
 
     Returns:
         Boolean flags shaped [B, V, C]. Every retained current candidate of an
@@ -235,6 +245,16 @@ def effective_gotten(
         dtype=jnp.bool_,
     )
     obligated = obligated.at[batch, variant, cards].set(active, mode="drop")
+    # Current self-inferences count as gotten without sharing another frame's
+    # private useful-copy constraints.
+    if inferred_finesses is not None:
+        inferred = inferred_finesses != 0
+        cards = jnp.where(
+            inferred, state.hand_card_ids[:, None], hsm_types.MAX_CARDS
+        )
+        obligated = obligated.at[batch, variant, cards].max(
+            inferred, mode="drop"
+        )
     return literal_gotten[:, None] | obligated
 
 
@@ -259,6 +279,7 @@ def gather_card_values(
         Values with card_ids.shape followed by values' axes after the hand
         axis. Requests for absent cards return zeros of values.dtype.
     """
+    # Resolve stable references before reading values from current hand slots.
     owner, slot = card_owner_and_slot(hand_card_ids)
     batch = jnp.arange(values.shape[0], dtype=jnp.int32).reshape(
         (values.shape[0],) + (1,) * (card_ids.ndim - 1)

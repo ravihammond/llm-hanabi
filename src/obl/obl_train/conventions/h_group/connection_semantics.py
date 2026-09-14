@@ -35,13 +35,15 @@ class ConnectionPlan:
     Attributes:
         identity: Normalized identities in [0, 25), shaped [T, L]. Invalid lanes
             contain a safe gather index.
-        identity_mask: Single-identity uint32 masks [T, L], zero for padding.
+        identity_mask: Focus uint32 masks [T, L], zero for padding. A recipient
+            contingency keeps its lower and higher identities together.
         valid: Boolean [T, L] mask of complete, non-trash delayed connections.
         prerequisite_count: Int8 stage counts [T, L], zero for invalid lanes.
         prerequisite_masks: Uint32 required identities [T, L, S]; unused stages
             are zero.
-        candidate_card_ids: Int8 Stable Card IDs [T, L, S, H], ordered from
-            newest to oldest hand slot and padded with -1.
+        candidate_card_ids: Int8 Stable Card IDs [T, L, S, H], ordered by
+            current hand slot for Prompts or original turn order for conditional
+            responses, and padded with -1.
         candidate_counts: Retained candidate counts [T, L, S].
         prerequisite_kinds: Uint8 RouteKind values [T, L, S] for established
             Play, Prompt, or Finesse; unused stages have NONE.
@@ -74,6 +76,7 @@ def _identity_lanes(pre: hsm_types.PreAction) -> tuple[jax.Array, ...]:
         safe normalized gather indices, masks are uint32 single-identity bits,
         and valid distinguishes supported identities from padding.
     """
+    # Lay out the supported focus identities in the existing bounded lanes.
     supported = (
         pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS
     ) != 0
@@ -129,6 +132,7 @@ def _expand_queries(values: jax.Array, queries: jax.Array) -> jax.Array:
     Returns:
         Values reshaped to [T, *singleton_query_axes, *fact_axes].
     """
+    # Align shared facts with every query without copying their meaning.
     return values.reshape(
         (values.shape[0],) + (1,) * (queries.ndim - 1) + values.shape[1:]
     )
@@ -149,6 +153,7 @@ def _hand_facts(view: hsm_types.SafeProjection) -> tuple[jax.Array, ...]:
         contain Stable Card IDs or -1, present and gotten are Boolean, and
         domains contain packed uint32 identity masks in the actor's view.
     """
+    # Keep physical card references, clue status, and safe support aligned.
     batch = jnp.arange(view.early_game.shape[0])[:, None, None]
     hands = view.hand_card_ids
     cards = jnp.clip(hands, 0, hsm_types.MAX_CARDS - 1)
@@ -188,11 +193,14 @@ def _prompt_options(
         *query_axes, P] and records supplier guarantees before exact-candidate
         preference.
     """
+    # Start with already gotten suppliers before considering a finesse.
     hands, valid, gotten, domains = _hand_facts(view)
     players = jnp.arange(hands.shape[1])
     actor_owner = players[None, :] == pre.actor[:, None]
     domains = jnp.where(
-        actor_owner[..., None], context.actor_identity_domains[:, None], domains
+        actor_owner[..., None],
+        context.actor_identity_domains[:, None],
+        domains,
     )
     shape = required_bits.shape + hands.shape[1:]
     expanded_hands = jnp.broadcast_to(
@@ -239,6 +247,7 @@ def _ordered_candidates(
         padded with -1; counts are int8 values shaped [*query_axes], capped at
         H.
     """
+    # Prefer the current leftmost eligible card within the supplier hand.
     players, hand_size = hands.shape[-2:]
     flat_shape = hands.shape[:-2] + (players * hand_size,)
     flat_selected = selected.reshape(flat_shape)
@@ -283,6 +292,7 @@ def _clued_prerequisites(
         and established marks an existing Play guarantee. Owner and candidate
         fields are placeholders when unique is false.
     """
+    # Resolve clued suppliers before assigning an unclued response.
     hands, selected, owner_proven = _prompt_options(
         view, pre, required_bits, focus_card_ids, context
     )
@@ -316,6 +326,7 @@ def finesse_positions(
         Stable Card IDs, domains contain packed actor-view identity masks, and
         eligible marks owners with an unblocked Finesse position.
     """
+    # Find each hand's leftmost ungotten card and any existing obligation.
     hands, valid, gotten, domains = _hand_facts(view)
     slots = jnp.arange(hands.shape[2])
     position = jnp.max(jnp.where(valid & ~gotten, slots, -1), axis=-1)
@@ -327,6 +338,43 @@ def finesse_positions(
     return cards, domains, (position >= 0) & ~blocked
 
 
+def _ordered_finesse_positions(
+    cards: jax.Array,
+    eligible: jax.Array,
+    distances: jax.Array,
+    hand_size: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Remember eligible response positions in their original turn order.
+
+    Args:
+        cards: Stable Card IDs shaped [..., players].
+        eligible: Positions inside the original response window, like cards.
+        distances: Giver-relative turn distances with the same shape.
+        hand_size: Existing candidate storage width.
+
+    Returns:
+        Ordered Stable Card IDs [..., hand_size] and retained counts [...].
+    """
+    # Sort the original positions before any later draw can change the hands.
+    order = jnp.argsort(
+        jnp.where(eligible, distances, cards.shape[-1]), axis=-1
+    )
+    order = order[..., :hand_size]
+    ordered = jnp.take_along_axis(cards, order, axis=-1)
+    present = jnp.take_along_axis(eligible, order, axis=-1)
+    padding = [(0, 0)] * (cards.ndim - 1) + [
+        (0, max(hand_size - cards.shape[-1], 0))
+    ]
+    ordered = jnp.pad(ordered, padding, constant_values=-1)
+    present = jnp.pad(present, padding, constant_values=False)
+
+    # The window has at most players minus two cards, which fits this width.
+    return (
+        jnp.where(present, ordered, -1).astype(jnp.int8),
+        jnp.sum(present, axis=-1, dtype=jnp.int8),
+    )
+
+
 def _finesse_candidate(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -334,13 +382,14 @@ def _finesse_candidate(
     target_players: jax.Array,
     prompt_owner_count: jax.Array,
     topology: game_topology.Topology,
+    recipient_fallback: jax.Array,
 ) -> tuple[jax.Array, ...]:
-    """Find a single Finesse supplier before the clue recipient's turn.
+    """Find Finesse support and remember unresolved response positions.
 
     Look at each owner's available Finesse position. Keep owners who act after
     the giver but before the recipient and whose card could supply the required
-    identity. Allow a Finesse only when there is no Prompt owner and exactly one
-    owner qualifies.
+    identity. Preserve multiple possible owners as a conditional connection,
+    keeping its original eligible positions instead of promising every card.
 
     Args:
         view: Observer-safe hand and Finesse-note evidence for T rows.
@@ -349,39 +398,113 @@ def _finesse_candidate(
         target_players: Target seats with required_bits.shape.
         prompt_owner_count: Proven clued-owner counts with required_bits.shape.
         topology: Static player count used for cyclic turn distances.
+        recipient_fallback: Whether each query permits the lower focus meaning.
 
     Returns:
-        A tuple (unique, owner, card), each with required_bits.shape. Unique is
-        a Boolean validity mask; owner and card are int8 seat and Stable Card ID
-        values, meaningful only where unique is true.
+        A tuple (found, owner, cards, count, conditional). Scalar fields use
+        required_bits.shape; cards adds the existing hand-size candidate axis.
+        A conditional stage has owner -1 until its response is established.
     """
     cards, domains, eligible = finesse_positions(view)
     players = jnp.arange(view.hand_card_ids.shape[1])
-    owner_distance = (players[None] - pre.actor[:, None]) % topology.num_players
+    owner_distance = (
+        players[None] - pre.actor[:, None]
+    ) % topology.num_players
     actor = _expand_queries(pre.actor, required_bits)
     target_distance = (target_players - actor) % topology.num_players
     distance = _expand_queries(owner_distance, required_bits)
-    qualifies = (
+    window = (
         _expand_queries(eligible, required_bits)
         & (distance > 0)
         & (distance < target_distance[..., None])
-        & (
-            (_expand_queries(domains, required_bits) & required_bits[..., None])
-            != 0
-        )
         & (prompt_owner_count[..., None] == 0)
     )
-    owner = jnp.argmax(qualifies, axis=-1)
-    expanded_cards = jnp.broadcast_to(
-        _expand_queries(cards, required_bits), qualifies.shape
+    qualifies = window & (
+        (_expand_queries(domains, required_bits) & required_bits[..., None])
+        != 0
     )
-    card = jnp.take_along_axis(expanded_cards, owner[..., None], axis=-1)[
-        ..., 0
-    ]
+    owner, card, expanded_cards = _first_finesse_candidate(cards, qualifies)
+    # A recipient can be the final supplier of its own lower focus identity.
+    expanded_cards, window, recipient = _include_recipient(
+        pre,
+        required_bits,
+        expanded_cards,
+        window,
+        target_players,
+        recipient_fallback & jnp.any(qualifies, axis=-1),
+    )
+    conditional = (jnp.sum(qualifies, axis=-1) > 1) | recipient
+    ordered, counts = _ordered_finesse_positions(
+        expanded_cards, window, distance, view.hand_card_ids.shape[-1]
+    )
+    single = jnp.where(jnp.arange(ordered.shape[-1]) == 0, card[..., None], -1)
     return (
-        jnp.sum(qualifies, axis=-1) == 1,
-        owner.astype(jnp.int8),
-        card.astype(jnp.int8),
+        jnp.any(qualifies, axis=-1),
+        jnp.where(conditional, -1, owner).astype(jnp.int8),
+        jnp.where(conditional[..., None], ordered, single).astype(jnp.int8),
+        jnp.where(conditional, counts, 1).astype(jnp.int8),
+        conditional,
+    )
+
+
+def _first_finesse_candidate(cards, qualifies):
+    """Read the first qualifying supplier without losing the full card window.
+
+    Args:
+        cards: Original finesse-position IDs shaped [T, P].
+        qualifies: Qualifying owners with the query axes before the player axis.
+
+    Returns:
+        First owner, its stable card ID, and IDs expanded across all queries.
+    """
+    # Unique-owner connections use this card; conditional ones keep the window.
+    owner = jnp.argmax(qualifies, axis=-1)
+    expanded = jnp.broadcast_to(
+        _expand_queries(cards, qualifies[..., 0]), qualifies.shape
+    )
+    selected = jnp.take_along_axis(expanded, owner[..., None], axis=-1)[..., 0]
+    return owner, selected, expanded
+
+
+def _include_recipient(pre, required, cards, window, targets, enabled):
+    """Keep a supported lower focus identity at the end of its response window.
+
+    Args:
+        pre: Observer-safe clue facts and modeled-owner card support.
+        required: Missing connector masks on the current query axes.
+        cards: Original finesse-position IDs with a final player axis.
+        window: Original intervening-player eligibility, shaped like cards.
+        targets: Recipient seats with the required mask shape.
+        enabled: Queries that have an intervening supplier and allow fallback.
+
+    Returns:
+        Original IDs and eligibility including the supported focus, plus
+        flags identifying queries that retain the recipient alternative.
+    """
+    # Read the recipient's hidden-card support, rather than its actual identity.
+    rows = jnp.arange(pre.active.shape[0])
+    target = jnp.clip(
+        pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1
+    )
+    hand = pre.view.hand_card_ids[rows, target]
+    domains = pre.view.semantic_identity_masks[rows, target]
+    focus = jnp.bitwise_or.reduce(
+        jnp.where(hand == pre.focus_card_id[:, None], domains, jnp.uint32(0)),
+        axis=-1,
+    )
+    clue = identity_masks.pack_membership(
+        identity_masks.clue_membership(pre.clue_is_color, pre.clue_value)
+    )
+    supported = (_expand_queries(focus & clue, required) & required) != 0
+    included = enabled & supported
+
+    # Its clue-time card ID occupies the recipient's final turn-order position.
+    recipient = jnp.arange(cards.shape[-1]) == targets[..., None]
+    focus_ids = _expand_queries(pre.focus_card_id, required)[..., None]
+    return (
+        jnp.where(recipient, focus_ids, cards),
+        window | (recipient & included[..., None]),
+        included,
     )
 
 
@@ -410,6 +533,7 @@ def _established_dependencies(
         eligible is Boolean shaped [T, *query_axes, P, H] and identifies cards
         carrying retained Play evidence for the queried identity.
     """
+    # Reuse the owner's established play knowledge for this prerequisite.
     proof = play_semantics.established_play_membership(view, pre, context)
     masks = identity_masks.pack_membership(proof.retained)
     proven = (
@@ -441,6 +565,7 @@ def _prerequisite_kinds(
     Returns:
         Integer RouteKind values with established.shape.
     """
+    # Preserve established Play, then Prompt, then Finesse interpretation.
     kinds = jnp.where(
         established,
         int(hsm_types.RouteKind.PLAY),
@@ -465,6 +590,7 @@ def resolve_prerequisites(
     target_players: jax.Array,
     topology: game_topology.Topology,
     context: good_touch_semantics.GoodTouchContext,
+    recipient_fallback: jax.Array,
 ) -> PrerequisitePlan:
     """Choose suppliers and roles for the plays a connection needs.
 
@@ -482,6 +608,7 @@ def resolve_prerequisites(
             axis.
         topology: Static player count for turn-order checks.
         context: Good Touch context for the same rows.
+        recipient_fallback: Queries whose focus may supply the missing rank.
 
     Returns:
         An immutable PrerequisitePlan preserving required_bits.shape in scalar
@@ -489,23 +616,28 @@ def resolve_prerequisites(
         found; this function does not allocate routes or update the supplied
         state.
     """
+    # Find clued dependencies first, then fill the first missing connector.
     prompt, owner_count, owners, cards, counts, established = (
         _clued_prerequisites(view, pre, required_bits, focus_card_ids, context)
     )
-    finesse, finesse_owner, finesse_card = _finesse_candidate(
-        view,
-        pre,
-        required_bits[..., 0],
-        target_players,
-        owner_count[..., 0],
-        topology,
+    finesse, finesse_owner, finesse_cards, finesse_counts, conditional = (
+        _finesse_candidate(
+            view,
+            pre,
+            required_bits[..., 0],
+            target_players,
+            owner_count[..., 0],
+            topology,
+            recipient_fallback,
+        )
     )
     first = jnp.arange(required_bits.shape[-1]) == 0
     use_finesse = first & finesse[..., None] & ~prompt
     kinds = _prerequisite_kinds(established, prompt, use_finesse)
-    candidate_axis = jnp.arange(cards.shape[-1])
-    finesse_cards = jnp.where(
-        candidate_axis == 0, finesse_card[..., None, None], -1
+    kinds = jnp.where(
+        use_finesse & conditional[..., None],
+        int(hsm_types.RouteKind.CONDITIONAL_FINESSE),
+        kinds,
     )
     return PrerequisitePlan(
         found=prompt | use_finesse,
@@ -515,9 +647,11 @@ def resolve_prerequisites(
             jnp.int8
         ),
         candidate_card_ids=jnp.where(
-            use_finesse[..., None], finesse_cards, cards
+            use_finesse[..., None], finesse_cards[..., None, :], cards
         ).astype(jnp.int8),
-        candidate_counts=jnp.where(use_finesse, 1, counts).astype(jnp.int8),
+        candidate_counts=jnp.where(
+            use_finesse, finesse_counts[..., None], counts
+        ).astype(jnp.int8),
     )
 
 
@@ -541,6 +675,7 @@ def prerequisite_identities(
         required_bits and Boolean needed append the bounded S stage axis; bits
         outside needed are placeholders.
     """
+    # Read the board to list only ranks below this focus.
     colors = focus_identity // 5
     firework_shape = (
         (focus_identity.shape[0],) + (1,) * (focus_identity.ndim - 2) + (5,)
@@ -585,14 +720,13 @@ def connection_plan(
         complete delayed connections; stage fields may retain intermediate
         evidence in invalid lanes. No persistent state is advanced or allocated.
     """
+    # Keep each focus identity paired with its original response condition.
     identity, identity_mask, lane_supported = _identity_lanes(pre)
-    gap, required_bits, needed = prerequisite_identities(view, identity)
-    focus_ids = jnp.broadcast_to(
-        pre.focus_card_id[:, None, None], required_bits.shape
+    gap, planned_gap, required_bits, needed, plan = _plan_focus_prerequisites(
+        view, pre, identity, topology, context
     )
-    target = jnp.broadcast_to(pre.target_player[:, None], identity.shape)
-    plan = resolve_prerequisites(
-        view, pre, required_bits, focus_ids, target, topology, context
+    recipient, identity_mask = _conditional_focus_masks(
+        pre, plan, required_bits[..., 0], identity_mask
     )
     all_found = jnp.all(~needed | plan.found, axis=-1)
     trash = jnp.take_along_axis(
@@ -602,8 +736,8 @@ def connection_plan(
     )
     valid = (
         lane_supported
-        & (gap > 0)
-        & (gap <= hsm_types.MAX_PREREQUISITES)
+        & ((gap > 0) | recipient)
+        & (planned_gap <= hsm_types.MAX_PREREQUISITES)
         & ~trash
         & all_found
     )
@@ -611,7 +745,7 @@ def connection_plan(
         identity=identity.astype(jnp.int8),
         identity_mask=identity_mask,
         valid=valid,
-        prerequisite_count=jnp.where(valid, gap, 0).astype(jnp.int8),
+        prerequisite_count=jnp.where(valid, planned_gap, 0).astype(jnp.int8),
         prerequisite_masks=jnp.where(needed, required_bits, jnp.uint32(0)),
         candidate_card_ids=jnp.where(
             needed[..., None], plan.candidate_card_ids, -1
@@ -620,6 +754,59 @@ def connection_plan(
         prerequisite_kinds=jnp.where(needed, plan.kinds, 0).astype(jnp.uint8),
         prerequisite_owners=jnp.where(needed, plan.owners, -1),
     )
+
+
+def _plan_focus_prerequisites(view, pre, identity, topology, context):
+    """Plan ordinary dependencies and the recipient's one-rank contingency.
+
+    Args:
+        view: Safe clue-boundary facts.
+        pre: Clue focus and recipient coordinates.
+        identity: Supported focus identity lanes.
+        topology: Static hand and turn-order geometry.
+        context: Prepared Good Touch constraints.
+
+    Returns:
+        Original gaps, planned gaps, required identities, needed-stage flags,
+        and the resolved prerequisite plan.
+    """
+    # A currently playable focus can mean its successor after a prior response.
+    gap, _, _ = prerequisite_identities(view, identity)
+    higher = identity + ((gap == 0) & (identity % 5 < 4))
+    planned_gap, required, needed = prerequisite_identities(view, higher)
+    focus = jnp.broadcast_to(pre.focus_card_id[:, None, None], required.shape)
+    target = jnp.broadcast_to(pre.target_player[:, None], identity.shape)
+    plan = resolve_prerequisites(
+        view,
+        pre,
+        required,
+        focus,
+        target,
+        topology,
+        context,
+        recipient_fallback=(planned_gap == 1) & pre.clue_is_color[:, None],
+    )
+    return gap, planned_gap, required, needed, plan
+
+
+def _conditional_focus_masks(pre, plan, lower, identity_mask):
+    """Keep lower and higher focus identities attached to the same condition.
+
+    Args:
+        pre: Clue facts identifying the stable focus card.
+        plan: Resolved prerequisite roles and original candidate IDs.
+        lower: First missing identity masks shaped like the focus lanes.
+        identity_mask: Original single-identity focus masks.
+
+    Returns:
+        Recipient-fallback flags and correlated focus identity masks.
+    """
+    # The focus's original ID marks its place in the shared conditional window.
+    recipient = jnp.any(
+        plan.candidate_card_ids[..., 0, :] == pre.focus_card_id[:, None, None],
+        axis=-1,
+    ) & (plan.kinds[..., 0] == int(hsm_types.RouteKind.CONDITIONAL_FINESSE))
+    return recipient, jnp.where(recipient, lower | (lower << 1), identity_mask)
 
 
 def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
@@ -634,6 +821,7 @@ def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
     Returns:
         Boolean supported-identity membership shaped [T, 25].
     """
+    # Expose supported focus meanings on the shared identity axis.
     return jnp.any(
         plan.valid[:, :, None]
         & (
@@ -657,6 +845,7 @@ def unique_connection_count(plan: ConnectionPlan) -> jax.Array:
     Returns:
         Int8 counts shaped [T], counting each distinct valid prescription once.
     """
+    # Count identical prescriptions once when checking available storage.
     fields = (
         plan.prerequisite_count,
         plan.prerequisite_masks,

@@ -98,7 +98,7 @@ def _target_support(
     return jnp.stack((ordinary, useful), axis=-1)
 
 
-def _compare_omitted_owner(
+def _prepare_omitted_owner(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
     literal: copy_grounding.GroundedDomains,
@@ -108,8 +108,8 @@ def _compare_omitted_owner(
     owner: jax.Array,
     card_ids: jax.Array,
     raw: hsm_types.PromiseProjection,
-) -> jax.Array:
-    """Compare one card after leaving out its own promises.
+) -> tuple[jax.Array, ...]:
+    """Prepare one card's comparison after leaving out its own promises.
 
     Apply the remaining promises and observer restrictions to the card
     assignments. Find the target card in its owner's view, exclude identities
@@ -128,10 +128,14 @@ def _compare_omitted_owner(
         raw: PromiseProjection with these targets' own meanings omitted.
 
     Returns:
-        Ordinary and useful target masks shaped [B, V, 2], in that order.
-        Invalid variants and impossible visible promises contribute zero.
+        Arguments for the shared target-support calculation, with [B, V]
+        leading axes. Keep matching outside the owner mapping so independent
+        frames can be repaired together.
     """
-    domains, promised, capacities, minimums, visible = (
+    # This comparison needs one modeled frame; all physical hands stay visible.
+    grid = jax.tree.map(lambda values: values[:, :, owner, None], grid)
+    literal = jax.tree.map(lambda values: values[:, :, owner, None], literal)
+    domains, promised, capacities, minimums, visible, _, _ = (
         promise_frames.conditioned_frames(
             state,
             grid,
@@ -141,29 +145,28 @@ def _compare_omitted_owner(
             physical_domains,
             unreachable,
             omitted_card_ids=card_ids,
+            modeled_owners=owner,
         )
     )
     # The target belongs inside this owner's frame, not its visible load.
     cards = jnp.concatenate((grid.outer_cards, grid.owner_cards), axis=-1)
-    target = (cards[:, :, owner] == card_ids[:, None, None]) & grid.valid[
-        :, :, owner
-    ]
+    target = (cards[:, :, 0] == card_ids[:, None, None]) & grid.valid[:, :, 0]
     eligible = (
         raw.prompt_eligible_masks[:, :, owner, slot] & ~unreachable[:, None]
     )
-    feasible = literal.feasible[:, :, owner] & visible[:, :, owner]
+    feasible = literal.feasible[:, :, 0] & visible[:, :, 0]
     feasible &= state.variant_outer[:, : grid.owner_cards.shape[1]] >= 0
-    return _target_support(
-        domains[:, :, owner],
-        promised[:, :, owner],
+    return (
+        domains[:, :, 0],
+        promised[:, :, 0],
         target,
         eligible,
-        grid.valid[:, :, owner],
-        grid.capacities[:, :, owner],
-        capacities[:, :, owner],
-        minimums[:, :, owner],
+        grid.valid[:, :, 0],
+        grid.capacities[:, :, 0],
+        capacities[:, :, 0],
+        minimums[:, :, 0],
         feasible,
-        literal.matching[:, :, owner],
+        literal.matching[:, :, 0],
     )
 
 
@@ -199,12 +202,13 @@ def project_redundancy(
         difference identifies Convention Trash possibilities. These comparisons
         do not change persistent state, actual support, or variant survival.
     """
+    # Share the original witnesses while omitting each target's own promises.
     batch_size, variants, owners, hand_size = grid.owner_cards.shape
     empty = jnp.zeros(
         (batch_size, variants, owners, hand_size, 2), dtype=jnp.uint32
     )
-    compare = functools.partial(
-        _compare_omitted_owner,
+    prepare = functools.partial(
+        _prepare_omitted_owner,
         state,
         grid,
         literal,
@@ -227,12 +231,15 @@ def project_redundancy(
             A new mask buffer with this slot's ordinary/useful comparisons
             filled in.
         """
+        # Compare every owner's card with the same slot's own meaning removed.
         raw = promise_preparation.omitted_slot_promises(
             state, variants, slot, prepared_promises
         )
-        compared = jax.vmap(
-            functools.partial(compare, slot), in_axes=(0, 1, 0), out_axes=2
+        arguments = jax.vmap(
+            functools.partial(prepare, slot), in_axes=(0, 1, 0), out_axes=2
         )(jnp.arange(owners), state.hand_card_ids[:, :, slot], raw)
+        # Repair all owners together after assembling their independent frames.
+        compared = _target_support(*arguments)
         return masks.at[..., slot, :].set(compared)
 
     compared = jax.lax.fori_loop(0, hand_size, compare_slot, empty)

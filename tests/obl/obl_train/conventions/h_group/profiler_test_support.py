@@ -28,6 +28,7 @@ def boundary_config(*, num_players: int = 5) -> configuration.ProfilerConfig:
     Returns:
         A ProfilerConfig ready to inspect the reset boundary.
     """
+    # Start every reset inspection from the same reproducible public boundary.
     return configuration.ProfilerConfig(
         inspect_boundary=True,
         num_games=1,
@@ -47,6 +48,7 @@ CARD_NOTE_ORDER = (
     "Play",
     "Prompt",
     "Finesse",
+    "Conditional Finesse",
     "5 Save",
     "2 Save",
     "Critical Save",
@@ -71,6 +73,7 @@ def note(belief: dict[str, Any], label: str) -> dict[str, Any]:
     Raises:
         StopIteration: No note has the requested label.
     """
+    # Require the requested visible meaning instead of accepting an absent note.
     return next(note for note in belief["notes"] if note["label"] == label)
 
 
@@ -87,6 +90,7 @@ def inspect_prefix(actions: tuple[int, ...]) -> report_lib.BoundaryReport:
     Returns:
         The BoundaryReport immediately after the supplied actions.
     """
+    # Exercise the same prefix parser and real advancement used by the CLI.
     return boundary_inspection.inspect_boundary(
         configuration.parse_args(
             [

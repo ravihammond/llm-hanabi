@@ -100,7 +100,7 @@ def _known_trash_views(num_players):
 
 
 @pytest.mark.jax
-def test_boundary_v8_retains_reader_coordinates_and_authority_hands(
+def test_boundary_v9_retains_reader_coordinates_and_authority_hands(
     monkeypatch,
 ) -> None:
     """Check the serialized fields and seats in a reset report.
@@ -129,6 +129,7 @@ def test_boundary_v8_retains_reader_coordinates_and_authority_hands(
             AssertionError: Always, because the empty history has no selected
                 step to compile.
         """
+        # Empty prefixes reach inspection without preparing a selected turn.
         raise AssertionError("an empty prefix must not compile selected_step")
 
     monkeypatch.setattr(
@@ -139,10 +140,11 @@ def test_boundary_v8_retains_reader_coordinates_and_authority_hands(
     )
     document = report_lib.structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v8"
+    assert document["schema"] == "hsm-profiler-boundary-v9"
     _assert_reset_coordinates(report)
     assert all(
-        set(belief) == {"seat", "hand_slot", "physical", "notes", "known_trash"}
+        set(belief)
+        == {"seat", "hand_slot", "physical", "notes", "known_trash"}
         for belief in report.beliefs
     )
     assert all(
@@ -157,7 +159,9 @@ def test_boundary_v8_retains_reader_coordinates_and_authority_hands(
     assert document["result"]["beliefs"] == report.beliefs
     # Serialized flags must retain the exact Python bool type.
     # pylint: disable=unidiomatic-typecheck
-    assert all(type(belief["known_trash"]) is bool for belief in report.beliefs)
+    assert all(
+        type(belief["known_trash"]) is bool for belief in report.beliefs
+    )
     # pylint: enable=unidiomatic-typecheck
     assert all(
         field not in belief
@@ -183,6 +187,7 @@ def _assert_reset_timings(report: report_lib.BoundaryReport) -> None:
     Args:
         report: Opening boundary report whose timing dictionary is checked.
     """
+    # An empty history has catalogue work but no selected-step replay.
     assert set(report.timings) == {
         "initialization",
         "selected_step_compilation",
@@ -211,6 +216,7 @@ def _yellow_play_expected_notes(beliefs: dict) -> dict:
         A mapping from seat and hand-slot pairs to expected note masks, with
         None indicating that a note must be absent.
     """
+    # Separate the focused Y1 from the later yellow cards and redundant copies.
     yellow = sum(1 << identity for identity in range(5, 10))
     yellow_one = 1 << 5
     yellow_later = yellow ^ yellow_one
@@ -254,6 +260,7 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     serialized report. Require the current schema, canonical labels, and one
     catalogue HSM call.
     """
+    # Replay the clues before comparing literal and convention meanings.
     report = boundary_inspection.inspect_boundary(
         dataclasses.replace(
             profiler_cases.boundary_config(),
@@ -270,7 +277,7 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     }
     expected = _yellow_play_expected_notes(beliefs)
     _assert_belief_labels(report)
-    assert document["schema"] == "hsm-profiler-boundary-v8"
+    assert document["schema"] == "hsm-profiler-boundary-v9"
     assert report.hsm_call_count == 1
     for coordinate, wanted in expected.items():
         for label, mask in wanted.items():
@@ -285,6 +292,7 @@ def test_visible_unique_blue_five_is_removed_from_other_self_beliefs() -> None:
     Require every other player's Grounded notes to exclude that identity while
     Donald's own hand keeps it possible.
     """
+    # Use the visible unique copy to distinguish each owner's information.
     report = boundary_inspection.inspect_boundary(
         dataclasses.replace(profiler_cases.boundary_config(), seed=1)
     )
@@ -315,8 +323,10 @@ def _assert_note_order_and_contents(report: report_lib.BoundaryReport) -> None:
     Args:
         report: Boundary report containing the beliefs to check.
     """
+    # Check the shared display order without accepting empty meaning labels.
     note_rank = {
-        label: rank for rank, label in enumerate(profiler_cases.CARD_NOTE_ORDER)
+        label: rank
+        for rank, label in enumerate(profiler_cases.CARD_NOTE_ORDER)
     }
     assert all(
         [note_rank[note["label"]] for note in belief["notes"]]
@@ -338,6 +348,7 @@ def test_beliefs_render_authoritative_nonempty_card_notes() -> None:
     printed card notes. Check physical seat order in the saved data,
     observer-first order in the text, and the literal yellow-clue masks.
     """
+    # Compare structured notes with the same report's observer-first text.
     report = boundary_inspection.inspect_boundary(
         dataclasses.replace(
             profiler_cases.boundary_config(),
@@ -391,6 +402,7 @@ def test_following_clue_propagates_play_and_good_touch_meanings() -> None:
     rank-one possibilities. Check their distinct Good Touch and Play notes and
     the matching play-action explanations.
     """
+    # The rank clue keeps literal uncertainty while giving the focus Play.
     config = dataclasses.replace(
         profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
     )
@@ -443,6 +455,7 @@ def _assert_reset_coordinates(report) -> None:
     Args:
         report: Seed-zero five-player report at the opening boundary.
     """
+    # Anchor every displayed name and card to the known seed-zero deal.
     assert (report.run_seed, report.game_index, report.game_seed) == (0, 0, 0)
     assert report.replay_boundary == 0
     assert report.played_actions == ()
@@ -485,6 +498,7 @@ def _assert_yellow_clue_grounded(report) -> None:
         report: Report after action 19, containing the Grounded notes for Bob
             and Donald.
     """
+    # Keep hidden identities that the literal clue and visible copies allow.
     by_coordinate = {
         (belief["seat"], belief["hand_slot"]): profiler_cases.note(
             belief, "Grounded"
@@ -514,6 +528,7 @@ def _assert_belief_labels(report) -> None:
     Args:
         report: Boundary report whose card-note labels are checked.
     """
+    # Require literal Grounded support before any convention-specific notes.
     for belief in report.beliefs:
         labels = [note["label"] for note in belief["notes"]]
         assert labels[0] == "Grounded"
@@ -531,6 +546,7 @@ def _assert_clued_play_meanings(actions) -> None:
         actions: Mapping from action IDs to action reports after the rank-one
             clue.
     """
+    # Both cards can play, but only the focused card carries Direct meaning.
     meanings = {
         action_id: {
             fact["label"]: fact["established"]
@@ -560,6 +576,7 @@ def test_late_prefix_retains_partial_trash_without_marking_cards() -> None:
     and Trash identity masks. Check the exported Bob notes and require every
     whole-card known-Trash flag to remain false.
     """
+    # A redundant identity stays a partial note until the whole card is trash.
     report = boundary_inspection.inspect_boundary(
         dataclasses.replace(
             profiler_cases.boundary_config(),
@@ -574,7 +591,9 @@ def test_late_prefix_retains_partial_trash_without_marking_cards() -> None:
     }
     rank_ones = sum(1 << identity for identity in range(0, 25, 5))
     green_one = 1 << 10
-    assert profiler_cases.note(bob[2], "Grounded")["identity_mask"] == rank_ones
+    assert (
+        profiler_cases.note(bob[2], "Grounded")["identity_mask"] == rank_ones
+    )
     assert (
         profiler_cases.note(bob[2], "Good Touch")["identity_mask"]
         == rank_ones ^ green_one

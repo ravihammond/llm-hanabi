@@ -28,7 +28,9 @@ MAX_PREREQUISITES = 4
 MAX_OBSERVER_VARIANTS = 32
 MAX_GOOD_TOUCH_FACTS = 64
 IDENTITY_INDEX = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-IDENTITY_BITS = jnp.left_shift(jnp.uint32(1), IDENTITY_INDEX.astype(jnp.uint32))
+IDENTITY_BITS = jnp.left_shift(
+    jnp.uint32(1), IDENTITY_INDEX.astype(jnp.uint32)
+)
 IDENTITY_COLORS = IDENTITY_INDEX // 5
 IDENTITY_RANKS = IDENTITY_INDEX % 5
 IDENTITY_COPY_COUNTS = jnp.asarray([3, 2, 2, 2, 1] * 5, dtype=jnp.int8)
@@ -77,6 +79,7 @@ class RouteKind(enum.IntEnum):
     PLAY = 2
     PROMPT = 3
     FINESSE = 4
+    CONDITIONAL_FINESSE = 5
 
 
 class CardNoteKind(enum.IntEnum):
@@ -106,12 +109,12 @@ SAVE_CRITICAL_FLAG = 0b00100000
 SAVE_REASON_MASK = SAVE_FIVE_FLAG | SAVE_TWO_FLAG | SAVE_CRITICAL_FLAG
 assert max(RouteKind) <= ROUTE_KIND_MASK
 assert int(RouteKind.SAVE) | SAVE_REASON_MASK <= jnp.iinfo(jnp.int8).max
-ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3], dtype=jnp.int8)
+ROUTE_PRIORITY_TABLE = jnp.asarray([0, 1, 2, 4, 3, 0], dtype=jnp.int8)
 ROUTE_EXPECTS_PLAY_TABLE = jnp.asarray(
-    [False, False, True, True, True], dtype=jnp.bool_
+    [False, False, True, True, True, False], dtype=jnp.bool_
 )
 ROUTE_IS_SAVE_TABLE = jnp.asarray(
-    [False, True, False, False, False], dtype=jnp.bool_
+    [False, True, False, False, False, False], dtype=jnp.bool_
 )
 
 
@@ -205,6 +208,7 @@ class OwnerGrounding(NamedTuple):
         promised: Cards that must also count as useful copies.
         promise_capacities: Maximum useful copies allowed for each identity.
         promise_minimums: Useful copies required by saved supplier groups.
+        stable_promised: Useful-card flags on stable IDs in this joint frame.
     """
 
     domains: jax.Array
@@ -215,6 +219,7 @@ class OwnerGrounding(NamedTuple):
     promised: jax.Array
     promise_capacities: jax.Array
     promise_minimums: jax.Array
+    stable_promised: jax.Array
 
 
 @struct.dataclass
@@ -273,7 +278,8 @@ class GroundingContext:
             the recipient's assignment.
         recipient_promise_minimums: Required useful copies per identity for
             it.
-        stable_promised: Useful-promise flags indexed by stable card ID.
+        stable_promised: Useful-promise flags indexed by stable card ID for the
+            selected recipient's joint frame.
         owners: All modeled-owner assignments before action expansion, or
             None after the needed assignments have been selected.
     """
@@ -413,6 +419,21 @@ class PromiseProjection:
 
 
 @struct.dataclass
+class ConditionalFinesseProjection:
+    """Keep each possible response paired with the card it waits for.
+
+    Attributes:
+        card_ids: Responder Stable Card IDs [B, V, P, R], or -1 when absent.
+        identity_masks: Conditional identities on the same axes, or zero.
+        blocker_card_ids: Earlier responder Stable Card IDs on the same axes.
+    """
+
+    card_ids: jax.Array
+    identity_masks: jax.Array
+    blocker_card_ids: jax.Array
+
+
+@struct.dataclass
 class BeliefProjection:
     """Store card possibilities and notes for the current views.
 
@@ -437,6 +458,7 @@ class BeliefProjection:
             interpretation and saved Route.
         card_notes: Current meanings, ready responses, and duplicate-card
             checks.
+        conditional_finesses: Paired conditional responders and blockers.
         variant_feasible: Whether each saved observer interpretation has a
             complete card assignment.
         grounding: Temporary assignments reused when checking actions.
@@ -449,6 +471,7 @@ class BeliefProjection:
     literal_trash_masks: jax.Array
     effective_route_indices: jax.Array
     card_notes: CardNoteProjection
+    conditional_finesses: ConditionalFinesseProjection
     variant_feasible: jax.Array
     grounding: GroundingContext
 
@@ -493,6 +516,7 @@ class SafeProjection:
             meanings, indexed by stable card ID.
         card_notes: Current meanings, ready responses, and duplicate-card
             checks.
+        conditional_finesses: Paired conditional responders and blockers.
         early_game: Public Early Game flag repeated across interpretation
             rows.
         route_slots_available: Unused Route entries in each game.
@@ -520,6 +544,7 @@ class SafeProjection:
     effective_route_indices: jax.Array
     gotten: jax.Array
     card_notes: CardNoteProjection
+    conditional_finesses: ConditionalFinesseProjection
     early_game: jax.Array
     route_slots_available: jax.Array
     good_touch_slots_available: jax.Array

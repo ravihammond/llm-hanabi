@@ -11,6 +11,8 @@ make partial test boundaries rather than running complete environment steps.
 
 from __future__ import annotations
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -26,6 +28,85 @@ project_views = jax.jit(
 )
 
 
+def selected_turn(state, authority, action_ids, *, num_players):
+    """Advance a real engine turn and its matching HSM state together.
+
+    Args:
+        state: Batched HSM state aligned with the engine boundary.
+        authority: Batched engine state before the selected actions.
+        action_ids: One canonical action per game, or a shared scalar action.
+        num_players: Static player count selecting the engine and HSM layout.
+
+    Returns:
+        The engine's next boundary and the public HSM selected-action update.
+    """
+    # Build the engine outside tracing and reuse the compiled real-turn path.
+    return _selected_turn_evaluator(num_players)(state, authority, action_ids)
+
+
+@functools.lru_cache
+def _selected_turn_evaluator(num_players):
+    """Prepare one real-turn evaluator for the requested game layout.
+
+    Args:
+        num_players: Static player count for the engine and HSM.
+
+    Returns:
+        A cached compiled callable returning engine and HSM updates together.
+    """
+    # Engine construction uses ordinary Python before JAX traces the turn.
+    topology = game_topology.Topology.standard(num_players)
+    environment = jaxmarl.make(
+        "hanabi", num_agents=num_players, shuffle_player_order=False
+    )
+    machine = h_group.HSM(topology)
+
+    @jax.jit
+    def advance(state, authority, action_ids):
+        """Pass the engine's real transition through the public HSM update.
+
+        Args:
+            state: Batched HSM state before the turn.
+            authority: Matching batched engine boundary.
+            action_ids: Selected canonical actions, or a shared scalar.
+
+        Returns:
+            The engine's next state and the corresponding HSMUpdate.
+        """
+        # Read real legality before the engine performs the selected actions.
+        batch_size = authority.player_hands.shape[0]
+        selected = jnp.broadcast_to(jnp.asarray(action_ids), (batch_size,))
+        actors = jnp.argmax(authority.cur_player_idx, axis=1)
+        legal_moves = jax.vmap(environment.get_legal_moves)(authority)
+        legal_by_player = jnp.stack(tuple(legal_moves.values()), axis=1)
+        selected_legal = legal_by_player[
+            jnp.arange(batch_size), actors, selected
+        ].astype(jnp.bool_)
+        actions = {
+            f"agent_{player}": jnp.where(
+                actors == player, selected, topology.noop_action_id
+            )
+            for player in range(num_players)
+        }
+        keys = jax.random.split(jax.random.PRNGKey(7), batch_size)
+        _, after, _, _, _ = jax.vmap(environment.step_env)(
+            keys, authority, actions
+        )
+
+        # Keep classification attached to the exact transition that occurred.
+        update = machine.step_selected(
+            state,
+            authority,
+            after,
+            selected,
+            selected_legal,
+            jnp.zeros((batch_size,), dtype=jnp.bool_),
+        )
+        return after, update
+
+    return advance
+
+
 def card(identity: int) -> jax.Array:
     """Encode one identity as a physical card array.
 
@@ -38,6 +119,7 @@ def card(identity: int) -> jax.Array:
     Returns:
         A float32 [5, 5] card array.
     """
+    # Place this identity in the engine's standard color-and-rank layout.
     return jax.nn.one_hot(identity, 25, dtype=jnp.float32).reshape(5, 5)
 
 
@@ -63,6 +145,7 @@ def authority_boundary(
         An authority state with one leading game row. Literal card knowledge
         remains at its reset value.
     """
+    # Start from an actual reset before arranging this controlled boundary.
     environment = jaxmarl.make(
         "hanabi", num_agents=num_players, shuffle_player_order=False
     )
@@ -98,7 +181,10 @@ def boundary(
     Returns:
         A batched authority state for one two-player game.
     """
-    return authority_boundary(2, {1: recipient_identities}, fireworks=fireworks)
+    # Keep the actor's reset hand while controlling the recipient.
+    return authority_boundary(
+        2, {1: recipient_identities}, fireworks=fireworks
+    )
 
 
 def after_clue(
@@ -127,6 +213,7 @@ def after_clue(
         A replaced authority state with the listed fields changed; no
         environment step or general legality check is run.
     """
+    # Move to the next actor before applying literal clue restrictions.
     current_player = jnp.zeros_like(authority.cur_player_idx)
     current_player = current_player.at[:, next_player].set(1)
     after = authority.replace(
@@ -175,6 +262,7 @@ def after_play(authority: object, *, color: int, rank: int) -> object:
         A replaced authority state without a draw or a full update of literal
         knowledge and deck fields.
     """
+    # Remove the played card while preserving the remaining hand order.
     shifted = authority.player_hands.at[:, 1, :-1].set(
         authority.player_hands[:, 1, 1:]
     )
@@ -201,6 +289,7 @@ def after_discard(authority: object) -> object:
     Returns:
         The replaced authority state with the shortened physical hand.
     """
+    # Shift the remaining cards before exposing the partial next boundary.
     shifted = authority.player_hands.at[:, 0, :-1].set(
         authority.player_hands[:, 0, 1:]
     )
@@ -227,6 +316,7 @@ def _install_two_candidate_prompt(
     Returns:
         A new state containing the two-candidate Prompt.
     """
+    # Keep both original red-one possibilities in one ordered Prompt.
     state = state.replace(
         route_variant_bits=state.route_variant_bits.at[0, 0].set(1),
         route_focus_card_id=state.route_focus_card_id.at[0, 0].set(5),
@@ -241,13 +331,15 @@ def _install_two_candidate_prompt(
         route_prerequisite_identity_masks=(
             state.route_prerequisite_identity_masks.at[0, 0, 0].set(1)
         ),
-        route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 0, 0].set(
-            int(hsm_types.RouteKind.PROMPT)
-        ),
+        route_prerequisite_kinds=state.route_prerequisite_kinds.at[
+            0, 0, 0
+        ].set(int(hsm_types.RouteKind.PROMPT)),
         route_prerequisite_owners=state.route_prerequisite_owners.at[
             0, 0, 0
         ].set(0),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(1),
+        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(
+            1
+        ),
     )
     return state
 
@@ -269,6 +361,7 @@ def prompt_projection_case(
     Returns:
         A tuple (state, authority, topology) for the one-game two-player case.
     """
+    # Build the two possible suppliers before adding independent evidence.
     environment = jaxmarl.make(
         "hanabi", num_agents=2, shuffle_player_order=False
     )
@@ -297,7 +390,9 @@ def prompt_projection_case(
         state = state.replace(
             route_variant_bits=state.route_variant_bits.at[0, 1].set(1),
             route_focus_card_id=state.route_focus_card_id.at[0, 1].set(0),
-            route_identity_mask=state.route_identity_mask.at[0, 1].set(1 << 20),
+            route_identity_mask=state.route_identity_mask.at[0, 1].set(
+                1 << 20
+            ),
             route_final_kind=state.route_final_kind.at[0, 1].set(
                 int(hsm_types.RouteKind.PLAY)
             ),
@@ -321,6 +416,7 @@ def _install_waiting_prompt_chain(
     Returns:
         A new state containing the two-stage Prompt chain.
     """
+    # Record the ordered red prerequisites before the final focus.
     bob_r1, bob_r2 = state.hand_card_ids[0, 1, :2]
     cathy_r3 = state.hand_card_ids[0, 2, 0]
     state = state.replace(
@@ -333,7 +429,9 @@ def _install_waiting_prompt_chain(
         route_candidate_card_ids=state.route_candidate_card_ids.at[
             0, 0, :2, 0
         ].set(jnp.asarray([bob_r1, bob_r2], dtype=jnp.int8)),
-        route_candidate_counts=state.route_candidate_counts.at[0, 0, :2].set(1),
+        route_candidate_counts=state.route_candidate_counts.at[0, 0, :2].set(
+            1
+        ),
         route_prerequisite_identity_masks=(
             state.route_prerequisite_identity_masks.at[0, 0, :2].set(
                 jnp.asarray([1 << 0, 1 << 1], dtype=jnp.uint32)
@@ -345,12 +443,16 @@ def _install_waiting_prompt_chain(
         route_prerequisite_owners=state.route_prerequisite_owners.at[
             0, 0, :2
         ].set(1),
-        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(2),
+        route_prerequisite_count=state.route_prerequisite_count.at[0, 0].set(
+            2
+        ),
     )
     return state
 
 
-def future_prompt_reuse_case() -> tuple[object, object, game_topology.Topology]:
+def future_prompt_reuse_case() -> (
+    tuple[object, object, game_topology.Topology]
+):
     """Build a three-player game with a waiting two-stage Prompt chain.
 
     Reset seed 64, replace all hands with fixed identities, and give Bob's red
@@ -360,6 +462,7 @@ def future_prompt_reuse_case() -> tuple[object, object, game_topology.Topology]:
     Returns:
         A tuple (state, authority, topology) for the one-game three-player case.
     """
+    # Keep the first connector pending while exposing the later Prompt.
     environment = jaxmarl.make(
         "hanabi", num_agents=3, shuffle_player_order=False
     )
@@ -413,6 +516,7 @@ def observer_card_notes(
     Raises:
         AssertionError: The first game has no active variant for that observer.
     """
+    # Select the observer before combining their surviving notes.
     active = views.variant_active[0] & (views.outer_observer[0] == observer)
     assert bool(jnp.any(active))
     notes = views.card_notes.masks[0]

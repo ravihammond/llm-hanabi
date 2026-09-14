@@ -15,11 +15,10 @@ uint32 masks. Return new values without changing the game engine state.
 
 from __future__ import annotations
 
-from typing import NamedTuple
-
 import jax
 import jax.numpy as jnp
 
+from obl.obl_train.conventions.h_group import authority_actions
 from obl.obl_train.conventions.h_group import belief_projection
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import game_topology
@@ -31,35 +30,8 @@ from obl.obl_train.conventions.h_group import promise_preparation
 from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import route_store
 
-
-class ActionFacts(NamedTuple):
-    """Store public facts about the requested actions.
-
-    Store the actor, action kind, selected card, and any clue recipient and
-    touches. Scalar fields use [B, A]; hand fields add H and Stable Card fields
-    add C. Non-clue recipient hands are placeholders and must be ignored.
-
-    Attributes:
-        actor: Acting seats repeated across requested actions.
-        action_kind: Canonical ActionKind values, or -1 for no-op actions.
-        card_id: Selected Stable Card ID, or -1 for clues and no-ops.
-        target_player: Recipient seat, or -1 for non-clue actions.
-        target_card_ids: Recipient Stable Card IDs shaped [B, A, H].
-        clue_value: Zero-based color or rank value, or -1 for non-clues.
-        clue_is_color: Boolean color-clue flags.
-        touched_slots: Boolean literal clue touches shaped [B, A, H].
-        touched_card_mask: Boolean literal clue touches shaped [B, A, C].
-    """
-
-    actor: jax.Array
-    action_kind: jax.Array
-    card_id: jax.Array
-    target_player: jax.Array
-    target_card_ids: jax.Array
-    clue_value: jax.Array
-    clue_is_color: jax.Array
-    touched_slots: jax.Array
-    touched_card_mask: jax.Array
+# Keep the established public record import available to action projection.
+ActionFacts = authority_actions.ActionFacts
 
 
 def project_physical_truth(authority_state: object) -> jax.Array:
@@ -77,6 +49,7 @@ def project_physical_truth(authority_state: object) -> jax.Array:
         The existing player_hands array, without masking or copying. This
         display-only projection includes cards hidden from their owners.
     """
+    # Keep unhidden display data separate from the convention views below.
     return authority_state.player_hands
 
 
@@ -95,6 +68,7 @@ def _pack_identities(values: jax.Array) -> jax.Array:
         uint32 masks preserving preceding axes. Bit 5 * color + rank denotes
         each zero-based identity.
     """
+    # Normalize both authority layouts before assigning one bit per identity.
     lanes = (
         values
         if values.shape[-1] == hsm_types.NUM_IDENTITIES
@@ -120,6 +94,7 @@ def _initial_hand_ids(
         int8 IDs shaped [B, P, H]. Each game starts with IDs 0 through P*H-1 in
         player-major, then slot-major order.
     """
+    # Number the original deal once and share that layout across games.
     born = topology.num_players * topology.hand_size
     ids = jnp.arange(born, dtype=jnp.int8).reshape(
         topology.num_players, topology.hand_size
@@ -149,6 +124,7 @@ def initialize_state(
         empty convention tables, Early Game enabled, and overflow cleared. Call
         only at reset: existing history cannot be reconstructed here.
     """
+    # Start from literal knowledge before allocating any convention history.
     batch_size = authority_state.player_hands.shape[0]
     owner_masks = _pack_identities(authority_state.card_knowledge)
     return hsm_types.HSMState(
@@ -177,6 +153,7 @@ def _literal_clued_slots(authority_state: object) -> jax.Array:
     Returns:
         Boolean [B, P, H] flags, true if any color or rank has been revealed.
     """
+    # A positive reveal marks the physical slot without adding convention meaning.
     return jnp.any(
         (authority_state.colors_revealed != 0)
         | (authority_state.ranks_revealed != 0),
@@ -204,6 +181,7 @@ def _current_hand_facts(
         cards. gotten is boolean [B, C] positive-clue membership. chop is [B, P]
         with the lowest occupied literally unclued slot, or H if absent.
     """
+    # Keep literal knowledge and actual identities separate as slots become IDs.
     owner_domains = _pack_identities(authority_state.card_knowledge)
     revealed = _literal_clued_slots(authority_state)
     gotten = belief_projection.scatter_hand_values(
@@ -233,6 +211,7 @@ def _broadcast_literal_fallbacks(
         A tuple (grounded, trash) of uint32 masks shaped [B, V, P, H], repeating
         the same literal fallback across every variant, including inactive ones.
     """
+    # Every interpretation retains the same fallback to public clue knowledge.
     shape = (batch_size, variant_limit) + beliefs.literal_grounded_masks.shape[
         1:
     ]
@@ -241,7 +220,9 @@ def _broadcast_literal_fallbacks(
     return grounded, trash
 
 
-def _public_card_counts(authority_state: object) -> tuple[jax.Array, jax.Array]:
+def _public_card_counts(
+    authority_state: object,
+) -> tuple[jax.Array, jax.Array]:
     """Count publicly played and discarded cards.
 
     Sum completed ranks to get each color's firework height. Sum the discard
@@ -257,6 +238,7 @@ def _public_card_counts(authority_state: object) -> tuple[jax.Array, jax.Array]:
         Firework entries count completed ranks; discard entries count physical
         discarded copies in color-major, then rank-major identity order.
     """
+    # Read completed stacks and discarded copies directly from the public board.
     fireworks = jnp.sum(authority_state.fireworks, axis=-1).astype(jnp.int8)
     discards = (
         jnp.sum(authority_state.discard_pile, axis=1)
@@ -288,6 +270,7 @@ def _masked_card_notes(
         A new CardNoteProjection. Concrete notes use literal_active; readiness
         and both redundancy fields use active. Masked entries become zero.
     """
+    # Clear unusable convention evidence while preserving literal observations.
     return notes.replace(
         masks=jnp.where(literal_active[..., None, None, None], notes.masks, 0),
         ready_masks=jnp.where(
@@ -331,6 +314,7 @@ def _variant_belief_fields(
         require a selected occupied observer. Literal fallbacks and grounding
         card assignments remain available even for inactive semantic rows.
     """
+    # Select the requested observers before attaching their supported beliefs.
     outer = state.variant_outer[:, :variant_limit]
     selected = all_outer | (outer == subject[:, None])
     live = beliefs.variant_feasible & selected
@@ -367,6 +351,7 @@ def _variant_belief_fields(
         card_notes=_masked_card_notes(
             beliefs.card_notes, active, literal_active
         ),
+        conditional_finesses=beliefs.conditional_finesses,
         grounding=beliefs.grounding,
     )
 
@@ -400,6 +385,7 @@ def _public_view_fields(
         adds P, fireworks adds 5, and discards adds 25. Public values and free
         semantic-slot counts repeat across variants without activity masking.
     """
+    # Public counters repeat unchanged for each observer interpretation.
     shape = state.variant_outer[:, :variant_limit].shape
     public_tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(
         jnp.int8
@@ -462,11 +448,11 @@ def _project_safe_views(
         assignments. Infeasible semantic views are masked while literal
         fallbacks remain.
     """
+    # Ground each observer from the current deal and retained meanings together.
     owner_domains, owner_gotten, physical, chop = _current_hand_facts(
         state, authority_state
     )
     public_fireworks, public_discards = _public_card_counts(authority_state)
-    gotten = route_state.effective_gotten(state, owner_gotten, variant_limit)
     beliefs = belief_projection.project_beliefs(
         state,
         owner_domains,
@@ -481,6 +467,12 @@ def _project_safe_views(
         variant_limit,
         prepared_promises=prepared_promises,
     )
+    gotten = route_state.effective_gotten(
+        state,
+        owner_gotten,
+        variant_limit,
+        beliefs.card_notes.masks[..., int(hsm_types.CardNoteKind.FINESSE)],
+    )
     return hsm_types.SafeProjection(
         **_variant_belief_fields(
             state, beliefs, gotten, subject, all_outer, variant_limit
@@ -493,166 +485,6 @@ def _project_safe_views(
             public_discards,
             variant_limit,
         ),
-    )
-
-
-def _clue_touch_facts(
-    state: hsm_types.HSMState,
-    authority_state: object,
-    target: jax.Array,
-    clue_value: jax.Array,
-    is_color: jax.Array,
-    is_clue: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Find the hand slots and Stable Card IDs touched by each clue.
-
-    Read the recipient's actual cards to determine the clue's public touches.
-    Compare their color or rank with the clue value, then place those touch
-    flags in both hand-slot and Stable Card ID arrays.
-
-    Args:
-        state: Batched stable-card registry aligned with authority_state.
-        authority_state: Raw physical hands used to determine literal touches.
-        target: Recipient seats shaped [B, A], or -1 for non-clues.
-        clue_value: Zero-based color or rank values shaped [B, A].
-        is_color: Boolean color-clue flags shaped [B, A].
-        is_clue: Boolean clue-action flags shaped [B, A].
-
-    Returns:
-        A tuple (target_cards, touched_slots, touched_cards) with shapes [B, A,
-        H], [B, A, H], and [B, A, C]. Target -1 gathers a placeholder seat-zero
-        hand; non-clue touch flags are false. This helper does not apply
-        legality or separately remove unoccupied target slots.
-    """
-    batch_size, action_width = target.shape
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    target_hands = authority_state.player_hands[batch, jnp.clip(target, 0)]
-    identities = jnp.argmax(
-        target_hands.reshape(
-            target_hands.shape[:-2] + (hsm_types.NUM_IDENTITIES,)
-        ),
-        axis=-1,
-    )
-    attributes = jnp.where(is_color[..., None], identities // 5, identities % 5)
-    touched_slots = is_clue[..., None] & (attributes == clue_value[..., None])
-    target_cards = state.hand_card_ids[batch, jnp.clip(target, 0)]
-    touched = jnp.zeros(
-        (batch_size, action_width, hsm_types.MAX_CARDS), dtype=jnp.bool_
-    )
-    action_axis = jnp.arange(action_width, dtype=jnp.int32)[None, :, None]
-    touched = touched.at[batch[..., None], action_axis, target_cards].set(
-        touched_slots, mode="drop"
-    )
-    return target_cards, touched_slots, touched
-
-
-def _action_kind(
-    is_discard: jax.Array,
-    is_play: jax.Array,
-    is_color: jax.Array,
-    is_rank: jax.Array,
-) -> jax.Array:
-    """Convert action-class flags into ActionKind values.
-
-    Choose discard, play, color clue, or rank clue from the supplied flags. Use
-    -1 where none of those flags is set so no-op actions do not receive a
-    supported action kind.
-
-    Args:
-        is_discard: Boolean discard flags shaped [B, A].
-        is_play: Boolean play flags with the same shape.
-        is_color: Boolean color-clue flags with the same shape.
-        is_rank: Boolean rank-clue flags with the same shape. The four classes
-            are expected to be disjoint.
-
-    Returns:
-        int8 ActionKind values shaped [B, A], or -1 outside all four classes.
-    """
-    kind = jnp.where(
-        is_discard,
-        int(hsm_types.ActionKind.DISCARD),
-        jnp.where(
-            is_play,
-            int(hsm_types.ActionKind.PLAY),
-            jnp.where(
-                is_color,
-                int(hsm_types.ActionKind.REVEAL_COLOR),
-                int(hsm_types.ActionKind.REVEAL_RANK),
-            ),
-        ),
-    ).astype(jnp.int8)
-    kind = jnp.where(is_discard | is_play | is_color | is_rank, kind, -1)
-    return kind
-
-
-def _decode_actions(
-    state: hsm_types.HSMState,
-    authority_state: object,
-    action_ids: jax.Array,
-    topology: game_topology.Topology,
-) -> ActionFacts:
-    """Read the actor, card, recipient, and touches for action IDs.
-
-    Split IDs into discard, play, color-clue, and rank-clue ranges. Read
-    selected cards from the actor's current hand, decode relative clue
-    recipients and values, and calculate which recipient cards each clue
-    touches.
-
-    Args:
-        state: Batched stable-card registry aligned with authority_state.
-        authority_state: Current authority with acting-player and hand arrays.
-        action_ids: Nonnegative canonical action IDs shaped [B, A], including
-            the no-op ID if needed; legality is not evaluated here.
-        topology: Static action geometry matching the game engine state.
-
-    Returns:
-        ActionFacts with [B, A] leading axes. Discard and play IDs refer to the
-        actor's current hand order; clues use relative recipient order. No-op
-        kinds and non-applicable scalar fields receive -1.
-    """
-    batch_size = action_ids.shape[0]
-    actor_row = jnp.argmax(authority_state.cur_player_idx, axis=1).astype(
-        jnp.int8
-    )
-    actor = jnp.broadcast_to(actor_row[:, None], action_ids.shape)
-    color_start = 2 * topology.hand_size
-    rank_start = color_start + 5 * (topology.num_players - 1)
-    is_discard = action_ids < topology.hand_size
-    is_play = (action_ids >= topology.hand_size) & (action_ids < color_start)
-    is_color = (action_ids >= color_start) & (action_ids < rank_start)
-    is_rank = (action_ids >= rank_start) & (
-        action_ids < topology.noop_action_id
-    )
-    kind = _action_kind(is_discard, is_play, is_color, is_rank)
-    slot = jnp.where(is_play, action_ids - topology.hand_size, action_ids)
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    card_id = state.hand_card_ids[
-        batch,
-        actor.astype(jnp.int32),
-        jnp.clip(slot, 0, topology.hand_size - 1),
-    ]
-    card_id = jnp.where(is_discard | is_play, card_id, -1).astype(jnp.int8)
-    clue_local = jnp.where(
-        is_color, action_ids - color_start, action_ids - rank_start
-    )
-    target = (actor + clue_local // 5 + 1) % topology.num_players
-    target = jnp.where(is_color | is_rank, target, -1).astype(jnp.int8)
-    clue_value = jnp.where(is_color | is_rank, clue_local % 5, -1).astype(
-        jnp.int8
-    )
-    target_cards, touched_slots, touched = _clue_touch_facts(
-        state, authority_state, target, clue_value, is_color, is_color | is_rank
-    )
-    return ActionFacts(
-        actor,
-        kind,
-        card_id,
-        target,
-        target_cards,
-        clue_value,
-        is_color,
-        touched_slots,
-        touched,
     )
 
 
@@ -691,10 +523,13 @@ def project_safe_actions(
         recipient selection. Neither result applies legality supplied by the
         game engine to the requested actions.
     """
+    # Decode public actions before choosing the observer and recipient frames.
     subject = jnp.argmax(authority_state.cur_player_idx, axis=1).astype(
         jnp.int8
     )
-    actions = _decode_actions(state, authority_state, action_ids, topology)
+    actions = authority_actions.decode_actions(
+        state, authority_state, action_ids, topology
+    )
     if action_ids.shape[1] == 1:
         recipient = jnp.where(
             actions.target_player[:, 0] >= 0,
@@ -740,11 +575,14 @@ def alternative_action_facts(
         legal is boolean [B, A]: plays require an occupied slot; clues require a
         token and an occupied touched card. Terminal games have no legal rows.
     """
+    # Enumerate the fixed public action layout and apply its authority constraints.
     ids = jnp.arange(
         topology.hand_size, topology.noop_action_id, dtype=jnp.int32
     )
     ids = jnp.broadcast_to(ids, (state.hand_card_ids.shape[0], ids.shape[0]))
-    actions = _decode_actions(state, authority_state, ids, topology)
+    actions = authority_actions.decode_actions(
+        state, authority_state, ids, topology
+    )
     is_play = actions.action_kind == int(hsm_types.ActionKind.PLAY)
     touched = actions.touched_slots & (actions.target_card_ids >= 0)
     tokens = jnp.sum(authority_state.info_tokens, axis=-1) > 0
@@ -781,6 +619,7 @@ def _advance_hand_ids(
         removed slot and place any draw in the first resulting empty slot. Other
         hands and games retain their registry values.
     """
+    # Close the removed slot first so a new draw receives its own stable ID.
     batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
     row = state.hand_card_ids[batch, actor]
     hand_size = row.shape[1]
@@ -832,6 +671,7 @@ def _removed_card_facts(
         flag is gathered even for non-card actions and must be enabled by the
         caller. These facts are not masked by transition acceptance.
     """
+    # Read the old hand before compaction changes the selected card position.
     batch = jnp.arange(actor.shape[0], dtype=jnp.int32)
     selected_slot = jnp.clip(slot, 0, state.hand_card_ids.shape[-1] - 1)
     removed_id = state.hand_card_ids[batch, actor, selected_slot]
@@ -878,6 +718,7 @@ def _transition_hand_ids(
         otherwise drawn_id is -1. Only next_hands is applied only where accepted
         is true here.
     """
+    # A larger dealt count identifies a new physical card independently of slots.
     drew = authority_after.num_cards_dealt > authority_before.num_cards_dealt
     drawn = jnp.where(drew, authority_before.num_cards_dealt, -1).astype(
         jnp.int8
@@ -906,6 +747,7 @@ def _selected_card_action(
         slots int32. Non-card actions retain their action ID as a placeholder
         slot; callers must gate its use with the class flags.
     """
+    # Only play and discard ranges select a removable hand position.
     is_discard = selected_action_ids < topology.hand_size
     is_play = (selected_action_ids >= topology.hand_size) & (
         selected_action_ids < 2 * topology.hand_size
@@ -947,6 +789,7 @@ def project_public_transition(
         require callers to honor accepted. No state is mutated and no convention
         meaning is inferred.
     """
+    # Read the selected action against the old hand, then expose its public result.
     actor = jnp.argmax(authority_before.cur_player_idx, axis=1).astype(
         jnp.int32
     )

@@ -49,16 +49,21 @@ class ResponsePriority(NamedTuple):
     """Record whether the actor should answer a Prompt or a Finesse.
 
     Keep a flag for an available Prompt and a flag for an available Finesse.
-    When the hand has both kinds of ready response, the Prompt takes priority
-    and the Finesse flag is false.
+    When the hand has both kinds of ready response, the Finesse takes priority
+    and the Prompt flag is false.
 
     Attributes:
         prompt: Whether the acting player must answer an active Prompt.
-        finesse: Whether Finesse is required in the absence of a Prompt.
+        finesse: Whether the acting player must answer an active Finesse.
+        finesse_card_id: Stable ID of the leftmost required card, or -1.
+        required_finesse_card_ids: All established required IDs on the final
+            hand-slot axis, with -1 where no finesse is required.
     """
 
     prompt: jax.Array
     finesse: jax.Array
+    finesse_card_id: jax.Array
+    required_finesse_card_ids: jax.Array
 
 
 def _known_playable(
@@ -77,6 +82,7 @@ def _known_playable(
     Returns:
         Boolean flags with the same shape as masks; empty support is false.
     """
+    # Compare every supported identity with its stack's next rank.
     supported = (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
     playable = (
         view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
@@ -85,7 +91,9 @@ def _known_playable(
     playable = playable.reshape(
         (playable.shape[0],) + (1,) * (masks.ndim - 1) + (playable.shape[1],)
     )
-    return jnp.any(supported, axis=-1) & jnp.all(~supported | playable, axis=-1)
+    return jnp.any(supported, axis=-1) & jnp.all(
+        ~supported | playable, axis=-1
+    )
 
 
 def play_reasons(
@@ -107,6 +115,7 @@ def play_reasons(
         requires nonempty, entirely playable support with no Trash identity;
         ready Route and Good Touch reasons are reported independently.
     """
+    # Gather each card's beliefs and established response meanings.
     beliefs = route_state.gather_card_values(
         view.hand_card_ids, view.semantic_identity_masks, card_ids
     )
@@ -128,35 +137,121 @@ def play_reasons(
     )
 
 
+def leftmost_required_card(
+    hand_card_ids: jax.Array, required_cards: jax.Array
+) -> jax.Array:
+    """Select the leftmost required card from the current hand.
+
+    Args:
+        hand_card_ids: Current stable card IDs with a final hand-slot axis.
+        required_cards: Established response flags with the same shape.
+
+    Returns:
+        Stable card IDs without the hand axis, or -1 when none is required.
+    """
+    # Larger canonical slots lie farther left, even after the hand changes.
+    slots = jnp.arange(hand_card_ids.shape[-1], dtype=jnp.int32)
+    eligible = required_cards & (hand_card_ids >= 0)
+    selected_slot = jnp.max(jnp.where(eligible, slots, -1), axis=-1)
+
+    # Keep the physical card's stable identity rather than its current slot.
+    selected_card = jnp.take_along_axis(
+        hand_card_ids, jnp.maximum(selected_slot, 0)[..., None], axis=-1
+    )[..., 0]
+    return jnp.where(selected_slot >= 0, selected_card, -1)
+
+
 def response_priority(
     view: hsm_types.SafeProjection, actor: jax.Array
 ) -> ResponsePriority:
-    """Choose Prompt before Finesse for each actor's hand.
+    """Establish each observer's required response before checking actions.
 
-    Read the ready responses on the actor's cards. Report a Prompt if any card
-    has one; otherwise report a Finesse if any card has a ready Finesse
-    response.
+    Keep a finesse card only when that observer's surviving interpretations
+    all require it. Choose the current leftmost card and defer ready Prompts.
 
     Args:
-        view: Flattened safe views with ready masks indexed by row, seat, and
-            slot.
-        actor: Acting Seat IDs shaped [rows], one for each view.
+        view: Safe boundary views with leading game and variant axes [B, V].
+        actor: Acting Seat IDs shaped [B].
 
     Returns:
-        ResponsePriority containing [rows] Boolean flags. A ready Prompt takes
-        precedence over Finesse within the same row.
+        ResponsePriority with [B, V] priority fields and [B, V, H] required
+        IDs. Variants of the same observer agree on required finesses;
+        different observers remain independent.
     """
     rows = jnp.arange(actor.shape[0])
-    ready = view.card_notes.ready_masks[rows, actor]
-    prompt_lane = int(hsm_types.RouteKind.PROMPT) - int(
-        hsm_types.RouteKind.PLAY
+    variants = jnp.arange(view.variant_active.shape[1])
+    ready = view.card_notes.ready_masks[
+        rows[:, None], variants[None, :], actor[:, None]
+    ]
+
+    # Each observer proves the obligation using only their surviving views.
+    observers = jnp.arange(view.hand_card_ids.shape[2])
+    cohort = (
+        view.outer_observer[:, None, :] == observers[None, :, None]
+    ) & view.variant_active[:, None, :]
+    required = (
+        jnp.all(~cohort[..., None] | (ready[:, None, ..., 2] != 0), axis=2)
+        & jnp.any(cohort, axis=2)[..., None]
     )
-    finesse_lane = int(hsm_types.RouteKind.FINESSE) - int(
-        hsm_types.RouteKind.PLAY
+    hands = view.hand_card_ids[rows, 0, actor]
+    selected = leftmost_required_card(
+        jnp.broadcast_to(hands[:, None, :], required.shape), required
     )
-    prompt = jnp.any(ready[..., prompt_lane] != 0, axis=-1)
-    finesse = ~prompt & jnp.any(ready[..., finesse_lane] != 0, axis=-1)
-    return ResponsePriority(prompt, finesse)
+
+    # Return the observer's chosen stable card to every corresponding variant.
+    outer = jnp.clip(view.outer_observer, 0, observers.shape[0] - 1)
+    finesse_card = jnp.where(
+        view.outer_observer >= 0, selected[rows[:, None], outer], -1
+    )
+    finesse = finesse_card >= 0
+    prompt = ~finesse & jnp.any(ready[..., 1] != 0, axis=-1)
+
+    # Retain deferred required cards so answering another duty cannot erase one.
+    required_cards = jnp.where(required, hands[:, None], jnp.int8(-1))
+    required_cards = jnp.where(
+        view.outer_observer[..., None] >= 0,
+        required_cards[rows[:, None], outer],
+        jnp.int8(-1),
+    )
+    return ResponsePriority(prompt, finesse, finesse_card, required_cards)
+
+
+def expand_response_priority(
+    response: ResponsePriority, action_width: int
+) -> ResponsePriority:
+    """Reuse boundary response decisions for each requested action.
+
+    Args:
+        response: Observer-established fields shaped [B, V], with a final
+            hand-slot axis on the complete set of required card IDs.
+        action_width: Number of requested actions per game.
+
+    Returns:
+        ResponsePriority flattened in [B, A, V] order for rule checks.
+    """
+
+    def expand(value: jax.Array) -> jax.Array:
+        """Repeat one established field without recomputing its meaning.
+
+        Args:
+            value: Boundary response field shaped [B, V, ...].
+
+        Returns:
+            Values flattened across games, requested actions, and variants.
+        """
+        # Every action at this boundary receives the same observer decision.
+        shape = (value.shape[0], action_width) + value.shape[1:]
+        return jnp.broadcast_to(value[:, None], shape).reshape(
+            (-1,) + value.shape[2:]
+        )
+
+    # Keep the selected card alongside the two response-priority flags.
+    return ResponsePriority(
+        expand(response.prompt),
+        expand(response.finesse),
+        expand(response.finesse_card_id),
+        expand(response.required_finesse_card_ids),
+    )
 
 
 def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
@@ -172,7 +267,31 @@ def ordinary_play_supported(reasons: PlayReasons) -> jax.Array:
         Boolean flags in that shape, excluding Prompt and Finesse as independent
         justifications.
     """
-    return reasons.direct | reasons.good_touch_playable | reasons.known_playable
+    # Keep ordinary play evidence separate from required responses.
+    return (
+        reasons.direct | reasons.good_touch_playable | reasons.known_playable
+    )
+
+
+def answers_finesse(
+    response: ResponsePriority, action_kind: jax.Array, card_id: jax.Array
+) -> jax.Array:
+    """Recognize the action that answers the established required finesse.
+
+    Args:
+        response: Shared required-response fields for the relevant views.
+        action_kind: Canonical action kinds broadcastable to those fields.
+        card_id: Selected stable card IDs with matching action dimensions.
+
+    Returns:
+        Boolean flags identifying plays of the selected required card.
+    """
+    # Classification and lifecycle recognize the same physical response.
+    return (
+        response.finesse
+        & (action_kind == int(hsm_types.ActionKind.PLAY))
+        & (card_id == response.finesse_card_id)
+    )
 
 
 class EstablishedPlayProof(NamedTuple):
@@ -275,6 +394,7 @@ def established_play_membership(
         players, 25], plus retained uint32 card masks shaped [rows, players,
         hand_size]. Waiting Play notes contribute only to retained support.
     """
+    # Combine current play evidence with retained future dependencies.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
     ready = ordinary_play_supported(play_reasons(view, cards))
     ready = jnp.broadcast_to(
@@ -314,6 +434,7 @@ def established_two_play_lanes(
         Boolean flags shaped [rows, 25]. Only rank twos whose rank one is
         established and whose firework has not started can be true.
     """
+    # Reuse the established-play proof when checking each two identity.
     established = jnp.any(
         established_play_membership(view, pre, context).ready, axis=1
     )

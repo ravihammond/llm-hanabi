@@ -140,7 +140,13 @@ def _connection_predicates(
     finesse = cards == candidate_cards[row, outer, None]
     finesse &= (candidate_valid[row, outer] & between)[:, None]
     first = jnp.tile(jnp.arange(masks.shape[-1]) == 0, masks.shape[1])
-    eligible = gotten[:, None] | (first[None, :, None] & finesse[:, None])
+    # Deferred owners are resolved by public responses, without hand branches.
+    established = (
+        plan.prerequisite_kinds != int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+    ).reshape(identities.shape)
+    eligible = gotten[:, None] | (
+        first[None, :, None] & finesse[:, None] & established[..., None]
+    )
     return identities, eligible
 
 
@@ -168,6 +174,7 @@ def _clue_predicates(
         parents [B, V]. Q combines 25 possible side identities with the compact
         prerequisite lanes. Receiver variants and non-clue rows are disabled.
     """
+    # Combine side-touch questions with the clue's established dependencies.
     batch_size, variants = views.variant_active.shape
     hand_size = views.hand_card_ids.shape[-1]
     geometry = good_touch_semantics.selected_clue_geometry(pre.view, pre)
@@ -230,6 +237,7 @@ def _plan_children(
         Proposed child guards, accepted-child masks, and per-game capacity
         failures. Persistent state is not changed.
     """
+    # Let the existing planner check complete meanings before saving children.
     guards, valid, _, failed = clue_partition_search.plan_guard_children(
         inputs.state,
         inputs.views,
@@ -262,6 +270,7 @@ def _allocate_children(
         storage rows. Capacity failure is recorded atomically in the returned
         state; the input state is unchanged.
     """
+    # Allocate the complete plan together so a failed allocation stays atomic.
     return observer_state.split_all_variants_with_membership(
         state,
         partition_guard_masks=plan.guards,
@@ -284,6 +293,7 @@ def _single_parent_outers(inputs: _PartitionInputs) -> jax.Array:
         Boolean [B] allowing a packed proof only when every selected observer
         has exactly one active parent. Games with no selection also pass.
     """
+    # A shared proof is safe only when each selected observer has one parent.
     outer = inputs.views.outer_observer
     same_outer = outer[:, :, None] == outer[:, None, :]
     count = jnp.sum(same_outer & inputs.views.variant_active[:, None], axis=-1)
@@ -341,6 +351,7 @@ def _validate_packed_children(
         Existing failure flags and unselected parents are retained. Scratch
         allocation does not modify inputs.state.
     """
+    # Validate temporary children before replacing any retained interpretation.
     selected = inputs.selected & enabled[:, None]
     scratch, memberships = _allocate_children(inputs.state, plan, selected)
     meaningful = inputs.evaluate_all_meanings(scratch)
@@ -382,6 +393,7 @@ def _complete_child_plan(inputs: _PartitionInputs) -> _ChildPlan:
         partitions that fit in scratch storage use a shared proof; remaining
         partitions validate terminal guards against the unchanged parent bank.
     """
+    # Check independent parents together and leave the rest to the same planner.
     independent = _single_parent_outers(inputs)
     physical = _plan_children(
         inputs, inputs.selected & independent[:, None], _physical_leaf
@@ -405,6 +417,7 @@ def _complete_child_plan(inputs: _PartitionInputs) -> _ChildPlan:
             A child plan for the captured remaining parents, using one prepared
             semantic validator shared across the streamed search.
         """
+        # Reuse one prepared checker for the parents still needing validation.
         evaluate = inputs.prepare_meaning(inputs.state)
         return _plan_children(inputs, remaining, evaluate)
 
@@ -430,6 +443,7 @@ def _complete_child_plan(inputs: _PartitionInputs) -> _ChildPlan:
             An array of that shape selecting fast where the captured packed mask
             is true and slow elsewhere.
         """
+        # Each game keeps the result from the method that validated its plan.
         mask = packed.reshape(packed.shape + (1,) * (fast.ndim - 1))
         return jnp.where(mask, fast, slow)
 
@@ -451,6 +465,7 @@ def _refine_children(inputs: _PartitionInputs) -> hsm_types.HSMState:
         whose plan exceeds capacity retain their parent records and gain the
         sticky capacity_overflow flag.
     """
+    # Commit complete plans only where their required storage fits.
     plan = _complete_child_plan(inputs)
     refined, _ = _allocate_children(
         inputs.state, plan, inputs.selected & ~plan.failed[:, None]
@@ -501,6 +516,7 @@ def refine_clue_variants(
         no partial allocation is committed. Games without unresolved eligible
         predicates retain the original state. Inputs are not mutated.
     """
+    # Refine only interpretations whose eligible cards still allow both meanings.
     predicates = _clue_predicates(views, pre, analysis, enabled)
     selected = clue_partition_search.guard_refinement_parents(
         state,

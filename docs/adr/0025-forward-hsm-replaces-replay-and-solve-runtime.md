@@ -70,10 +70,21 @@ slot with the lowest number among cards without positive literal clues;
 Stable Card ID, age, Trash, and retained meanings do not alter it. Known Trash
 is a separate knowledge predicate and may overlap chop. A discard follows
 only when it targets Known Trash or Chop and respects Trash Before Chop,
-subject to authority legality and Capacity Overflow. During Early Game,
-`actions_available` also blocks non-known-Trash chop discards. Known-Trash
-discards remain exempt, and available actions do not block discards after
-Early Game.
+subject to response priority, authority legality, and Capacity Overflow.
+During Early Game, `actions_available` also blocks non-known-Trash chop
+discards. Known-Trash
+discards remain exempt from that opening restriction, and available actions
+alone do not block discards after Early Game.
+
+A finesse response established from the acting player's information overrides
+every competing action, including discards, known-Trash discards, urgent saves,
+and unrelated Prompts, without urgency or endgame exceptions. Among required
+finesse cards, only playing the card in the highest current hand slot Follows.
+Stable Card IDs
+retain obligations through hand movement; no timestamp orders responses.
+Refusal alone preserves the obligation, and selecting one required finesse
+preserves the others. Prompt-before-Finesse interpretation for the same
+missing connector remains unchanged.
 
 Early Game is a public `early_game_active` bit, initially true. Any accepted
 discard of a literally unclued card ends it, including known-Trash, non-chop,
@@ -102,14 +113,27 @@ classification. It still contains no search or explanation solve.
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
 
-The CPU performance gate uses ten parallel games: total synchronized compiled
-HSM time divided by the sum of their actual action counts must be below
-100 milliseconds per game-turn; below 50 milliseconds is preferred. Padded
-inactive slots do not increase that denominator. Report batch-call latency
-separately, and compare repeated identical workloads with the fixed baseline.
-Optimizations must preserve fixed-shape parallel JAX execution without
-per-game early exits. Persistent state and compiled scratch-buffer memory
-are measured separately from Python and compiler process memory.
+The CPU acceptance gate requires every measured warmed HSM call to take less
+than 100 milliseconds. Measure both selected-action and catalogue calls with
+all inputs ready before starting and all outputs ready before stopping.
+Compilation, raw authority advancement, and host report formatting are
+separate measurements. Include the fixed corpus workloads and focused cases
+for conditional responses, recipient inference, refusals, and simultaneous
+obligations. Report the maximum call duration; a mean over turns or games
+cannot conceal a failing turn. Ten-game corpus throughput remains a useful
+comparison, using only actual actions in its denominator.
+
+Persistent state must remain on the KB scale per game, and compiled runtime
+buffers must remain within the KB/MB range. Report actual persistent bytes and
+compiled argument, output, temporary, and alias buffer bytes separately from
+Python and compiler process memory. Compare identical workloads against the
+fixed baseline. Optimizations preserve fixed-shape parallel JAX execution
+without per-game early exits. These are acceptance requirements, not a claim
+that unmeasured changes satisfy them.
+
+The user deferred the runtime gate for the finesse changes after measured
+calls exceeded 100 milliseconds. The target remains; this change's completion
+does not claim it passed. Memory and behavioral checks still apply.
 
 Committed profiler corpora map entry `N` to Game Seed `N` for each topology.
 They must match plain Hanabi.live Deck Order, initial hands, Seat Order, and

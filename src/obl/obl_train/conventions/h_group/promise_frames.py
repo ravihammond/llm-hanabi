@@ -16,8 +16,11 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from obl.obl_train.conventions.h_group import copy_grounding
-from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import (
+    conditional_finesse,
+    copy_grounding,
+    hsm_types,
+)
 
 
 class AssignmentFrames(NamedTuple):
@@ -63,6 +66,7 @@ def gather_owner(values: jax.Array, owner: jax.Array) -> jax.Array:
     Returns:
         Data shaped [B, V, ...], selecting owner on the third axis.
     """
+    # Select the same modeled player from each aligned observer frame.
     batch_size, variant_count = values.shape[:2]
     batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     variant = jnp.arange(variant_count, dtype=jnp.int32)[None, :]
@@ -75,53 +79,123 @@ def gather_owner(values: jax.Array, owner: jax.Array) -> jax.Array:
 
 
 def _promise_capacity(
-    raw: hsm_types.PromiseProjection,
-    physical_domains: jax.Array,
-    outer: jax.Array,
-    distinct: jax.Array,
-    unreachable: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Count useful-card promises outside the two modeled hands.
-
-    Count the exact visible cards that already promise a useful copy, leaving
-    out both modeled hands. Subtract these counts from the one-useful-copy
-    limit. Reject cases with visible duplicates or with promised cards that
-    disagree with their allowed identities or the public board.
+    local, promised, physical_domains, outer, unreachable, modeled_owners
+):
+    """Count visible useful copies using each joint frame's own requirements.
 
     Args:
-        raw: Promise constraints with card fields shaped [B, V, P, H].
-        physical_domains: Exact physical identity masks shaped [B, P, H].
-        outer: Outer-observer indices shaped [B, V].
-        distinct: Different-outer-and-owner flags shaped [B, V, P].
-        unreachable: Publicly unusable identity masks shaped [B].
+        local: Allowed card identities [B, V, frame_owner, card_owner, H].
+        promised: Established useful-card flags with the same shape.
+        physical_domains: Exact visible identities [B, card_owner, H].
+        outer: Outer-observer seats [B, V].
+        unreachable: Publicly unusable identity masks [B].
+        modeled_owners: Absolute seats represented by the frame-owner axis [M].
 
     Returns:
-        A tuple (capacity, feasible, visible). Capacity and visible useful-copy
-        counts have shape [B, V, P, 25]; feasible has shape [B, V, P] and
-        rejects duplicate visible promises or promises contradicting
-        physical/public facts.
+        Remaining useful capacities, frame feasibility, and visible loads.
     """
-    exact = physical_domains[..., None] == hsm_types.IDENTITY_BITS
-    counts = jnp.sum(
-        raw.promised[..., None] & exact[:, None], axis=3, dtype=jnp.int8
+    # Each frame hides its two hands before counting any established supplier.
+    players = jnp.arange(physical_domains.shape[1])
+    outside = players[None, None, None, :] != outer[:, :, None, None]
+    outside &= (
+        players[None, None, None, :] != modeled_owners[None, None, :, None]
     )
-    total = jnp.sum(counts, axis=2, dtype=jnp.int8)
-    outer_counts = gather_owner(counts, outer)
-    visible = total[:, :, None] - outer_counts[:, :, None]
-    visible -= jnp.where(distinct[..., None], counts, jnp.int8(0))
-    physical_allowed = (raw.local_masks & physical_domains[:, None]) != 0
-    useful = (physical_domains[:, None] & unreachable[:, None, None, None]) == 0
-    invalid = raw.promised & ~(physical_allowed & useful)
-    invalid_by_owner = jnp.any(invalid, axis=3).astype(jnp.int8)
-    visible_invalid = jnp.sum(invalid_by_owner, axis=2, dtype=jnp.int8)
-    visible_invalid = (
-        visible_invalid[:, :, None]
-        - gather_owner(invalid_by_owner, outer)[:, :, None]
+    visible_cards = promised & outside[..., None]
+    physical = physical_domains[:, None, None]
+    exact = physical[..., None] == hsm_types.IDENTITY_BITS
+    visible = jnp.sum(
+        visible_cards[..., None] & exact, axis=(3, 4), dtype=jnp.int8
     )
-    visible_invalid -= jnp.where(distinct, invalid_by_owner, jnp.int8(0))
-    feasible = jnp.all(visible <= 1, axis=3) & (visible_invalid == 0)
-    capacity = jnp.maximum(jnp.int8(1) - visible, jnp.int8(0))
-    return capacity, feasible, visible
+
+    # A visible promise must agree with both its identity and the public board.
+    allowed = (local & physical) != 0
+    useful = (physical & unreachable[:, None, None, None, None]) == 0
+    invalid = jnp.any(visible_cards & ~(allowed & useful), axis=(3, 4))
+    feasible = jnp.all(visible <= 1, axis=-1) & ~invalid
+    return jnp.maximum(jnp.int8(1) - visible, jnp.int8(0)), feasible, visible
+
+
+def _frame_promises(state, raw, responses, omitted_card_ids):
+    """Compile frame-specific card constraints and stable useful-card flags.
+
+    Args:
+        state: Current stable hand-card references.
+        raw: Existing accepted promises shared by the observer's variants.
+        responses: Requirements inferred separately within each joint frame.
+        omitted_card_ids: Optional targets whose own requirements are omitted.
+
+    Returns:
+        Allowed masks and promise flags [B, V, frame_owner, card_owner, H],
+        plus stable promise flags [B, V, frame_owner, C].
+    """
+    # Only the sole supplier in this frame can add an unconditional promise.
+    hands = state.hand_card_ids
+    flat_cards = hands.reshape(hands.shape[0], -1)
+    required = conditional_finesse.required_card_masks(
+        flat_cards[:, None, None], responses
+    )
+    required = required.reshape(required.shape[:3] + hands.shape[1:])
+    enabled = required != 0
+    if omitted_card_ids is not None:
+        enabled &= (
+            hands[:, None, None] != omitted_card_ids[:, None, None, None, None]
+        )
+    local = raw.local_masks[:, :, None] & jnp.where(
+        enabled, required, hsm_types.FULL_IDENTITY_MASK
+    )
+    promised = raw.promised[:, :, None] | enabled
+
+    # Preserve these exact flags for future clues checking the same frame.
+    batch, variants, owners = promised.shape[:3]
+    stable = jnp.zeros(
+        (batch, variants, owners, hsm_types.MAX_CARDS), dtype=jnp.bool_
+    )
+    cards = jnp.where(flat_cards >= 0, flat_cards, hsm_types.MAX_CARDS)
+    stable = stable.at[
+        jnp.arange(batch)[:, None, None, None],
+        jnp.arange(variants)[None, :, None, None],
+        jnp.arange(owners)[None, None, :, None],
+        cards[:, None, None],
+    ].set(promised.reshape(batch, variants, owners, -1), mode="drop")
+    return local, promised, stable
+
+
+def _hidden_frame_values(values, outer, modeled_owners):
+    """Select the two hidden hands from already compiled frame constraints.
+
+    Args:
+        values: Per-hand constraints [B, V, frame_owner, card_owner, H].
+        outer: Outer-observer seats [B, V].
+        modeled_owners: Absolute seats represented by the frame-owner axis [M].
+
+    Returns:
+        Outer-hand then modeled-owner constraints shaped [B, V, M, 2H].
+    """
+    # Both hands read the same frame's promises, preserving its private view.
+    batch = jnp.arange(values.shape[0])[:, None, None]
+    variant = jnp.arange(values.shape[1])[None, :, None]
+    frame = jnp.arange(values.shape[2])[None, None, :]
+    outer_hand = values[batch, variant, frame, outer[..., None]]
+    owner_hand = values[batch, variant, frame, modeled_owners[None, None, :]]
+    return jnp.concatenate((outer_hand, owner_hand), axis=-1)
+
+
+def _owner_seats(raw, selected):
+    """Normalize the absolute owners represented by the retained frame rows.
+
+    Args:
+        raw: Promises retaining every physical hand in their player axis.
+        selected: Optional scalar or array of absolute modeled-owner seats.
+
+    Returns:
+        One-dimensional owner seats, defaulting to every player in seat order.
+    """
+    # Restrict modeled frames without dropping the other players' visible cards.
+    return (
+        jnp.arange(raw.local_masks.shape[2])
+        if selected is None
+        else jnp.atleast_1d(selected)
+    )
 
 
 def conditioned_frames(
@@ -133,6 +207,7 @@ def conditioned_frames(
     physical_domains: jax.Array,
     unreachable: jax.Array,
     omitted_card_ids: jax.Array | None = None,
+    modeled_owners: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Combine literal card possibilities with stored promises.
 
@@ -144,7 +219,7 @@ def conditioned_frames(
 
     Args:
         state: Current state whose first V observer variants match grid.
-        grid: Literal joint frames with domains shaped [B, V, P, 2H].
+        grid: Literal joint frames with domains shaped [B, V, M, 2H].
         literal: Exact literal grounding for the same frames.
         raw: Compiled promises with hand fields shaped [B, V, P, H].
         trash: Packed unusable identities broadcastable to [B, V, P].
@@ -152,41 +227,46 @@ def conditioned_frames(
         unreachable: Publicly unusable identity masks shaped [B].
         omitted_card_ids: Optional Stable Card IDs shaped [B]; remove an omitted
             outer-hand card's guard restriction. Negative IDs omit nothing.
+        modeled_owners: Absolute seats for the M retained frame rows. None
+            selects every player in seat order; a scalar selects one frame.
 
     Returns:
-        A tuple (domains, promised, capacities, minimums, visible_feasible).
-        Domains and promise flags have shape [B, V, P, 2H]; useful-copy
-        capacities and lower bounds have shape [B, V, P, 25]; visible
-        feasibility has shape [B, V, P]. Caller-owned state and constraints
+        A tuple (domains, promised, capacities, minimums, visible_feasible,
+        responses, stable_promised), including paired conditional responses and
+        stable useful-card flags for each joint frame.
+        Domains and promise flags have shape [B, V, M, 2H]; useful-copy
+        capacities and lower bounds have shape [B, V, M, 25]; visible
+        feasibility has shape [B, V, M]. Caller-owned state and constraints
         remain unchanged.
     """
-    batch_size, variants, owners = grid.owner_cards.shape[:3]
-    outer = state.variant_outer[:, :variants]
-    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    variant = jnp.arange(variants, dtype=jnp.int32)[None, :]
-    safe_outer = jnp.clip(outer.astype(jnp.int32), 0, owners - 1)
-    outer_local = raw.local_masks[batch, variant, safe_outer]
-    guards = state.variant_guard_masks[:, :variants]
-    if omitted_card_ids is not None:
-        target = grid.outer_cards[:, :, 0] == omitted_card_ids[:, None, None]
-        target &= omitted_card_ids[:, None, None] >= 0
-        guards = jnp.where(target, hsm_types.FULL_IDENTITY_MASK, guards)
-    outer_local &= guards
-    outer_local = jnp.broadcast_to(
-        outer_local[:, :, None], grid.outer_cards.shape
+    modeled_owners = _owner_seats(raw, modeled_owners)
+    domains, promised, safe_outer = _frame_restrictions(
+        state, grid, literal, raw, trash, omitted_card_ids, modeled_owners
     )
-    local = jnp.concatenate((outer_local, raw.local_masks), axis=-1)
-    outer_promised = raw.promised[batch, variant, safe_outer]
-    outer_promised = jnp.broadcast_to(
-        outer_promised[:, :, None], grid.outer_cards.shape
+    responses = conditional_finesse.project_pending(
+        state, grid, domains, physical_domains
     )
-    promised = jnp.concatenate((outer_promised, raw.promised), axis=-1)
-    eligible = literal.identity_masks & local
-    domains = eligible & jnp.where(
-        promised, ~trash[..., None], jnp.bitwise_not(jnp.uint32(0))
+    local, frame_promised, stable_promised = _frame_promises(
+        state, raw, responses, omitted_card_ids
     )
+    # Reuse the compiled hands instead of matching their cards to routes again.
+    hidden_local = _hidden_frame_values(local, safe_outer, modeled_owners)
+    domains &= jnp.where(
+        grid.valid, hidden_local, hsm_types.FULL_IDENTITY_MASK
+    )
+    promised |= (
+        _hidden_frame_values(frame_promised, safe_outer, modeled_owners)
+        & grid.valid
+    )
+
+    # Visible and hidden promises must charge the same established useful cards.
     promise_capacities, visible_feasible, visible = _promise_capacity(
-        raw, physical_domains, safe_outer, grid.distinct, unreachable
+        local,
+        frame_promised,
+        physical_domains,
+        safe_outer,
+        unreachable,
+        modeled_owners,
     )
     promise_minimums = jnp.maximum(
         raw.promise_minimums[:, :, None] - visible, jnp.int8(0)
@@ -197,4 +277,56 @@ def conditioned_frames(
         promise_capacities,
         promise_minimums,
         visible_feasible,
+        responses,
+        stable_promised,
     )
+
+
+def _frame_restrictions(
+    state, grid, literal, raw, trash, omitted_card_ids, modeled_owners
+):
+    """Combine existing promises and observer guards in each joint hand frame.
+
+    Args:
+        state: Current observer seats and hand guards.
+        grid: Joint observer-owner assignment geometry.
+        literal: Exact literal support on those frame positions.
+        raw: Existing unconditional hand promises.
+        trash: Identities unavailable as useful copies.
+        omitted_card_ids: Optional targets exempt from their own guard.
+        modeled_owners: Absolute seats represented by the frame-owner axis [M].
+
+    Returns:
+        Restricted domains, useful-card flags, and outer-observer coordinates.
+    """
+    # Put the outer observer's restrictions beside the modeled owner's hand.
+    batch_size, variants = grid.owner_cards.shape[:2]
+    outer = state.variant_outer[:, :variants]
+    batch = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    variant = jnp.arange(variants, dtype=jnp.int32)[None, :]
+    safe_outer = jnp.clip(
+        outer.astype(jnp.int32), 0, raw.local_masks.shape[2] - 1
+    )
+    outer_local = raw.local_masks[batch, variant, safe_outer]
+    guards = state.variant_guard_masks[:, :variants]
+    if omitted_card_ids is not None:
+        target = grid.outer_cards[:, :, 0] == omitted_card_ids[:, None, None]
+        target &= omitted_card_ids[:, None, None] >= 0
+        guards = jnp.where(target, hsm_types.FULL_IDENTITY_MASK, guards)
+    outer_local &= guards
+    outer_local = jnp.broadcast_to(
+        outer_local[:, :, None], grid.outer_cards.shape
+    )
+    owner_local = jnp.take(raw.local_masks, modeled_owners, axis=2)
+    local = jnp.concatenate((outer_local, owner_local), axis=-1)
+    outer_promised = raw.promised[batch, variant, safe_outer]
+    outer_promised = jnp.broadcast_to(
+        outer_promised[:, :, None], grid.outer_cards.shape
+    )
+    owner_promised = jnp.take(raw.promised, modeled_owners, axis=2)
+    promised = jnp.concatenate((outer_promised, owner_promised), axis=-1)
+    eligible = literal.identity_masks & local
+    domains = eligible & jnp.where(
+        promised, ~trash[..., None], jnp.bitwise_not(jnp.uint32(0))
+    )
+    return domains, promised, safe_outer

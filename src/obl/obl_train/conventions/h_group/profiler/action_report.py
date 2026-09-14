@@ -49,6 +49,7 @@ def _action_description(
         A reader-facing label naming the hand slot or clue and its
         recipient.
     """
+    # Card actions name their slot; clue actions also need a recipient.
     if action_id < topology.hand_size:
         return f"Discard card {action_id}"
     if action_id < 2 * topology.hand_size:
@@ -83,6 +84,7 @@ def _status(label: str, established: bool | None) -> dict[str, Any]:
     Returns:
         A Python dictionary with label and established keys.
     """
+    # Leave unresolved facts intact so the renderer can distinguish them.
     return {"label": label, "established": established}
 
 
@@ -103,6 +105,7 @@ def _discard_explanations(
     Returns:
         A tuple of Target and Checks rows, each containing heading and facts.
     """
+    # Keep the discard's target facts separate from checks on its timing.
     return (
         {
             "heading": "Target",
@@ -156,13 +159,16 @@ def _play_explanation(
         A Meaning row with Direct, Prompt, Finesse, and Good Touch status
         facts.
     """
+    # Read the card's meaning even when another obligation blocks this play.
     slot = action_id - hand_size
     ready = evidence.ready_masks[0, acting_seat, slot]
     facts = (
         _status("Direct", bool(ready[0])),
         _status("Prompt", bool(ready[1])),
         _status("Finesse", bool(ready[2])),
-        _status("Good Touch", bool(evidence.good_touch_playable[0, action_id])),
+        _status(
+            "Good Touch", bool(evidence.good_touch_playable[0, action_id])
+        ),
     )
     return {"heading": "Meaning", "facts": facts}
 
@@ -197,6 +203,7 @@ def _action_explanations(
         Relationships contain Direct, Prompt, and Finesse clue facts; plays
         and discards return an empty relationships tuple.
     """
+    # Reuse the recorded facts through the builder for this action's kind.
     if action_id < topology.hand_size:
         return (
             _discard_explanations(action_id, evidence),
@@ -247,6 +254,7 @@ def _clue_focus(
         A label dictionary naming the focus slot and its physical card
         identity. The overlay is used only for presentation.
     """
+    # Locate the clue's recipient before reading its retained focus slot.
     color_start = 2 * topology.hand_size
     rank_start = color_start + 5 * (topology.num_players - 1)
     base = color_start if action_id < rank_start else rank_start
@@ -281,6 +289,7 @@ def _clue_checks(
         A tuple of labeled status dictionaries in Good Touch, Save
         Principle, and Minimum Value order.
     """
+    # Present the clue checks in the same order for every recipient.
     return (
         _status(
             "Good Touch",
@@ -322,6 +331,7 @@ def _clue_explanations(
         Meaning, Play via, and Checks rows; relationships are the same
         Direct, Prompt, and Finesse facts included in Play via.
     """
+    # Build connection facts once for both the explanation and structured row.
     relationships = tuple(
         _status(label, bool(getattr(evidence, field)[0, action_id]))
         for label, field in (
@@ -392,6 +402,7 @@ def action_rows(
         existing calculation is copied into Python values without checking
         the actions again.
     """
+    # Transfer the saved catalogue once, then arrange its legal rows for readers.
     result = jax.device_get(profiled.result)
     evidence = jax.device_get(profiled.evidence)
     legal_host = np.asarray(legal, dtype=bool)
@@ -443,6 +454,7 @@ def _action_evidence(
         A dictionary of discard, clue, overflow, and Minimum Value facts for
         the selected action, suitable for the structured Python report.
     """
+    # Copy action-specific facts before adding the shared boundary facts.
     flags = {
         field: bool(getattr(evidence, field)[0, action_id])
         for field in (
@@ -501,6 +513,9 @@ def _action_row(
     """
     rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
     rule_violations = tuple(map(bool, evidence.rule_violations[0, action_id]))
+    finesse_blocked = rule_violations[
+        int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
+    ]
     explanations, relationships = _action_explanations(
         action_id,
         evidence,
@@ -509,6 +524,11 @@ def _action_row(
         topology=topology,
         authority_hands=authority_hands,
     )
+    # Preserve the action's meaning, then explain why the finesse takes priority.
+    if finesse_blocked:
+        explanations += (
+            {"heading": "Blocked", "facts": (_status("Finesse", True),)},
+        )
     return {
         "action_id": action_id,
         "description": _action_description(
@@ -519,6 +539,7 @@ def _action_row(
         ),
         "follows": bool(result.follows[0, action_id]),
         "violations": bool(result.violations[0, action_id]),
+        "finesse_blocked": finesse_blocked,
         **_action_evidence(evidence, action_id),
         "rule_follows": rule_follows,
         "rule_violations": rule_violations,

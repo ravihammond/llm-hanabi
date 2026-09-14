@@ -138,12 +138,13 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
         report: Completed boundary report containing JSON-ready values.
 
     Returns:
-        A dictionary with schema hsm-profiler-boundary-v8, workload
+        A dictionary with schema hsm-profiler-boundary-v9, workload
         boundary_inspection, and a deep-copied result mapping suitable for
         JSON encoding.
     """
+    # Publish a separate copy so consumers cannot mutate the inspected report.
     return {
-        "schema": "hsm-profiler-boundary-v8",
+        "schema": "hsm-profiler-boundary-v9",
         "workload": "boundary_inspection",
         "result": dataclasses.asdict(report),
     }
@@ -164,6 +165,7 @@ def structured_rollout(report: RolloutReport) -> dict[str, Any]:
         selected_rollout_timing, and a deep-copied result mapping suitable
         for JSON encoding.
     """
+    # Copy nested results so serialized timing data cannot mutate the report.
     return {
         "schema": "hsm-profiler-selected-rollout-v2",
         "workload": "selected_rollout_timing",

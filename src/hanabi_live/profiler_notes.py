@@ -12,16 +12,21 @@ def format_card_note(belief: dict[str, Any]) -> str:
     Returns:
         Exact compact candidates, optionally carrying the finesse marker.
     """
+    # A definite trash verdict already supplies the complete ordinary note.
     if belief["known_trash"]:
         return "trash"
+
+    # Conditional explanations do not establish playable card candidates.
     identity_mask = 0
     finesse = False
     for note in belief["notes"]:
-        if note["label"] in {"Grounded", "Trash"}:
+        if "condition" in note or note["label"] in {"Grounded", "Trash"}:
             continue
         mask = int(note["identity_mask"])
         identity_mask |= mask
         finesse |= note["label"] == "Finesse" and mask != 0
+
+    # Export the remaining established meanings through the existing syntax.
     candidates = format_identity_mask(identity_mask)
     if not candidates:
         return ""
@@ -37,6 +42,7 @@ def format_identity_mask(identity_mask: int) -> str:
     Returns:
         Comma-separated rank groups, with HSM white displayed as purple.
     """
+    # Read one rank at a time so matching colors stay together in the note.
     groups = []
     for rank_index in range(5):
         colors = "".join(
