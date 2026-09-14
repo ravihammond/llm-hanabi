@@ -36,9 +36,48 @@ async function controllerState(page) {
       shadowing: state?.shadowing,
       controller: state?.unifiedController,
       replayActive: state?.replay?.active,
+      displayedBoundary: state?.replay?.active
+        ? state.replay.segment : state?.unifiedController?.liveBoundary,
+      retainedBoundary: state?.ongoingGame?.turn?.segment,
       canvasCount: document.querySelectorAll("#game canvas").length,
     };
   });
+}
+
+async function giveRankClue(page) {
+  const request = await page.evaluate(() => {
+    const state = globalThis.state;
+    const controller = state.unifiedController;
+    const actor = controller.currentTurnSeat;
+    const target = (actor + 1) % state.metadata.playerNames.length;
+    const card = state.ongoingGame.deck[state.ongoingGame.hands[target][0]];
+    const elements = globalThis.globals.elements;
+    elements.clueTargetButtonGroup.list
+      .find((button) => button.targetPlayerIndex === target).fire("click");
+    elements.rankClueButtons
+      .find((button) => button.clue.value === card.rank).fire("click");
+    return {
+      tableID: globalThis.globals2.tableID,
+      type: 3,
+      target,
+      value: card.rank,
+      expectedActorSeat: actor,
+      expectedLiveBoundary: controller.liveBoundary,
+      expectedProjectionRevision: controller.projectionRevision,
+    };
+  });
+  await page.waitForFunction(() => Date.now() - globalThis.globals.UIClickTime >= 1000);
+  await page.evaluate(() => globalThis.globals.elements.giveClueButton.fire("click"));
+  await page.waitForFunction(
+    ({ expectedLiveBoundary }) => (
+      globalThis.state.unifiedController.liveBoundary === expectedLiveBoundary + 1
+      && globalThis.state.unifiedController.viewedSeat
+        === globalThis.state.unifiedController.currentTurnSeat
+    ),
+    request,
+    { timeout: 15_000 },
+  );
+  return request;
 }
 
 async function selectPerspective(page, viewedSeat) {
@@ -129,6 +168,8 @@ try {
   assert(initial.playing === false && initial.shadowing === true, "Unified session was disguised as a player.");
   assert(initial.controller.protocolCapability === "unified_manual_v1", "Unified capability was not negotiated.");
   assert(initial.controller.capabilities.canAct === true, "Initial current-turn projection could not act.");
+  await page.evaluate(() => globalThis.globals.elements.replayButton.fire("click"));
+  assert((await controllerState(page)).replayActive === true, "Replay did not open before the first move.");
 
   const hover = await page.evaluate(() => {
     const frame = globalThis.globals.elements.nameFrames[2];
@@ -143,7 +184,9 @@ try {
   assert(hover.handCursor && hover.fill === "#ffdf00", `Cathy hover was not interactive: ${JSON.stringify(hover)}`);
 
   const cathy = await selectPerspective(page, 2);
-  assert(cathy.controller.selectedBoundary === cathy.controller.liveBoundary, "Perspective selection moved the history boundary.");
+  assert(cathy.replayActive === true, "A projection refresh closed Replay at the live boundary.");
+  await page.evaluate(() => globalThis.globals.elements.replayExitButton.fire("click"));
+  assert(cathy.displayedBoundary === cathy.controller.liveBoundary, "Perspective selection moved the history boundary.");
   assert(cathy.controller.capabilities.canAct === false, "Off-turn Cathy projection could act.");
   const privacy = await page.evaluate(() => {
     const state = globalThis.state;
@@ -159,55 +202,33 @@ try {
   assert(privacy.hidden && privacy.visible, `Server projection leaked or over-scrubbed cards: ${JSON.stringify(privacy)}`);
 
   const activeSeat = cathy.controller.currentTurnSeat;
-  const active = await selectPerspective(page, activeSeat);
-  const action = await page.evaluate(() => {
-    const state = globalThis.state;
-    const controller = state.unifiedController;
-    const actor = controller.currentTurnSeat;
-    const target = (actor + 1) % state.metadata.playerNames.length;
-    const targetCard = state.ongoingGame.hands[target]
-      .map((order) => state.ongoingGame.deck[order])
-      .find((card) => card.rank >= 1);
-    if (!targetCard) {
-      throw new Error("No visible target card was available for a rank clue.");
-    }
-    return {
-      tableID: globalThis.globals2.tableID,
-      type: 3,
-      target,
-      value: targetCard.rank,
-      expectedActorSeat: actor,
-      expectedLiveBoundary: controller.liveBoundary,
-      expectedProjectionRevision: controller.projectionRevision,
-    };
-  });
-  await page.evaluate((request) => globalThis.globals2.conn.send("action", request), action);
-  await page.waitForFunction(
-    ({ revision, actor }) => (
-      globalThis.state.unifiedController.projectionRevision > revision
-      && globalThis.state.unifiedController.currentTurnSeat !== actor
-      && globalThis.state.unifiedController.viewedSeat
-        === globalThis.state.unifiedController.currentTurnSeat
-    ),
-    { revision: active.controller.projectionRevision, actor: action.expectedActorSeat },
-    { timeout: 15_000 },
-  );
+  await selectPerspective(page, activeSeat);
+  const action = await giveRankClue(page);
+  await giveRankClue(page);
+  await giveRankClue(page);
   const followed = await controllerState(page);
-  assert(followed.controller.liveBoundary === 1, `Accepted action did not advance the live boundary: ${JSON.stringify(followed)}`);
+  assert(followed.controller.liveBoundary === 3, `Accepted actions did not advance the live boundary: ${JSON.stringify(followed)}`);
   assert(followed.controller.capabilities.canAct === true, "Automatic turn following did not restore action capability.");
 
+  await page.keyboard.down("ArrowLeft");
+  await page.keyboard.down("ArrowLeft");
+  await page.keyboard.up("ArrowLeft");
+  const repeated = await controllerState(page);
+  assert(repeated.displayedBoundary === 1, "Repeated Left did not move 3 → 2 → 1 locally.");
+  assert(repeated.controller.projectionRevision === followed.controller.projectionRevision, "Local navigation requested a projection.");
+  assert(repeated.retainedBoundary === 3, "Moving backward discarded retained history.");
   await page.keyboard.press("ArrowLeft");
   await page.waitForFunction(
-    () => globalThis.state.unifiedController?.selectedBoundary === 0,
+    () => globalThis.state.replay.segment === 0,
     null,
     { timeout: 15_000 },
   );
   const rewound = await controllerState(page);
   assert(rewound.replayActive === true, "Unified replay navigation did not enter history mode.");
   const historicalCathy = await selectPerspective(page, 2);
-  assert(historicalCathy.controller.selectedBoundary === 0, "Cathy selection lost the shared history boundary.");
-  assert(historicalCathy.controller.liveBoundary === 1, "Perspective selection changed the authoritative game boundary.");
-  assert(historicalCathy.controller.capabilities.canAct === false, "Historical projection exposed actions.");
+  assert(historicalCathy.displayedBoundary === 0, "Cathy selection lost the shared history boundary.");
+  assert(historicalCathy.controller.liveBoundary === 3, "Perspective selection changed the authoritative game boundary.");
+  assert(historicalCathy.retainedBoundary === 3, "Seat selection did not retain history through live.");
 
   const noteRequest = await page.evaluate(() => {
     const state = globalThis.state;
@@ -232,21 +253,23 @@ try {
     },
     { timeout: 15_000 },
   );
+  assert((await controllerState(page)).displayedBoundary === 0, "Background note update moved the local cursor.");
   const aliceNotes = await selectPerspective(page, 0);
   const aliceNote = await page.evaluate((order) => globalThis.state.notes.ourNotes[order]?.text ?? "", noteRequest.order);
   assert(aliceNote === "", `Cathy note leaked into Alice's projection: ${aliceNote}`);
   const cathyNotes = await selectPerspective(page, 2);
   const restoredNote = await page.evaluate((order) => globalThis.state.notes.ourNotes[order]?.text ?? "", noteRequest.order);
   assert(restoredNote === "Cathy-only note", `Cathy note was not persistent: ${restoredNote}`);
-  assert(cathyNotes.controller.selectedBoundary === aliceNotes.controller.selectedBoundary, "Note projection switching moved history.");
+  assert(cathyNotes.displayedBoundary === aliceNotes.displayedBoundary, "Note projection switching moved history.");
 
   await page.keyboard.press("End");
   await page.waitForFunction(
-    () => globalThis.state.unifiedController.selectedBoundary === globalThis.state.unifiedController.liveBoundary,
+    () => !globalThis.state.replay.active,
     null,
     { timeout: 15_000 },
   );
   const liveAgain = await controllerState(page);
+  assert(liveAgain.displayedBoundary === 3 && liveAgain.controller.viewedSeat === 2, "Returning live changed seats or lost retained history.");
   const turnOwner = await selectPerspective(page, liveAgain.controller.currentTurnSeat);
   assert(turnOwner.controller.capabilities.canAct === true, "Returning to the turn owner did not enable actions.");
 
