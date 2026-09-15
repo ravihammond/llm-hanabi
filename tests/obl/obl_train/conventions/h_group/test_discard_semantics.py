@@ -806,8 +806,13 @@ def test_reported_opening_requires_a_valuable_action(reported_boundaries):
     assert report.hsm_call_count == 1
     assert not report.existing_capacity_overflow
     document = report_lib.structured_boundary(report)
-    assert document["schema"] == "hsm-profiler-boundary-v9"
-    for action in document["result"]["actions"][:4]:
+    assert document["schema"] == "hsm-profiler-boundary-v10"
+    snapshot = document["result"]["snapshot"]
+    assert snapshot["early_game_active"] is True
+    assert snapshot["actions_available"] is True
+    for action in report.actions[:4]:
+        canonical = snapshot["actions"][action["action_id"]]
+        assert all(action[key] == value for key, value in canonical.items())
         assert action["early_game_active"] is True
         assert action["actions_available"] is True
         assert "early_game_blocked" not in action
@@ -851,12 +856,17 @@ def test_reported_discard_boundaries_are_consistent(
     """
     # Compare each discard with its phase and availability facts.
     report = reported_boundaries[turn]
-    actions = report_lib.structured_boundary(report)["result"]["actions"]
+    snapshot = report_lib.structured_boundary(report)["result"]["snapshot"]
+    assert snapshot["early_game_active"] is early_game
+    assert snapshot["actions_available"] is actions_available
+    actions = report.actions
     discards = [action for action in actions if action["action_id"] < 4]
     assert len(discards) == 4
     early_blocked = early_game and actions_available
     checks = ["Trash before chop", "Early game", "Actions available"]
     for action in discards:
+        canonical = snapshot["actions"][action["action_id"]]
+        assert all(action[key] == value for key, value in canonical.items())
         selected_chop = action["action_id"] == chop
         explanations = action["explanations"]
         assert [row["heading"] for row in explanations] == ["Target", "Checks"]

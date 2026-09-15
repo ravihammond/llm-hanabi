@@ -53,6 +53,7 @@ class BoundaryReport:
         hsm_call_count: Number of catalogue classification calls in the
             report.
         timings: Profiling-stage durations in seconds.
+        snapshot: Canonical semantic values before any presentation.
     """
 
     run_seed: int
@@ -80,6 +81,7 @@ class BoundaryReport:
     legal_action_count: int
     hsm_call_count: int
     timings: dict[str, float]
+    snapshot: dict[str, Any]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -138,15 +140,19 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
         report: Completed boundary report containing JSON-ready values.
 
     Returns:
-        A dictionary with schema hsm-profiler-boundary-v9, workload
+        A dictionary with schema hsm-profiler-boundary-v10, workload
         boundary_inspection, and a deep-copied result mapping suitable for
         JSON encoding.
     """
     # Publish a separate copy so consumers cannot mutate the inspected report.
+    document = dataclasses.asdict(report)
+    # Terminal rows are derived views, not a second serialized semantic format.
+    for field in ("beliefs", "actions", "authority_hands", "game_state_rows"):
+        del document[field]
     return {
-        "schema": "hsm-profiler-boundary-v9",
+        "schema": "hsm-profiler-boundary-v10",
         "workload": "boundary_inspection",
-        "result": dataclasses.asdict(report),
+        "result": document,
     }
 
 

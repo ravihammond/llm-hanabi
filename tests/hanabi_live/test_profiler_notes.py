@@ -1,48 +1,40 @@
-"""Compact ordinary notes from the profiler's reported identity candidates."""
+"""Compact ordinary notes from the profiler's canonical identity sets."""
 
 import pytest
 
 
 @pytest.mark.parametrize(
-    ("notes", "expected"),
+    ("meanings", "expected"),
     [
-        ([{"label": "Grounded", "identity_mask": 33554431}], ""),
-        ([{"label": "Good Touch", "identity_mask": 1082401}], "rygpb1"),
-        ([{"label": "Good Touch", "identity_mask": 1081377}], "rypb1"),
-        ([{"label": "Good Touch", "identity_mask": 65}], "r1,y2"),
-        ([{"label": "Trash", "identity_mask": 1024}], ""),
-        ([{"label": "Finesse", "identity_mask": 33}], "[f] [ry1]"),
+        ({}, ""),
+        ({"good_touch": ["R1", "Y1", "G1", "W1", "B1"]}, "rygpb1"),
+        ({"good_touch": ["R1", "Y1", "W1", "B1"]}, "rypb1"),
+        ({"good_touch": ["R1", "Y2"]}, "r1,y2"),
+        ({"trash": ["G1"]}, ""),
+        ({"finesse": ["R1", "Y1"]}, "[f] [ry1]"),
         (
-            [
-                {"label": "Good Touch", "identity_mask": 33},
-                {"label": "Play", "identity_mask": 1},
-            ],
+            {"good_touch": ["R1", "Y1"], "play": ["R1"]},
             "ry1",
         ),
-        ([{"label": "Future positive meaning", "identity_mask": 32768}], "p1"),
+        ({"future_positive_meaning": ["W1"]}, "p1"),
         (
-            [
-                {"label": "Good Touch", "identity_mask": 1},
-                {"label": "Play", "identity_mask": 64},
-                {"label": "Finesse", "identity_mask": 0},
-            ],
+            {"good_touch": ["R1"], "play": ["Y2"], "finesse": []},
             "r1,y2",
         ),
     ],
 )
-def test_reported_candidates_become_compact_card_notes(
-    notes, expected
-) -> None:
+def test_reported_candidates_become_compact_card_notes(meanings, expected) -> None:
     """Preserve the report's exact alternatives without extra interpretation.
 
     Args:
-        notes: Established profiler meanings attached to one card.
+        meanings: Established profiler meanings attached to one card.
         expected: Their compact ordinary-note representation.
     """
     from hanabi_live.profiler_notes import format_card_note
 
-    # Established meanings share one union before the compact note is printed.
-    assert format_card_note({"notes": notes, "known_trash": False}) == expected
+    # Grounded possibilities stay separate from the union of established meanings.
+    card = {"grounded": ["R1", "Y2"], "meanings": meanings, "known_trash": False}
+    assert format_card_note(card) == expected
 
 
 def test_known_trash_overrides_candidates_and_finesse() -> None:
@@ -54,30 +46,29 @@ def test_known_trash_overrides_candidates_and_finesse() -> None:
         format_card_note(
             {
                 "known_trash": True,
-                "notes": [{"label": "Finesse", "identity_mask": 33}],
+                "meanings": {"finesse": ["R1", "Y1"]},
             }
         )
         == "trash"
     )
 
 
-@pytest.mark.parametrize("established_mask", [0, 64])
+@pytest.mark.parametrize("established", [[], ["Y2"]])
 def test_conditional_finesse_does_not_become_an_ordinary_note(
-    established_mask: int,
+    established: list[str],
 ) -> None:
     """Keep waiting explanations out of ordinary card candidates.
 
     Args:
-        established_mask: An independent established Play identity, if present.
+        established: An independent established Play identity, if present.
     """
     from hanabi_live.profiler_notes import format_card_note
 
     # R1 remains conditional on another card's response and is not a promise.
-    notes = [
+    conditions = [
         {
-            "label": "Conditional Finesse",
-            "identity_mask": 1,
-            "possibilities": "R1",
+            "meaning": "finesse",
+            "identities": ["R1"],
             "condition": {
                 "kind": "non_response",
                 "card_id": 17,
@@ -85,9 +76,12 @@ def test_conditional_finesse_does_not_become_an_ordinary_note(
                 "hand_slot": 3,
             },
         },
-        {"label": "Play", "identity_mask": established_mask},
     ]
 
     # A separate established identity still survives the ordinary-note export.
-    expected = "y2" if established_mask else ""
-    assert format_card_note({"notes": notes, "known_trash": False}) == expected
+    card = {
+        "meanings": {"play": established},
+        "conditions": conditions,
+        "known_trash": False,
+    }
+    assert format_card_note(card) == ("y2" if established else "")

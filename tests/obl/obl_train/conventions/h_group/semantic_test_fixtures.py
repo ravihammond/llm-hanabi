@@ -28,6 +28,35 @@ project_views = jax.jit(
 )
 
 
+def double_chop_twos() -> tuple[h_group.HSM, object, object]:
+    """Build two yellow-two chops with different side-card knowledge.
+
+    Returns:
+        The HSM, batched authority, and convention state for clean and
+        necessary side-Bad-Touch Save comparisons.
+    """
+    # Both recipients hold a yellow two followed by a red two, while only Bob
+    # has an existing literal clue on that red side card.
+    authority = authority_boundary(
+        3,
+        {
+            0: (0, 5, 10, 15, 20),
+            1: (6, 1, 2, 13, 19),
+            2: (6, 1, 12, 18, 24),
+        },
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    known_r2 = jax.nn.one_hot(1, 25, dtype=jnp.float32)
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, 1, 1].set(known_r2),
+        ranks_revealed=authority.ranks_revealed.at[0, 1, 1, 1].set(1),
+    )
+
+    # Initialize the same authority facts before either clue is inspected.
+    return machine, authority, machine.initialize(authority)
+
+
 def selected_turn(state, authority, action_ids, *, num_players):
     """Advance a real engine turn and its matching HSM state together.
 

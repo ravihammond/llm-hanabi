@@ -19,31 +19,20 @@ import jax.numpy as jnp
 import numpy as np
 
 from obl.obl_train import hanabi_render
-from obl.obl_train.conventions.h_group import authority as authority_lib
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import profiler_evidence
-from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group.profiler import action_report
 from obl.obl_train.conventions.h_group.profiler import compilation
 from obl.obl_train.conventions.h_group.profiler import configuration
 from obl.obl_train.conventions.h_group.profiler import report
+from obl.obl_train.conventions.h_group.profiler import snapshot as snapshot_lib
+from obl.obl_train.conventions.h_group.profiler import snapshot_display
 from obl.obl_train.conventions.h_group.profiler import runtime as runtime_lib
 
 __all__ = ["inspect_boundary"]
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
-_CARD_NOTE_LABELS = (
-    (hsm_types.CardNoteKind.GROUNDED, "Grounded"),
-    (hsm_types.CardNoteKind.GOOD_TOUCH, "Good Touch"),
-    (hsm_types.CardNoteKind.PLAY, "Play"),
-    (hsm_types.CardNoteKind.PROMPT, "Prompt"),
-    (hsm_types.CardNoteKind.FINESSE, "Finesse"),
-    (hsm_types.CardNoteKind.FIVE_SAVE, "5 Save"),
-    (hsm_types.CardNoteKind.TWO_SAVE, "2 Save"),
-    (hsm_types.CardNoteKind.CRITICAL_SAVE, "Critical Save"),
-    (hsm_types.CardNoteKind.TRASH, "Trash"),
-)
 
 
 def batch(value: Any) -> Any:
@@ -157,38 +146,82 @@ def replay_prefix(
         ValueError: An action is illegal or the prefix continues after
             terminal.
     """
-    # Advance each real action through authority before updating its HSM state.
-    step = environment.step_env if authority_step is None else authority_step
-    for index, action_id in enumerate(actions):
-        turn = int(authority_state.turn)
-        if bool(authority_state.terminal):
-            raise ValueError("preset action prefix continues after terminal")
-        _, acting_roster, legal = acting_legal(environment, authority_state)
-        if not 0 <= action_id < environment.num_moves or not bool(
-            legal[action_id]
-        ):
-            raise ValueError(
-                f"preset action {action_id} is illegal at turn {turn}"
-            )
-        rng, step_key = jax.random.split(rng)
-        _, after, _, done, _ = step(
-            step_key,
-            authority_state,
-            environment_actions(environment, acting_roster, action_id),
+    # Use the same accepted-action operation as the incremental runtime.
+    for action_id in actions:
+        authority_state, update, rng = advance_action(
+            environment, selected_step, authority_state, hsm_state,
+            action_id, rng, authority_step,
         )
-        update = selected_step(
-            hsm_state,
-            batch(authority_state),
-            batch(after),
-            jnp.asarray([action_id], dtype=jnp.int32),
-            jnp.ones((1,), dtype=jnp.bool_),
-            jnp.zeros((1,), dtype=jnp.bool_),
-        )
-        hsm_state = jax.block_until_ready(update.next_state)
-        authority_state = after
-        if bool(done["__all__"]) and index + 1 != len(actions):
-            raise ValueError("preset action prefix continues after terminal")
+        hsm_state = update.next_state
     return authority_state, hsm_state, rng
+
+
+def advance_action(
+    environment: Any,
+    selected_step: Callable[..., hsm_types.HSMUpdate],
+    authority_state: Any,
+    hsm_state: hsm_types.HSMState,
+    action_id: int,
+    rng: jax.Array,
+    authority_step: Callable[..., Any] | None = None,
+) -> tuple[Any, hsm_types.HSMUpdate, jax.Array]:
+    """Apply one authority-legal action and retain its selected HSM verdict.
+
+    Args:
+        environment: Hanabi authority with roster-indexed action dictionaries.
+        selected_step: Shared compiled or direct selected-action HSM operation.
+        authority_state: Current unbatched authority before this action.
+        hsm_state: Matching current HSM state with batch width one.
+        action_id: Real non-NOOP Canonical Action ID to apply.
+        rng: Runtime random key for the authority transition.
+        authority_step: Reusable compiled authority operation when available.
+
+    Returns:
+        New authority, the complete selected update, and the next random key.
+
+    Raises:
+        ValueError: The action is illegal, NOOP, or follows game-over.
+    """
+    # Reject invalid history before either authority or convention state advances.
+    if bool(authority_state.terminal):
+        raise ValueError("preset action prefix continues after terminal")
+    _, roster, legal = acting_legal(environment, authority_state)
+    if (
+        isinstance(action_id, bool)
+        or not isinstance(action_id, (int, np.integer))
+        or not 0 <= action_id < environment.num_moves - 1
+        or not bool(legal[action_id])
+    ):
+        raise ValueError(
+            f"preset action {action_id} is illegal or NOOP at turn "
+            f"{int(authority_state.turn)}"
+        )
+
+    # Authority accepts the action first; convention violations still advance.
+    rng, step_key = jax.random.split(rng)
+    step = environment.step_env if authority_step is None else authority_step
+    _, after, _, _, _ = step(
+        step_key, authority_state, environment_actions(environment, roster, action_id)
+    )
+    update = jax.block_until_ready(selected_step(
+        hsm_state, batch(authority_state), batch(after),
+        jnp.asarray([action_id], dtype=jnp.int32),
+        jnp.ones((1,), dtype=jnp.bool_), jnp.zeros((1,), dtype=jnp.bool_),
+    ))
+    return after, update, rng
+
+
+def measurement_time(enabled: bool) -> float:
+    """Read the profiler clock only when measurements were requested.
+
+    Args:
+        enabled: Whether this operation belongs to a measured profiler workload.
+
+    Returns:
+        The current measurement time, or zero without consulting the clock.
+    """
+    # Capture and verification share the runtime without collecting measurements.
+    return time.perf_counter() if enabled else 0.0
 
 
 def compile_and_run_catalogue(
@@ -201,6 +234,7 @@ def compile_and_run_catalogue(
     compiled: (
         Callable[..., profiler_evidence.ProfiledClassification] | None
     ) = None,
+    measure: bool = True,
 ) -> tuple[
     profiler_evidence.ProfiledClassification,
     float,
@@ -222,6 +256,7 @@ def compile_and_run_catalogue(
         action_ids: Complete action ID catalogue, shaped [1, actions].
         legal_mask: Authority legality with the same shape as action_ids.
         compiled: Optional cached callable compiled for these input shapes.
+        measure: Whether to collect compilation and execution durations.
 
     Returns:
         A tuple (profiled, compilation_seconds, call_seconds, executable).
@@ -233,21 +268,21 @@ def compile_and_run_catalogue(
     authority = batch(authority_state)
     compilation_seconds = 0.0
     if compiled is None:
-        started = time.perf_counter()
+        started = measurement_time(measure)
         compiled = compilation.compile_catalogue(
             topology, hsm_state, authority, action_ids, legal_mask
         )
-        compilation_seconds = time.perf_counter() - started
+        compilation_seconds = measurement_time(measure) - started
     # Match selected-step timing by finishing input preparation first.
     jax.block_until_ready((hsm_state, authority, action_ids, legal_mask))
-    started = time.perf_counter()
+    started = measurement_time(measure)
     profiled = jax.block_until_ready(
         compiled(hsm_state, authority, action_ids, legal_mask)
     )
     return (
         profiled,
         compilation_seconds,
-        time.perf_counter() - started,
+        measurement_time(measure) - started,
         compiled,
     )
 
@@ -272,222 +307,6 @@ def state_bytes(state: hsm_types.HSMState) -> int:
         int(leaf[0].size * leaf.dtype.itemsize)
         for leaf in jax.tree.leaves(state)
     )
-
-
-def _identity_text(mask: int) -> str:
-    """Format an identity mask as a list of card names.
-
-    Read the mask's set bits in color-then-rank order. Turn them into labels
-    such as R1 and Y2 and join them with commas, giving an empty string when
-    no identity bit is set.
-
-    Args:
-        mask: A 25-bit Candidate Identity Mask in color-major order.
-
-    Returns:
-        Compact labels such as R1,Y2 using R,Y,G,W,B color order and
-        one-based displayed ranks; the empty mask produces an empty string.
-    """
-    # Use one identity order for both ordinary notes and conditional meanings.
-    colors = ("R", "Y", "G", "W", "B")
-    identities = [
-        f"{colors[index // 5]}{index % 5 + 1}"
-        for index in range(hsm_types.NUM_IDENTITIES)
-        if mask & (1 << index)
-    ]
-    return ",".join(identities)
-
-
-def _conditional_notes(
-    hsm_state: hsm_types.HSMState,
-    evidence: profiler_evidence.ProfilerEvidence,
-) -> dict[int, tuple[dict[str, Any], ...]]:
-    """Format paired response conditions at their cards' current positions.
-
-    Args:
-        hsm_state: Current size-one batched HSM state with stable hand IDs.
-        evidence: Same-boundary facts filtered to the observer's kept views.
-
-    Returns:
-        Conditional notes indexed by the responding card's stable ID. Records
-        sharing both responder and blocker combine their identity masks.
-    """
-    # Resolve every original reference once, then omit cards no longer in a hand.
-    owners, slots = jax.device_get(
-        route_state.card_owner_and_slot(hsm_state.hand_card_ids)
-    )
-    conditions = jax.device_get(evidence.conditional_finesses)
-    paired_masks = {}
-    for card_id, mask, blocker in zip(
-        conditions.card_ids[0].flat,
-        conditions.identity_masks[0].flat,
-        conditions.blocker_card_ids[0].flat,
-    ):
-        card_id, mask, blocker = int(card_id), int(mask), int(blocker)
-        if card_id < 0 or blocker < 0 or not mask:
-            continue
-        if owners[0, card_id] < 0 or owners[0, blocker] < 0:
-            continue
-        key = (card_id, blocker)
-        paired_masks[key] = paired_masks.get(key, 0) | mask
-
-    # Only identical references share a note; different conditions stay separate.
-    notes = {}
-    for (card_id, blocker), mask in paired_masks.items():
-        note = {
-            "label": "Conditional Finesse",
-            "identity_mask": mask,
-            "possibilities": _identity_text(mask),
-            "condition": {
-                "kind": "non_response",
-                "card_id": blocker,
-                "seat": int(owners[0, blocker]),
-                "hand_slot": int(slots[0, blocker]),
-            },
-        }
-        notes[card_id] = notes.get(card_id, ()) + (note,)
-    return notes
-
-
-def _card_notes(
-    masks: Any, conditional: tuple[dict[str, Any], ...]
-) -> tuple[dict[str, Any], ...]:
-    """Place concrete and conditional meanings in the report's display order.
-
-    Args:
-        masks: One card's existing identity masks in CardNoteKind order.
-        conditional: Paired conditional notes already formatted for this card.
-
-    Returns:
-        Grounded and nonempty meanings, with conditional notes after Finesse.
-    """
-    # Conditional meanings remain structured instead of becoming identity masks.
-    notes = []
-    for kind, label in _CARD_NOTE_LABELS:
-        mask = int(masks[int(kind)])
-        if kind == hsm_types.CardNoteKind.GROUNDED or mask:
-            notes.append(
-                {
-                    "label": label,
-                    "identity_mask": mask,
-                    "possibilities": _identity_text(mask),
-                }
-            )
-        if kind == hsm_types.CardNoteKind.FINESSE:
-            notes.extend(conditional)
-    return tuple(notes)
-
-
-def _beliefs(
-    environment: Any,
-    authority_state: Any,
-    hsm_state: hsm_types.HSMState,
-    evidence: profiler_evidence.ProfilerEvidence,
-) -> tuple[dict[str, Any], ...]:
-    """Build the card-note rows shown in the report.
-
-    Visit each present hand slot and read the HSM's existing note masks.
-    Include Grounded even when empty, include other nonempty notes, and add
-    the actual card identity only as a display label alongside the beliefs.
-
-    Args:
-        environment: Raw Hanabi environment defining players, hand size, and
-            card labels.
-        authority_state: Current game-engine state without a batch dimension
-            supplying physical hand identities.
-        hsm_state: Matching size-one batched HSM state identifying occupied
-            slots.
-        evidence: Same-boundary profiler evidence with per-card notes and
-            Known Trash.
-
-    Returns:
-        A tuple of Python dictionaries for occupied slots in seat/slot
-        order. Each contains seat, hand_slot, physical, notes, and
-        known_trash; Grounded is always included and other empty notes are
-        omitted.
-    """
-    # Keep physical labels separate from the observer's retained note evidence.
-    physical_hands = authority_lib.project_physical_truth(authority_state)
-    known_trash = jax.device_get(evidence.known_trash_by_card[0])
-    conditional = _conditional_notes(hsm_state, evidence)
-    rows = []
-    for seat in range(environment.num_agents):
-        for slot in range(environment.hand_size):
-            card_id = int(hsm_state.hand_card_ids[0, seat, slot])
-            if card_id < 0:
-                continue
-            masks = evidence.card_note_masks[0, seat, slot]
-            notes = _card_notes(masks, conditional.get(card_id, ()))
-            rows.append(
-                {
-                    "seat": seat,
-                    "hand_slot": slot,
-                    "physical": hanabi_render.format_card_identity(
-                        environment, physical_hands[seat, slot]
-                    ),
-                    "notes": notes,
-                    "known_trash": bool(known_trash[seat, slot]),
-                }
-            )
-    return tuple(rows)
-
-
-def _player_rows(
-    environment: Any,
-    authority_state: Any,
-    names_by_seat: tuple[str, ...],
-) -> tuple[
-    tuple[int, ...], tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]
-]:
-    """Build player numbers and actual-hand rows for display.
-
-    Read the roster number at each physical seat and pair it with the seat's
-    display name. Separately read the actual hands and format each card
-    identity for the report's game-state display.
-
-    Args:
-        environment: Raw Hanabi environment defining players, slots, and
-            card labels.
-        authority_state: Current game-engine state without a batch dimension
-            with physical hands and Seat Order.
-        names_by_seat: Display names indexed by physical Seat ID.
-
-    Returns:
-        A tuple (roster_by_seat, players, hands). The first item maps seats
-        to roster player indices; the others contain player-coordinate rows
-        and physical card rows, both ordered by seat.
-    """
-    # Display names follow seats, while card truth stays a presentation overlay.
-    roster_by_seat = tuple(
-        int(authority_state.seat_order[seat])
-        for seat in range(environment.num_agents)
-    )
-    players = tuple(
-        {
-            "name": names_by_seat[seat],
-            "seat": seat,
-            "roster_player": roster_by_seat[seat],
-        }
-        for seat in range(environment.num_agents)
-    )
-    physical_hands = authority_lib.project_physical_truth(authority_state)
-    hands = tuple(
-        {
-            "player_name": names_by_seat[seat],
-            "seat": seat,
-            "cards": tuple(
-                {
-                    "hand_slot": slot,
-                    "physical_identity": hanabi_render.format_card_identity(
-                        environment, physical_hands[seat, slot]
-                    ),
-                }
-                for slot in range(environment.hand_size)
-            ),
-        }
-        for seat in range(environment.num_agents)
-    )
-    return roster_by_seat, players, hands
 
 
 def _physical_turn_order(
@@ -543,6 +362,35 @@ def inspect_boundary(
     return runtime.inspect()
 
 
+def _display_actions(
+    semantic: dict, topology, names: tuple, profiled
+) -> tuple:
+    """Attach operational capacity evidence to transient action presentation.
+
+    Args:
+        semantic: Complete canonical action and hand facts.
+        topology: Fixed action geometry.
+        names: Display names by physical seat.
+        profiled: Original result containing operational capacity flags.
+
+    Returns:
+        Legal action presentation rows with their operational warning flags.
+    """
+    # Capacity belongs in the profiler appendix, never in approved semantic data.
+    rows = action_report.action_rows(
+        semantic, topology=topology, names_by_seat=names
+    )
+    return tuple(
+        {
+            **row,
+            "capacity_overflow": bool(
+                profiled.result.capacity_overflow[0, row["action_id"]]
+            ),
+        }
+        for row in rows
+    )
+
+
 def project_boundary(
     config: configuration.ProfilerConfig,
     topology: game_topology.Topology,
@@ -553,6 +401,9 @@ def project_boundary(
     legal: jax.Array,
     first_seat: int,
     acting_seat: int,
+    *,
+    semantic: dict | None = None,
+    measure: bool = True,
 ) -> tuple[dict[str, Any], float]:
     """Build the display fields and time that work.
 
@@ -572,38 +423,32 @@ def project_boundary(
         legal: Unbatched game-engine legality for the acting player.
         first_seat: Seat ID of the reset starter, anchoring display names.
         acting_seat: Seat ID of the current player.
+        semantic: Already projected canonical facts, when supplied by the runtime.
+        measure: Whether to measure host presentation preparation.
 
     Returns:
         A tuple (fields, seconds) containing the host field dictionary
         accepted by boundary_report and the measured projection duration.
     """
     # Format the completed calculation; none of these rows reruns semantics.
-    projection_started = time.perf_counter()
+    projection_started = measurement_time(measure)
     names_by_seat = tuple(
         _PLAYER_NAMES[(seat - first_seat) % config.num_players]
         for seat in range(config.num_players)
     )
-    roster_by_seat, players, authority_hands = _player_rows(
-        environment, authority_state, names_by_seat
+    if semantic is None:
+        semantic = snapshot_lib.project_snapshot(
+            authority_state, hsm_state, profiled, legal, config.turn
+        )
+    roster_by_seat = tuple(map(int, authority_state.seat_order))
+    players, authority_hands = snapshot_display.player_rows(
+        semantic, names_by_seat, roster_by_seat
     )
-    actions = action_report.action_rows(
-        profiled,
-        legal,
-        acting_seat=acting_seat,
-        topology=topology,
-        names_by_seat=names_by_seat,
-        authority_hands=authority_hands,
+    actions = _display_actions(semantic, topology, names_by_seat, profiled)
+    rows = snapshot_display.game_state_rows(
+        semantic, names_by_seat, roster_by_seat
     )
-    rows = hanabi_render.format_profiler_game_state(
-        environment,
-        authority_state,
-        turn=config.turn,
-        player_names=names_by_seat,
-        first_seat=acting_seat,
-    )
-    beliefs = _beliefs(
-        environment, authority_state, hsm_state, profiled.evidence
-    )
+    beliefs = snapshot_display.belief_rows(semantic)
     fields = {
         "player_names_by_seat": names_by_seat,
         "physical_turn_order": _physical_turn_order(names_by_seat, first_seat),
@@ -611,11 +456,12 @@ def project_boundary(
         "players": players,
         "authority_hands": authority_hands,
         "game_state_rows": rows,
+        "snapshot": semantic,
         "beliefs": beliefs,
         "actions": actions,
         "legal_action_count": int(np.asarray(legal, dtype=bool).sum()),
     }
-    return fields, time.perf_counter() - projection_started
+    return fields, measurement_time(measure) - projection_started
 
 
 def boundary_report(
@@ -626,6 +472,8 @@ def boundary_report(
     acting_roster: int,
     projection: dict[str, Any],
     timings: dict[str, float],
+    *,
+    measure: bool = True,
 ) -> report.BoundaryReport:
     """Combine display fields with game details and timings.
 
@@ -641,6 +489,7 @@ def boundary_report(
         acting_roster: Corresponding roster player coordinate.
         projection: Host fields returned by project_boundary.
         timings: Durations in seconds for completed profiling stages.
+        measure: Whether to count persistent state bytes for the profiler.
 
     Returns:
         The complete boundary report, including capacity and work counters.
@@ -659,7 +508,7 @@ def boundary_report(
         observer_seat=acting_seat,
         acting_seat=acting_seat,
         acting_roster_player=acting_roster,
-        hsm_state_bytes=state_bytes(hsm_state),
+        hsm_state_bytes=state_bytes(hsm_state) if measure else 0,
         existing_capacity_overflow=bool(hsm_state.capacity_overflow[0]),
         hsm_call_count=1,
         timings=timings,

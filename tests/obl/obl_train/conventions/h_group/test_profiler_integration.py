@@ -411,6 +411,7 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
     _assert_discard_breakdown(actions)
     assert tuple(row["heading"] for row in actions[4]["explanations"]) == (
         "Meaning",
+        "Checks",
     )
     assert tuple(
         fact["label"] for fact in actions[4]["explanations"][0]["facts"]
@@ -422,7 +423,7 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
     )
     assert all(
         tuple(row["heading"] for row in actions[action_id]["explanations"])
-        == ("Meaning",)
+        == ("Meaning", "Checks")
         for action_id in range(4, 8)
     )
     assert tuple(row["heading"] for row in actions[8]["explanations"]) == (
@@ -430,6 +431,7 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         "Meaning",
         "Play via",
         "Checks",
+        "Bad Touch",
     )
     assert actions[8]["explanations"][0]["facts"] == ({"label": "Card 0 (R4)"},)
     _assert_action_breakdown_text(output, report)

@@ -7,6 +7,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
+from llm_hanabi.game_layout import extract_deck_order as extract_initial_deck
+
 NUM_PLAYERS = 2
 HAND_SIZE = 5
 NUM_COLORS = 5
@@ -23,18 +25,6 @@ BotAction = dict[str, int]
 CardPair = tuple[int, int]
 
 
-def _one_hot_to_pair(card: Any) -> CardPair:
-    card_array = np.asarray(card)
-    if card_array.shape != (NUM_COLORS, NUM_RANKS):
-        raise ValueError(f"Expected card shape {(NUM_COLORS, NUM_RANKS)}, got {card_array.shape}.")
-    if not np.any(card_array):
-        raise ValueError("Cannot convert an empty card tensor to a card identity.")
-
-    flat_index = int(np.argmax(card_array))
-    color, rank = divmod(flat_index, NUM_RANKS)
-    return color, rank
-
-
 def extract_deck_order(
     state: Any,
     *,
@@ -43,24 +33,19 @@ def extract_deck_order(
 ) -> list[CardPair]:
     """Return JAXMARL's full initial deck order as zero-indexed pairs.
 
-    JAXMARL removes the initially dealt cards from ``state.deck`` and exposes
-    them through ``state.player_hands``. This reconstructs the original
-    top-of-deck order by placing the sequentially dealt hands back before the
-    draw pile, matching the existing replay recorder behavior.
+    Args:
+        state: Unbatched reset authority containing dealt hands and draw pile.
+        num_players: Number of seats; retains the adapter's two-player default.
+        hand_size: Initial hand width; retains the adapter's five-card default.
+
+    Returns:
+        Complete original Deck Order, including cards already dealt to hands.
+
+    Raises:
+        ValueError: Initial hands or deck cannot represent complete card identities.
     """
-
-    player_hands = np.asarray(state.player_hands)
-    deck = np.array(np.asarray(state.deck), copy=True)
-    expected_hand_shape = (num_players, hand_size, NUM_COLORS, NUM_RANKS)
-    if player_hands.shape != expected_hand_shape:
-        raise ValueError(f"Expected player_hands shape {expected_hand_shape}, got {player_hands.shape}.")
-
-    dealt_count = num_players * hand_size
-    if deck.shape[0] < dealt_count:
-        raise ValueError("Deck tensor is too short to contain the initially dealt cards.")
-
-    deck[:dealt_count] = player_hands.reshape(dealt_count, NUM_COLORS, NUM_RANKS)
-    return [_one_hot_to_pair(card) for card in deck]
+    # Keep the bot's established interface while sharing reset reconstruction.
+    return extract_initial_deck(state, num_players=num_players, hand_size=hand_size)
 
 
 def pairs_to_bot_deck(deck_pairs: Iterable[Sequence[int]]) -> list[dict[str, int]]:

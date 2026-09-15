@@ -4,8 +4,8 @@
 """Run the HSM profiler calculation requested by the command.
 
 Run the calculation selected by the installed hsm-profiler command after it
-parses its settings. Choose either a single game inspection or a timed
-rollout, then send the resulting report to the shared output code.
+parses its settings. Choose explicit capture, single game inspection, or a
+timed rollout, then send the result to the shared output code.
 """
 
 from llm_hanabi.hsm_profiler import command
@@ -24,10 +24,9 @@ __all__ = ["main", "run"]
 def run(config: configuration.ProfilerConfig) -> int:
     """Run the requested profiler task and publish its report.
 
-    Read inspect_boundary to choose the task. For an inspection, build and
-    format a boundary report; otherwise time the saved games. Pass the text
-    and JSON data to the output helper, which also writes the requested JSON
-    file.
+    Use the same capture dispatcher for direct callers and the installed CLI.
+    For inspection, build and format a boundary report; otherwise time the
+    saved games and publish their report.
 
     Args:
         config: Workload selection, player count, action prefix or corpus
@@ -42,11 +41,12 @@ def run(config: configuration.ProfilerConfig) -> int:
         OSError: A corpus resource or configured output file cannot be
             accessed.
     """
+    # Direct callers share the CLI's capture path and its output protections.
+    if config.capture_game:
+        return command.run_capture(config)
     if config.inspect_boundary:
         return output.publish(
-            presentation.boundary_result(
-                boundary_inspection.inspect_boundary(config)
-            ),
+            presentation.boundary_result(boundary_inspection.inspect_boundary(config)),
             config.json_output,
         )
     result = rollout_timing.time_rollout(config)

@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check_changed_size.py"
 
@@ -263,3 +265,72 @@ def test_check_requires_a_revision_and_includes_untracked_final_tree_files(
     assert "comparison_revision" in missing_revision.stderr
     assert completed.returncode == 1
     assert "notes/untracked.txt: file has 1001 lines (limit 1000)" in completed.stderr
+
+
+def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -> None:
+    """Allow readable approved game data to exceed the code-file size limit.
+
+    Args:
+        tmp_path: Isolated temporary directory for the checker fixture repository.
+    """
+    # A long reviewed prefix naturally contains many more lines than code files.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    _write(
+        repository,
+        "tests/obl/obl_train/conventions/h_group/approved/games/0-2.json",
+        "[\n" + "  0,\n" * 1000 + "  0\n]\n",
+    )
+
+    # Exercise the normal command so discovery and content checks still run.
+    completed = _run_check(repository, base)
+    assert completed.returncode == 0, completed.stderr
+    assert "changed-size check passed: 1 final-tree files" in completed.stdout
+
+
+@pytest.mark.parametrize("relative", [
+    "data/0-2.json",
+    "tests/obl/obl_train/conventions/h_group/approved/0-2.json",
+    "tests/obl/obl_train/conventions/h_group/approved/games/nested/0-2.json",
+    "tests/obl/obl_train/conventions/h_group/approved/games/helper.py",
+])
+def test_approved_data_exemption_does_not_extend_to_other_files(
+    tmp_path: Path, relative: str,
+) -> None:
+    """Keep the existing file-line gate outside immediate approved game JSON.
+
+    Args:
+        tmp_path: Isolated temporary checker repository directory.
+        relative: Non-exempt file whose location or suffix differs from game data.
+    """
+    # Neither a similar directory nor arbitrary JSON inherits the exemption.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    source = "# comment\n" * 1001 if relative.endswith(".py") else (
+        "[\n" + "  0,\n" * 998 + "  0\n]\n"
+    )
+    _write(repository, relative, source)
+
+    completed = _run_check(repository, base)
+    assert completed.returncode == 1
+    assert f"{relative}: file has 1001 lines (limit 1000)" in completed.stderr
+
+
+def test_approved_game_json_still_rejects_disguised_executable_content(
+    tmp_path: Path,
+) -> None:
+    """Keep content classification active even when approved JSON is oversized.
+
+    Args:
+        tmp_path: Isolated temporary checker repository directory.
+    """
+    # A game-data suffix cannot hide executable syntax behind the size exemption.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    relative = "tests/obl/obl_train/conventions/h_group/approved/games/0-2.json"
+    _write(
+        repository, relative,
+        '{"payload": "function concealed() { return 1; }"}\n' + "\n" * 1001,
+    )
+
+    completed = _run_check(repository, base)
+    assert completed.returncode == 1
+    assert "executable code disguised as nominal data" in completed.stderr
+    assert ": file has " not in completed.stderr

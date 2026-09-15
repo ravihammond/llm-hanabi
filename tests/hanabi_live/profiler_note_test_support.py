@@ -137,28 +137,85 @@ class ProfilerTerminal:
         """Let the test's socket server supply completed profiler reports."""
 
 
-def report(observer, beliefs, actions=(), turn=None):
-    """Build a completed profiler response using independently supplied beliefs."""
+def report(observer, cards, actions=(), turn=None):
+    """Build a completed response from independently supplied semantic cards.
+
+    Args:
+        observer: Acting seat whose perspective supplies the notes.
+        cards: Test cards carrying their hand seat and canonical semantic fields.
+        actions: Canonical action rows included in this report.
+        turn: Completed action count; defaults to the observer for short examples.
+
+    Returns:
+        The worker response with one canonical snapshot inside its report.
+    """
+    # Group the fixture cards by hand without changing their supplied meanings.
+    hands = {}
+    for item in cards:
+        fields = {key: value for key, value in item.items() if key != "seat"}
+        hands.setdefault(item["seat"], []).append(fields)
+    boundary = observer if turn is None else turn
+
+    # The transport carries semantic results only within its canonical snapshot.
     return {
         "text": "completed report",
         "document": {
-            "schema": "hsm-profiler-boundary-v8",
+            "schema": "hsm-profiler-boundary-v10",
             "result": {
-                "observer_seat": observer,
                 "acting_seat": observer,
-                "turn": observer if turn is None else turn,
-                "beliefs": beliefs,
-                "actions": list(actions),
+                "turn": boundary,
+                "snapshot": {
+                    "boundary": boundary,
+                    "observer_seat": observer,
+                    "hands": [
+                        {"seat": seat, "cards": contents}
+                        for seat, contents in hands.items()
+                    ],
+                    "actions": list(actions),
+                },
             },
         },
     }
 
 
-def card(seat, slot, label="Grounded", mask=33554431):
-    """Describe one external report card with its exact note candidates."""
+def card(seat, slot, meaning="grounded", identities=()):
+    """Describe one external report card with explicit identity alternatives.
+
+    Args:
+        seat: Physical hand seat used to group cards in the fixture report.
+        slot: Current zero-based hand slot.
+        meaning: Canonical meaning field receiving the supplied identities.
+        identities: Exact identity codes independently chosen by the test.
+
+    Returns:
+        One semantic card and its fixture-only hand seat.
+    """
+    # Keep every established meaning present even when this example leaves it empty.
+    meanings = {
+        name: []
+        for name in (
+            "good_touch",
+            "play",
+            "prompt",
+            "finesse",
+            "five_save",
+            "two_save",
+            "critical_save",
+            "trash",
+        )
+    }
+    if meaning != "grounded":
+        meanings[meaning] = list(identities)
+
+    # Physical identity and Grounded facts never create positive note candidates.
     return {
         "seat": seat,
+        "card_id": seat * 5 + slot,
         "hand_slot": slot,
+        "physical_identity": "R1",
+        "grounded": list(identities) if meaning == "grounded" else [],
         "known_trash": False,
-        "notes": [{"label": label, "identity_mask": mask}],
+        "meanings": meanings,
+        "ready": {"play": [], "prompt": [], "finesse": []},
+        "conditions": [],
     }

@@ -17,7 +17,6 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import clue_analysis
 from obl.obl_train.conventions.h_group import hsm_types
-from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import rule_hierarchy
 from obl.obl_train.conventions.h_group import trash_semantics
 
@@ -39,9 +38,9 @@ class ProfilerEvidence(NamedTuple):
         rule_violations: Independent per-rule Violation evidence.
         known_trash: Whether the selected discard is established Known Trash.
         chop: Whether the selected discard targets positional Chop.
-        focus_card_id: Stable focus card ID, or -1 when no focus exists.
-        focus_slot: Zero-based focus slot, meaningful only when
-            focus_card_id is nonnegative.
+        focus_card_ids: Stable focus alternatives shaped [games, actions,
+            variants]. Inactive and other-observer interpretations use -1.
+            Presentation resolves each retained ID against the current hands.
         direct_route: Whether a clue has direct or established-only Play
             support.
         prompt_route: Whether a clue requires a new Prompt prerequisite.
@@ -78,14 +77,31 @@ class ProfilerEvidence(NamedTuple):
             independent of the public phase and queried action.
         conditional_finesses: Paired identity and blocking-card annotations
             shaped [games, variants, players, routes] for kept actor views.
+        required_finesse_card_ids: All established actor obligations shaped
+            [games, hand_size], with -1 in slots without an obligation.
+        prioritized_finesse_card_id: Already selected current-slot response
+            shaped [games], or -1 when no finesse is required.
+        known_playable: Whether every active actor interpretation establishes
+            the queried play as immediately playable, independent of final Follow.
+        gotten_possible: Effective gotten status in any actor interpretation,
+            shaped [games, players, hand_size].
+        gotten_established: Effective gotten status in every active actor
+            interpretation, with at least one required, on the same hand axes.
+        focus_bad_touch: Whether any active actor interpretation reports a bad
+            focus touch for each action.
+        focus_bad_touch_card_ids: Affected focus alternatives [games, actions,
+            variants], keeping each bad-touch finding paired with its card.
+        side_bad_touch_card_ids: Affected recipient cards [games, actions,
+            hand_size], using -1 where no actor interpretation finds a bad touch.
+        necessary_save_exception: Whether any active actor interpretation
+            applies the existing necessary-save exception for each action.
     """
 
     rule_follows: jax.Array
     rule_violations: jax.Array
     known_trash: jax.Array
     chop: jax.Array
-    focus_card_id: jax.Array
-    focus_slot: jax.Array
+    focus_card_ids: jax.Array
     direct_route: jax.Array
     prompt_route: jax.Array
     finesse_route: jax.Array
@@ -105,6 +121,15 @@ class ProfilerEvidence(NamedTuple):
     early_game_active: jax.Array
     actions_available: jax.Array
     conditional_finesses: hsm_types.ConditionalFinesseProjection
+    required_finesse_card_ids: jax.Array
+    prioritized_finesse_card_id: jax.Array
+    known_playable: jax.Array
+    gotten_possible: jax.Array
+    gotten_established: jax.Array
+    focus_bad_touch: jax.Array
+    focus_bad_touch_card_ids: jax.Array
+    side_bad_touch_card_ids: jax.Array
+    necessary_save_exception: jax.Array
 
 
 class ProfiledClassification(NamedTuple):
@@ -275,40 +300,26 @@ def _profile_conditions(
 
 def _profile_focus(
     work: semantic_model.ClassificationWork,
-) -> tuple[jax.Array, jax.Array]:
-    """Find the recorded focus card and hand slot for each action.
-
-    Take the largest active focus-card ID across the action's
-    interpretations, using -1 when none is present. Look up each ID's
-    current hand slot and take the largest active slot as well, keeping game
-    and action dimensions separate.
+) -> jax.Array:
+    """Keep every focus named by an active actor interpretation.
 
     Args:
         work: Completed checks with game, action, and interpretation
             dimensions.
 
     Returns:
-        A tuple (card_ids, slots), both shaped [games, actions], taking the
-        largest value in active rows for each field. A card ID of -1 means
-        no focus; ignore its slot in that case.
+        Stable Card IDs shaped [games, actions, variants], with -1 for
+        interpretations outside the active actor cohort or without a focus.
+        Host projection resolves each ID's current seat and slot together.
     """
-    # Resolve retained focus IDs against the current hand, not the original slot.
-    pre = work.variants.pre
-    focus_id = jnp.max(
-        jnp.where(pre.active, pre.focus_card_id, jnp.int8(-1)).reshape(
-            work.shape
-        ),
-        axis=2,
+    # Preserve alternatives instead of inventing agreement between card IDs
+    # and independently reduced hand slots.
+    active = rule_hierarchy.actor_variant_mask(work.variants.pre, work.shape)
+    return jnp.where(
+        active,
+        work.variants.pre.focus_card_id.reshape(work.shape),
+        jnp.int8(-1),
     )
-    _, slots = route_state.card_owner_and_slot(pre.view.hand_card_ids)
-    batch = jnp.arange(pre.active.shape[0], dtype=jnp.int32)
-    focus_slot = slots[
-        batch, jnp.clip(pre.focus_card_id, 0, hsm_types.MAX_CARDS - 1)
-    ]
-    focus_slot = jnp.max(
-        jnp.where(pre.active, focus_slot, -1).reshape(work.shape), axis=2
-    )
-    return focus_id, focus_slot
 
 
 def _profile_rule_evidence(
@@ -391,6 +402,159 @@ def _clue_route_evidence(
     return direct, prompt, finesse, connected
 
 
+def _profile_responses(
+    work: semantic_model.ClassificationWork,
+) -> tuple[jax.Array, jax.Array]:
+    """Read the actor's already established finesse response decision.
+
+    Args:
+        work: Completed checks retaining the shared boundary response priority.
+
+    Returns:
+        Required card IDs [games, hand_size] and the prioritized ID [games].
+        Absent actor interpretations or obligations use -1.
+    """
+    # Every surviving interpretation of this observer carries the same proven
+    # obligations, so select one copy without inferring duty from ready notes.
+    views = work.views
+    active = views.variant_active & (
+        views.outer_observer == views.subject_player
+    )
+    actor_variant = jnp.argmax(active, axis=1)
+    games = jnp.arange(active.shape[0])
+    present = jnp.any(active, axis=1)
+    response = work.response
+    return (
+        jnp.where(
+            present[:, None],
+            response.required_finesse_card_ids[games, actor_variant],
+            jnp.int8(-1),
+        ),
+        jnp.where(
+            present, response.finesse_card_id[games, actor_variant], jnp.int8(-1)
+        ),
+    )
+
+
+def _profile_play_reasons(
+    work: semantic_model.ClassificationWork,
+) -> tuple[jax.Array, jax.Array]:
+    """Retain existing play justifications without reevaluating card knowledge.
+
+    Args:
+        work: Completed checks retaining the reasons used by ordinary play rules.
+
+    Returns:
+        Good Touch playability and independent known-playable flags [games,
+        actions]. Both require legal plays; only Good Touch retains its
+        existing final-Follow presentation gate.
+    """
+    # Keep the factual known-playable reason even when a competing duty vetoes it.
+    variant = work.variants
+    eligible = (variant.pre.action_kind == int(hsm_types.ActionKind.PLAY)) & (
+        variant.pre.card_id >= 0
+    )
+    reasons = variant.play_reasons
+    return (
+        _variant_all(eligible & reasons.good_touch_playable, work)
+        & work.result.follows,
+        _variant_all(eligible & reasons.known_playable, work),
+    )
+
+
+def _profile_gotten(
+    views: hsm_types.SafeProjection,
+) -> tuple[jax.Array, jax.Array]:
+    """Distinguish possible protection from protection established by the actor.
+
+    Args:
+        views: Current boundary views with effective gotten facts at Stable IDs.
+
+    Returns:
+        Possible and established gotten flags shaped [games, players, hand_size].
+        Empty actor cohorts and unoccupied hand positions establish neither.
+    """
+    # Literal clues apply in every interpretation, while a retained finesse may
+    # protect its card in only some of the actor's surviving interpretations.
+    active = views.variant_active & (
+        views.outer_observer == views.subject_player
+    )
+    possible = jnp.any(active[..., None] & views.gotten, axis=1)
+    established = jnp.all(~active[..., None] | views.gotten, axis=1)
+    established &= jnp.any(active, axis=1)[:, None]
+
+    # Carry these existing stable-card facts into the current occupied slots.
+    hand_ids = views.hand_card_ids[:, 0]
+    indices = jnp.clip(hand_ids.reshape(hand_ids.shape[0], -1), 0)
+    occupied = hand_ids >= 0
+    return (
+        jnp.take_along_axis(possible, indices, axis=1).reshape(hand_ids.shape)
+        & occupied,
+        jnp.take_along_axis(established, indices, axis=1).reshape(hand_ids.shape)
+        & occupied,
+    )
+
+
+def _profile_clue_checks(
+    work: semantic_model.ClassificationWork,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Keep bad touches attached to the cards inspected by the clue rules.
+
+    Args:
+        work: Completed action checks with already computed Good Touch and Save.
+
+    Returns:
+        Existential focus-bad flags, affected focus IDs [B,A,V], affected side
+        IDs [B,A,H], and existential necessary-save exception flags [B,A].
+    """
+    # Associate each adverse finding with its original card before combining
+    # interpretations; an unrelated observer cannot introduce a bad touch.
+    variant = work.variants
+    pre = variant.pre
+    good_touch = variant.analysis.good_touch
+    active = rule_hierarchy.actor_variant_mask(pre, work.shape)
+    focus_ids = jnp.where(
+        active & good_touch.focus_bad.reshape(work.shape),
+        pre.focus_card_id.reshape(work.shape),
+        jnp.int8(-1),
+    )
+    rows = jnp.arange(pre.target_player.shape[0])
+    recipient_cards = pre.view.hand_card_ids[rows, jnp.maximum(pre.target_player, 0)]
+    bad_side = good_touch.side_bad_by_card & (pre.target_player >= 0)[:, None]
+    side_ids = jnp.where(
+        active[..., None] & bad_side.reshape(work.shape + bad_side.shape[1:]),
+        recipient_cards.reshape(work.shape + recipient_cards.shape[1:]),
+        jnp.int8(-1),
+    )
+
+    # Recipient slots name the same physical cards across these interpretations.
+    return (
+        _variant_any(good_touch.focus_bad, work),
+        focus_ids,
+        jnp.max(side_ids, axis=2),
+        _variant_any(variant.analysis.side_bad_save_override, work),
+    )
+
+
+def _profile_additional_outcomes(
+    work: semantic_model.ClassificationWork, known_playable: jax.Array,
+) -> tuple[jax.Array, ...]:
+    """Collect independent response, protection, and clue outcomes for display.
+
+    Args:
+        work: Completed shared classification and supporting semantic facts.
+        known_playable: Previously reduced factual play reason [games, actions].
+
+    Returns:
+        Additional profiler fields in their declared response/protection/clue order.
+    """
+    # Each helper projects a result already used by the same classifier call.
+    return (
+        *_profile_responses(work), known_playable,
+        *_profile_gotten(work.views), *_profile_clue_checks(work),
+    )
+
+
 def profile_evidence(
     work: semantic_model.ClassificationWork,
 ) -> ProfilerEvidence:
@@ -411,22 +575,22 @@ def profile_evidence(
     """
     # Assemble retained facts once; presentation consumes this result directly.
     variant = work.variants
-    focus_id, focus_slot = _profile_focus(work)
+    focus_ids = _profile_focus(work)
     direct, prompt, finesse, connected = _clue_route_evidence(variant.analysis)
     card_notes, ready_masks = profile_card_notes(work.views)
     rule_follows, rule_violations = _profile_rule_evidence(work)
+    good_touch_playable, known_playable = _profile_play_reasons(work)
     return ProfilerEvidence(
         rule_follows,
         rule_violations,
         work.discard.known_trash,
         work.discard.chop,
-        focus_id,
-        focus_slot,
+        focus_ids,
         _variant_any(direct, work),
         _variant_any(prompt, work),
         _variant_any(finesse, work),
         rule_follows[..., int(rule_hierarchy.RuleKind.GOOD_TOUCH)],
-        _variant_all(variant.good_touch_playable, work) & work.result.follows,
+        good_touch_playable,
         rule_follows[..., int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)],
         _variant_any(direct | connected, work),
         _variant_any(jnp.any(variant.analysis.save.five_save, axis=1), work),
@@ -443,4 +607,5 @@ def profile_evidence(
         work.views.early_game[:, 0],
         work.actions_available,
         _profile_conditions(work.views),
+        *_profile_additional_outcomes(work, known_playable),
     )

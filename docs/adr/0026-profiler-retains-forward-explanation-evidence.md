@@ -39,13 +39,27 @@ including on known-Trash discards and after Early Game. A tick records truth,
 not permission to discard. Targets and checks come from the same calculation
 that determines Follow.
 
-Boundary JSON schema version 9 retains `early_game_active` and
+Boundary JSON schema version 10 retains `early_game_active` and
 `actions_available` as Booleans, with no companion availability count or list
 of action IDs. It retains the removal of `early_game_blocked`,
 `finesse_available`, and `save_available`. A finesse block is instead taken
 from the existing `FINESSE_RESPONSE` violation evidence for that action.
 Human and JSON reports expose this overriding reason while keeping factual
 meanings such as Direct or Chop independent of final Follow.
+
+The `hsm-profiler-boundary-v10` report publishes one canonical semantic
+`result.snapshot` before formatting. It contains observer-relative hands,
+stable card coordinates, physical and literal facts, Grounded and concrete
+meaning sets, paired conditions, public board facts, and the complete action
+catalogue with named rule flags and supporting checks. Identity sets use codes
+such as `["R1", "Y2"]`; every supported meaning is present, including empty
+lists. Focus alternatives retain complete stable-card and seat/slot references.
+The terminal and live consumers derive their views from this snapshot; terminal
+action rows remain legal-only. Serialized reports do not duplicate the derived
+`beliefs`, `actions`, `authority_hands`, or `game_state_rows` views.
+
+Run and display context, timings, state size, and Capacity Overflow remain
+outside the semantic snapshot. Training's narrow interfaces are unchanged.
 
 Conditional Finesse is a structured profiler annotation from the shared
 response projection. It preserves a possible identity together with the Stable
@@ -56,11 +70,11 @@ position and the report's seat mapping. Real transitions resolve conditions
 from their original card references before removal; presentation must never
 substitute an absent reference with Card 0, Card -1, or a replacement draw.
 
-The note retains `label`, `identity_mask`, and `possibilities`, with a
-`condition` object containing `kind: non_response`, `card_id`, `seat`, and
-`hand_slot`. Projection and deduplication preserve each identity/condition
-association across observer variants. Independently unioned identity masks
-and blocker IDs cannot represent this meaning. Existing consumers must not
+The canonical card's `conditions` list retains `meaning: finesse`, explicit
+`identities`, and a `condition` object containing `kind: non_response`,
+`card_id`, `seat`, and `hand_slot`. Projection and deduplication preserve each
+identity/condition association across observer variants. Independently unioned
+identity masks and blocker IDs cannot represent this meaning. Existing consumers must not
 export conditional annotations as unconditional identity knowledge.
 
 This annotation adds no identity-only CardNoteKind channel, stored note

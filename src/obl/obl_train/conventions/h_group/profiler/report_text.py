@@ -14,6 +14,7 @@ from typing import Any
 
 from obl.obl_train import hanabi_render
 from obl.obl_train.conventions.h_group.profiler import report as report_lib
+from obl.obl_train.conventions.h_group.profiler import snapshot_display
 
 
 def _seconds(value: float) -> str:
@@ -158,6 +159,35 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
                 f"  {_note_text(note, report.player_names_by_seat)}"
                 for note in belief["notes"]
             )
+            lines.extend(_card_state_lines(belief))
+    return lines
+
+
+def _card_state_lines(card: dict) -> list[str]:
+    """Display literal clues, gotten status and exact readiness separately.
+
+    Args:
+        card: Transient card row carrying canonical status and ready values.
+
+    Returns:
+        Compact status and nonempty ready-meaning identity lines.
+    """
+    # Literal clues and convention status answer different questions about a card.
+    status = (
+        ("Literally clued", card["literal_clued"]),
+        ("Gotten possible", card["gotten"]["possible"]),
+        ("Gotten established", card["gotten"]["established"]),
+    )
+    facts = ", ".join(
+        _fact_text({"label": label, "established": value})
+        for label, value in status
+    )
+    lines = [f"  State: {facts}"]
+
+    # Waiting meanings above remain intact while exact ready identities are shown.
+    for meaning, identities in card["ready"].items():
+        if identities:
+            lines.append(f"  Ready {meaning.title()}: {','.join(identities)}")
     return lines
 
 
@@ -178,7 +208,9 @@ def _action_lines(report: report_lib.BoundaryReport) -> list[str]:
         lines between discard, play, and recipient groups.
     """
     # Print the final classification before its independently recorded reasons.
-    actions = [f"Actor: {report.player_names_by_seat[report.acting_seat]}", ""]
+    actions = [f"Actor: {report.player_names_by_seat[report.acting_seat]}"]
+    actions.extend(snapshot_display.finesse_lines(report.snapshot))
+    actions.append("")
     previous_group = None
     for action in report.actions:
         group = _action_group(report, action["action_id"])

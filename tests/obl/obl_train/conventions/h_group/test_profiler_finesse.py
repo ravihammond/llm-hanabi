@@ -16,6 +16,7 @@ from obl.obl_train.conventions.h_group import semantic_model
 from obl.obl_train.conventions.h_group.profiler import boundary_inspection
 from obl.obl_train.conventions.h_group.profiler import report as report_lib
 from obl.obl_train.conventions.h_group.profiler import report_text
+from obl.obl_train.conventions.h_group.profiler import snapshot_display
 from tests.obl.obl_train.conventions.h_group import (
     profiler_test_support as profiler_cases,
 )
@@ -106,11 +107,13 @@ def test_boundary_27_explains_every_competing_finesse_action() -> None:
 
 def _conditional_report(
     beliefs: tuple[dict[str, Any], ...],
+    snapshot: dict[str, Any],
 ) -> report_lib.BoundaryReport:
     """Build a completed report containing conditional card notes.
 
     Args:
         beliefs: Structured card beliefs already projected for the report.
+        snapshot: Explicit canonical semantic values before presentation.
 
     Returns:
         A named five-player report with shuffled roster coordinates.
@@ -142,6 +145,7 @@ def _conditional_report(
         game_state_rows=(),
         beliefs=beliefs,
         actions=(),
+        snapshot=snapshot,
         hsm_state_bytes=0,
         existing_capacity_overflow=False,
         legal_action_count=0,
@@ -158,6 +162,38 @@ def _conditional_report(
             0.0,
         ),
     )
+
+
+def _conditional_snapshot(condition: dict) -> dict:
+    """Describe one conditional card before any terminal presentation.
+
+    Args:
+        condition: The original blocking card and its current coordinates.
+
+    Returns:
+        Canonical fixture facts with no unconditional finesse obligation.
+    """
+    # The promised identity stays paired with the response that would establish it.
+    annotation = {
+        "meaning": "finesse", "identities": ["R1"], "condition": condition,
+    }
+    return {
+        "boundary": 1, "observer_seat": 1, "actions": [], "board": {},
+        "early_game_active": True, "actions_available": False,
+        "required_finesse_cards": [], "prioritized_finesse_card_id": None,
+        "hands": [{"seat": 3, "cards": [{
+            "card_id": 15, "hand_slot": 3, "physical_identity": "R1",
+            "grounded": ["R1"], "known_trash": False,
+            "literal_clued": False,
+            "gotten": {"possible": False, "established": False},
+            "meanings": {name: [] for name in (
+                "good_touch", "play", "prompt", "finesse", "five_save",
+                "two_save", "critical_save", "trash",
+            )},
+            "ready": {"play": [], "prompt": [], "finesse": []},
+            "conditions": [annotation],
+        }]}],
+    }
 
 
 def test_conditional_finesse_renders_its_structured_response_condition() -> (
@@ -177,19 +213,56 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
         "possibilities": "R1",
         "condition": condition,
     }
+    snapshot = _conditional_snapshot(condition)
     report = _conditional_report(
-        ({"seat": 3, "hand_slot": 3, "physical": "R1", "notes": (note,)},)
+        ({
+            "seat": 3, "hand_slot": 3, "physical": "R1", "notes": (note,),
+            "literal_clued": False, "gotten": {"possible": False, "established": False},
+            "ready": {"play": [], "prompt": [], "finesse": []},
+        },),
+        snapshot,
     )
 
     # Text explains the wait; JSON keeps the identity and condition paired.
     output = report_text.render_boundary(report)
     assert "Conditional Finesse: R1 if Cathy does not play Card 2" in output
     document = report_lib.structured_boundary(report)
-    assert document["schema"] == "hsm-profiler-boundary-v9"
-    serialized = document["result"]["beliefs"][0]["notes"][0]
-    assert serialized == note
+    assert document["schema"] == "hsm-profiler-boundary-v10"
+    card = document["result"]["snapshot"]["hands"][0]["cards"][0]
+    serialized = card["conditions"][0]
+    assert serialized == {
+        "meaning": "finesse", "identities": ["R1"], "condition": condition,
+    }
     assert serialized["condition"] is not condition
     assert report.hsm_call_count == 1
+
+
+def test_finesse_display_separates_waiting_ready_and_gotten_facts() -> None:
+    """Show exact readiness and the required response beside retained meanings."""
+    # Bob's card retains two meanings, but only R1 is currently ready to play.
+    snapshot = _conditional_snapshot({
+        "kind": "non_response", "card_id": 17, "seat": 2, "hand_slot": 2,
+    })
+    snapshot["hands"][0]["seat"] = 1
+    card = snapshot["hands"][0]["cards"][0]
+    card["grounded"] = ["R1", "R2"]
+    card["meanings"]["finesse"] = ["R1", "R2"]
+    card["ready"]["finesse"] = ["R1"]
+    card["gotten"] = {"possible": True, "established": True}
+    snapshot["required_finesse_cards"] = [
+        {"card_id": 15, "seat": 1, "hand_slot": 3},
+    ]
+    snapshot["prioritized_finesse_card_id"] = 15
+    report = _conditional_report(snapshot_display.belief_rows(snapshot), snapshot)
+
+    # The terminal exposes the exact sets and statuses, without replacing waiting notes.
+    output = report_text.render_boundary(report)
+    assert "\n  Finesse: R1,R2\n" in output
+    assert "\n  Ready Finesse: R1\n" in output
+    assert "\n  Ready Finesse: R1,R2\n" not in output
+    assert "State: Literally clued ✗, Gotten possible ✓, Gotten established ✓" in output
+    assert "Required Finesse: Card 3 (ID 15)" in output
+    assert "Prioritized Finesse: Card 3 (ID 15)" in output
 
 
 def _red_clue_boundary() -> tuple[Any, Any, Any]:
@@ -277,7 +350,9 @@ def _profile_current_boundary(
         0,
         acting_seat,
     )
-    return dataclasses.replace(_conditional_report(()), **projection)
+    return dataclasses.replace(
+        _conditional_report((), projection["snapshot"]), **projection
+    )
 
 
 @pytest.mark.jax
@@ -383,6 +458,11 @@ def test_conditional_report_resolves_original_ids_in_current_slots() -> None:
     assert "Conditional Finesse: R1 if Cathy does not play Card 2" in (
         report_text.render_boundary(report)
     )
-    assert report_lib.structured_boundary(report)["result"]["beliefs"] == (
-        report.beliefs
-    )
+    snapshot = report_lib.structured_boundary(report)["result"]["snapshot"]
+    hand = next(hand for hand in snapshot["hands"] if hand["seat"] == 3)
+    card = next(card for card in hand["cards"] if card["hand_slot"] == 0)
+    assert card["card_id"] == responder_id
+    assert card["conditions"] == [{
+        "meaning": "finesse", "identities": ["R1"],
+        "condition": conditional["condition"],
+    }]

@@ -144,6 +144,9 @@ def _belief_rows(num_players: int) -> tuple[dict, ...]:
             "hand_slot": slot,
             "physical": f"{'RYGWB'[seat]}{slot + 1}",
             "notes": ({"label": "Grounded", "possibilities": f"R{slot + 1}"},),
+            "literal_clued": False,
+            "gotten": {"possible": False, "established": False},
+            "ready": {"play": [], "prompt": [], "finesse": []},
         }
         for seat in range(num_players)
         for slot in range(4)
@@ -196,6 +199,7 @@ def _boundary_report(
         game_state_rows=(),
         beliefs=_belief_rows(num_players),
         actions=(),
+        snapshot=_hand_snapshot(num_players),
         hsm_state_bytes=0,
         existing_capacity_overflow=False,
         legal_action_count=0,
@@ -213,6 +217,43 @@ def _boundary_report(
         ),
     )
     return report
+
+
+def _hand_snapshot(num_players: int) -> dict:
+    """Supply the canonical card values for the hand-order display fixture.
+
+    Args:
+        num_players: Number of physical hands represented by the report.
+
+    Returns:
+        Explicit semantic fixture values matching the reported card labels.
+    """
+    # Give the deliberately simple display cards their own semantic coordinates.
+    hands = []
+    for seat in range(num_players):
+        cards = []
+        for slot in range(4):
+            cards.append({
+                "card_id": seat * 4 + slot,
+                "hand_slot": slot,
+                "physical_identity": f"{'RYGWB'[seat]}{slot + 1}",
+                "grounded": [f"R{slot + 1}"],
+                "meanings": {name: [] for name in (
+                    "good_touch", "play", "prompt", "finesse", "five_save",
+                    "two_save", "critical_save", "trash",
+                )},
+                "ready": {"play": [], "prompt": [], "finesse": []},
+                "conditions": [],
+                "known_trash": False,
+                "literal_clued": False,
+                "gotten": {"possible": False, "established": False},
+            })
+        hands.append({"seat": seat, "cards": cards})
+    return {
+        "boundary": 7, "observer_seat": 0, "hands": hands, "actions": [],
+        "board": {}, "early_game_active": True, "actions_available": False,
+        "required_finesse_cards": [], "prioritized_finesse_card_id": None,
+    }
 
 
 @pytest.mark.parametrize(("acting_seat", "expected_seats"), _SEAT_ORDERS)
@@ -248,6 +289,7 @@ def test_boundary_beliefs_start_with_acting_seat(
                 (
                     f"Card {slot} ({'RYGWB'[seat]}{slot + 1}):",
                     f"  Grounded: R{slot + 1}",
+                    "  State: Literally clued ✗, Gotten possible ✗, Gotten established ✗",
                 )
             )
     assert [line for line in belief_section.splitlines() if line] == expected

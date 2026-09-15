@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FILE_LINE_LIMIT = 1000
+APPROVED_GAMES_DIRECTORY = Path(
+    "tests/obl/obl_train/conventions/h_group/approved/games"
+)
 CALLABLE_LINE_LIMIT = 100
 EXECUTABLE_LINE_LIMIT = 500
 EXECUTABLE_STATEMENT_LIMIT = 10
@@ -374,14 +377,29 @@ def _disguised_executable_failure(entry: ChangedFile) -> str | None:
 
 
 def check(revision: str) -> tuple[ChangedFile, ...]:
-    """Check final-tree file sizes and return the complete changed inventory."""
+    """Check final-tree file sizes and return the complete changed inventory.
 
+    Args:
+        revision: Fixed Git comparison revision for the final changed tree.
+
+    Returns:
+        Every discovered added, modified, or renamed final-tree file.
+
+    Raises:
+        CheckError: A changed file violates its size or content requirements.
+    """
+    # Inspect the complete final tree before applying each file's requirements.
     fixed_revision = _fixed_revision(revision)
     changed = _changed_files(fixed_revision)
     failures = []
     for entry in changed:
-        lines = _physical_lines(Path(entry.path))
-        if lines > FILE_LINE_LIMIT:
+        path = Path(entry.path)
+        lines = _physical_lines(path)
+        approved_game_data = (
+            path.parent == APPROVED_GAMES_DIRECTORY and path.suffix == ".json"
+        )
+        # Reviewed JSON is data; its exemption changes only the file-line gate.
+        if lines > FILE_LINE_LIMIT and not approved_game_data:
             failures.append(
                 f"{entry.path}: file has {lines} lines (limit {FILE_LINE_LIMIT})"
             )

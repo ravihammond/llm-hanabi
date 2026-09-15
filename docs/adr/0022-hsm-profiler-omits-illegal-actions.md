@@ -7,6 +7,8 @@ amends:
 amended_by:
   - 0023
   - 0024
+  - 0025
+  - 0026
 ---
 
 # HSM Profiler Omits Illegal Actions
@@ -14,16 +16,17 @@ amended_by:
 ADR 0024 scopes this legal-action catalogue and its rich report contract to
 Boundary Catalogue Inspection.
 
-The installed profiler presents only authority-legal actions at the inspected
-Replay Boundary. An illegal action contributes no header, classification, or
-explanation row. Legal actions retain canonical actor-relative order,
-Canonical Action IDs, same-solve explanations, and hierarchy-resolved Follow
+The installed profiler's terminal presents only authority-legal actions at the
+inspected decision boundary. An illegal action contributes no terminal header,
+classification, or explanation row. Legal actions retain canonical actor-relative
+order, Canonical Action IDs, same-call explanations, and hierarchy-resolved Follow
 and Violation.
 
-Each legal action is solved independently through the shared action-local
-engine. The implementation may use statically shaped private storage, but no
-padded complete-action result axis or illegal-action row is part of the public
-command contract.
+ADR 0025 replaces the action-local solver with one forward classification call.
+The v10 JSON report preserves every Canonical Action ID in `result.snapshot`,
+including illegal actions and NOOP, with explicit legality and false final and
+reduced rule flags for illegal actions. The human legal-only view is derived
+from that complete canonical catalogue.
 
 Preset traversal remains authority-checked at its real command/process seam. A
 requested historical action that was illegal at its boundary fails the run

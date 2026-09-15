@@ -70,8 +70,8 @@ class _VariantWork(NamedTuple):
         rule_follows: Boolean [N, len(RuleKind)] independent Follow evidence.
         rule_violations: Boolean [N, len(RuleKind)] independent Violation
             evidence.
-        good_touch_playable: Boolean [N] eligible plays established by Good
-            Touch.
+        play_reasons: Existing independent PlayReasons for each selected card;
+            action eligibility is applied by the rule and evidence consumers.
     """
 
     pre: hsm_types.PreAction
@@ -79,7 +79,7 @@ class _VariantWork(NamedTuple):
     clue_projection: hsm_types.CluePromiseProjection
     rule_follows: jax.Array
     rule_violations: jax.Array
-    good_touch_playable: jax.Array
+    play_reasons: play_semantics.PlayReasons
 
 
 class ClassificationWork(NamedTuple):
@@ -241,7 +241,7 @@ def _variant_rules(
     analysis: clue_analysis.ClueAnalysis,
     discard: discard_semantics.DiscardFacts,
     response: play_semantics.ResponsePriority,
-) -> tuple[jax.Array, ...]:
+) -> tuple[jax.Array, jax.Array, play_semantics.PlayReasons]:
     """Check play, discard, response, and clue rules for each variant.
 
     Start with Prompt, Finesse, and clue results. Add ordinary play support and
@@ -257,7 +257,7 @@ def _variant_rules(
 
     Returns:
         A tuple containing Follow bits [N, len(RuleKind)], Violation bits of the
-        same shape, and Good Touch playable flags [N]. All arrays are boolean.
+        same shape, and existing PlayReasons with boolean [N] fields.
         Rule priority and actor-variant reduction are deferred to _reduce_variants.
     """
     # Collect ordinary convention evidence alongside the shared response
@@ -278,7 +278,6 @@ def _variant_rules(
     )
     eligible = legal_play & (pre.card_id >= 0)
     play = eligible & play_semantics.ordinary_play_supported(reasons)
-    good_touch_playable = eligible & reasons.good_touch_playable
     prompt = eligible & reasons.prompt
     finesse = eligible & reasons.finesse
     play_violation = legal_play & ~(play | prompt | finesse)
@@ -292,7 +291,7 @@ def _variant_rules(
         rule_violation = rule_violation.at[:, row].set(
             rule_violation[:, row] | violations
         )
-    return rule_follow, rule_violation, good_touch_playable
+    return rule_follow, rule_violation, reasons
 
 
 def _reduce_variants(
@@ -459,7 +458,7 @@ def _classify_projected_actions(
     discard = discard_semantics.discard_facts(
         views, action_ids, legal_mask, context.known_trash_by_card
     )
-    rule_follow, rule_violation, good_touch_playable = _variant_rules(
+    rule_follow, rule_violation, play_reasons = _variant_rules(
         pre.view,
         pre,
         analysis,
@@ -474,7 +473,7 @@ def _classify_projected_actions(
         clue_projection,
         rule_follow,
         rule_violation,
-        good_touch_playable,
+        play_reasons,
     )
     return ClassificationWork(
         views,

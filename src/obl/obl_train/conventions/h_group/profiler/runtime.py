@@ -10,13 +10,12 @@ HSM calls for reuse; warmup prepares those calls ahead of time.
 
 from collections.abc import Callable
 import dataclasses
-import time
 
 import jax
 import jax.numpy as jnp
 import jaxmarl
 
-from llm_hanabi import game_seed
+from llm_hanabi import game_seed as seed_contract
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import profiler_evidence
@@ -25,6 +24,7 @@ from obl.obl_train.conventions.h_group.profiler import boundary_inspection
 from obl.obl_train.conventions.h_group.profiler import compilation
 from obl.obl_train.conventions.h_group.profiler import configuration
 from obl.obl_train.conventions.h_group.profiler import report
+from obl.obl_train.conventions.h_group.profiler import snapshot as snapshot_lib
 
 
 class BoundaryRuntime:
@@ -47,51 +47,90 @@ class BoundaryRuntime:
         action_ids: Complete action list shaped [1, actions].
     """
 
-    def __init__(self, config: configuration.ProfilerConfig) -> None:
-        """Create the game and HSM state before any actions.
-
-        Build the game layout, reset the game engine with seed + game_index,
-        and initialize the HSM from that deal. Save the starting seat and
-        next random key, record setup time, and leave the reusable calls
-        uncompiled.
+    def __init__(
+        self, config: configuration.ProfilerConfig, *, measure: bool = True
+    ) -> None:
+        """Create a seeded game and retain operations for its fixed topology.
 
         Args:
-            config: Initial settings. The Game Seed is seed + game_index;
-                the player count selects the standard layout. Construction
-                does not replay config.preset_actions.
+            config: Game coordinates and profiler settings. Construction does
+                not replay its preset actions.
+            measure: Whether to collect profiler timings and state byte counts.
+                Capture and verification disable these measurements.
 
         Raises:
-            ValueError: The player count is unsupported by standard Hanabi.
+            ValueError: The player count or resolved Game Seed is unsupported.
         """
-        started = time.perf_counter()
+        # Topology and compiled operations belong to the runtime, across game resets.
+        self._measure = measure
+        started = self._clock()
         self.config = config
         self.topology = game_topology.Topology.standard(config.num_players)
         self.environment = jaxmarl.make("hanabi", num_agents=config.num_players)
-        seed = config.seed + config.game_index
-        _, self.authority = self.environment.reset(
-            game_seed.key_from_game_seed(seed)
-        )
-        self.first_seat = int(jnp.argmax(self.authority.cur_player_idx))
         self.machine = semantic_model.HSM(self.topology)
-        self.state = jax.block_until_ready(
-            self.machine.initialize(boundary_inspection.batch(self.authority))
-        )
-        self.rng = game_seed.runtime_key_from_game_seed(seed)
-        self.played_actions: tuple[int, ...] = ()
         self.action_ids = jnp.arange(
             self.topology.action_count, dtype=jnp.int32
         )[None]
+        self._initialize = None
         self._selected_step: Callable[..., hsm_types.HSMUpdate] | None = None
         self._catalogue: (
             Callable[..., profiler_evidence.ProfiledClassification] | None
         ) = None
         self._authority_step = None
-        self._timings = {
-            "initialization": time.perf_counter() - started,
-            "selected_step_compilation": 0.0,
-            "prefix_replay": 0.0,
-            "catalogue_compilation": 0.0,
-        }
+        self._reset_state(config.seed + config.game_index)
+        self._timings["initialization"] = self._clock() - started
+
+    def _clock(self, enabled: bool = True) -> float:
+        """Read the common profiler clock only for an enabled measurement.
+
+        Args:
+            enabled: Whether the current operation should record its duration.
+
+        Returns:
+            A measurement time, or zero without reading the clock.
+        """
+        # One gate keeps capture free of timing calls throughout its lifecycle.
+        return boundary_inspection.measurement_time(self._measure and enabled)
+
+    def _reset_state(self, game_seed: int) -> None:
+        """Initialize fresh authority, convention state and history for a seed.
+
+        Args:
+            game_seed: Valid public Game Seed generating the actual layout.
+        """
+        started = self._clock()
+        _, authority = self.environment.reset(
+            seed_contract.key_from_game_seed(game_seed)
+        )
+        batched = boundary_inspection.batch(authority)
+        # Initialization shares the same compiled shape across every later seed.
+        if self._initialize is None:
+            self._initialize = jax.jit(self.machine.initialize).lower(batched).compile()
+        self.state = jax.block_until_ready(self._initialize(batched))
+        self.authority = authority
+        self.first_seat = int(jnp.argmax(authority.cur_player_idx))
+        self.rng = seed_contract.runtime_key_from_game_seed(game_seed)
+        self.played_actions: tuple[int, ...] = ()
+        self._timings = dict.fromkeys((
+            "initialization", "selected_step_compilation", "prefix_replay",
+            "catalogue_compilation",
+        ), 0.0)
+        self._timings["initialization"] = self._clock() - started
+
+    def reset(self, game_seed: int) -> None:
+        """Start a fresh game while preserving every compiled operation.
+
+        Args:
+            game_seed: Public seed generating the new actual game layout.
+
+        Raises:
+            ValueError: The Game Seed is outside the supported range.
+        """
+        # Reset runtime state before publishing the new reproduction coordinates.
+        self._reset_state(game_seed)
+        self.config = dataclasses.replace(
+            self.config, seed=game_seed, game_index=0, turn=0, preset_actions=()
+        )
 
     @property
     def terminal(self) -> bool:
@@ -105,6 +144,7 @@ class BoundaryRuntime:
             True if the game engine says this game has finished; otherwise
             false.
         """
+        # Authority owns completion; reading it never changes this game.
         return bool(self.authority.terminal)
 
     def _prepare_selected(self) -> None:
@@ -114,103 +154,185 @@ class BoundaryRuntime:
         it does not, compile one for the current state shapes and add the
         time taken to the pending compilation counter.
         """
+        # A real action needs this executable only once for the fixed topology.
         if self._selected_step is None:
-            started = time.perf_counter()
+            started = self._clock()
             self._selected_step = compilation.compile_selected_step(
                 self.machine,
                 self.state,
                 boundary_inspection.batch(self.authority),
             )
             self._timings["selected_step_compilation"] += (
-                time.perf_counter() - started
+                self._clock() - started
             )
 
-    def warmup(
-        self, progress: Callable[[str, str], None] | None = None
-    ) -> None:
-        """Prepare the HSM and game-engine calls for reuse.
-
-        Compile any missing selected-step, action-list, and game-engine
-        calls using the current shapes. Add their costs to the pending
-        report timings and, when given a callback, announce the start and
-        end of each newly compiled stage.
+    def _prepare_catalogue(self, *, measure: bool = True) -> None:
+        """Compile the complete action catalogue once for this runtime.
 
         Args:
-            progress: Optional progress(stage, status) callback. The stage
-                strings are selected, catalogue, and authority; status is
-                running or done. Already compiled stages do not call it.
+            measure: Whether this caller requests compilation timing.
         """
-        if self._selected_step is None:
-            if progress:
-                progress("selected", "running")
-            self._prepare_selected()
-            if progress:
-                progress("selected", "done")
-        _, roster, legal = boundary_inspection.acting_legal(
-            self.environment, self.authority
-        )
+        # A pure snapshot requests the same executable without measuring setup.
         if self._catalogue is None:
-            if progress:
-                progress("catalogue", "running")
-            started = time.perf_counter()
+            started = self._clock(measure)
+            _, _, legal = boundary_inspection.acting_legal(
+                self.environment, self.authority
+            )
             self._catalogue = compilation.compile_catalogue(
-                self.topology,
-                self.state,
-                boundary_inspection.batch(self.authority),
-                self.action_ids,
-                legal[None],
+                self.topology, self.state,
+                boundary_inspection.batch(self.authority), self.action_ids, legal[None],
             )
-            self._timings["catalogue_compilation"] += (
-                time.perf_counter() - started
-            )
-            if progress:
-                progress("catalogue", "done")
+            self._timings["catalogue_compilation"] += self._clock(measure) - started
+
+    def _prepare_authority(self) -> None:
+        """Compile a reusable raw authority transition for this topology."""
+        # Example values determine shapes only; no action is played by compilation.
         if self._authority_step is None:
-            if progress:
-                progress("authority", "running")
-            started = time.perf_counter()
-            actions = boundary_inspection.environment_actions(
-                self.environment, roster, 0
-            )
+            started = self._clock()
+            actions = boundary_inspection.environment_actions(self.environment, 0, 0)
             self._authority_step = (
                 jax.jit(self.environment.step_env)
                 .lower(self.rng, self.authority, actions)
                 .compile()
             )
-            self._timings["initialization"] += time.perf_counter() - started
-            if progress:
-                progress("authority", "done")
+            self._timings["initialization"] += self._clock() - started
 
-    def advance(self, action_id: int) -> None:
-        """Play one action and save the resulting states.
-
-        Prepare the selected-step call, then ask replay_prefix to apply this
-        action to the game and HSM. Replace the runtime's states and random
-        key, append the action ID to its history, and add the replay time to
-        the pending report.
+    def warmup(
+        self, progress: Callable[[str, str], None] | None = None
+    ) -> None:
+        """Prepare missing operations and retain them across seed resets.
 
         Args:
-            action_id: The action ID to play for the current actor.
+            progress: Optional callback receiving each newly compiled operation's
+                name and its running/done status. Already prepared operations
+                emit no progress events.
+        """
+        # Share preparation with ordinary advancement and read-only snapshots.
+        stages = (
+            ("selected", "_selected_step", self._prepare_selected),
+            ("catalogue", "_catalogue", self._prepare_catalogue),
+            ("authority", "_authority_step", self._prepare_authority),
+        )
+        for stage, attribute, prepare in stages:
+            if getattr(self, attribute) is None:
+                if progress:
+                    progress(stage, "running")
+                prepare()
+                if progress:
+                    progress(stage, "done")
+
+    def advance(self, action_id: int) -> dict[str, bool]:
+        """Play one real action and return its already-computed semantic verdict.
+
+        Args:
+            action_id: Non-NOOP Canonical Action ID selected by the acting player.
+
+        Returns:
+            Exact Follow and Violation flags from the selected-action HSM call.
 
         Raises:
-            ValueError: The action is illegal or the game has already
-                finished.
+            ValueError: The action is illegal, NOOP, or follows game-over.
+            RuntimeError: Unmeasured replay cannot represent its convention state.
         """
+        # Both selected and authority operations are prepared once and reused.
         self._prepare_selected()
-        started = time.perf_counter()
-        self.authority, self.state, self.rng = (
-            boundary_inspection.replay_prefix(
-                self.environment,
-                self._selected_step,
-                self.authority,
-                self.state,
-                (action_id,),
-                self.rng,
-                self._authority_step,
+        self._prepare_authority()
+        started = self._clock()
+        self.authority, update, self.rng = boundary_inspection.advance_action(
+            self.environment, self._selected_step, self.authority, self.state,
+            action_id, self.rng, self._authority_step,
+        )
+        self.state = update.next_state
+        self.played_actions += (int(action_id),)
+        self._timings["prefix_replay"] += self._clock() - started
+        if not self._measure:
+            self._require_capacity(update.capacity_overflow)
+        return {"follows": bool(update.follows[0]), "violations": bool(update.violations[0])}
+
+    def _require_capacity(self, overflow: jax.Array) -> None:
+        """Reject an operationally incomplete result before producing expectations.
+
+        Args:
+            overflow: Capacity Overflow flags from the current shared operation.
+
+        Raises:
+            RuntimeError: Current or retained convention state exceeded capacity.
+        """
+        # Capacity is an execution failure, never part of the reviewed convention data.
+        if bool(self.state.capacity_overflow[0]) or bool(jnp.any(overflow)):
+            raise RuntimeError("HSM capacity overflow prevents semantic capture")
+
+    def snapshot(self) -> dict:
+        """Read canonical semantic facts without formatting or measurements.
+
+        Returns:
+            Complete semantic data for the current acting-player boundary.
+
+        Raises:
+            ValueError: The game has no remaining decision boundary.
+            RuntimeError: Convention state exceeded its available capacity.
+        """
+        # Compile only when needed, then inspect the same forward HSM as training.
+        if self.terminal:
+            raise ValueError(
+                "cannot inspect a decision boundary after game-over"
+            )
+        _, _, legal = boundary_inspection.acting_legal(
+            self.environment, self.authority
+        )
+        authority = boundary_inspection.batch(self.authority)
+        self._prepare_catalogue(measure=False)
+        profiled = jax.block_until_ready(
+            self._catalogue(
+                self.state, authority, self.action_ids, legal[None]
             )
         )
-        self.played_actions += (action_id,)
-        self._timings["prefix_replay"] += time.perf_counter() - started
+        self._require_capacity(profiled.result.capacity_overflow)
+        return self._project_snapshot(profiled, legal)
+
+    def _project_snapshot(self, profiled, legal) -> dict:
+        """Project an already completed catalogue through the canonical adapter.
+
+        Args:
+            profiled: Classification and evidence from one shared HSM call.
+            legal: Current acting-player authority legality.
+
+        Returns:
+            JSON-ready semantic facts without operational metadata.
+        """
+        # Inspection and capture share this projection of the completed facts.
+        return snapshot_lib.project_snapshot(
+            self.authority,
+            self.state,
+            profiled,
+            legal,
+            len(self.played_actions),
+        )
+
+    def _take_timings(
+        self, compilation_seconds: float, duration: float, host_duration: float
+    ) -> dict[str, float]:
+        """Consume pending setup timings into one completed report.
+
+        Args:
+            compilation_seconds: Newly completed catalogue compilation duration.
+            duration: Current catalogue evaluation duration.
+            host_duration: Current presentation preparation duration.
+
+        Returns:
+            Completed measurements, with zeros when profiling was disabled.
+        """
+        # Reset pending counters only after their values belong to this report.
+        timings = {
+            **self._timings,
+            "catalogue_compilation": self._timings["catalogue_compilation"]
+            + compilation_seconds,
+            "catalogue_hsm_call": duration,
+            "host_projection": host_duration,
+            "rendering": 0.0,
+        }
+        self._timings = dict.fromkeys(self._timings, 0.0)
+        return timings
 
     def inspect(self) -> report.BoundaryReport:
         """Build a report for the current game without advancing it.
@@ -225,6 +347,7 @@ class BoundaryRuntime:
             legal-action decisions, and timings. Every call runs the action
             list once, including repeated calls at the same game state.
         """
+        # Keep the measured terminal pathway on the same compiled classifier.
         seat, roster, legal = boundary_inspection.acting_legal(
             self.environment, self.authority
         )
@@ -236,6 +359,7 @@ class BoundaryRuntime:
                 self.action_ids,
                 legal[None],
                 compiled=self._catalogue,
+                measure=self._measure,
             )
         )
         config = dataclasses.replace(
@@ -253,16 +377,16 @@ class BoundaryRuntime:
             legal,
             self.first_seat,
             seat,
+            measure=self._measure,
         )
-        timings = {
-            **self._timings,
-            "catalogue_compilation": self._timings["catalogue_compilation"]
-            + compilation_seconds,
-            "catalogue_hsm_call": duration,
-            "host_projection": host_duration,
-            "rendering": 0.0,
-        }
-        self._timings = dict.fromkeys(self._timings, 0.0)
+        timings = self._take_timings(compilation_seconds, duration, host_duration)
         return boundary_inspection.boundary_report(
-            config, self.topology, self.state, seat, roster, projection, timings
+            config,
+            self.topology,
+            self.state,
+            seat,
+            roster,
+            projection,
+            timings,
+            measure=self._measure,
         )

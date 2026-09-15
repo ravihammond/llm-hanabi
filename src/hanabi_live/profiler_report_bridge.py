@@ -121,23 +121,37 @@ class ProfilerReportBridge:
                     )
 
     def _deliver(self, job: _ReportRequest) -> None:
-        """Resolve one report and write only its included cards."""
+        """Resolve one canonical report and write its included card notes.
+
+        Args:
+            job: Frozen request coordinates and destination for this boundary.
+
+        Raises:
+            ValueError: A reported card refers to an empty boundary hand slot.
+        """
+        # A completed calculation belongs only to the attempt that requested it.
         response = request_report(job.config, str(job.socket_path))
         if not self._is_current(job):
             return
         report = response["document"]["result"]
+        snapshot = report["snapshot"]
+
+        # Resolve each semantic card through the hands frozen at this boundary.
         notes = []
-        for belief in report["beliefs"]:
-            order = job.hands[belief["seat"]][belief["hand_slot"]]
-            if order is None:
-                raise ValueError("Profiler belief refers to an empty hand slot.")
-            notes.append({"order": order, "note": format_card_note(belief)})
+        for hand in snapshot["hands"]:
+            for card in hand["cards"]:
+                order = job.hands[hand["seat"]][card["hand_slot"]]
+                if order is None:
+                    raise ValueError("Profiler card refers to an empty hand slot.")
+                notes.append({"order": order, "note": format_card_note(card)})
+
+        # Deliver notes and action verdicts together to the observer's notebook.
         job.target.control_client.update_profiler_report(
             job.target.session_id,
             {
                 "expected_table_id": job.target.table_id,
                 "expected_attempt_id": job.target.attempt_id,
-                "observer_seat": report["observer_seat"],
+                "observer_seat": snapshot["observer_seat"],
                 "notes": notes,
                 "action_snapshot": project_action_snapshot(report, job.hands),
             },

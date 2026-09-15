@@ -225,15 +225,20 @@ def _assert_value_report(report: report_lib.BoundaryReport):
     Returns:
         A dictionary mapping legal action IDs to their JSON-decoded report rows.
     """
+    # Read exact JSON facts, then compare them with the corresponding text rows.
     document = json.loads(json.dumps(report_lib.structured_boundary(report)))
-    actions = {row["action_id"]: row for row in document["result"]["actions"]}
+    snapshot = document["result"]["snapshot"]
+    actions = {
+        row["action_id"]: row for row in snapshot["actions"] if row["legal"]
+    }
+    displayed = {row["action_id"]: row for row in report.actions}
     clues = [
         row for action, row in actions.items() if action >= 2 * report.hand_size
     ]
     for clue in clues:
         checks = next(
             row["facts"]
-            for row in clue["explanations"]
+            for row in displayed[clue["action_id"]]["explanations"]
             if row["heading"] == "Checks"
         )
         value = next(

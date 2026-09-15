@@ -1,23 +1,15 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Build profiler action rows from the shared classifier's retained evidence.
-
-Convert legal catalogue actions into host values, descriptions, and explanation
-rows. Formatting reads existing facts without classifying actions again.
-"""
+"""Present action explanations from the canonical semantic boundary snapshot."""
 
 from __future__ import annotations
 
 from typing import Any
 
-import jax
-import numpy as np
-
 from obl.obl_train.conventions.h_group import game_topology
-from obl.obl_train.conventions.h_group import hsm_types
-from obl.obl_train.conventions.h_group import profiler_evidence
 from obl.obl_train.conventions.h_group import rule_hierarchy
+from obl.obl_train.conventions.h_group.profiler import snapshot_display
 
 __all__ = ["action_rows"]
 
@@ -26,390 +18,343 @@ _COLOR_NAMES = ("Red", "Yellow", "Green", "White", "Blue")
 
 def _action_description(
     action_id: int,
-    *,
     acting_seat: int,
     topology: game_topology.Topology,
-    player_names_by_seat: tuple[str, ...],
+    names_by_seat: tuple[str, ...],
 ) -> str:
-    """Describe an action using card slots and player names.
-
-    Decode a discard or play into its hand slot. For a clue, decode the
-    color or rank and relative recipient, translate that recipient to a
-    physical seat, and look up the player's display name.
+    """Name a card action or its clue recipient.
 
     Args:
-        action_id: Discard, play, or clue action from the game layout's
-            catalogue.
-        acting_seat: Seat ID of the player choosing the action.
-        topology: Game layout defining hand size and relative clue
-            coordinates.
-        player_names_by_seat: Display names indexed by physical Seat ID.
+        action_id: Legal non-NOOP Canonical Action ID.
+        acting_seat: Physical seat choosing the action.
+        topology: Fixed hand and action geometry.
+        names_by_seat: Reader-facing names indexed by physical seat.
 
     Returns:
-        A reader-facing label naming the hand slot or clue and its
-        recipient.
+        A compact action label with zero-based card slots.
     """
-    # Card actions name their slot; clue actions also need a recipient.
+    # Card actions name their current slot; clues also identify another player.
     if action_id < topology.hand_size:
         return f"Discard card {action_id}"
     if action_id < 2 * topology.hand_size:
         return f"Play card {action_id - topology.hand_size}"
+
     color_start = 2 * topology.hand_size
     rank_start = color_start + 5 * (topology.num_players - 1)
-    clue_index = action_id - (
-        color_start if action_id < rank_start else rank_start
-    )
-    relative_target = clue_index // 5
+    is_color = action_id < rank_start
+    clue_index = action_id - (color_start if is_color else rank_start)
     clue = (
-        _COLOR_NAMES[clue_index % 5]
-        if action_id < rank_start
-        else str(clue_index % 5 + 1)
+        _COLOR_NAMES[clue_index % 5] if is_color else str(clue_index % 5 + 1)
     )
-    target = (acting_seat + relative_target + 1) % topology.num_players
-    return f"Clue {clue} to {player_names_by_seat[target]}"
+    recipient = (acting_seat + clue_index // 5 + 1) % topology.num_players
+    return f"Clue {clue} to {names_by_seat[recipient]}"
 
 
-def _status(label: str, established: bool | None) -> dict[str, Any]:
-    """Pair a fact label with its optional Boolean status.
-
-    Build a new dictionary containing label and established. The text
-    renderer later turns true, false, or None into the appropriate marker;
-    this helper keeps the value as given.
+def _facts(
+    source: dict, fields: tuple[tuple[str, str], ...]
+) -> tuple[dict, ...]:
+    """Pair human labels with the snapshot's established Boolean facts.
 
     Args:
-        label: Human-readable fact name.
-        established: True or false for a resolved fact, or None for an
-            unspecified status.
+        source: Canonical facts for an action or boundary.
+        fields: Human labels and their canonical field names.
 
     Returns:
-        A Python dictionary with label and established keys.
+        Fact rows for the existing terminal renderer.
     """
-    # Leave unresolved facts intact so the renderer can distinguish them.
-    return {"label": label, "established": established}
+    # Presentation copies each verdict without reinterpreting its meaning.
+    return tuple(
+        {"label": label, "established": source[field]}
+        for label, field in fields
+    )
 
 
-def _discard_explanations(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-) -> tuple[dict[str, Any], ...]:
-    """Build the recorded checks for a discard.
-
-    Read whether the target is known Trash or Chop, whether it respects
-    Trash Before Chop, and the independent public phase and action availability
-    facts from the same classification.
+def _discard_explanations(action: dict, snapshot: dict) -> tuple[dict, ...]:
+    """Describe a discard's target and independent phase checks.
 
     Args:
-        action_id: Canonical discard ID indexing the full action catalogue.
-        evidence: Size-one-batch profiler evidence for that catalogue.
+        action: Canonical discard facts.
+        snapshot: Current semantic boundary facts.
 
     Returns:
-        A tuple of Target and Checks rows, each containing heading and facts.
+        Target and Checks groups in the established terminal order.
     """
-    # Keep the discard's target facts separate from checks on its timing.
+    # Keep target facts distinct from the phase and available-action checks.
     return (
         {
             "heading": "Target",
-            "facts": (
-                _status(
-                    "Known trash", bool(evidence.known_trash[0, action_id])
-                ),
-                _status("Chop", bool(evidence.chop[0, action_id])),
+            "facts": _facts(
+                action, (("Known trash", "known_trash"), ("Chop", "chop"))
             ),
         },
         {
             "heading": "Checks",
-            "facts": (
-                _status(
-                    "Trash before chop",
-                    bool(evidence.trash_before_chop[0, action_id]),
-                ),
-                _status(
-                    "Early game",
-                    bool(evidence.early_game_active[0]),
-                ),
-                _status(
-                    "Actions available",
-                    bool(evidence.actions_available[0]),
+            "facts": _facts(
+                action, (("Trash before chop", "trash_before_chop"),)
+            )
+            + _facts(
+                snapshot,
+                (
+                    ("Early game", "early_game_active"),
+                    ("Actions available", "actions_available"),
                 ),
             ),
         },
     )
 
 
-def _play_explanation(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-    acting_seat: int,
-    hand_size: int,
-) -> dict[str, Any]:
-    """Build the recorded reasons for a play.
-
-    Convert the action ID to a hand slot and read that card's ready Play,
-    Prompt, and Finesse masks. Add the recorded Good Touch play flag and
-    return these statuses under the Meaning heading.
+def _hand_card(snapshot: dict, seat: int, slot: int) -> dict:
+    """Find an occupied card using its current physical seat and slot.
 
     Args:
-        action_id: Canonical play ID in [hand_size, 2 * hand_size).
-        evidence: Size-one-batch profiler evidence for the complete
-            catalogue.
-        acting_seat: Physical Seat ID of the actor whose card is played.
-        hand_size: Fixed number of hand slots in this game layout.
+        snapshot: Canonical snapshot with separately recorded hands.
+        seat: Physical seat owning the card.
+        slot: Zero-based current hand slot.
 
     Returns:
-        A Meaning row with Direct, Prompt, Finesse, and Good Touch status
-        facts.
+        The card at exactly the recorded position.
     """
-    # Read the card's meaning even when another obligation blocks this play.
-    slot = action_id - hand_size
-    ready = evidence.ready_masks[0, acting_seat, slot]
-    facts = (
-        _status("Direct", bool(ready[0])),
-        _status("Prompt", bool(ready[1])),
-        _status("Finesse", bool(ready[2])),
-        _status(
-            "Good Touch", bool(evidence.good_touch_playable[0, action_id])
-        ),
+    # Explicit coordinates prevent an absent focus from indexing the last card.
+    hand = next(hand for hand in snapshot["hands"] if hand["seat"] == seat)
+    return next(card for card in hand["cards"] if card["hand_slot"] == slot)
+
+
+def _play_explanations(
+    action: dict, snapshot: dict, hand_size: int
+) -> tuple[dict, ...]:
+    """Describe established readiness independently of final play permission.
+
+    Args:
+        action: Canonical play facts.
+        snapshot: Current observer's semantic snapshot.
+        hand_size: Number of card slots used to decode a play action.
+
+    Returns:
+        One Meaning group explaining Play, Prompt, Finesse and Good Touch.
+    """
+    # Read the card's complete ready sets, then render whether each is nonempty.
+    card = _hand_card(
+        snapshot, snapshot["observer_seat"], action["action_id"] - hand_size
     )
-    return {"heading": "Meaning", "facts": facts}
-
-
-def _action_explanations(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-    rule_follows: tuple[bool, ...],
-    *,
-    acting_seat: int,
-    topology: game_topology.Topology,
-    authority_hands: tuple[dict[str, Any], ...],
-) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
-    """Choose the explanation builder for this action.
-
-    Use the action ID range to choose discard, play, or clue explanations.
-    Discards and plays have no clue-connection rows; clues return those rows
-    separately as well as including them in their explanation.
-
-    Args:
-        action_id: Non-NOOP action ID in the complete catalogue.
-        evidence: Size-one-batch evidence from the same catalogue
-            evaluation.
-        rule_follows: This action's Boolean Follow facts in RuleKind order.
-        acting_seat: Physical Seat ID of the actor.
-        topology: Hand size and relative clue-recipient layout.
-        authority_hands: Physical-hand display rows from _player_rows,
-            indexed by seat.
-
-    Returns:
-        A tuple (explanations, relationships) of Python row tuples.
-        Relationships contain Direct, Prompt, and Finesse clue facts; plays
-        and discards return an empty relationships tuple.
-    """
-    # Reuse the recorded facts through the builder for this action's kind.
-    if action_id < topology.hand_size:
-        return (
-            _discard_explanations(action_id, evidence),
-            (),
+    readiness = tuple(
+        {"label": label, "established": bool(card["ready"][meaning])}
+        for label, meaning in (
+            ("Direct", "play"),
+            ("Prompt", "prompt"),
+            ("Finesse", "finesse"),
         )
-    if action_id < 2 * topology.hand_size:
-        return (
-            (
-                _play_explanation(
-                    action_id, evidence, acting_seat, topology.hand_size
-                ),
-            ),
-            (),
-        )
-    return _clue_explanations(
-        action_id,
-        evidence,
-        rule_follows,
-        acting_seat,
-        topology,
-        authority_hands,
     )
-
-
-def _clue_focus(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-    acting_seat: int,
-    topology: game_topology.Topology,
-    authority_hands: tuple[dict[str, Any], ...],
-) -> dict[str, str]:
-    """Label a clue's focus card in the displayed hand.
-
-    Decode the clue's relative recipient and find that player's physical
-    seat. Use the recorded focus slot to look up the actual card label in
-    the display data, then combine its slot and label.
-
-    Args:
-        action_id: Legal color or rank clue ID with a valid kept focus slot.
-        evidence: Size-one-batch evidence containing that action's
-            focus_slot.
-        acting_seat: Physical Seat ID of the clue giver.
-        topology: Fixed game layout used to decode the clue recipient.
-        authority_hands: Physical-hand display rows indexed by recipient
-            seat and slot.
-
-    Returns:
-        A label dictionary naming the focus slot and its physical card
-        identity. The overlay is used only for presentation.
-    """
-    # Locate the clue's recipient before reading its retained focus slot.
-    color_start = 2 * topology.hand_size
-    rank_start = color_start + 5 * (topology.num_players - 1)
-    base = color_start if action_id < rank_start else rank_start
-    recipient = (
-        acting_seat + (action_id - base) // 5 + 1
-    ) % topology.num_players
-    focus_slot = int(evidence.focus_slot[0, action_id])
-    physical = authority_hands[recipient]["cards"][focus_slot][
-        "physical_identity"
-    ]
-    return {"label": f"Card {focus_slot} ({physical})"}
-
-
-def _clue_checks(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-    rule_follows: tuple[bool, ...],
-) -> tuple[dict[str, Any], ...]:
-    """Build the three recorded clue-check statuses.
-
-    Read the Good Touch and Save Principle Follow bits for this action. Add
-    the separately recorded Minimum Value bit and return all three labels in
-    the order used by the report.
-
-    Args:
-        action_id: Canonical clue ID in the complete catalogue.
-        evidence: Size-one-batch evidence containing Minimum Value for the
-            clue.
-        rule_follows: This action's Boolean Follow facts in RuleKind order.
-
-    Returns:
-        A tuple of labeled status dictionaries in Good Touch, Save
-        Principle, and Minimum Value order.
-    """
-    # Present the clue checks in the same order for every recipient.
     return (
-        _status(
-            "Good Touch",
-            rule_follows[int(rule_hierarchy.RuleKind.GOOD_TOUCH)],
-        ),
-        _status(
-            "Save Principle",
-            rule_follows[int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)],
-        ),
-        _status("Minimum Value", bool(evidence.minimum_value[0, action_id])),
+        {
+            "heading": "Meaning",
+            "facts": readiness
+            + _facts(action, (("Good Touch", "good_touch_playable"),)),
+        },
+        {
+            "heading": "Checks",
+            "facts": _facts(action, (("Known playable", "known_playable"),)),
+        },
     )
+
+
+def _focus_facts(action: dict, snapshot: dict) -> tuple[dict, ...]:
+    """Label each paired focus alternative without inventing a unique card.
+
+    Args:
+        action: Canonical action carrying complete focus references.
+        snapshot: Current hands with their physical identity overlays.
+
+    Returns:
+        One label per alternative, or an explicit absent-focus label.
+    """
+    # Resolve each reference separately so card IDs and slots never get mixed.
+    facts = []
+    for focus in action["focus"]:
+        card = _hand_card(snapshot, focus["seat"], focus["hand_slot"])
+        facts.append(
+            {
+                "label": f"Card {focus['hand_slot']} ({card['physical_identity']})"
+            }
+        )
+    return tuple(facts) or ({"label": "None"},)
 
 
 def _clue_explanations(
-    action_id: int,
-    evidence: profiler_evidence.ProfilerEvidence,
-    rule_follows: tuple[bool, ...],
-    acting_seat: int,
-    topology: game_topology.Topology,
-    authority_hands: tuple[dict[str, Any], ...],
-) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
-    """Build a clue's focus, meanings, connections, and checks.
-
-    Read the saved Direct, Prompt, and Finesse connection flags and the Play
-    and Save meanings. Group them with the focus label and principle checks,
-    and also return the connection facts as their own tuple.
+    action: dict, snapshot: dict
+) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
+    """Describe a clue's focus, connections, meanings and principle checks.
 
     Args:
-        action_id: Legal action ID for a color or rank clue.
-        evidence: Size-one-batch evidence from the same catalogue
-            evaluation.
-        rule_follows: This action's Boolean Follow facts in RuleKind order.
-        acting_seat: Physical Seat ID of the clue giver.
-        topology: Fixed game layout used to decode the clue recipient.
-        authority_hands: Physical-hand display rows indexed by seat.
+        action: Canonical clue facts and named rule results.
+        snapshot: Current semantic snapshot supplying physical overlays.
 
     Returns:
-        A tuple (explanations, relationships). Explanations contain Focus,
-        Meaning, Play via, and Checks rows; relationships are the same
-        Direct, Prompt, and Finesse facts included in Play via.
+        Explanation groups and their shared connection fact rows.
     """
-    # Build connection facts once for both the explanation and structured row.
-    relationships = tuple(
-        _status(label, bool(getattr(evidence, field)[0, action_id]))
-        for label, field in (
+    # Build connection labels once and reuse them in the existing display fields.
+    relationships = _facts(
+        action,
+        (
             ("Direct", "direct_route"),
             ("Prompt", "prompt_route"),
             ("Finesse", "finesse_route"),
-        )
+        ),
     )
+    checks = tuple(
+        {"label": label, "established": action["rules"][rule]["follows"]}
+        for label, rule in (
+            ("Good Touch", "good_touch"),
+            ("Save Principle", "save_principle"),
+        )
+    ) + _facts(action, (("Minimum Value", "minimum_value"),))
     explanations = (
-        {
-            "heading": "Focus",
-            "facts": (
-                _clue_focus(
-                    action_id, evidence, acting_seat, topology, authority_hands
-                ),
-            ),
-        },
+        {"heading": "Focus", "facts": _focus_facts(action, snapshot)},
         {
             "heading": "Meaning",
-            "facts": tuple(
-                _status(label, bool(getattr(evidence, field)[0, action_id]))
-                for label, field in (
+            "facts": _facts(
+                action,
+                (
                     ("Play", "play_meaning"),
                     ("5 Save", "five_save_meaning"),
                     ("2 Save", "two_save_meaning"),
                     ("Critical Save", "critical_save_meaning"),
-                )
+                ),
             ),
         },
         {"heading": "Play via", "facts": relationships},
-        {
-            "heading": "Checks",
-            "facts": _clue_checks(action_id, evidence, rule_follows),
-        },
+        {"heading": "Checks", "facts": checks},
+        {"heading": "Bad Touch", "facts": _bad_touch_facts(action)},
     )
     return explanations, relationships
 
 
-def action_rows(
-    profiled: profiler_evidence.ProfiledClassification,
-    legal: jax.Array,
-    *,
-    acting_seat: int,
-    topology: game_topology.Topology,
-    names_by_seat: tuple[str, ...],
-    authority_hands: tuple[dict[str, Any], ...],
-) -> tuple[dict[str, Any], ...]:
-    """Build report rows for the legal non-NOOP actions.
-
-    Read the classification and explanation arrays into Python values, then
-    visit discards, plays, and clues grouped by recipient. Skip illegal
-    actions and build a Python row for each remaining action from the facts
-    already calculated.
+def _bad_touch_facts(action: dict) -> tuple[dict, ...]:
+    """Keep bad-touch verdicts attached to the affected current cards.
 
     Args:
-        profiled: Complete-catalogue classification and evidence with a
-            size-one batch.
-        legal: Boolean game-engine legality shaped [actions], without a game
-            axis.
-        acting_seat: Physical Seat ID of the current actor.
-        topology: Fixed hand and action counts.
-        names_by_seat: Display names indexed by physical Seat ID.
-        authority_hands: Physical-hand display rows indexed by seat.
+        action: Canonical clue checks and paired affected-card references.
 
     Returns:
-        A tuple of legal non-NOOP action dictionaries: discards first, then
-        plays, then color and rank clues grouped by relative recipient. The
-        existing calculation is copied into Python values without checking
-        the actions again.
+        Focus truth, relevant card labels, and the explicit save exception.
     """
-    # Transfer the saved catalogue once, then arrange its legal rows for readers.
-    result = jax.device_get(profiled.result)
-    evidence = jax.device_get(profiled.evidence)
-    legal_host = np.asarray(legal, dtype=bool)
-    rows = []
+    # The Boolean answers the check; ambiguous alternatives retain their references.
+    facts = list(_facts(action, (("Focus", "focus_bad_touch"),)))
+    if len(action["focus"]) > 1:
+        facts.extend(
+            {"label": f"Focus {snapshot_display.card_reference(card)}"}
+            for card in action["focus_bad_touch_cards"]
+        )
+
+    # Side touches keep each card visible even when a necessary save excuses them.
+    sides = action["side_bad_touch_cards"]
+    facts.extend(
+        {"label": f"Side {snapshot_display.card_reference(card)}"}
+        for card in sides
+    )
+    if not sides:
+        facts.append({"label": "Side: none"})
+    return tuple(facts) + _facts(
+        action, (("Necessary Save exception", "necessary_save_exception"),)
+    )
+
+
+def _action_explanations(
+    action: dict, snapshot: dict, topology: game_topology.Topology
+) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
+    """Choose the appropriate explanation for an ordinary legal action.
+
+    Args:
+        action: Canonical action with its exact classified results.
+        snapshot: Current semantic snapshot.
+        topology: Fixed geometry distinguishing discards, plays and clues.
+
+    Returns:
+        Human explanation groups and any clue connection facts.
+    """
+    # Each action kind uses the same snapshot through its small display adapter.
+    if action["action_id"] < topology.hand_size:
+        return _discard_explanations(action, snapshot), ()
+    if action["action_id"] < 2 * topology.hand_size:
+        return _play_explanations(action, snapshot, topology.hand_size), ()
+    return _clue_explanations(action, snapshot)
+
+
+def _action_row(
+    action: dict,
+    snapshot: dict,
+    topology: game_topology.Topology,
+    names_by_seat: tuple[str, ...],
+) -> dict:
+    """Adapt one semantic action to the terminal's familiar presentation fields.
+
+    Args:
+        action: Canonical legal non-NOOP action row.
+        snapshot: Complete semantic boundary snapshot.
+        topology: Fixed action geometry for this game.
+        names_by_seat: Display names in physical-seat order.
+
+    Returns:
+        A transient display row with labels and reduced rule tuples.
+    """
+    explanations, relationships = _action_explanations(
+        action, snapshot, topology
+    )
+    blocked = action["rules"]["finesse_response"]["violations"]
+    # A competing action keeps its factual meaning while showing finesse priority.
+    if blocked:
+        explanations += (
+            {
+                "heading": "Blocked",
+                "facts": ({"label": "Finesse", "established": True},),
+            },
+        )
+    focus = action["focus"][0] if len(action["focus"]) == 1 else None
+    return {
+        **action,
+        "description": _action_description(
+            action["action_id"],
+            snapshot["observer_seat"],
+            topology,
+            names_by_seat,
+        ),
+        "early_game_active": snapshot["early_game_active"],
+        "actions_available": snapshot["actions_available"],
+        "finesse_blocked": blocked,
+        "rule_follows": tuple(
+            action["rules"][rule.name.lower()]["follows"]
+            for rule in rule_hierarchy.RuleKind
+        ),
+        "rule_violations": tuple(
+            action["rules"][rule.name.lower()]["violations"]
+            for rule in rule_hierarchy.RuleKind
+        ),
+        "focus_card_id": focus["card_id"] if focus else -1,
+        "focus_slot": focus["hand_slot"] if focus else -1,
+        "explanations": explanations,
+        "relationships": relationships,
+    }
+
+
+def action_rows(
+    snapshot: dict[str, Any],
+    *,
+    topology: game_topology.Topology,
+    names_by_seat: tuple[str, ...],
+) -> tuple[dict[str, Any], ...]:
+    """Present legal actions from the complete canonical semantic catalogue.
+
+    Args:
+        snapshot: Completed semantic values before terminal formatting.
+        topology: Fixed player, hand and action counts.
+        names_by_seat: Human display names indexed by physical seat.
+
+    Returns:
+        Legal non-NOOP rows, with discards, plays and recipient-grouped clues.
+    """
+    # Keep the complete snapshot untouched while arranging the reader's catalogue.
     color_start = 2 * topology.hand_size
     rank_start = color_start + 5 * (topology.num_players - 1)
-    action_ids = [*range(color_start)]
+    action_ids = list(range(color_start))
     for recipient in range(topology.num_players - 1):
         action_ids.extend(
             range(
@@ -419,132 +364,9 @@ def action_rows(
         action_ids.extend(
             range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))
         )
-    for action_id in action_ids:
-        if not legal_host[action_id]:
-            continue
-        rows.append(
-            _action_row(
-                action_id,
-                result,
-                evidence,
-                acting_seat=acting_seat,
-                topology=topology,
-                names_by_seat=names_by_seat,
-                authority_hands=authority_hands,
-            )
-        )
-    return tuple(rows)
-
-
-def _action_evidence(
-    evidence: profiler_evidence.ProfilerEvidence, action_id: int
-) -> dict[str, bool]:
-    """Copy one action's saved flags into Python booleans.
-
-    Read the listed overflow, discard, clue, and meaning fields at this
-    action ID and include the per-game phase and action availability. Keep the
-    field names as dictionary keys so JSON exposes the displayed facts.
-
-    Args:
-        evidence: Size-one-batch evidence with complete-catalogue action
-            axes.
-        action_id: action ID indexing the evidence.
-
-    Returns:
-        A dictionary of discard, clue, overflow, and Minimum Value facts for
-        the selected action, suitable for the structured Python report.
-    """
-    # Copy action-specific facts before adding the shared boundary facts.
-    flags = {
-        field: bool(getattr(evidence, field)[0, action_id])
-        for field in (
-            "capacity_overflow",
-            "known_trash",
-            "chop",
-            "trash_before_chop",
-            "direct_route",
-            "prompt_route",
-            "finesse_route",
-            "good_touch",
-            "save_principle",
-            "play_meaning",
-            "five_save_meaning",
-            "two_save_meaning",
-            "critical_save_meaning",
-            "minimum_value",
-        )
-    }
-    return flags | {
-        "early_game_active": bool(evidence.early_game_active[0]),
-        "actions_available": bool(evidence.actions_available[0]),
-    }
-
-
-def _action_row(
-    action_id: int,
-    result: hsm_types.HSMClassification,
-    evidence: profiler_evidence.ProfilerEvidence,
-    *,
-    acting_seat: int,
-    topology: game_topology.Topology,
-    names_by_seat: tuple[str, ...],
-    authority_hands: tuple[dict[str, Any], ...],
-) -> dict[str, Any]:
-    """Build one action's complete report row.
-
-    Read the final Follow and Violation flags, per-rule flags, and focus
-    coordinates. Add the action description, saved evidence, and formatted
-    explanation groups to one dictionary for the legal-action list.
-
-    Args:
-        action_id: Legal non-NOOP action ID in the catalogue.
-        result: Host classification arrays shaped [1, actions].
-        evidence: Matching profiler facts in Python values from the same
-            evaluation.
-        acting_seat: Physical Seat ID of the current actor.
-        topology: Hand size and relative clue-recipient layout.
-        names_by_seat: Display names indexed by physical Seat ID.
-        authority_hands: Physical-hand display rows indexed by seat.
-
-    Returns:
-        A Python dictionary containing the action description,
-        classification, rule facts, focus coordinates, explanations, and
-        relationship facts.
-    """
-    rule_follows = tuple(map(bool, evidence.rule_follows[0, action_id]))
-    rule_violations = tuple(map(bool, evidence.rule_violations[0, action_id]))
-    finesse_blocked = rule_violations[
-        int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
-    ]
-    explanations, relationships = _action_explanations(
-        action_id,
-        evidence,
-        rule_follows,
-        acting_seat=acting_seat,
-        topology=topology,
-        authority_hands=authority_hands,
+    by_id = {action["action_id"]: action for action in snapshot["actions"]}
+    return tuple(
+        _action_row(by_id[action_id], snapshot, topology, names_by_seat)
+        for action_id in action_ids
+        if action_id in by_id and by_id[action_id]["legal"]
     )
-    # Preserve the action's meaning, then explain why the finesse takes priority.
-    if finesse_blocked:
-        explanations += (
-            {"heading": "Blocked", "facts": (_status("Finesse", True),)},
-        )
-    return {
-        "action_id": action_id,
-        "description": _action_description(
-            action_id,
-            acting_seat=acting_seat,
-            topology=topology,
-            player_names_by_seat=names_by_seat,
-        ),
-        "follows": bool(result.follows[0, action_id]),
-        "violations": bool(result.violations[0, action_id]),
-        "finesse_blocked": finesse_blocked,
-        **_action_evidence(evidence, action_id),
-        "rule_follows": rule_follows,
-        "rule_violations": rule_violations,
-        "focus_card_id": int(evidence.focus_card_id[0, action_id]),
-        "focus_slot": int(evidence.focus_slot[0, action_id]),
-        "explanations": explanations,
-        "relationships": relationships,
-    }

@@ -100,7 +100,7 @@ def _known_trash_views(num_players):
 
 
 @pytest.mark.jax
-def test_boundary_v9_retains_reader_coordinates_and_authority_hands(
+def test_boundary_retains_reader_coordinates_and_semantic_snapshot(
     monkeypatch,
 ) -> None:
     """Check the serialized fields and seats in a reset report.
@@ -140,11 +140,14 @@ def test_boundary_v9_retains_reader_coordinates_and_authority_hands(
     )
     document = report_lib.structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v9"
+    assert document["schema"] == "hsm-profiler-boundary-v10"
     _assert_reset_coordinates(report)
     assert all(
         set(belief)
-        == {"seat", "hand_slot", "physical", "notes", "known_trash"}
+        == {
+            "seat", "hand_slot", "card_id", "physical", "notes", "known_trash",
+            "literal_clued", "gotten", "ready",
+        }
         for belief in report.beliefs
     )
     assert all(
@@ -156,7 +159,8 @@ def test_boundary_v9_retains_reader_coordinates_and_authority_hands(
     assert all(
         belief["notes"][0]["label"] == "Grounded" for belief in report.beliefs
     )
-    assert document["result"]["beliefs"] == report.beliefs
+    assert document["result"]["snapshot"] == report.snapshot
+    assert "beliefs" not in document["result"]
     # Serialized flags must retain the exact Python bool type.
     # pylint: disable=unidiomatic-typecheck
     assert all(
@@ -277,7 +281,7 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     }
     expected = _yellow_play_expected_notes(beliefs)
     _assert_belief_labels(report)
-    assert document["schema"] == "hsm-profiler-boundary-v9"
+    assert document["schema"] == "hsm-profiler-boundary-v10"
     assert report.hsm_call_count == 1
     for coordinate, wanted in expected.items():
         for label, mask in wanted.items():
@@ -608,9 +612,10 @@ def test_late_prefix_retains_partial_trash_without_marking_cards() -> None:
                 "identity_mask"
             ] == grounded & (green_one | (1 << 20))
     assert [
-        profiler_notes.format_card_note(row)
-        for row in report.beliefs
-        if row["seat"] == 1
+        profiler_notes.format_card_note(card)
+        for hand in report.snapshot["hands"]
+        if hand["seat"] == 1
+        for card in hand["cards"]
     ] == [
         "",
         "",

@@ -36,22 +36,8 @@ def double_chop_twos() -> tuple[h_group.HSM, object, object]:
         A tuple containing the HSM, the one-game authority state, and the
         initialized HSM state.
     """
-    authority = semantic_cases.authority_boundary(
-        3,
-        {
-            0: (0, 5, 10, 15, 20),
-            1: (6, 1, 2, 13, 19),
-            2: (6, 1, 12, 18, 24),
-        },
-        fireworks=(0, 0, 0, 0, 0),
-    )
-    machine = h_group.HSM(game_topology.Topology.standard(3))
-    known_r2 = jax.nn.one_hot(1, 25, dtype=jnp.float32)
-    authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 1, 1].set(known_r2),
-        ranks_revealed=authority.ranks_revealed.at[0, 1, 1, 1].set(1),
-    )
-    return machine, authority, machine.initialize(authority)
+    # Share the unchanged scenario with the focused profiler regression test.
+    return semantic_cases.double_chop_twos()
 
 
 @pytest.mark.jax
@@ -78,67 +64,6 @@ def test_duplicate_green_three_clues_violate_documented_good_touch() -> None:
     assert result.follows.tolist() == [[False, False]]
     assert result.violations.tolist() == [[True, True]]
     assert result.capacity_overflow.tolist() == [[False, False]]
-
-
-@pytest.mark.jax
-def test_double_chop_twos_allow_clean_and_side_bad_saves(
-    double_chop_twos: tuple[h_group.HSM, object, object],
-) -> None:
-    """Check two Saves with clean and bad side touches.
-
-    Compare rank-two clues to the two yellow-two chops and require both Saves to
-    follow despite different Good Touch results. Apply the clue with the bad
-    side touch and require a two-Save route without Good Touch records.
-
-    Args:
-        double_chop_twos: Fixture containing the HSM, authority, and state with
-            two yellow-two chops and different red-two knowledge.
-    """
-    machine, authority, state = double_chop_twos
-    actions = jnp.asarray([[21, 26]], dtype=jnp.int32)
-    profiled = semantic_model.evaluate_actions_profiled(
-        state,
-        authority,
-        actions,
-        jnp.ones_like(actions, dtype=jnp.bool_),
-        machine.topology,
-    )
-
-    assert tuple(
-        int(jnp.argmax(authority.player_hands[0, player, 0]))
-        for player in (1, 2)
-    ) == (6, 6)
-    assert profiled.evidence.focus_slot.tolist() == [[0, 0]]
-    assert profiled.evidence.focus_card_id.tolist() == [[5, 10]]
-    assert profiled.evidence.two_save_meaning.tolist() == [[True, True]]
-    assert profiled.evidence.save_principle.tolist() == [[True, True]]
-    assert profiled.evidence.good_touch.tolist() == [[True, False]]
-    assert profiled.result.follows.tolist() == [[True, True]]
-    assert profiled.result.violations.tolist() == [[False, False]]
-
-    clue = machine.step_selected(
-        state,
-        authority,
-        semantic_cases.after_clue(authority, next_player=1, target=2, rank=1),
-        jnp.asarray([26], dtype=jnp.int32),
-        jnp.asarray([True]),
-        jnp.asarray([False]),
-    )
-    cathy_y2 = int(state.hand_card_ids[0, 2, 0])
-    active_save = (
-        (clue.next_state.route_variant_bits[0] != 0)
-        & (
-            clue.next_state.route_final_kind[0] & hsm_types.ROUTE_KIND_MASK
-            == int(hsm_types.RouteKind.SAVE)
-        )
-        & (clue.next_state.route_final_kind[0] & hsm_types.SAVE_TWO_FLAG != 0)
-        & (clue.next_state.route_focus_card_id[0] == cathy_y2)
-    )
-
-    assert clue.follows.tolist() == [True]
-    assert clue.violations.tolist() == [False]
-    assert bool(jnp.any(active_save))
-    assert not bool(jnp.any(clue.next_state.good_touch_variant_bits))
 
 
 def _assert_later_literal_trash_discard(machine, after, state) -> None:

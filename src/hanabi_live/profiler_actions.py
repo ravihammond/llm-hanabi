@@ -13,10 +13,14 @@ def project_action_snapshot(report: dict, hands: tuple) -> dict:
     Returns:
         The boundary and native actions with their reported verdicts.
     """
+    # Read the canonical boundary before mapping its legal choices to live buttons.
+    snapshot = report["snapshot"]
     actions = []
-    for row in report["actions"]:
+    for row in snapshot["actions"]:
+        if not row["legal"]:
+            continue
         action = describe_action(
-            row["action_id"], actor=report["acting_seat"], hands=hands
+            row["action_id"], actor=snapshot["observer_seat"], hands=hands
         )
         actions.append(
             {
@@ -25,4 +29,4 @@ def project_action_snapshot(report: dict, hands: tuple) -> dict:
                 "violations": row["violations"],
             }
         )
-    return {"boundary": report["turn"], "actions": actions}
+    return {"boundary": snapshot["boundary"], "actions": actions}

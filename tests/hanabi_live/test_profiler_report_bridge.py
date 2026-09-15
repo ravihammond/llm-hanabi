@@ -2,6 +2,7 @@
 
 from hanabi_live.control_api import ResearchControlClient
 from hanabi_live.live_hsm_profiler import profiler_control_client_factory
+from hanabi_live.profiler_report_bridge import ProfilerReportBridge
 import pytest
 
 from profiler_note_test_support import (
@@ -15,13 +16,36 @@ from profiler_note_test_support import (
 pytestmark = pytest.mark.parametrize("unified", [False, True])
 
 
+def create_game(client, unified, num_players=5) -> None:
+    """Create the same seeded live game for each delivery scenario.
+
+    Args:
+        client: Control client with the profiler bridge attached.
+        unified: Whether the live game uses the unified session interface.
+        num_players: Number of physical hands in the requested game.
+    """
+    # Each scenario starts from a fresh attempt with the requested hand geometry.
+    client.create_single_game(
+        {
+            "unified": unified,
+            "game": {"game_seed": 0},
+            "roster_players": [{}] * num_players,
+        }
+    )
+
+
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
 def test_live_report_writes_all_hands_only_after_completion(
     capsys, num_players, unified
 ) -> None:
-    """A completed report writes the observer's notebook through the control API."""
-    from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+    """Write the observer's notebook only after the report completes.
 
+    Args:
+        capsys: Capture terminal output to catch unexpected delivery errors.
+        num_players: Number of seats whose native hand layout must be respected.
+        unified: Whether the live game uses the unified session interface.
+    """
+    # Hold the report until the bridge has queued the opening boundary.
     with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
             client = profiler_control_client_factory(
@@ -29,20 +53,21 @@ def test_live_report_writes_all_hands_only_after_completion(
                 ProfilerTerminal(worker.address),
                 report_bridge=bridge,
             )(base_url=authority.url, admin_token="test-token")
-            client.create_single_game(
-                {
-                    "unified": unified,
-                    "game": {"game_seed": 0},
-                    "roster_players": [{}] * num_players,
-                }
-            )
+            create_game(client, unified, num_players)
             assert worker.requests.get(timeout=2)["turn"] == 0
             assert authority.updates.empty()
             worker.responses.put(
                 report(
                     0,
-                    [card(0, 0), card(1, 2, "Finesse", 33)],
-                    actions=[{"action_id": 0, "follows": False, "violations": False}],
+                    [card(0, 0), card(1, 2, "finesse", ["R1", "Y1"])],
+                    actions=[
+                        {
+                            "action_id": 0,
+                            "legal": True,
+                            "follows": False,
+                            "violations": False,
+                        }
+                    ],
                 )
             )
             path, authorization, payload = authority.updates.get(timeout=2)
@@ -54,9 +79,12 @@ def test_live_report_writes_all_hands_only_after_completion(
 
 
 def test_late_reports_keep_turn_order_and_boundary_card_orders(unified) -> None:
-    """Bob's delayed report and Cathy's drawn hand keep separate stable cards."""
-    from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+    """Keep Bob's delayed notes and Cathy's drawn hand on separate stable cards.
 
+    Args:
+        unified: Whether the live game uses the unified session interface.
+    """
+    # Deliver successive reports after live actions have already shifted a hand.
     with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
             client = profiler_control_client_factory(
@@ -64,21 +92,15 @@ def test_late_reports_keep_turn_order_and_boundary_card_orders(unified) -> None:
                 ProfilerTerminal(worker.address),
                 report_bridge=bridge,
             )(base_url=authority.url, admin_token="test-token")
-            client.create_single_game(
-                {
-                    "unified": unified,
-                    "game": {"game_seed": 0},
-                    "roster_players": [{}] * 5,
-                }
-            )
+            create_game(client, unified)
             assert worker.requests.get(timeout=2)["turn"] == 0
             worker.responses.put(report(0, []))
             authority.updates.get(timeout=2)
-            authority.actions.append(
-                {"turn_index": 0, "type": 3, "target": 1, "value": 1}
-            )
-            authority.actions.append(
-                {"turn_index": 1, "type": 0, "target": 7, "value": 0}
+            authority.actions.extend(
+                [
+                    {"turn_index": 0, "type": 3, "target": 1, "value": 1},
+                    {"turn_index": 1, "type": 0, "target": 7, "value": 0},
+                ]
             )
             client.get_session_status("notes")
             client.get_session_status("notes")
@@ -86,13 +108,23 @@ def test_late_reports_keep_turn_order_and_boundary_card_orders(unified) -> None:
             assert authority.updates.empty()
             worker.responses.put(
                 report(
-                    1, [card(1, 2, "Good Touch", 1082401), card(1, 3, "Play", 1082401)]
+                    1,
+                    [
+                        card(1, 2, "good_touch", ["R1", "Y1", "G1", "W1", "B1"]),
+                        card(1, 3, "play", ["R1", "Y1", "G1", "W1", "B1"]),
+                    ],
                 )
             )
             bob = authority.updates.get(timeout=2)[2]
             assert worker.requests.get(timeout=2)["preset_actions"] == [28, 7]
             worker.responses.put(
-                report(2, [card(1, 2, "Good Touch", 1081377), card(1, 3)])
+                report(
+                    2,
+                    [
+                        card(1, 2, "good_touch", ["R1", "Y1", "W1", "B1"]),
+                        card(1, 3),
+                    ],
+                )
             )
             cathy = authority.updates.get(timeout=2)[2]
 
@@ -109,9 +141,14 @@ def test_late_reports_keep_turn_order_and_boundary_card_orders(unified) -> None:
 def test_failed_report_logs_once_and_later_reports_continue(
     failure, caplog, unified
 ) -> None:
-    """A failed boundary leaves later delivery usable and identifies its cause."""
-    from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+    """Report a failed boundary while allowing later delivery to continue.
 
+    Args:
+        failure: Calculation or delivery failure injected into the first report.
+        caplog: Capture the single diagnostic identifying the failed boundary.
+        unified: Whether the live game uses the unified session interface.
+    """
+    # Fail one boundary, then let the next completed report use the same bridge.
     with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
             client = profiler_control_client_factory(
@@ -119,13 +156,7 @@ def test_failed_report_logs_once_and_later_reports_continue(
                 ProfilerTerminal(worker.address),
                 report_bridge=bridge,
             )(base_url=authority.url, admin_token="test-token")
-            client.create_single_game(
-                {
-                    "unified": unified,
-                    "game": {"game_seed": 0},
-                    "roster_players": [{}] * 5,
-                }
-            )
+            create_game(client, unified)
             worker.requests.get(timeout=2)
             authority.actions.append(
                 {"turn_index": 0, "type": 3, "target": 1, "value": 1}
@@ -139,7 +170,9 @@ def test_failed_report_logs_once_and_later_reports_continue(
                 authority.updates.get(timeout=2)
             assert worker.requests.get(timeout=2)["turn"] == 1
             assert authority.updates.empty()
-            worker.responses.put(report(1, [card(1, 2, "Good Touch", 1082401)]))
+            worker.responses.put(
+                report(1, [card(1, 2, "good_touch", ["R1", "Y1", "G1", "W1", "B1"])])
+            )
             assert authority.updates.get(timeout=2)[2]["observer_seat"] == 1
 
     assert len(caplog.records) == 1
@@ -151,9 +184,14 @@ def test_failed_report_logs_once_and_later_reports_continue(
 def test_restart_skips_old_work_and_delivers_the_new_attempt(
     completed, caplog, unified
 ) -> None:
-    """Late completion and cancellation cannot write into a replacement attempt."""
-    from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+    """Prevent late completion from writing into a replacement attempt.
 
+    Args:
+        completed: Whether the old report completes or its worker is stopped.
+        caplog: Capture unexpected delivery failures during replacement.
+        unified: Whether the live game uses the unified session interface.
+    """
+    # Replace the worker while its old report is still pending.
     with (
         profiler_socket() as old,
         profiler_socket() as new,
@@ -164,13 +202,7 @@ def test_restart_skips_old_work_and_delivers_the_new_attempt(
             client = profiler_control_client_factory(
                 ResearchControlClient, terminal, report_bridge=bridge
             )(base_url=authority.url, admin_token="test-token")
-            client.create_single_game(
-                {
-                    "unified": unified,
-                    "game": {"game_seed": 0},
-                    "roster_players": [{}] * 5,
-                }
-            )
+            create_game(client, unified)
             old.requests.get(timeout=2)
             authority.actions.append(
                 {"turn_index": 0, "type": 3, "target": 1, "value": 1}
@@ -179,14 +211,14 @@ def test_restart_skips_old_work_and_delivers_the_new_attempt(
             terminal.session_directory = new.address.parent
             client.restart_single_game("notes", {"game_seed": 0})
             old.responses.put(
-                report(0, [card(0, 0, "Play", 1)])
+                report(0, [card(0, 0, "play", ["R1"])])
                 if completed
                 else {"error": "worker stopped"}
             )
             assert new.requests.get(timeout=2)["turn"] == 0
             assert old.requests.empty()
             assert authority.updates.empty()
-            new.responses.put(report(0, [card(0, 0, "Play", 32)]))
+            new.responses.put(report(0, [card(0, 0, "play", ["Y1"])]))
             payload = authority.updates.get(timeout=2)[2]
 
     assert payload["expected_attempt_id"] == 2
@@ -195,9 +227,12 @@ def test_restart_skips_old_work_and_delivers_the_new_attempt(
 
 
 def test_known_trash_and_clearing_use_the_same_batch_delivery(unified) -> None:
-    """The report Boolean drives trash and its later disappearance for any hand."""
-    from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+    """Clear an ordinary trash note when a later report withdraws that verdict.
 
+    Args:
+        unified: Whether the live game uses the unified session interface.
+    """
+    # First deliver definite Trash, then retain only a partial Trash identity set.
     with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
             client = profiler_control_client_factory(
@@ -205,15 +240,9 @@ def test_known_trash_and_clearing_use_the_same_batch_delivery(unified) -> None:
                 ProfilerTerminal(worker.address),
                 report_bridge=bridge,
             )(base_url=authority.url, admin_token="test-token")
-            client.create_single_game(
-                {
-                    "unified": unified,
-                    "game": {"game_seed": 0},
-                    "roster_players": [{}] * 5,
-                }
-            )
+            create_game(client, unified)
             worker.requests.get(timeout=2)
-            known = {**card(4, 1, "Finesse", 33), "known_trash": True}
+            known = {**card(4, 1, "finesse", ["R1", "Y1"]), "known_trash": True}
             worker.responses.put(report(0, [known]))
             assert authority.updates.get(timeout=2)[2]["notes"] == [
                 {"order": 17, "note": "trash"}
@@ -223,7 +252,7 @@ def test_known_trash_and_clearing_use_the_same_batch_delivery(unified) -> None:
             )
             client.get_session_status("notes")
             worker.requests.get(timeout=2)
-            worker.responses.put(report(1, [card(4, 1, "Trash", 33)]))
+            worker.responses.put(report(1, [card(4, 1, "trash", ["R1", "Y1"])]))
             assert authority.updates.get(timeout=2)[2]["notes"] == [
                 {"order": 17, "note": ""}
             ]

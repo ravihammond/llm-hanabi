@@ -1,6 +1,6 @@
 [submodule "third_party/willflame-bot"]
 	path = third_party/willflame-bot
-	url = https://github.com/will-hanabi-bot/hanabi-bot.git
+	url = https://github.com/ravihammond/hanabi-bot.git
 [submodule "third_party/hanabi-live"]
 	path = third_party/hanabi-live
 	url = https://github.com/ravihammond/hanabi-live.git

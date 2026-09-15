@@ -139,7 +139,7 @@ def initialize_state(
     )
 
 
-def _literal_clued_slots(authority_state: object) -> jax.Array:
+def literal_clued_slots(authority_state: object) -> jax.Array:
     """Find slots that have received a positive color or rank clue.
 
     Read the color and rank reveal indicators for each hand slot. Return true
@@ -183,7 +183,7 @@ def _current_hand_facts(
     """
     # Keep literal knowledge and actual identities separate as slots become IDs.
     owner_domains = _pack_identities(authority_state.card_knowledge)
-    revealed = _literal_clued_slots(authority_state)
+    revealed = literal_clued_slots(authority_state)
     gotten = belief_projection.scatter_hand_values(
         state.hand_card_ids, revealed, fill=False
     )
@@ -679,7 +679,7 @@ def _removed_card_facts(
     revealed = jnp.argmax(
         physical.reshape(physical.shape[0], hsm_types.NUM_IDENTITIES), axis=1
     )
-    selected_clued = _literal_clued_slots(authority_before)[
+    selected_clued = literal_clued_slots(authority_before)[
         batch, actor, selected_slot
     ]
     return (

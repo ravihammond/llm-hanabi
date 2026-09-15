@@ -34,6 +34,12 @@
 - Docker-backed validation is optional:
   - use Docker commands only when Docker access is explicitly available
 
+### Approved H-Group regressions
+
+- Read [the approved-suite instructions](tests/obl/obl_train/conventions/h_group/approved/AGENTS.md) before working on HSM behavior, profiler output, shared replay or semantic projection, or the approved suite.
+- Never add, change, delete, rename, or weaken approved expectations, their verifier, or their protection rules without explicit user authorization for that work. A failing test or a request to change implementation does not authorize changing expectations or bypassing verification.
+- Run `uv run python tests/obl/obl_train/conventions/h_group/approved/verify.py` when completing implementation work. Analysis-only and documentation-only tasks do not require execution. The sequential standalone verifier is permitted; the aggregate H-Group pytest prohibition above remains in force.
+
 ## Dependencies
 
 - If `pyproject.toml` changes, run `uv sync`.
@@ -52,7 +58,7 @@
   including untracked files, against the caller-supplied commit.
 - Every added, modified, or renamed final-tree file must contain at most 1,000
   physical lines. Every added or modified Python callable must contain at most
-  100 physical lines.
+  100 physical lines. Approved game JSON is data and is exempt from line limits.
 
 ## Scope of this file
 

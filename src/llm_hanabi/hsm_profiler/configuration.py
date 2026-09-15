@@ -10,7 +10,7 @@ from llm_hanabi.action_prefix import parse_action_prefix
 
 @dataclass(frozen=True)
 class ProfilerConfig:
-    """One selected-rollout or boundary-inspection invocation."""
+    """One timing, inspection, worker, or explicit game-capture invocation."""
 
     inspect_boundary: bool
     num_games: int
@@ -23,6 +23,7 @@ class ProfilerConfig:
     json_output: str | None
     serve: bool = False
     socket: str | None = None
+    capture_game: bool = False
 
 
 def _non_negative(value: str) -> int:
@@ -53,12 +54,18 @@ def _player_count(value: str) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the shared standalone, worker, and boundary command parser."""
+    """Build the shared parser for each distinct profiler workload.
+
+    Returns:
+        A parser with mutually exclusive modes and shared game coordinates.
+    """
+    # Select one workload before reading the coordinates that describe its game.
     parser = argparse.ArgumentParser(prog="hsm-profiler")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--time-rollout", action="store_true")
     mode.add_argument("--inspect-boundary", action="store_true")
     mode.add_argument("--serve", action="store_true")
+    mode.add_argument("--capture-game", action="store_true")
     parser.add_argument("--socket")
     parser.add_argument("--num-games", type=_positive, default=10)
     parser.add_argument("--num-players", type=_player_count, default=5)
@@ -72,11 +79,25 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfig:
-    """Parse and validate the ordinary installed process interface."""
+    """Parse the workload and require an exact boundary for inspection or capture.
+
+    Args:
+        argv: Command arguments, or None to read the current process arguments.
+
+    Returns:
+        Validated profiler configuration without performing any computation.
+    """
+    # Reject incomplete requests before the command loads the semantic runtime.
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.inspect_boundary and args.turn != len(args.preset_actions):
+    if (args.inspect_boundary or args.capture_game) and args.turn != len(
+        args.preset_actions
+    ):
         parser.error("--turn must equal the number of --preset-actions")
+    if args.capture_game and not args.json_output:
+        parser.error("--capture-game requires --json-output")
+    if args.capture_game and args.disable_hsm:
+        parser.error("--capture-game requires HSM; remove --disable-hsm")
     if args.serve and not args.socket:
         parser.error("--serve requires --socket")
     if args.socket and not args.serve:
@@ -93,4 +114,5 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
         json_output=args.json_output,
         serve=args.serve,
         socket=args.socket,
+        capture_game=args.capture_game,
     )
