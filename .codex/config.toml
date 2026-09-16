@@ -1,7 +1,7 @@
 [permissions.standard.filesystem.":workspace_roots"]
 "AGENTS.md" = "read"
 ".codex" = "read"
-"tests/obl/obl_train/conventions/h_group/approved" = "read"
+"docs/h-group" = "read"
 "src/llm_hanabi/verify_hgroup.py" = "read"
 "src/llm_hanabi/hgroup_comparison.py" = "read"
 "tests/obl/obl_train/conventions/h_group/test_approved_comparison.py" = "read"
@@ -9,3 +9,4 @@
 "tests/obl/obl_train/conventions/h_group/test_approved_verifier_errors.py" = "read"
 "tests/obl/obl_train/conventions/h_group/test_approved_verifier_output.py" = "read"
 "tests/obl/obl_train/conventions/h_group/approved_verifier_test_support.py" = "read"
+"tests/obl/obl_train/conventions/h_group/approved" = "read"
