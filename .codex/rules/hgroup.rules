@@ -1,0 +1,11 @@
+prefix_rule(
+    pattern = ["uv", "run", "hsm-profiler", "--capture-game"],
+    decision = "forbidden",
+    justification = "The user captures approved games manually. Use uv run verify-hgroup for verification.",
+)
+
+prefix_rule(
+    pattern = ["hsm-profiler", "--capture-game"],
+    decision = "forbidden",
+    justification = "The user captures approved games manually. Use uv run verify-hgroup for verification.",
+)

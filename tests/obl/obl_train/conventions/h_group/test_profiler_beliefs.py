@@ -146,7 +146,7 @@ def test_boundary_retains_reader_coordinates_and_semantic_snapshot(
         set(belief)
         == {
             "seat", "hand_slot", "card_id", "physical", "notes", "known_trash",
-            "literal_clued", "gotten", "ready",
+            "literal_clued", "ready",
         }
         for belief in report.beliefs
     )

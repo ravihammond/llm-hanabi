@@ -8,24 +8,18 @@ import sys
 import traceback
 from typing import Any, TextIO
 
-if __package__:
-    from .comparison import (
-        MISSING,
-        Mismatch,
-        compare_value,
-        format_value,
-        is_scalar_list,
-    )
-else:
-    from comparison import (
-        MISSING,
-        Mismatch,
-        compare_value,
-        format_value,
-        is_scalar_list,
-    )
+from llm_hanabi.hgroup_comparison import (
+    MISSING,
+    Mismatch,
+    compare_value,
+    format_value,
+    is_scalar_list,
+)
 
-GAMES_DIRECTORY = Path(__file__).resolve().parent / "games"
+GAMES_DIRECTORY = (
+    Path(__file__).resolve().parents[2]
+    / "tests/obl/obl_train/conventions/h_group/approved/games"
+)
 
 
 @dataclass

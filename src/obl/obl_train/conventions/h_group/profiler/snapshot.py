@@ -33,6 +33,7 @@ NOTE_LABELS = (
 )
 ACTION_FACTS = (
     "known_playable",
+    "focus_good_touch",
     "focus_bad_touch",
     "necessary_save_exception",
     "known_trash",
@@ -222,12 +223,6 @@ def _hands(
             | _literal_knowledge(authority, seat, slot)
             | {
                 "literal_clued": bool(literal_clued[seat, slot]),
-                "gotten": {
-                    "possible": bool(evidence.gotten_possible[0, seat, slot]),
-                    "established": bool(
-                        evidence.gotten_established[0, seat, slot]
-                    ),
-                },
             }
             for slot, card_id in enumerate(hand)
             if card_id >= 0

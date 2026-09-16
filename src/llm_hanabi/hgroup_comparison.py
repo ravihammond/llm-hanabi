@@ -1,4 +1,4 @@
-"""Compare complete approved JSON values without changing their interpretation."""
+"""Compare complete H-Group JSON values without changing their interpretation."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass

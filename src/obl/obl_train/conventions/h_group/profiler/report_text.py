@@ -17,21 +17,20 @@ from obl.obl_train.conventions.h_group.profiler import report as report_lib
 from obl.obl_train.conventions.h_group.profiler import snapshot_display
 
 
-def _seconds(value: float) -> str:
-    """Format a duration with six decimal places.
+def _milliseconds(value: float) -> str:
+    """Format a duration in milliseconds with three decimal places.
 
-    Write the number with six digits after the decimal point, then append a
-    space and s. The report uses this same format for compilation,
-    execution, and other measured durations.
+    Convert seconds to milliseconds, then append a space and ms. The report
+    uses this same format for compilation, execution, and other durations.
 
     Args:
         value: Duration in seconds to display.
 
     Returns:
-        The fixed-precision duration followed by a space and s.
+        The fixed-precision duration followed by a space and ms.
     """
     # Use the same precision for every measured stage.
-    return f"{value:.6f} s"
+    return f"{value * 1000:.3f} ms"
 
 
 def _fact_text(fact: dict[str, object]) -> str:
@@ -164,25 +163,16 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
 
 
 def _card_state_lines(card: dict) -> list[str]:
-    """Display literal clues, gotten status and exact readiness separately.
+    """Display a positive clue marker and nonempty ready meanings.
 
     Args:
         card: Transient card row carrying canonical status and ready values.
 
     Returns:
-        Compact status and nonempty ready-meaning identity lines.
+        A clue marker when clued, followed by nonempty ready-meaning lines.
     """
-    # Literal clues and convention status answer different questions about a card.
-    status = (
-        ("Literally clued", card["literal_clued"]),
-        ("Gotten possible", card["gotten"]["possible"]),
-        ("Gotten established", card["gotten"]["established"]),
-    )
-    facts = ", ".join(
-        _fact_text({"label": label, "established": value})
-        for label, value in status
-    )
-    lines = [f"  State: {facts}"]
+    # Mark cards that received a positive clue; unclued cards need no extra row.
+    lines = ["  Clued ✓"] if card["literal_clued"] else []
 
     # Waiting meanings above remain intact while exact ready identities are shown.
     for meaning, identities in card["ready"].items():
@@ -291,7 +281,7 @@ def _appendix_lines(report: report_lib.BoundaryReport) -> tuple[str, ...]:
 
     Returns:
         Appendix lines containing state bytes, legality and overflow counts,
-        and measured stage durations in seconds.
+        and measured stage durations in milliseconds.
     """
     # Display recorded measurements without adding work to the HSM call.
     timing = report.timings
@@ -302,15 +292,15 @@ def _appendix_lines(report: report_lib.BoundaryReport) -> tuple[str, ...]:
         f"Legal action count: {report.legal_action_count}",
         f"Existing capacity overflow: {report.existing_capacity_overflow}",
         f"HSM catalogue calls: {report.hsm_call_count}",
-        f"Initialization time: {_seconds(timing['initialization'])}",
+        f"Initialization time: {_milliseconds(timing['initialization'])}",
         "Selected-step compilation time: "
-        f"{_seconds(timing['selected_step_compilation'])}",
-        f"Warm prefix replay time: {_seconds(timing['prefix_replay'])}",
+        f"{_milliseconds(timing['selected_step_compilation'])}",
+        f"Warm prefix replay time: {_milliseconds(timing['prefix_replay'])}",
         "Catalogue compilation time: "
-        f"{_seconds(timing['catalogue_compilation'])}",
-        f"Catalogue HSM call time: {_seconds(timing['catalogue_hsm_call'])}",
-        f"Host projection time: {_seconds(timing['host_projection'])}",
-        f"Rendering time: {_seconds(timing.get('rendering', 0.0))}",
+        f"{_milliseconds(timing['catalogue_compilation'])}",
+        f"Catalogue HSM call time: {_milliseconds(timing['catalogue_hsm_call'])}",
+        f"Host projection time: {_milliseconds(timing['host_projection'])}",
+        f"Rendering time: {_milliseconds(timing.get('rendering', 0.0))}",
         "",
     )
 
@@ -372,7 +362,7 @@ def render_rollout(report: report_lib.RolloutReport) -> str:
     total = sum(durations)
     mean = total / len(durations) if durations else 0.0
     turn_rows = tuple(
-        f"Turn {row['turn']}: {_seconds(row['duration_seconds'])}"
+        f"Turn {row['turn']}: {_milliseconds(row['duration_seconds'])}"
         for row in report.timed_turns
     )
     game_rows = tuple(
@@ -387,8 +377,8 @@ def render_rollout(report: report_lib.RolloutReport) -> str:
             "",
             "TIMING SUMMARY",
             f"Timed Turns: {len(durations)}",
-            f"Total: {_seconds(total)}",
-            f"Arithmetic mean: {_seconds(mean)}",
+            f"Total: {_milliseconds(total)}",
+            f"Arithmetic mean: {_milliseconds(mean)}",
             f"Follow: {report.follow_count}",
             f"Violation: {report.violation_count}",
             f"Capacity overflow: {report.capacity_overflow_count}",
@@ -401,8 +391,8 @@ def render_rollout(report: report_lib.RolloutReport) -> str:
             f"HSM enabled: {report.hsm_enabled}",
             f"HSM calls: {report.hsm_call_count}",
             f"HSM state bytes per game: {report.hsm_state_bytes_per_game}",
-            f"Initialization time: {_seconds(report.initialization_seconds)}",
-            f"Compilation time: {_seconds(report.compilation_seconds)}",
+            f"Initialization time: {_milliseconds(report.initialization_seconds)}",
+            f"Compilation time: {_milliseconds(report.compilation_seconds)}",
             "",
         )
     )

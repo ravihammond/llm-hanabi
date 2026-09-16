@@ -200,13 +200,18 @@ def _clue_explanations(
             ("Finesse", "finesse_route"),
         ),
     )
-    checks = tuple(
-        {"label": label, "established": action["rules"][rule]["follows"]}
-        for label, rule in (
-            ("Good Touch", "good_touch"),
-            ("Save Principle", "save_principle"),
-        )
-    ) + _facts(action, (("Minimum Value", "minimum_value"),))
+    checks = (
+        {
+            "label": "Good Touch",
+            "established": action["rules"]["good_touch"]["follows"],
+        },
+        *_facts(action, (("Good Touch Focus", "focus_good_touch"),)),
+        {
+            "label": "Save Principle",
+            "established": action["rules"]["save_principle"]["follows"],
+        },
+        *_facts(action, (("Minimum Value", "minimum_value"),)),
+    )
     explanations = (
         {"heading": "Focus", "facts": _focus_facts(action, snapshot)},
         {
@@ -223,39 +228,8 @@ def _clue_explanations(
         },
         {"heading": "Play via", "facts": relationships},
         {"heading": "Checks", "facts": checks},
-        {"heading": "Bad Touch", "facts": _bad_touch_facts(action)},
     )
     return explanations, relationships
-
-
-def _bad_touch_facts(action: dict) -> tuple[dict, ...]:
-    """Keep bad-touch verdicts attached to the affected current cards.
-
-    Args:
-        action: Canonical clue checks and paired affected-card references.
-
-    Returns:
-        Focus truth, relevant card labels, and the explicit save exception.
-    """
-    # The Boolean answers the check; ambiguous alternatives retain their references.
-    facts = list(_facts(action, (("Focus", "focus_bad_touch"),)))
-    if len(action["focus"]) > 1:
-        facts.extend(
-            {"label": f"Focus {snapshot_display.card_reference(card)}"}
-            for card in action["focus_bad_touch_cards"]
-        )
-
-    # Side touches keep each card visible even when a necessary save excuses them.
-    sides = action["side_bad_touch_cards"]
-    facts.extend(
-        {"label": f"Side {snapshot_display.card_reference(card)}"}
-        for card in sides
-    )
-    if not sides:
-        facts.append({"label": "Side: none"})
-    return tuple(facts) + _facts(
-        action, (("Necessary Save exception", "necessary_save_exception"),)
-    )
 
 
 def _action_explanations(

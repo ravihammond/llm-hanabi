@@ -51,7 +51,7 @@ def _count_runtime_creation(monkeypatch) -> list:
     Returns:
         The mutable record of actual topology and seed construction requests.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # Wrap only construction; every replay still uses the real shared engine.
     original = verify._new_runtime
@@ -84,7 +84,7 @@ def test_empty_approved_suite_succeeds_without_loading_the_hsm(
         tmp_path: Empty directory standing in for approved games.
         monkeypatch: Reject loading a semantic engine for an empty suite.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # An empty corpus needs no compilation and must not imply reviewed coverage.
     monkeypatch.setitem(sys.modules, "jax", None)
@@ -104,7 +104,7 @@ def test_malformed_games_fail_individually_without_stopping_discovery(
     Args:
         tmp_path: Isolated corpus containing two unreadable game documents.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # Both files must be visited even though the first is not parseable JSON.
     for name in ("first.json", "second.json"):
@@ -127,7 +127,7 @@ def test_seeded_round_trip_catches_layout_semantic_and_selected_regressions(
         tmp_path: Isolated storage for infrastructure fixtures.
         monkeypatch: Observe runtime reuse through the production factory.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # Keep the first captured branch correct and deliberately corrupt the second.
     healthy, changed = _generated_trajectories()

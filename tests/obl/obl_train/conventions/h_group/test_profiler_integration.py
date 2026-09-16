@@ -92,13 +92,14 @@ BELIEF
 Hand: Alice
 Card 0 (R1):
   Grounded: R1,Y2,G3,W4,B5,R2,Y3,G4,W5,B1,R3,Y4,G5,W1,B2
+  Clued ✓
 
 ACTIONS
 ───────
 Actor: Alice
 
 Clue Green to Bob (10)  ✓ FOLLOWS
-  Checks: Good Touch ✓, Save Principle ✗
+  Checks: Good Touch ✓, Good Touch Focus ✓, Save Principle ✗
 
 TECHNICAL APPENDIX
 ──────────────────
@@ -431,7 +432,6 @@ def test_actions_restore_discard_play_and_clue_breakdowns() -> None:
         "Meaning",
         "Play via",
         "Checks",
-        "Bad Touch",
     )
     assert actions[8]["explanations"][0]["facts"] == ({"label": "Card 0 (R4)"},)
     _assert_action_breakdown_text(output, report)
@@ -483,7 +483,7 @@ def test_seed_zero_action_29_is_unique_two_save() -> None:
     output = report_text.render_boundary(report)
     assert "Clue 2 to Bob (29)  ✓ FOLLOWS" in output
     assert "  Meaning: Play ✗, 5 Save ✗, 2 Save ✓, Critical Save ✗" in output
-    assert "  Checks: Good Touch ✓, Save Principle ✓" in output
+    assert "  Checks: Good Touch ✓, Good Touch Focus ✓, Save Principle ✓" in output
 
 
 @pytest.mark.jax
@@ -652,7 +652,7 @@ def test_boundary_text_retains_context_and_compact_appendix() -> None:
         "Rendering time",
     )
     assert all(
-        re.fullmatch(r"[^:]+: \d+\.\d{6} s", line)
+        re.fullmatch(r"[^:]+: \d+\.\d{3} ms", line)
         for line in appendix.splitlines()[4:11]
     )
 
@@ -690,6 +690,8 @@ def test_terminal_presents_coloured_panels_and_width_safe_wrapping(
     assert "\x1b[32m✓ FOLLOWS\x1b[0m" in output
     assert "\x1b[31m✗\x1b[0m" in output
     assert "\x1b[2;37m  Checks:" in output
+    assert "\x1b[2;37m  Grounded:" in output
+    assert "\x1b[2;37m  Clued \x1b[0m\x1b[32m✓\x1b[0m" in output
     assert "Clue Green to Bob \x1b[2;37m(10)\x1b[0m" in output
     assert "\x1b[2;37m(R1)\x1b[0m" not in output
     assert "\x1b[34m╰" in output

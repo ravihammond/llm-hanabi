@@ -82,10 +82,22 @@ def _style_card_shorthand(content: str) -> str:
 
 
 def _style_content(content: str, *, section: str | None) -> str:
-    """Style one report line according to its semantic section."""
+    """Style one report line according to its semantic section.
+
+    Args:
+        content: Plain report line before terminal styling.
+        section: Current report section, or None outside a panel.
+
+    Returns:
+        Report text with section labels and semantic checks colored.
+    """
     if not content:
         return content
-    if section == "ACTIONS" and content.startswith(" "):
+
+    # Clue markers share the muted labels and colored ticks used by rule checks.
+    if (section == "ACTIONS" and content.startswith(" ")) or (
+        section == "BELIEF" and content.lstrip() == "Clued ✓"
+    ):
         return "".join(
             (
                 _ansi(part, "32" if part == "✓" else "31")
@@ -95,6 +107,8 @@ def _style_content(content: str, *, section: str | None) -> str:
             for part in re.split(r"([✓✗])", content)
             if part
         )
+
+    # Keep action IDs quiet while highlighting cards, headings, and verdicts.
     if section == "ACTIONS":
         content = re.sub(
             r"\(\d+\)(?=(?:  (?:✓ FOLLOWS|✗ VIOLATES|⚠ CAPACITY OVERFLOW))?$)",

@@ -8,8 +8,8 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import good_touch_semantics
 from obl.obl_train.conventions.h_group import hsm_types
-from obl.obl_train.conventions.h_group import authority as authority_lib
 from obl.obl_train.conventions.h_group import profiler_evidence
 from obl.obl_train.conventions.h_group import semantic_model
 from obl.obl_train.conventions.h_group.profiler import snapshot
@@ -85,17 +85,10 @@ def test_known_playability_remains_visible_when_a_finesse_blocks_the_play() -> N
 
 
 @pytest.mark.jax
-def test_gotten_distinguishes_literal_certainty_from_possible_finesse() -> None:
-    """Report literal protection everywhere and a finesse in only one view."""
-    # Give one card a literal clue while another is protected only in the
-    # interpretation that retains the blue finesse.
+def test_possible_finesse_does_not_establish_a_required_response() -> None:
+    """Require agreement across actor interpretations before requiring a finesse."""
+    # Retain an actor interpretation without the blue finesse beside one with it.
     authority, state = test_discard_semantics._response_boundary()
-    authority = authority.replace(
-        card_knowledge=authority.card_knowledge.at[0, 0, 0].set(
-            jax.nn.one_hot(0, 25, dtype=jnp.float32)
-        ),
-        colors_revealed=authority.colors_revealed.at[0, 0, 0, 0].set(1),
-    )
     state = state.replace(
         variant_outer=state.variant_outer.at[0, 2].set(0),
         variant_guard_masks=state.variant_guard_masks.at[0, 2].set(
@@ -107,16 +100,7 @@ def test_gotten_distinguishes_literal_certainty_from_possible_finesse() -> None:
         game_topology.Topology.standard(2),
     )
 
-    # A possible convention reading cannot masquerade as established knowledge.
-    assert profiled.evidence.gotten_possible[0, 0].tolist() == [
-        True, False, False, False, True
-    ]
-    assert profiled.evidence.gotten_established[0, 0].tolist() == [
-        True, False, False, False, False
-    ]
-    assert authority_lib.literal_clued_slots(authority)[0, 0].tolist() == [
-        True, False, False, False, False
-    ]
+    # A possible finesse cannot establish an unconditional response obligation.
     assert profiled.evidence.required_finesse_card_ids.tolist() == [[-1] * 5]
     assert profiled.evidence.prioritized_finesse_card_id.tolist() == [-1]
 
@@ -133,6 +117,8 @@ def test_save_exception_preserves_the_specific_bad_side_touch() -> None:
 
     # Both clues follow; the second still records the bad side and its exception.
     assert profiled.result.follows.tolist() == [[True, True]]
+    assert profiled.evidence.good_touch.tolist() == [[True, False]]
+    assert profiled.evidence.focus_good_touch.tolist() == [[True, True]]
     assert profiled.evidence.focus_bad_touch.tolist() == [[False, False]]
     assert profiled.evidence.side_bad_touch_card_ids.tolist() == [
         [[-1, -1, -1, -1, -1], [-1, 11, -1, -1, -1]]
@@ -146,9 +132,6 @@ def test_explanation_reductions_preserve_cards_and_ignore_other_observers() -> N
     """Keep adverse evidence paired while excluding foreign and inactive views."""
     # Prepare two actor alternatives beside one foreign and one inactive view.
     work = test_profiler_focus._completed_focus_work()
-    work.views.gotten = work.views.gotten.at[0, 0, 9].set(True)
-    work.views.gotten = work.views.gotten.at[0, 2, 8].set(True)
-    work.views.gotten = work.views.gotten.at[0, 3, 7].set(True)
     analysis = work.variants.analysis
     analysis.good_touch.focus_bad = jnp.array([True, False, True, True])
     analysis.good_touch.side_bad_by_card = jnp.array([
@@ -165,7 +148,70 @@ def test_explanation_reductions_preserve_cards_and_ignore_other_observers() -> N
     assert evidence.focus_bad_touch_card_ids.tolist() == [[[9, -1, -1, -1]]]
     assert evidence.side_bad_touch_card_ids.tolist() == [[[-1, 2, -1, -1, 3]]]
     assert evidence.necessary_save_exception.tolist() == [[False]]
-    assert evidence.gotten_possible.tolist() == [[
-        [True, False, False, False, False], [False] * 5
-    ]]
-    assert evidence.gotten_established.tolist() == [[[False] * 5] * 2]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("focus_good", "active", "expected"),
+    [
+        ([True, True, False, False], [True, True, True, False], True),
+        ([True, False, True, True], [True, True, True, False], False),
+        ([True, True, True, True], [False, False, True, False], False),
+    ],
+    ids=("ignores-foreign-and-inactive", "requires-every-actor", "no-actor"),
+)
+def test_focus_good_touch_requires_all_active_actor_interpretations(
+    focus_good: list[bool], active: list[bool], expected: bool,
+) -> None:
+    """Keep positive focus evidence separate from the absence of bad evidence.
+
+    Args:
+        focus_good: Completed focus checks for each observer interpretation.
+        active: Interpretations available at this boundary.
+        expected: Whether the acting observer establishes a good focus.
+    """
+    # Supply completed checks for two actor views and two irrelevant views.
+    work = test_profiler_focus._completed_focus_work()
+    work.variants.pre.active = jnp.array(active)
+    work.variants.analysis.good_touch.focus_good = jnp.array(focus_good)
+
+    # Missing positive agreement must not become a tick just because bad is false.
+    evidence = profiler_evidence.profile_evidence(work)
+    assert evidence.focus_good_touch.tolist() == [[expected]]
+    assert evidence.focus_bad_touch.tolist() == [[False]]
+
+
+@pytest.mark.jax
+def test_incomplete_good_touch_does_not_establish_a_good_focus(monkeypatch) -> None:
+    """Reject positive focus evidence when the shared giver frame is incomplete.
+
+    Args:
+        monkeypatch: Fixture replacing feasibility at the shared calculation seam.
+    """
+    # Keep the real clue and identity calculations, but remove their feasibility.
+    original_context = good_touch_semantics.good_touch_context
+
+    def incomplete_context(*args, **kwargs):
+        """Return the original context with its giver feasibility cleared.
+
+        Args:
+            *args: Original shared context inputs.
+            **kwargs: Original context grouping options.
+
+        Returns:
+            Context retaining its card identities but no complete giver frame.
+        """
+        # This isolates missing support from an actual bad focus identity.
+        context = original_context(*args, **kwargs)
+        return context.replace(base_feasible=jnp.zeros_like(context.base_feasible))
+
+    monkeypatch.setattr(good_touch_semantics, "good_touch_context", incomplete_context)
+    machine, authority, state = semantic_cases.double_chop_twos()
+    profiled = semantic_model.evaluate_actions_profiled(
+        state, authority, jnp.asarray([[21]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+
+    # Neither polarity is justified by an incomplete calculation.
+    assert profiled.evidence.focus_good_touch.tolist() == [[False]]
+    assert profiled.evidence.focus_bad_touch.tolist() == [[False]]

@@ -145,7 +145,6 @@ def _belief_rows(num_players: int) -> tuple[dict, ...]:
             "physical": f"{'RYGWB'[seat]}{slot + 1}",
             "notes": ({"label": "Grounded", "possibilities": f"R{slot + 1}"},),
             "literal_clued": False,
-            "gotten": {"possible": False, "established": False},
             "ready": {"play": [], "prompt": [], "finesse": []},
         }
         for seat in range(num_players)
@@ -246,7 +245,6 @@ def _hand_snapshot(num_players: int) -> dict:
                 "conditions": [],
                 "known_trash": False,
                 "literal_clued": False,
-                "gotten": {"possible": False, "established": False},
             })
         hands.append({"seat": seat, "cards": cards})
     return {
@@ -289,7 +287,6 @@ def test_boundary_beliefs_start_with_acting_seat(
                 (
                     f"Card {slot} ({'RYGWB'[seat]}{slot + 1}):",
                     f"  Grounded: R{slot + 1}",
-                    "  State: Literally clued ✗, Gotten possible ✗, Gotten established ✗",
                 )
             )
     assert [line for line in belief_section.splitlines() if line] == expected

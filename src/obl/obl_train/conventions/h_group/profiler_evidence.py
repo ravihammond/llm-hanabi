@@ -83,10 +83,8 @@ class ProfilerEvidence(NamedTuple):
             shaped [games], or -1 when no finesse is required.
         known_playable: Whether every active actor interpretation establishes
             the queried play as immediately playable, independent of final Follow.
-        gotten_possible: Effective gotten status in any actor interpretation,
-            shaped [games, players, hand_size].
-        gotten_established: Effective gotten status in every active actor
-            interpretation, with at least one required, on the same hand axes.
+        focus_good_touch: Whether every active actor interpretation establishes
+            Good Touch on the focus independently of side cards.
         focus_bad_touch: Whether any active actor interpretation reports a bad
             focus touch for each action.
         focus_bad_touch_card_ids: Affected focus alternatives [games, actions,
@@ -124,8 +122,7 @@ class ProfilerEvidence(NamedTuple):
     required_finesse_card_ids: jax.Array
     prioritized_finesse_card_id: jax.Array
     known_playable: jax.Array
-    gotten_possible: jax.Array
-    gotten_established: jax.Array
+    focus_good_touch: jax.Array
     focus_bad_touch: jax.Array
     focus_bad_touch_card_ids: jax.Array
     side_bad_touch_card_ids: jax.Array
@@ -462,50 +459,18 @@ def _profile_play_reasons(
     )
 
 
-def _profile_gotten(
-    views: hsm_types.SafeProjection,
-) -> tuple[jax.Array, jax.Array]:
-    """Distinguish possible protection from protection established by the actor.
-
-    Args:
-        views: Current boundary views with effective gotten facts at Stable IDs.
-
-    Returns:
-        Possible and established gotten flags shaped [games, players, hand_size].
-        Empty actor cohorts and unoccupied hand positions establish neither.
-    """
-    # Literal clues apply in every interpretation, while a retained finesse may
-    # protect its card in only some of the actor's surviving interpretations.
-    active = views.variant_active & (
-        views.outer_observer == views.subject_player
-    )
-    possible = jnp.any(active[..., None] & views.gotten, axis=1)
-    established = jnp.all(~active[..., None] | views.gotten, axis=1)
-    established &= jnp.any(active, axis=1)[:, None]
-
-    # Carry these existing stable-card facts into the current occupied slots.
-    hand_ids = views.hand_card_ids[:, 0]
-    indices = jnp.clip(hand_ids.reshape(hand_ids.shape[0], -1), 0)
-    occupied = hand_ids >= 0
-    return (
-        jnp.take_along_axis(possible, indices, axis=1).reshape(hand_ids.shape)
-        & occupied,
-        jnp.take_along_axis(established, indices, axis=1).reshape(hand_ids.shape)
-        & occupied,
-    )
-
-
 def _profile_clue_checks(
     work: semantic_model.ClassificationWork,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Keep bad touches attached to the cards inspected by the clue rules.
+) -> tuple[jax.Array, ...]:
+    """Keep focus acceptance and bad touches from the same clue calculation.
 
     Args:
         work: Completed action checks with already computed Good Touch and Save.
 
     Returns:
-        Existential focus-bad flags, affected focus IDs [B,A,V], affected side
-        IDs [B,A,H], and existential necessary-save exception flags [B,A].
+        Universal focus-good flags, existential focus-bad flags, affected focus
+        IDs [B,A,V], affected side IDs [B,A,H], and existential necessary-save
+        exception flags [B,A].
     """
     # Associate each adverse finding with its original card before combining
     # interpretations; an unrelated observer cannot introduce a bad touch.
@@ -529,6 +494,7 @@ def _profile_clue_checks(
 
     # Recipient slots name the same physical cards across these interpretations.
     return (
+        _variant_all(good_touch.focus_good, work),
         _variant_any(good_touch.focus_bad, work),
         focus_ids,
         jnp.max(side_ids, axis=2),
@@ -539,19 +505,18 @@ def _profile_clue_checks(
 def _profile_additional_outcomes(
     work: semantic_model.ClassificationWork, known_playable: jax.Array,
 ) -> tuple[jax.Array, ...]:
-    """Collect independent response, protection, and clue outcomes for display.
+    """Collect independent response and clue outcomes for display.
 
     Args:
         work: Completed shared classification and supporting semantic facts.
         known_playable: Previously reduced factual play reason [games, actions].
 
     Returns:
-        Additional profiler fields in their declared response/protection/clue order.
+        Additional profiler fields in their declared response and clue order.
     """
     # Each helper projects a result already used by the same classifier call.
     return (
-        *_profile_responses(work), known_playable,
-        *_profile_gotten(work.views), *_profile_clue_checks(work),
+        *_profile_responses(work), known_playable, *_profile_clue_checks(work),
     )
 
 

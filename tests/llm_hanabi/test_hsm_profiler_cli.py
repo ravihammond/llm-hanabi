@@ -81,7 +81,12 @@ assert "jaxlib" not in sys.modules
 
 
 def test_session_command_prints_plain_report_and_writes_json(tmp_path) -> None:
-    """A session command receives its report without importing computation code."""
+    """A session command receives its report without importing computation code.
+
+    Args:
+        tmp_path: Temporary destination for the structured report.
+    """
+    # Receive a worker report, then check the terminal footer and unchanged JSON.
     source = """
 import importlib.abc
 import sys
@@ -122,7 +127,11 @@ raise SystemExit(main(sys.argv[1:]))
             )
             thread.join()
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == response["text"]
+    assert completed.stdout == (
+        response["text"]
+        + "\nuv run hsm-profiler --capture-game --seed 0 --num-players 5 "
+        "--preset-actions ''\n"
+    )
     assert json.loads(destination.read_text()) == document
 
 

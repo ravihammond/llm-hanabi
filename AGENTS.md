@@ -36,9 +36,11 @@
 
 ### Approved H-Group regressions
 
-- Read [the approved-suite instructions](tests/obl/obl_train/conventions/h_group/approved/AGENTS.md) before working on HSM behavior, profiler output, shared replay or semantic projection, or the approved suite.
-- Never add, change, delete, rename, or weaken approved expectations, their verifier, or their protection rules without explicit user authorization for that work. A failing test or a request to change implementation does not authorize changing expectations or bypassing verification.
-- Run `uv run python tests/obl/obl_train/conventions/h_group/approved/verify.py` when completing implementation work. Analysis-only and documentation-only tasks do not require execution. The sequential standalone verifier is permitted; the aggregate H-Group pytest prohibition above remains in force.
+- Never create, modify, delete, rename, or regenerate anything under `tests/obl/obl_train/conventions/h_group/approved/`.
+- Never create, modify, delete, rename, or regenerate anything in src/llm_hanabi/verify_hgroup.py or src/llm_hanabi/hgroup_comparison.py.
+- Never run `hsm-profiler --capture-game`. The user captures games manually.
+- Never modify or bypass the protected verifier, comparator, or protections.
+- After any changes to anything inside of src/obl/obl_train/conventions/h_group directory, run `uv run verify-hgroup` and report the result.
 
 ## Dependencies
 

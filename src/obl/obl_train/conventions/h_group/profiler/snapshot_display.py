@@ -63,7 +63,6 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
                     "physical": card["physical_identity"],
                     "known_trash": card["known_trash"],
                     "literal_clued": card["literal_clued"],
-                    "gotten": card["gotten"],
                     "ready": card["ready"],
                     "notes": tuple(notes),
                 }

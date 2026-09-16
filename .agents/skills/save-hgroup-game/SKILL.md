@@ -6,33 +6,32 @@ disable-model-invocation: true
 
 # Save H-Group game
 
-Invocation approves saving the supplied game prefix. Use the pasted seed,
-player count, and ordered action IDs, or extract them from a copied profiler
-command. Ask only for missing or conflicting game details.
+Invocation approves saving the supplied game prefix. The seed, number of
+players, and ordered action IDs are passed as skill arguments. Ask only for
+missing or conflicting game details.
 
 1. Read the repository instructions and
    [approved-game workflow](../../../tests/obl/obl_train/conventions/h_group/approved/AGENTS.md).
-   Use its filename and longest-prefix extension rules as the source of truth.
-   Finish with the exact game coordinates, action history, and destination selected.
 
-2. From the repository root, run Python through `uv run` using the existing
-   `obl.obl_train.conventions.h_group.profiler.capture.capture_game` API.
-   Build its configuration with the existing profiler argument parser in
-   `--inspect-boundary` mode, with `--turn` equal to the action count; preserve
-   `--game-index` when present in a copied command. Call `capture_game(config)`
-   directly to produce every boundary in memory. Serialize the complete result
-   with `json.dumps(game, indent=2, allow_nan=False) + "\n"` before opening any
-   destination. If generation or serialization fails, report the error and stop
-   with approved files unchanged; fixing the implementation is a separate task.
+2. From the repository root, run the installed CLI with `--capture-game` and
+   the supplied game arguments. For example:
 
-3. Save the completed JSON directly into
-   `tests/obl/obl_train/conventions/h_group/approved/games/`, creating the directory
-   if needed. For an extension, preserve previously approved values according to
-   the linked workflow and remove the shorter file only after the extended file
-   is successfully written. An already covered prefix needs no write. Store the
-   game only in its JSON file; no registry, intermediate capture file, or separate
-   game configuration is needed. A suite run is not a prerequisite for saving.
+   ```sh
+   uv run hsm-profiler --capture-game --preset-actions '' --num-players 5 --seed 0 --turn 0
+   ```
 
-4. Report the saved file and final reviewed boundary, or identify the existing
-   file that already covers the prefix. The existing verifier discovers game
-   JSON files automatically; saving requires no verifier registration or changes.
+   Preserve empty histories, repeated action IDs, and any `--game-index`.
+   Replace a copied `--inspect-boundary` mode with `--capture-game`.
+   Omit `--json-output` to use approved storage. The CLI infers an omitted
+   `--turn` from the action count and validates any explicit boundary.
+   Use the CLI directly; do not write a Python wrapper or intermediate capture.
+
+3. The command names the game, detects covered prefixes, and extends the longest
+   matching trajectory only when previously approved values are unchanged.
+   If capture, serialization, or comparison fails, report the error and stop;
+   implementation fixes and expectation corrections are separate tasks.
+   A suite run is not a prerequisite for saving.
+
+4. Review the resulting diff and report the saved file and final reviewed
+   boundary, or identify the existing file that already covers the prefix.
+   The verifier discovers game JSON automatically; no registration is needed.

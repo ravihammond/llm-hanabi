@@ -27,8 +27,19 @@ class ProfilerConfig:
 
 
 def _non_negative(value: str) -> int:
-    """Parse a non-negative command-line integer."""
+    """Parse a non-negative command-line integer.
 
+    Args:
+        value: Integer text supplied on the command line.
+
+    Returns:
+        The parsed non-negative integer.
+
+    Raises:
+        argparse.ArgumentTypeError: The integer is negative.
+        ValueError: The text is not an integer.
+    """
+    # Convert the input before checking that it describes a valid coordinate.
     parsed = int(value)
     if parsed < 0:
         raise argparse.ArgumentTypeError("value must be non-negative")
@@ -36,8 +47,19 @@ def _non_negative(value: str) -> int:
 
 
 def _positive(value: str) -> int:
-    """Parse a positive command-line integer."""
+    """Parse a positive command-line integer.
 
+    Args:
+        value: Integer text supplied on the command line.
+
+    Returns:
+        The parsed positive integer.
+
+    Raises:
+        argparse.ArgumentTypeError: The integer is zero or negative.
+        ValueError: The text is not an integer.
+    """
+    # A workload must contain at least one game after parsing its size.
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("value must be positive")
@@ -45,8 +67,19 @@ def _positive(value: str) -> int:
 
 
 def _player_count(value: str) -> int:
-    """Parse a supported standard-Hanabi player count."""
+    """Parse a supported standard-Hanabi player count.
 
+    Args:
+        value: Integer text supplied on the command line.
+
+    Returns:
+        A player count supported by the semantic runtime.
+
+    Raises:
+        argparse.ArgumentTypeError: The player count is unsupported.
+        ValueError: The text is not an integer.
+    """
+    # Choose a supported topology before any runtime is constructed.
     parsed = int(value)
     if parsed not in (2, 3, 4, 5):
         raise argparse.ArgumentTypeError("num players must be between 2 and 5")
@@ -65,16 +98,27 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--time-rollout", action="store_true")
     mode.add_argument("--inspect-boundary", action="store_true")
     mode.add_argument("--serve", action="store_true")
-    mode.add_argument("--capture-game", action="store_true")
+    mode.add_argument(
+        "--capture-game",
+        action="store_true",
+        help="save a reviewed prefix to approved/games/ by default",
+    )
     parser.add_argument("--socket")
     parser.add_argument("--num-games", type=_positive, default=10)
     parser.add_argument("--num-players", type=_player_count, default=5)
     parser.add_argument("--disable-hsm", action="store_true")
     parser.add_argument("--seed", type=_non_negative, default=0)
     parser.add_argument("--game-index", type=_non_negative, default=0)
-    parser.add_argument("--turn", type=_non_negative, default=0)
+    parser.add_argument(
+        "--turn",
+        type=_non_negative,
+        help="completed actions (capture defaults to the action count; otherwise 0)",
+    )
     parser.add_argument("--preset-actions", type=parse_action_prefix, default=())
-    parser.add_argument("--json-output")
+    parser.add_argument(
+        "--json-output",
+        help="output file; capture overrides must be new paths outside approved/",
+    )
     return parser
 
 
@@ -90,12 +134,13 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
     # Reject incomplete requests before the command loads the semantic runtime.
     parser = _parser()
     args = parser.parse_args(argv)
-    if (args.inspect_boundary or args.capture_game) and args.turn != len(
+    turn = args.turn
+    if turn is None:
+        turn = len(args.preset_actions) if args.capture_game else 0
+    if (args.inspect_boundary or args.capture_game) and turn != len(
         args.preset_actions
     ):
         parser.error("--turn must equal the number of --preset-actions")
-    if args.capture_game and not args.json_output:
-        parser.error("--capture-game requires --json-output")
     if args.capture_game and args.disable_hsm:
         parser.error("--capture-game requires HSM; remove --disable-hsm")
     if args.serve and not args.socket:
@@ -109,7 +154,7 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
         disable_hsm=args.disable_hsm,
         seed=args.seed,
         game_index=args.game_index,
-        turn=args.turn,
+        turn=turn,
         preset_actions=args.preset_actions,
         json_output=args.json_output,
         serve=args.serve,

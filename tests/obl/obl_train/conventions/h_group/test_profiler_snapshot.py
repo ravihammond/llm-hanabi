@@ -209,12 +209,12 @@ def test_snapshot_retains_explicit_semantic_explanations(opening_runtime):
     for hand in snapshot["hands"]:
         for card in hand["cards"]:
             assert card["literal_clued"] is False
-            assert card["gotten"] == {"possible": False, "established": False}
 
     # Every action retains independent semantic checks, including false ones.
     for action in snapshot["actions"]:
         for field in (
             "known_playable",
+            "focus_good_touch",
             "focus_bad_touch",
             "necessary_save_exception",
         ):

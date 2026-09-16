@@ -1,7 +1,8 @@
 # HSM profiler CLI
 
 Run the installed command from the repository environment with `uv run`.
-The profiler shares the production forward HSM with training.
+The profiler shares the production forward HSM with training. Reported durations
+in terminal output use milliseconds (`ms`); JSON timing fields retain seconds.
 
 ## Modes
 
@@ -52,7 +53,7 @@ before terminal formatting. It contains:
 - Each hand's occupied cards in current slot order: Stable Card ID, physical
   identity, literal candidates and clues, Grounded identities, concrete meaning
   sets, ready Play/Prompt/Finesse sets, Known Trash, paired conditions,
-  literal-clued status, and possible versus established gotten status.
+  and literal-clued status.
 - Every Canonical Action ID, including illegal actions and NOOP: legality,
   exact Follow/Violation, named rule flags, focus alternatives, and supporting
   semantic checks such as Minimum Value, Chop, known playability, affected focus/side
@@ -64,12 +65,15 @@ meaning is present even when empty, such as `"play": []`. A condition retains
 its identities together with the blocking Stable Card ID and current seat/slot;
 it does not become unconditional card knowledge.
 
-Gotten describes the classifier's effective status, including literal clues and
-convention deductions. `possible` means at least one active actor interpretation
-has that status; `established` requires all of them. Bad Touch identifies adverse
-evidence in any active actor interpretation. The necessary-save exception records
+The terminal shows `Clued ✓` only for positively clued cards. Literal-clued status
+remains explicit for every card in JSON. Bad Touch identifies adverse evidence in
+any active actor interpretation. The necessary-save exception records
 whether the classifier applied that exception in any such interpretation. These
 facts remain visible independently of the action's final Follow/Violation.
+
+The terminal shows `Good Touch` for the whole clue and `Good Touch Focus` for
+its focus under Checks. A tick means that check passes in every active actor
+interpretation. Bad-touch details and the necessary-save exception remain in JSON.
 
 Run coordinates, display names, timings, state size, and Capacity Overflow
 remain report context outside the semantic snapshot. Rendered text and the
@@ -83,19 +87,27 @@ read the same canonical snapshot; display choices do not change its semantics.
 ## Explicit game capture
 
 Capture replays one seeded game at batch width one and exports every decision
-boundary from 0 through N, inclusive. Require exactly N comma-separated action
-IDs; omit `--preset-actions` for boundary zero. An illegal action, NOOP, or a
+boundary from 0 through N, inclusive. An omitted `--turn` defaults to the number
+of comma-separated action IDs; an explicit value must match that count.
+Omit `--preset-actions` or supply `''` for boundary zero. An illegal action, NOOP, or a
 prefix that ends after game-over fails the request without writing a document.
 
 ```sh
-uv run hsm-profiler --capture-game --num-players 5 --seed 0 --turn 2 --preset-actions 28,7 --json-output /tmp/reviewed-prefix.json
+uv run hsm-profiler --capture-game --num-players 5 --seed 0 --preset-actions '' --turn 0
 ```
 
-Choose a new output path outside
-`tests/obl/obl_train/conventions/h_group/approved/`. Capture refuses an existing
-destination and requires HSM to be enabled. It ignores `HSM_PROFILER_SOCKET` and
-does not run timing or memory measurements. No normal game, inspection, or
-worker automatically creates this game document.
+The default destination is this repository's
+`tests/obl/obl_train/conventions/h_group/approved/games/`, with the filename
+generated from the resolved Game Seed, player count, and ordered actions.
+The example saves `0-5.json`, or reports an existing trajectory that covers it.
+Use this default only for a personally reviewed prefix you explicitly want saved.
+
+To export elsewhere, pass `--json-output /tmp/reviewed-prefix.json` with a new
+path outside `approved/`. An export does not approve the game or change existing
+trajectories. Explicit paths into `approved/` are rejected so they cannot bypass
+canonical naming and prefix checks. Capture requires HSM, ignores
+`HSM_PROFILER_SOCKET`, and does not run timing or memory measurements. Normal
+gameplay, inspection, and worker operation do not automatically save games.
 
 The document contains only `num_players`, `game_seed`, `deck_order`, `seat_order`,
 `actions`, and `boundaries`. Each boundary is the same canonical snapshot
@@ -105,19 +117,24 @@ Timings, state sizes, Capacity Overflow, rendered text, and boundary-report
 envelopes are absent.
 
 After reviewing a prefix in Hanabi Live, explicitly ask Codex to save the game
-using the copied profiler command. Codex captures it, checks existing approved
-trajectories, and extends the longest matching action prefix unless instructed
-otherwise. Previously approved values must remain unchanged; a discrepancy is
-a regression to resolve. Divergent trajectories receive separate files named
+using the copied profiler command. Codex runs the capture CLI, which checks
+existing approved trajectories and extends the longest matching action prefix.
+Previously approved layouts, boundary values, types, and fields must remain
+unchanged; a discrepancy stops the save with approved files untouched.
+Divergent trajectories receive separate files named
 `<seed>-<player-count>-<action-id>-...-<action-id>.json`; boundary zero uses
-`<seed>-<player-count>.json`. There is no automatic approval or file management.
+`<seed>-<player-count>.json`. An already covered prefix needs no write. The CLI
+serializes the complete document before exclusively creating the destination,
+and removes a shorter prefix only after its extension is successfully written.
+No Python wrapper, intermediate file, or verifier registration is needed.
 
 ## Approved regression verification
 
 Run the dedicated verifier from the repository root:
 
 ```sh
-uv run python tests/obl/obl_train/conventions/h_group/approved/verify.py
+uv run verify-hgroup
+uv run verify-hgroup --verbose
 ```
 
 It reads `approved/games/*.json`, generates each game afresh from its seed, and
@@ -135,5 +152,4 @@ exit status. Timing and memory checks are outside this suite's scope.
 
 An empty suite succeeds with `0 approved games — no reviewed coverage yet`.
 Only personally reviewed games belong in approved storage; see the
-[approved-suite instructions](../../tests/obl/obl_train/conventions/h_group/approved/AGENTS.md)
-for the protection and saving workflow.
+[approved-file protection rules](../../AGENTS.md#approved-h-group-regressions).

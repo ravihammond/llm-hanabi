@@ -72,6 +72,7 @@ def _completed_clue_analysis() -> SimpleNamespace:
         direct_play_lanes=identities,
         connection_lanes=identities,
         good_touch=SimpleNamespace(
+            focus_good=jnp.zeros((4,), dtype=jnp.bool_),
             focus_bad=jnp.zeros((4,), dtype=jnp.bool_),
             side_bad_by_card=jnp.zeros((4, 5), dtype=jnp.bool_),
         ),

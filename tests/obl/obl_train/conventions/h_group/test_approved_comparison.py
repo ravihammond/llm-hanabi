@@ -7,7 +7,7 @@ import pytest
 
 def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> None:
     """Keep false distinct from zero and count one changed meaning as one field."""
-    from tests.obl.obl_train.conventions.h_group.approved.comparison import (
+    from llm_hanabi.hgroup_comparison import (
         Mismatch,
         compare_value,
     )
@@ -28,7 +28,7 @@ def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> Non
 
 def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
     """Report every missing field or record without supplying semantic defaults."""
-    from tests.obl.obl_train.conventions.h_group.approved.comparison import (
+    from llm_hanabi.hgroup_comparison import (
         MISSING,
         Mismatch,
         compare_value,
@@ -49,7 +49,7 @@ def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
 
 def test_comparison_preserves_record_order_and_nested_field_paths() -> None:
     """Identify fields in reordered boundaries instead of comparing them as sets."""
-    from tests.obl.obl_train.conventions.h_group.approved.comparison import (
+    from llm_hanabi.hgroup_comparison import (
         Mismatch,
         compare_value,
     )
@@ -84,7 +84,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
         expected: Approved scalar or list whose exact kind and order matter.
         actual: Changed value that must not be coerced or partially accepted.
     """
-    from tests.obl.obl_train.conventions.h_group.approved.comparison import compare_value
+    from llm_hanabi.hgroup_comparison import compare_value
 
     # Preserve the original values in the diagnostic instead of normalizing them.
     differences = list(compare_value(expected, actual, "field"))
@@ -96,7 +96,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
 
 def test_comparison_leaves_equal_values_unchanged_and_formats_absence() -> None:
     """Ignore dictionary insertion order while keeping input values intact."""
-    from tests.obl.obl_train.conventions.h_group.approved.comparison import (
+    from llm_hanabi.hgroup_comparison import (
         MISSING,
         compare_value,
         format_value,

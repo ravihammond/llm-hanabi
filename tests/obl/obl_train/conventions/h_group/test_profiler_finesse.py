@@ -185,7 +185,6 @@ def _conditional_snapshot(condition: dict) -> dict:
             "card_id": 15, "hand_slot": 3, "physical_identity": "R1",
             "grounded": ["R1"], "known_trash": False,
             "literal_clued": False,
-            "gotten": {"possible": False, "established": False},
             "meanings": {name: [] for name in (
                 "good_touch", "play", "prompt", "finesse", "five_save",
                 "two_save", "critical_save", "trash",
@@ -217,7 +216,7 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
     report = _conditional_report(
         ({
             "seat": 3, "hand_slot": 3, "physical": "R1", "notes": (note,),
-            "literal_clued": False, "gotten": {"possible": False, "established": False},
+            "literal_clued": False,
             "ready": {"play": [], "prompt": [], "finesse": []},
         },),
         snapshot,
@@ -237,8 +236,15 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
     assert report.hsm_call_count == 1
 
 
-def test_finesse_display_separates_waiting_ready_and_gotten_facts() -> None:
-    """Show exact readiness and the required response beside retained meanings."""
+@pytest.mark.parametrize("literal_clued", (False, True))
+def test_finesse_display_separates_waiting_and_ready_meanings(
+    literal_clued: bool,
+) -> None:
+    """Show readiness and a clue marker only when the card received a clue.
+
+    Args:
+        literal_clued: Whether a positive clue has touched the finesse card.
+    """
     # Bob's card retains two meanings, but only R1 is currently ready to play.
     snapshot = _conditional_snapshot({
         "kind": "non_response", "card_id": 17, "seat": 2, "hand_slot": 2,
@@ -248,19 +254,23 @@ def test_finesse_display_separates_waiting_ready_and_gotten_facts() -> None:
     card["grounded"] = ["R1", "R2"]
     card["meanings"]["finesse"] = ["R1", "R2"]
     card["ready"]["finesse"] = ["R1"]
-    card["gotten"] = {"possible": True, "established": True}
+    card["ready"]["play"] = ["R1"]
+    card["literal_clued"] = literal_clued
     snapshot["required_finesse_cards"] = [
         {"card_id": 15, "seat": 1, "hand_slot": 3},
     ]
     snapshot["prioritized_finesse_card_id"] = 15
     report = _conditional_report(snapshot_display.belief_rows(snapshot), snapshot)
 
-    # The terminal exposes the exact sets and statuses, without replacing waiting notes.
+    # The terminal exposes exact ready sets without replacing waiting notes.
     output = report_text.render_boundary(report)
     assert "\n  Finesse: R1,R2\n" in output
     assert "\n  Ready Finesse: R1\n" in output
     assert "\n  Ready Finesse: R1,R2\n" not in output
-    assert "State: Literally clued ✗, Gotten possible ✓, Gotten established ✓" in output
+    assert "\n  Ready Play: R1\n" in output
+    assert ("\n  Clued ✓\n" in output) == literal_clued
+    assert "Clued ✗" not in output
+    assert "State:" not in output
     assert "Required Finesse: Card 3 (ID 15)" in output
     assert "Prioritized Finesse: Card 3 (ID 15)" in output
 

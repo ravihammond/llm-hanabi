@@ -77,6 +77,9 @@ class GoodTouchProjection:
         follow: Good Touch acceptance shaped [T, ...].
         violation: Established Good Touch violation on the same clue
             coordinates.
+        focus_good: Whether the existing focus passes Good Touch independently
+            of side cards, shaped [T, ...]. Incomplete clues establish neither
+            focus acceptance nor a bad focus.
         focus_bad: Whether the focus has a bad new touch, shaped [T, ...].
         side_bad_by_card: Bad new side touches shaped [T, ..., H].
         known_trash_by_card: Known Trash slots, including agreed redundant
@@ -90,6 +93,7 @@ class GoodTouchProjection:
 
     follow: jax.Array
     violation: jax.Array
+    focus_good: jax.Array
     focus_bad: jax.Array
     side_bad_by_card: jax.Array
     known_trash_by_card: jax.Array
@@ -875,11 +879,7 @@ def project_good_touch(
         trash_semantics.known_trash_by_slot(view),
         geometry.card_ids,
     )
-    hand_size = source_domains.shape[-1]
-    slot = jnp.arange(hand_size, dtype=jnp.int8)
-    focus = slot.reshape((1,) * (geometry.focus_slot.ndim) + (hand_size,)) == (
-        geometry.focus_slot[..., None]
-    )
+    focus = jnp.arange(source_domains.shape[-1]) == geometry.focus_slot[..., None]
     trash = trash_semantics.trash_identity_mask(view, geometry.card_ids)
     known_trash |= _redundant_clue_sides(view, geometry, context, focus, trash)
     bad_masks, trusted_recipient, outside_useful = _good_touch_domains(
@@ -894,11 +894,17 @@ def project_good_touch(
     every_checked_useful = jnp.all(~checked | useful_exists, axis=-1)
     valid = _complete_clue_geometry(geometry, complete, source_domains)
     follow = valid & every_checked_useful & ~violation
+
+    # Judge the focus using the same touch checks, independently of side cards.
+    focus_good = valid & jnp.any(focus & geometry.touched, axis=-1) & jnp.all(
+        ~(checked & focus) | ((bad_masks == 0) & useful_exists), axis=-1
+    )
     view_axis = source_domains.ndim - 1
     useful = jnp.stack((trusted_recipient, outside_useful), axis=view_axis)
     return GoodTouchProjection(
         follow=follow,
         violation=valid & violation,
+        focus_good=focus_good,
         focus_bad=valid & focus_bad,
         side_bad_by_card=valid[..., None] & side_bad,
         known_trash_by_card=known_trash,

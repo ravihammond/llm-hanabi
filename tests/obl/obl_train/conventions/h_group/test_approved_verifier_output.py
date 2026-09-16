@@ -30,7 +30,7 @@ def test_normal_output_preserves_the_end_of_a_changed_deck(
         tmp_path: Isolated approved-data stand-in.
         monkeypatch: Replace only the shared generation dependency.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # A long deck mismatch must not hide the last reviewed identity behind ellipses.
     cases.install_fake_replay(monkeypatch)
@@ -53,7 +53,7 @@ def test_terminal_color_and_verbose_context_preserve_failure_details(
         tmp_path: Isolated fixture corpus with a failing and a healthy game.
         monkeypatch: Replace only the shared generation dependency.
     """
-    from tests.obl.obl_train.conventions.h_group.approved import verify
+    from llm_hanabi import verify_hgroup as verify
 
     # Keep a visible belief difference before a later illegal recorded move.
     cases.install_fake_replay(monkeypatch)

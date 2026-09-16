@@ -59,6 +59,7 @@ def _clue_snapshot() -> dict:
         "minimum_value": True,
         "good_touch_playable": False,
         "known_playable": False,
+        "focus_good_touch": True,
         "focus_bad_touch": False,
         "focus_bad_touch_cards": [],
         "side_bad_touch_cards": [],
@@ -114,23 +115,24 @@ def test_snapshot_clue_explains_paired_focus_without_inventing_a_card(
     assert snapshot == original
 
 
-@pytest.mark.parametrize("bad_focus", (False, True))
-def test_clue_explains_bad_touch_and_the_necessary_save_exception(
-    bad_focus: bool,
+@pytest.mark.parametrize("focus_good", (False, True))
+def test_clue_shows_positive_focus_check_beside_whole_clue_check(
+    focus_good: bool,
 ) -> None:
-    """Show the affected cards without losing ambiguous focus associations.
+    """Distinguish focus acceptance from whole-clue acceptance with positive ticks.
 
     Args:
-        bad_focus: Whether one of the two focus alternatives is Bad Touch.
+        focus_good: Whether Good Touch on the focus has been established.
     """
-    # The clue touches an unwanted side card while its focus remains acceptable.
+    # A bad side can fail the whole clue while the focus passes its own check.
     snapshot = _clue_snapshot()
     snapshot["actions"][0].update({
-        "focus_bad_touch": bad_focus,
-        "focus_bad_touch_cards": snapshot["actions"][0]["focus"][:1] if bad_focus else [],
+        "focus_good_touch": focus_good,
         "side_bad_touch_cards": [{"card_id": 7, "seat": 1, "hand_slot": 1}],
         "necessary_save_exception": True,
     })
+    snapshot["actions"][0]["rules"]["good_touch"]["follows"] = False
+    original = deepcopy(snapshot)
 
     rows = action_report.action_rows(
         snapshot,
@@ -138,15 +140,14 @@ def test_clue_explains_bad_touch_and_the_necessary_save_exception(
         names_by_seat=("Alice", "Bob", "Cathy"),
     )
 
-    # Readers see both the underlying problem and the explicit exception.
+    # Both ticks mean acceptance; no separate negative Bad Touch row is needed.
     details = {group["heading"]: group["facts"] for group in rows[0]["explanations"]}
-    expected_focus = ({"label": "Focus", "established": bad_focus},)
-    if bad_focus:
-        expected_focus += ({"label": "Focus Card 0 (ID 14)"},)
-    assert details["Bad Touch"] == expected_focus + (
-        {"label": "Side Card 1 (ID 7)"},
-        {"label": "Necessary Save exception", "established": True},
+    assert details["Checks"][:2] == (
+        {"label": "Good Touch", "established": False},
+        {"label": "Good Touch Focus", "established": focus_good},
     )
+    assert "Bad Touch" not in details
+    assert snapshot == original
 
 
 def test_known_playable_reason_survives_another_required_finesse() -> None:
