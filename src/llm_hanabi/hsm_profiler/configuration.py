@@ -107,7 +107,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-games", type=_positive, default=10)
     parser.add_argument("--num-players", type=_player_count, default=5)
     parser.add_argument("--disable-hsm", action="store_true")
-    parser.add_argument("--seed", type=_non_negative, default=0)
+    parser.add_argument(
+        "--seed",
+        type=_non_negative,
+        default=0,
+        help="Game Seed (rollout: starting corpus seed; default: 0)",
+    )
     parser.add_argument("--game-index", type=_non_negative, default=0)
     parser.add_argument(
         "--turn",

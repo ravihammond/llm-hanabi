@@ -143,19 +143,20 @@ def _game_actions(
 
 
 def _validate_corpus(
-    document: list[list[int]], num_players: int, num_games: int
+    document: list[list[int]], num_players: int, num_games: int, seed: int = 0
 ) -> list[dict[str, Any]]:
     """Check the history lists and fill the requested game batch.
 
     Reject an empty corpus or any entry that is not a nonempty list. Repeat
-    entries in file order until the requested batch is full, keeping each
-    history paired with its original list index as Game Seed.
+    entries in file order from seed until the requested batch is full,
+    keeping each history paired with its original list index as Game Seed.
 
     Args:
         document: Nonempty list of nonempty action-history lists indexed by
             Game Seed. Individual action IDs are checked during execution.
         num_players: Player count included in validation error messages.
         num_games: Number of synchronized lanes to populate.
+        seed: Starting Game Seed, which must exist in the corpus.
 
     Returns:
         A list of game_seed/actions dictionaries in cyclic corpus order.
@@ -163,7 +164,7 @@ def _validate_corpus(
         mutate them.
 
     Raises:
-        ValueError: The document is not a nonempty list of nonempty lists.
+        ValueError: The document is invalid or the starting seed is unavailable.
     """
     if not isinstance(document, list) or not document:
         raise ValueError(f"{num_players}p profiler corpus is empty or invalid")
@@ -173,10 +174,15 @@ def _validate_corpus(
         raise ValueError(
             f"{num_players}p profiler corpus has an invalid history"
         )
+    if not 0 <= seed < len(document):
+        raise ValueError(
+            f"{num_players}p profiler corpus has no Game Seed {seed}; "
+            f"choose 0 through {len(document) - 1}"
+        )
     return [
         {
-            "game_seed": lane % len(document),
-            "actions": document[lane % len(document)],
+            "game_seed": (seed + lane) % len(document),
+            "actions": document[(seed + lane) % len(document)],
         }
         for lane in range(num_games)
     ]
@@ -371,9 +377,9 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
     JSON-ready form.
 
     Args:
-        config: Player count, synchronized game count, and HSM enablement.
-            Game Seeds come from corpus indices; a configured action prefix
-            does not select histories for this workload.
+        config: Player count, synchronized game count, starting Game Seed,
+            and HSM enablement. A configured action prefix does not select
+            histories for this workload.
 
     Returns:
         A versioned rollout dictionary with schema, workload, result, and
@@ -388,7 +394,9 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
     """
     started = time.perf_counter()
     document = corpus.load_corpus(config.num_players)
-    games = _validate_corpus(document, config.num_players, config.num_games)
+    games = _validate_corpus(
+        document, config.num_players, config.num_games, config.seed
+    )
     topology = game_topology.Topology.standard(config.num_players)
     environment = jaxmarl.make("hanabi", num_agents=config.num_players)
     seeds = tuple(int(game["game_seed"]) for game in games)

@@ -128,6 +128,41 @@ def test_rollout_batch_width_cycles_committed_games_for_scale_checks() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "seed,num_games,expected",
+    [(9, 1, [9]), (4, 3, [4, 5, 6]), (9, 3, [9, 0, 1])],
+)
+def test_rollout_seed_selects_matching_corpus_histories(
+    seed: int, num_games: int, expected: list[int]
+) -> None:
+    """Keep selected seeds paired with their histories, including wraparound.
+
+    Args:
+        seed: Starting corpus seed.
+        num_games: Requested batch width.
+        expected: Expected seeds in batch order.
+    """
+    document = [[index] for index in range(10)]
+    games = rollout_timing._validate_corpus(document, 5, num_games, seed)
+
+    assert games == [
+        {"game_seed": index, "actions": document[index]} for index in expected
+    ]
+
+
+@pytest.mark.parametrize("seed", [-1, 10])
+def test_rollout_rejects_unavailable_starting_seed(seed: int) -> None:
+    """Reject a starting seed instead of silently selecting a different game.
+
+    Args:
+        seed: Seed outside the corpus.
+    """
+    with pytest.raises(ValueError, match=f"no Game Seed {seed}"):
+        rollout_timing._validate_corpus(
+            [[index] for index in range(10)], 5, 1, seed
+        )
+
+
 @pytest.mark.jax
 def test_seed_zero_names_follow_physical_seats_not_shuffled_roster() -> None:
     """Check physical player names in the opening report.

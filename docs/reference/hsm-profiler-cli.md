@@ -9,9 +9,12 @@ in terminal output use milliseconds (`ms`); JSON timing fields retain seconds.
 With no mode flag, the command runs Selected Rollout Timing over the committed
 Preset Game Corpus. `--num-players` selects a topology from 2 through 5, and
 `--num-games` selects the batch width; their defaults are 5 and 10.
+`--seed` selects the starting corpus Game Seed (default 0). Subsequent games
+cycle through the corpus; an unavailable starting seed is rejected.
 
 ```sh
 uv run hsm-profiler --time-rollout --num-players 3 --num-games 1
+uv run hsm-profiler --num-games 1 --seed 9
 ```
 
 Boundary Catalogue Inspection advances an exact ordered action prefix and
