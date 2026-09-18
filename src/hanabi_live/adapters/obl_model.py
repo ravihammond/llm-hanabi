@@ -1,3 +1,5 @@
+"""Translate repository checkpoint inference into live bot actions."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -27,8 +29,16 @@ class OblModelPathAdapter:
 
     @classmethod
     def load(cls, model_path: str) -> "OblModelPathAdapter":
-        """Resolve a Bot Model Path into checkpoint metadata."""
+        """Resolve a Bot Model Path into checkpoint metadata.
 
+        Args:
+            model_path: Configured bot model file or directory.
+
+        Returns:
+            Initialized adapter with resolved checkpoint, configuration, and policy.
+        """
+
+        # Resolve model artifacts before loading the shared evaluation policy.
         path = Path(model_path).expanduser()
         if not path.exists():
             raise OblModelAdapterError(f"Bot Model Path does not exist: {path}")
@@ -53,8 +63,13 @@ class OblModelPathAdapter:
         )
 
     def start_game(self, payload: dict[str, Any]) -> None:
-        """Reset per-game model state for a new Seed-Resolved Game."""
+        """Reset per-game model state for a new Seed-Resolved Game.
 
+        Args:
+            payload: Game configuration and authoritative layout payload.
+        """
+
+        # Require the seeded-layout contract before resetting recurrent policy state.
         self.start_games += 1
         required_fields = {
             "game_seed",
@@ -75,14 +90,24 @@ class OblModelPathAdapter:
         self._pending_policy_signature = None
 
     def observe_public_event(self, event: dict[str, Any]) -> None:
-        """Receive one Canonical Public Event from the live bridge."""
+        """Receive one Canonical Public Event from the live bridge.
 
+        Args:
+            event: Canonical public event received from the bridge.
+        """
+
+        # The adapter validates public event shape without advancing the policy.
         if not isinstance(event.get("type"), str):
             raise OblModelAdapterError("Canonical Public Event must include type.")
 
     def observe_policy_state(self, request: dict[str, Any]) -> None:
-        """Advance model state for one policy observation without acting."""
+        """Advance model state for one policy observation without acting.
 
+        Args:
+            request: Bot request containing legal actions or policy observations.
+        """
+
+        # Cache the inference result so the next matching action request can reuse it.
         if self.hidden_state is None:
             raise OblModelAdapterError("start_game must run before policy_observation.")
         observation, legal_action_mask = _policy_inputs_from_request(
@@ -102,8 +127,16 @@ class OblModelPathAdapter:
         )
 
     def choose_action(self, request: dict[str, Any]) -> str:
-        """Choose a canonical action for a legal action request."""
+        """Choose a canonical action for a legal action request.
 
+        Args:
+            request: Bot request containing legal actions or policy observations.
+
+        Returns:
+            Legal live action matching the greedy policy result.
+        """
+
+        # Validate bridge lifecycle and legal actions before consulting the policy result.
         legal_actions = request.get("legal_actions")
         if not isinstance(legal_actions, list) or not legal_actions:
             raise OblModelAdapterError("action_request legal_actions must be non-empty.")
@@ -114,6 +147,16 @@ class OblModelPathAdapter:
         return self._live_action_from_policy_result(result, legal_actions)
 
     def _policy_result_for_action_request(self, request: dict[str, Any]) -> Any:
+        """Reuse an observed policy result or evaluate the current request.
+
+        Args:
+            request: Bot request containing legal actions or policy observations.
+
+        Returns:
+            Cached or newly evaluated greedy policy result.
+        """
+
+        # A matching observation signature reuses the already advanced hidden state.
         if "observation" in request and "legal_action_mask" in request:
             observation, legal_action_mask = _policy_inputs_from_request(
                 request,
@@ -146,6 +189,17 @@ class OblModelPathAdapter:
         result: Any,
         legal_actions: list[str],
     ) -> str:
+        """Translate the greedy policy result into a legal live action.
+
+        Args:
+            result: Greedy inference result with canonical action metadata.
+            legal_actions: Canonical live action strings legal for this request.
+
+        Returns:
+            Matching legal action string using the existing fallback order.
+        """
+
+        # Prefer protocol translation before the legacy label and index fallbacks.
         canonical_action = self.inference.canonical_action_label(result.action_index)
         if canonical_action in legal_actions:
             return canonical_action
@@ -161,8 +215,13 @@ class OblModelPathAdapter:
         )
 
     def end_game(self, payload: dict[str, Any]) -> None:
-        """Receive terminal game metadata for logging/cleanup."""
+        """Receive terminal game metadata for logging/cleanup.
 
+        Args:
+            payload: Game configuration and authoritative layout payload.
+        """
+
+        # Require terminal outcome fields even though the adapter needs no cleanup work.
         if "final_score" not in payload or "terminal_reason" not in payload:
             raise OblModelAdapterError(
                 "end_game requires final_score and terminal_reason."
@@ -170,12 +229,30 @@ class OblModelPathAdapter:
 
 
 def load_model_adapter(model_path: str) -> OblModelPathAdapter:
-    """Load the repository OBL adapter for a Bot Model Path."""
+    """Load the repository OBL adapter for a Bot Model Path.
 
+    Args:
+        model_path: Configured bot model file or directory.
+
+    Returns:
+        Loaded checkpoint adapter with inference metadata.
+    """
+
+    # Keep the public loader bound to the repository checkpoint adapter.
     return OblModelPathAdapter.load(model_path)
 
 
 def _resolve_checkpoint_path(path: Path) -> Path:
+    """Choose the preferred checkpoint from a model file or directory.
+
+    Args:
+        path: Existing model checkpoint file or directory.
+
+    Returns:
+        Preferred checkpoint file for the supplied model path.
+    """
+
+    # Prefer recognized seed-zero files within the existing sorted candidates.
     if path.is_file():
         if path.suffix != ".safetensors":
             raise OblModelAdapterError(
@@ -195,6 +272,17 @@ def _resolve_checkpoint_path(path: Path) -> Path:
 
 
 def _resolve_config_path(path: Path, checkpoint_path: Path) -> Path | None:
+    """Find the first available configuration beside a checkpoint.
+
+    Args:
+        path: Model path used to search for fallback configurations.
+        checkpoint_path: Selected model checkpoint path.
+
+    Returns:
+        First existing checkpoint configuration path, or None.
+    """
+
+    # Checkpoint-specific configuration precedes directory-wide fallbacks.
     candidates = [
         checkpoint_path.with_suffix(".yaml"),
         path / "pipeline_config.yaml",
@@ -211,6 +299,17 @@ def _policy_inputs_from_request(
     *,
     context: str,
 ) -> tuple[Any, Any]:
+    """Require and extract the observation and legal action mask.
+
+    Args:
+        request: Bot request containing legal actions or policy observations.
+        context: Request name included in validation diagnostics.
+
+    Returns:
+        Observation and legal action mask supplied by the request.
+    """
+
+    # Require both arrays before attempting any trained-model inference.
     if "observation" not in request or "legal_action_mask" not in request:
         raise OblModelAdapterError(
             f"{context} requires observation and legal_action_mask for "
@@ -220,6 +319,17 @@ def _policy_inputs_from_request(
 
 
 def _policy_signature(observation: Any, legal_action_mask: Any) -> str:
+    """Serialize policy inputs to identify an already observed state.
+
+    Args:
+        observation: Policy observation for the current physical player.
+        legal_action_mask: Policy action mask paired with the observation.
+
+    Returns:
+        Stable JSON representation of the paired policy inputs.
+    """
+
+    # Stable JSON identifies repeated observations independently of array wrappers.
     return json.dumps(
         {
             "observation": _json_safe(observation),
@@ -231,6 +341,16 @@ def _policy_signature(observation: Any, legal_action_mask: Any) -> str:
 
 
 def _json_safe(value: Any) -> Any:
+    """Convert array values to their JSON-compatible list representation.
+
+    Args:
+        value: Array or scalar policy input to serialize.
+
+    Returns:
+        Array contents as a list, or the original non-array value.
+    """
+
+    # Convert array wrappers without changing ordinary JSON-compatible values.
     if hasattr(value, "tolist"):
         return value.tolist()
     return value
@@ -239,6 +359,17 @@ def _json_safe(value: Any) -> Any:
 def _live_action_for_canonical_label(
     canonical_action: str, legal_actions: list[str]
 ) -> str | None:
+    """Match a canonical policy label to a legal live action.
+
+    Args:
+        canonical_action: Canonical JAXMARL action label.
+        legal_actions: Canonical live action strings legal for this request.
+
+    Returns:
+        Matching legal live action string, or None.
+    """
+
+    # Preserve legal-action order when translating policy slots and clues.
     if canonical_action == "noop":
         return None
 
@@ -274,6 +405,16 @@ def _live_action_for_canonical_label(
 
 
 def _slot_index(label: str) -> int:
+    """Parse the numeric suffix of a canonical action label.
+
+    Args:
+        label: Canonical action label ending in an integer slot.
+
+    Returns:
+        Integer suffix identifying the canonical action slot.
+    """
+
+    # Canonical labels encode the slot in their final underscore-delimited suffix.
     return int(label.rsplit("_", 1)[1])
 
 
@@ -283,6 +424,18 @@ def _nth_action_of_type(
     action_type: int,
     slot: int,
 ) -> str | None:
+    """Find the legal action at the requested slot within its type.
+
+    Args:
+        parsed_actions: Legal action strings paired with their parsed payloads.
+        action_type: Live protocol action-type integer.
+        slot: Zero-based card slot selected by the policy.
+
+    Returns:
+        Requested action within its type, or None for an unavailable slot.
+    """
+
+    # Slot indices address only actions of the requested live action type.
     matching_actions = [
         raw for raw, parsed in parsed_actions if parsed.get("type") == action_type
     ]
@@ -297,6 +450,18 @@ def _matching_clue_action(
     action_type: int,
     value: int,
 ) -> str | None:
+    """Find the first legal clue with the requested type and value.
+
+    Args:
+        parsed_actions: Legal action strings paired with their parsed payloads.
+        action_type: Live protocol action-type integer.
+        value: Live protocol suit or rank value of the requested clue.
+
+    Returns:
+        First matching clue action string, or None.
+    """
+
+    # Return the first legal match without reordering the action catalogue.
     for raw, parsed in parsed_actions:
         if parsed.get("type") == action_type and parsed.get("value") == value:
             return raw
@@ -304,6 +469,16 @@ def _matching_clue_action(
 
 
 def _seed_zero_checkpoint(checkpoints: list[Path]) -> Path | None:
+    """Find the first checkpoint whose name identifies seed zero.
+
+    Args:
+        checkpoints: Candidate checkpoints in stable filename order.
+
+    Returns:
+        First recognized seed-zero checkpoint, or None.
+    """
+
+    # Recognize the existing seed-zero filename spellings case-insensitively.
     for checkpoint in checkpoints:
         stem = checkpoint.stem.lower()
         if stem in {"seed_0", "seed0"}:

@@ -1,3 +1,5 @@
+"""Resolve live layouts through the shared game-seed contract."""
+
 from __future__ import annotations
 
 import contextlib
@@ -12,7 +14,7 @@ from hanabi_live.layout import (
     assignment_map_from_seat_order,
     validate_seeded_initial_layout,
 )
-from llm_hanabi.game_layout import extract_deck_order
+from rl.game_layout import extract_deck_order
 
 
 def resolve_seeded_initial_layout(
@@ -21,23 +23,24 @@ def resolve_seeded_initial_layout(
     """Resolve a Seeded Initial Layout through active JAXMARL Hanabi.
 
     Args:
-        seed: Public Game Seed used by the shared seed contract.
-        num_players: Number of physical seats in the game.
+        seed: Public game seed used by the shared seed contract.
+        num_players: Number of physical player seats.
 
     Returns:
         Validated complete Deck Order, Seat Order, and roster assignments.
 
     Raises:
         RuntimeError: The active authority does not expose Seat Order.
-        ValueError: The resulting initial layout is invalid.
+    ValueError: The resulting initial layout is invalid.
     """
+
     # Keep dependency loading separate from the measured seed resolution.
     with timing.span("layout.import_jax"):
         import jax
 
         with contextlib.redirect_stdout(io.StringIO()):
             from jaxmarl.environments.hanabi import Hanabi
-        from llm_hanabi.game_seed import key_from_game_seed
+        from rl.game_seed import key_from_game_seed
 
     with timing.span("layout.resolve"):
         env = Hanabi(num_agents=num_players, shuffle_player_order=True)
@@ -61,8 +64,13 @@ def resolve_seeded_initial_layout(
 
 
 def classify_jaxmarl_source() -> tuple[str, str]:
-    """Return source class and path for the active JAXMARL import."""
+    """Return source class and path for the active JAXMARL import.
 
+    Returns:
+        Source classification and resolved path of the active JAXMARL import.
+    """
+
+    # Suppress import chatter while reporting the actual installed source path.
     with contextlib.redirect_stdout(io.StringIO()):
         import jaxmarl
 

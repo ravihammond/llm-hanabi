@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from llm_hanabi.game_seed_contract import MAX_GAME_SEED
+from rl.game_seed_contract import MAX_GAME_SEED
 
 from hanabi_live.layout import (
     SeededInitialLayout,
@@ -73,8 +73,16 @@ class ConfigError(ValueError):
 
 
 def load_config(path: Path) -> dict[str, Any]:
-    """Load a YAML play config."""
+    """Load a YAML play config.
 
+    Args:
+        path: Path of the YAML play configuration.
+
+    Returns:
+        Configuration mapping loaded from YAML.
+    """
+
+    # Treat an empty YAML document as an empty configuration mapping.
     with path.open("r", encoding="utf-8") as stream:
         config = yaml.safe_load(stream) or {}
     if not isinstance(config, dict):
@@ -83,14 +91,29 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 def parse_override_value(raw_value: str) -> Any:
-    """Parse a CLI override value with YAML scalar semantics."""
+    """Parse a CLI override value with YAML scalar semantics.
 
+    Args:
+        raw_value: CLI override text parsed with YAML scalar semantics.
+
+    Returns:
+        Value parsed using YAML scalar semantics.
+    """
+
+    # Share YAML scalar rules with values read from configuration files.
     return yaml.safe_load(raw_value)
 
 
 def apply_dot_path_override(config: dict[str, Any], path: str, value: Any) -> None:
-    """Apply a generic dot-path override to a nested config mapping/list."""
+    """Apply a generic dot-path override to a nested config mapping/list.
 
+    Args:
+        config: Play configuration before normalization.
+        path: Dot-separated mapping or list path to replace.
+        value: Replacement value assigned at the terminal path component.
+    """
+
+    # Traverse containers in order before assigning the final component.
     if not path:
         raise ConfigError("Override path must not be empty.")
 
@@ -110,6 +133,13 @@ def resolve_play_config(
     generated_seed: int | None = None,
 ) -> dict[str, Any]:
     """Validate and resolve a play config after CLI overrides.
+
+    Args:
+        config: Play configuration before normalization.
+        named_overrides: Named CLI override values by configuration path.
+        dot_path_overrides: Ordered dot-path override assignments.
+        player_overrides: Replacement player definitions by zero-based roster index.
+        generated_seed: Optional generated seed used when configuration omits one.
 
     Returns:
         A normalized configuration with resolved players and game settings.
@@ -153,56 +183,34 @@ def resolve_play_config(
         mutable_config.get("players"),
         reveal_identities=game["identity_display"] == "show_display_names",
     )
-    required_seats = [
-        int(player["required_seat"])
-        for player in roster_players
-        if "required_seat" in player
-    ]
-    if any(seat >= len(roster_players) for seat in required_seats):
-        raise ConfigError(
-            "human.required_seat must identify a configured physical seat."
-        )
-    if len(set(required_seats)) != len(required_seats):
-        raise ConfigError("human.required_seat values must be unique.")
-    if game["identity_display"] == "seat_names":
-        seat_display_names = game["seat_display_names"]
-        if len(seat_display_names) != len(roster_players):
-            raise ConfigError(
-                "game.seat_display_names must contain exactly one name per "
-                "physical seat."
-            )
+    # Seat constraints depend on the complete normalized roster.
+    _validate_roster_seats(roster_players, game)
     resolved = {
         "mode": mode,
         "game": game,
         "roster_players": roster_players,
     }
-    unified = mutable_config.get("unified", False)
-    if not isinstance(unified, bool):
-        raise ConfigError("unified must be a boolean.")
-    if unified:
-        resolved["unified"] = True
-    raw_layout = mutable_config.get("seeded_initial_layout")
-    if raw_layout is not None:
-        if mode != "single_game":
-            raise ConfigError(
-                "seeded_initial_layout is only supported for single_game configs."
-            )
-        try:
-            layout = validate_seeded_initial_layout(
-                seeded_initial_layout_from_mapping(raw_layout),
-                num_players=len(roster_players),
-            )
-        except ValueError as exc:
-            raise ConfigError(f"seeded_initial_layout is invalid: {exc}") from exc
-        resolved = attach_layout(resolved, layout)
+    # Attach the artifact only after ordinary configuration validation succeeds.
+    resolved = _resolve_optional_layout(
+        mutable_config, mode, roster_players, resolved
+    )
     return resolved
 
 
 def attach_layout(
     resolved_config: Mapping[str, Any], layout: SeededInitialLayout
 ) -> dict[str, Any]:
-    """Attach a Seeded Initial Layout artifact payload to a resolved config."""
+    """Attach a Seeded Initial Layout artifact payload to a resolved config.
 
+    Args:
+        resolved_config: Normalized play configuration.
+        layout: Validated seeded deck and seat assignment artifact.
+
+    Returns:
+        Copied configuration containing the layout and controller assignments.
+    """
+
+    # Copy the configuration so attaching an artifact does not mutate its caller.
     payload = copy.deepcopy(dict(resolved_config))
     payload["seeded_initial_layout"] = layout.to_dict()
     payload["controller_seat_assignments"] = _controller_seat_assignments(
@@ -215,7 +223,15 @@ def attach_layout(
 def _controller_seat_assignments(
     roster_players: list[dict[str, Any]], layout: SeededInitialLayout
 ) -> dict[str, str]:
-    """Resolve configured controllers onto seats after layout resolution."""
+    """Resolve configured controllers onto seats after layout resolution.
+
+    Args:
+        roster_players: Resolved players in configured roster order.
+        layout: Validated seeded deck and seat assignment artifact.
+
+    Returns:
+        Controller IDs mapped to physical seat IDs.
+    """
 
     natural_seat_by_roster_index = {
         roster_index: seat_index
@@ -251,14 +267,27 @@ def _controller_seat_assignments(
 
 
 def generate_seed() -> int:
-    """Generate a random positive Game Seed base."""
+    """Generate a random nonnegative Game Seed base.
 
+    Returns:
+        Generated seed base in the existing nonnegative 31-bit range.
+    """
+
+    # Keep generated bases within the existing range before game-index addition.
     return secrets.randbelow(2**31 - 1)
 
 
 def parse_player_override(raw_value: str) -> Any:
-    """Parse a numbered --playerN replacement value."""
+    """Parse a numbered --playerN replacement value.
 
+    Args:
+        raw_value: Numbered player flag value in the accepted shorthand syntax.
+
+    Returns:
+        Player shorthand or normalized player-kind mapping.
+    """
+
+    # Normalize only the documented player shorthand forms.
     value = raw_value.strip()
     if not value:
         raise _players_config_error("--playerN override value must not be empty.")
@@ -281,6 +310,14 @@ def parse_player_override(raw_value: str) -> Any:
 def _apply_player_overrides(
     mutable_config: dict[str, Any], player_overrides: Mapping[int, Any]
 ) -> None:
+    """Apply numbered player replacements without skipping roster slots.
+
+    Args:
+        mutable_config: Play configuration before normalization.
+        player_overrides: Replacement player definitions by zero-based roster index.
+    """
+
+    # Apply replacements in index order so newly appended slots are contiguous.
     if not player_overrides:
         return
 
@@ -313,6 +350,19 @@ def _resolve_game(
     anonymous: Any = None,
     generated_seed: int | None,
 ) -> dict[str, Any]:
+    """Resolve seed, identity presentation, and chat settings.
+
+    Args:
+        mode: Configured single-game or pregame-table mode.
+        raw_game: Unnormalized game settings.
+        anonymous: Optional anonymity preference from configuration.
+        generated_seed: Optional generated seed used when configuration omits one.
+
+    Returns:
+        Validated game settings with the resolved public game seed.
+    """
+
+    # Resolve the seed before checking the combined public game-seed range.
     seed = raw_game.get("seed")
     if seed is None:
         seed = generated_seed if generated_seed is not None else generate_seed()
@@ -347,26 +397,24 @@ def _resolve_game(
         "anonymous": anonymous,
         "chat_enabled": chat_enabled,
     }
-    if identity_display != "seat_names" and "seat_display_names" in raw_game:
-        raise ConfigError(
-            "game.seat_display_names requires identity_display: seat_names."
-        )
-    if identity_display == "seat_names":
-        raw_seat_display_names = raw_game.get("seat_display_names")
-        if not isinstance(raw_seat_display_names, list) or any(
-            not isinstance(name, str) or not name.strip()
-            for name in raw_seat_display_names
-        ):
-            raise ConfigError(
-                "game.seat_display_names must be a list of non-empty strings."
-            )
-        resolved_game["seat_display_names"] = list(raw_seat_display_names)
+    _attach_seat_display_names(identity_display, raw_game, resolved_game)
     return resolved_game
 
 
 def _resolve_identity_display(
     raw_game: Mapping[str, Any], *, root_anonymous: Any = None
 ) -> tuple[str, bool]:
+    """Validate and reconcile identity and anonymity preferences.
+
+    Args:
+        raw_game: Unnormalized game settings.
+        root_anonymous: Optional anonymity preference from configuration.
+
+    Returns:
+        Identity presentation mode and its corresponding anonymity flag.
+    """
+
+    # Reject conflicting aliases before selecting the effective display mode.
     identity_display = raw_game.get("identity_display")
     game_anonymous = raw_game.get("anonymous")
     if root_anonymous is not None and not isinstance(root_anonymous, bool):
@@ -398,6 +446,17 @@ def _resolve_identity_display(
 def _resolve_players(
     raw_players: Any, *, reveal_identities: bool = False
 ) -> list[dict[str, Any]]:
+    """Resolve the ordered roster and requested display names.
+
+    Args:
+        raw_players: Unnormalized player list.
+        reveal_identities: Whether resolved display names should be attached.
+
+    Returns:
+        Normalized players in configured roster order.
+    """
+
+    # Retain roster order while collecting generated names for disambiguation.
     if not isinstance(raw_players, list):
         raise _players_config_error("players must be a YAML list.")
     if not MIN_PLAYERS <= len(raw_players) <= MAX_PLAYERS:
@@ -428,6 +487,17 @@ def _resolve_players(
 def _resolve_player_entry(
     raw_player: Any, roster_index: int
 ) -> tuple[dict[str, Any], str | None, str]:
+    """Resolve one player kind and its display-name base.
+
+    Args:
+        raw_player: One unnormalized player definition.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Resolved player, explicit display name, and generated name base.
+    """
+
+    # Attach stable roster identity before dispatching player-specific settings.
     kind, raw_settings, explicit_display_name = _extract_player_kind(
         raw_player,
         roster_index,
@@ -454,6 +524,17 @@ def _resolve_player_entry(
 def _extract_player_kind(
     raw_player: Any, roster_index: int
 ) -> tuple[str, Any, str | None]:
+    """Validate player syntax and extract its kind and settings.
+
+    Args:
+        raw_player: One unnormalized player definition.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Player kind, cleaned settings, and optional explicit display name.
+    """
+
+    # Validate legacy forms before interpreting nested display-name aliases.
     if isinstance(raw_player, str):
         if raw_player == "builtin://random":
             raise _players_config_error(
@@ -501,21 +582,24 @@ def _extract_player_kind(
         raise _players_config_error(
             f"players.{roster_index} kind must be one of {sorted(PLAYER_KINDS)}."
         )
-    settings, nested_display_name_candidates = _extract_nested_display_name_settings(
-        settings,
-        kind=str(kind),
-        roster_index=roster_index,
-    )
-    explicit_display_name = _resolve_explicit_display_name(
-        [*display_name_candidates, *nested_display_name_candidates],
-        roster_index=roster_index,
-    )
-    return str(kind), settings, explicit_display_name
+    return _resolve_player_display_name(settings, kind, roster_index, display_name_candidates)
 
 
 def _resolve_human_player(
     base_player: dict[str, Any], raw_settings: Any, roster_index: int
 ) -> dict[str, Any]:
+    """Resolve a human location and optional required seat.
+
+    Args:
+        base_player: Shared roster identity fields for the player.
+        raw_settings: Settings for the selected player kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Human roster metadata with location and any required physical seat.
+    """
+
+    # Location defaults remain identical for omitted and mapping settings.
     if raw_settings is None:
         location = "local"
     elif isinstance(raw_settings, str):
@@ -555,6 +639,18 @@ def _resolve_human_player(
 def _resolve_random_player(
     base_player: dict[str, Any], raw_settings: Any, roster_index: int
 ) -> dict[str, Any]:
+    """Resolve the random bot without accepting runtime settings.
+
+    Args:
+        base_player: Shared roster identity fields for the player.
+        raw_settings: Settings for the selected player kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Roster metadata selecting the built-in random bot runtime.
+    """
+
+    # Random bots accept no runtime options beyond an empty configuration.
     if raw_settings not in (None, "") and raw_settings != {}:
         raise _players_config_error(
             f"players.{roster_index}.random does not accept settings."
@@ -569,6 +665,18 @@ def _resolve_random_player(
 def _resolve_model_player(
     base_player: dict[str, Any], raw_settings: Any, roster_index: int
 ) -> dict[str, Any]:
+    """Resolve the configured model path for a trained bot.
+
+    Args:
+        base_player: Shared roster identity fields for the player.
+        raw_settings: Settings for the selected player kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Roster metadata selecting the configured trained-model runtime.
+    """
+
+    # Validate the model path without loading or executing its checkpoint.
     if isinstance(raw_settings, str):
         path = raw_settings
     elif isinstance(raw_settings, Mapping):
@@ -602,6 +710,18 @@ def _resolve_model_player(
 def _resolve_willflame_player(
     base_player: dict[str, Any], raw_settings: Any, roster_index: int
 ) -> dict[str, Any]:
+    """Attach resolved Willflame settings to roster metadata.
+
+    Args:
+        base_player: Shared roster identity fields for the player.
+        raw_settings: Settings for the selected player kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Roster metadata containing the validated Willflame runtime settings.
+    """
+
+    # Reuse convention validation before adding the common bot identity.
     settings = _resolve_willflame_settings(raw_settings, roster_index)
     return {
         **base_player,
@@ -611,6 +731,17 @@ def _resolve_willflame_player(
 
 
 def _resolve_willflame_settings(raw_settings: Any, roster_index: int) -> dict[str, Any]:
+    """Validate Willflame convention and supported H-Group level.
+
+    Args:
+        raw_settings: Settings for the selected player kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Validated convention and optional H-Group level.
+    """
+
+    # Remember explicit levels so non-H-Group conventions can reject them.
     level_was_configured = False
     if raw_settings is None:
         convention = "h-group"
@@ -655,6 +786,18 @@ def _resolve_willflame_settings(raw_settings: Any, roster_index: int) -> dict[st
 def _extract_nested_display_name_settings(
     raw_settings: Any, *, kind: str, roster_index: int
 ) -> tuple[Any, list[tuple[str, Any]]]:
+    """Separate nested display names from runtime settings.
+
+    Args:
+        raw_settings: Settings for the selected player kind.
+        kind: Configured player runtime kind.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Settings without name aliases and the extracted name candidates.
+    """
+
+    # Remove name aliases only from a copied settings mapping.
     if not isinstance(raw_settings, Mapping):
         return raw_settings, []
 
@@ -674,6 +817,18 @@ def _display_name_candidates(
     field_name: str,
     keys: tuple[str, ...] = PLAYER_DISPLAY_NAME_KEYS,
 ) -> list[tuple[str, Any]]:
+    """Collect configured display-name aliases in order.
+
+    Args:
+        raw_settings: Settings for the selected player kind.
+        field_name: Configuration field used in validation diagnostics.
+        keys: Allowed display-name field aliases in preference order.
+
+    Returns:
+        Configured name fields and values in the requested alias order.
+    """
+
+    # Alias order is retained for stable duplicate-name diagnostics.
     return [
         (f"{field_name}.{key}", raw_settings[key])
         for key in keys
@@ -684,6 +839,17 @@ def _display_name_candidates(
 def _resolve_explicit_display_name(
     candidates: list[tuple[str, Any]], *, roster_index: int
 ) -> str | None:
+    """Validate that one explicit display name was supplied.
+
+    Args:
+        candidates: Candidate explicit display-name fields and values.
+        roster_index: Zero-based configured roster index.
+
+    Returns:
+        Validated display name, or None when no name was configured.
+    """
+
+    # Report duplicate aliases before validating the selected name value.
     if not candidates:
         return None
     if len(candidates) > 1:
@@ -701,6 +867,14 @@ def _resolve_explicit_display_name(
 def _attach_generated_display_names(
     roster_players: list[dict[str, Any]], generated_bases: list[str]
 ) -> None:
+    """Disambiguate repeated generated names with ordered suffixes.
+
+    Args:
+        roster_players: Resolved players in configured roster order.
+        generated_bases: Generated display-name bases needing disambiguation.
+    """
+
+    # Only repeated generated bases receive ordinal suffixes.
     counts = Counter(generated_bases)
     ordinals: defaultdict[str, int] = defaultdict(int)
     for player in roster_players:
@@ -715,6 +889,16 @@ def _attach_generated_display_names(
 
 
 def _generated_display_base(player: Mapping[str, Any]) -> str:
+    """Choose the display-name base for a configured runtime.
+
+    Args:
+        player: Resolved player metadata.
+
+    Returns:
+        Human-readable base name for the configured runtime.
+    """
+
+    # Use runtime metadata rather than physical seat position for naming.
     runtime = player["runtime"]
     kind = runtime["kind"]
     if kind == "human":
@@ -733,6 +917,16 @@ def _generated_display_base(player: Mapping[str, Any]) -> str:
 
 
 def _display_convention_name(convention: str) -> str:
+    """Return the presentation name for a Willflame convention.
+
+    Args:
+        convention: Willflame convention identifier.
+
+    Returns:
+        Presentation spelling of the selected convention.
+    """
+
+    # Keep user-facing convention spelling separate from configuration IDs.
     return {
         "h-group": "H-Group",
         "ref-sieve": "Ref-Sieve",
@@ -741,6 +935,16 @@ def _display_convention_name(convention: str) -> str:
 
 
 def _default_model_display_name(model_path: str) -> str:
+    """Resolve model naming metadata before filename fallback.
+
+    Args:
+        model_path: Configured checkpoint file or model directory.
+
+    Returns:
+        Preferred metadata name or the existing checkpoint/path fallback.
+    """
+
+    # Metadata takes precedence over checkpoint and directory-name fallbacks.
     path = Path(model_path).expanduser()
     checkpoint = _display_checkpoint_path(path)
     config = _load_model_display_config(path, checkpoint)
@@ -755,6 +959,16 @@ def _default_model_display_name(model_path: str) -> str:
 
 
 def _players_config_error(message: str) -> ConfigError:
+    """Build a player diagnostic including accepted configuration forms.
+
+    Args:
+        message: Validation diagnostic before player syntax help is appended.
+
+    Returns:
+        Configuration error carrying the original diagnostic and syntax help.
+    """
+
+    # Append the same accepted syntax to every player configuration diagnostic.
     return ConfigError(f"{message}\n\n{PLAYERS_CONFIG_HELP}")
 
 
@@ -764,6 +978,15 @@ def _reject_unknown_player_settings(
     allowed: set[str],
     field_name: str,
 ) -> None:
+    """Reject unsupported settings for the selected player kind.
+
+    Args:
+        raw_settings: Settings for the selected player kind.
+        allowed: Supported player setting names.
+        field_name: Configuration field used in validation diagnostics.
+    """
+
+    # Sort unsupported keys so diagnostics remain deterministic.
     unknown = set(raw_settings) - allowed
     if unknown:
         raise _players_config_error(
@@ -772,6 +995,16 @@ def _reject_unknown_player_settings(
 
 
 def _display_checkpoint_path(path: Path) -> Path | None:
+    """Find the preferred checkpoint used for display metadata.
+
+    Args:
+        path: Model file or directory searched for naming metadata.
+
+    Returns:
+        Preferred checkpoint, or None when no checkpoint is available.
+    """
+
+    # Prefer seed-zero naming metadata while preserving sorted fallback order.
     if path.is_file():
         return path if path.suffix == ".safetensors" else None
     if not path.is_dir():
@@ -789,6 +1022,17 @@ def _display_checkpoint_path(path: Path) -> Path | None:
 def _load_model_display_config(
     path: Path, checkpoint: Path | None
 ) -> Mapping[str, Any] | None:
+    """Load the first available model naming configuration.
+
+    Args:
+        path: Model file or directory containing candidate configurations.
+        checkpoint: Preferred checkpoint, or None when none is available.
+
+    Returns:
+        First model configuration mapping found, or None.
+    """
+
+    # Checkpoint-specific metadata precedes pipeline and generic configuration.
     base_dir = path if path.is_dir() else path.parent
     candidates = [
         checkpoint.with_suffix(".yaml") if checkpoint is not None else None,
@@ -806,6 +1050,16 @@ def _load_model_display_config(
 
 
 def _metadata_display_name(config: Mapping[str, Any] | None) -> str | None:
+    """Find the first nonempty configured model display name.
+
+    Args:
+        config: Loaded model configuration, or None when unavailable.
+
+    Returns:
+        First nonempty metadata display name, or None.
+    """
+
+    # Preserve historical naming aliases and their precedence.
     if config is None:
         return None
     for key in (
@@ -826,6 +1080,17 @@ def _metadata_display_name(config: Mapping[str, Any] | None) -> str | None:
 def _display_name_from_checkpoint(
     checkpoint: Path | None, config: Mapping[str, Any] | None
 ) -> str | None:
+    """Derive a checkpoint display name and optional suffix.
+
+    Args:
+        checkpoint: Preferred checkpoint, or None when unavailable.
+        config: Optional model configuration providing the SUFFIX value.
+
+    Returns:
+        Checkpoint name with its configured suffix, or None.
+    """
+
+    # Strip only the trailing seed suffix before applying configured naming.
     if checkpoint is None:
         return None
     name = re.sub(r"_seed_\d+$", "", checkpoint.stem)
@@ -836,6 +1101,17 @@ def _display_name_from_checkpoint(
 
 
 def _coerce_non_negative_int(value: Any, field_name: str) -> int:
+    """Validate an integer or decimal string without accepting booleans.
+
+    Args:
+        value: Integer or decimal string to validate.
+        field_name: Configuration field used in validation diagnostics.
+
+    Returns:
+        Validated nonnegative integer.
+    """
+
+    # Reject booleans explicitly because Python otherwise treats them as integers.
     if isinstance(value, bool):
         raise ConfigError(f"{field_name} must be a non-negative integer.")
     if isinstance(value, int):
@@ -850,6 +1126,17 @@ def _coerce_non_negative_int(value: Any, field_name: str) -> int:
 
 
 def _descend_for_override(current: Any, part: str) -> Any:
+    """Traverse one mapping or list component for an override.
+
+    Args:
+        current: Current mapping or list while traversing an override.
+        part: Current dot-path component.
+
+    Returns:
+        Nested mapping or list value selected by the path component.
+    """
+
+    # Create missing mapping branches while retaining list-index diagnostics.
     if isinstance(current, list):
         try:
             return current[int(part)]
@@ -865,6 +1152,15 @@ def _descend_for_override(current: Any, part: str) -> Any:
 
 
 def _set_override_value(current: Any, part: str, value: Any) -> None:
+    """Assign the terminal component of a dot-path override.
+
+    Args:
+        current: Current mapping or list while traversing an override.
+        part: Current dot-path component.
+        value: Replacement value to assign in the current container.
+    """
+
+    # Keep list and mapping assignment errors tied to the requested component.
     if isinstance(current, list):
         try:
             current[int(part)] = value
@@ -874,3 +1170,120 @@ def _set_override_value(current: Any, part: str, value: Any) -> None:
         current[part] = value
     else:
         raise ConfigError(f"Cannot set override component {part!r}.")
+
+
+def _validate_roster_seats(roster_players, game):
+    """Validate constrained physical seats and their display names.
+
+    Args:
+        roster_players: Resolved players in configured roster order.
+        game: Resolved game settings.
+    """
+
+    # Validate the whole roster before assigning constrained physical seats.
+    required_seats = [
+        int(player["required_seat"])
+        for player in roster_players
+        if "required_seat" in player
+    ]
+    if any(seat >= len(roster_players) for seat in required_seats):
+        raise ConfigError(
+            "human.required_seat must identify a configured physical seat."
+        )
+    if len(set(required_seats)) != len(required_seats):
+        raise ConfigError("human.required_seat values must be unique.")
+    if game["identity_display"] == "seat_names":
+        seat_display_names = game["seat_display_names"]
+        if len(seat_display_names) != len(roster_players):
+            raise ConfigError(
+                "game.seat_display_names must contain exactly one name per "
+                "physical seat."
+            )
+
+
+def _resolve_optional_layout(mutable_config, mode, roster_players, resolved):
+    """Attach an optional validated layout after resolving unified mode.
+
+    Args:
+        mutable_config: Play configuration before normalization.
+        mode: Configured single-game or pregame-table mode.
+        roster_players: Resolved players in configured roster order.
+        resolved: Normalized play configuration.
+
+    Returns:
+        Resolved configuration with an optional validated layout.
+    """
+
+    # Unified-mode validation precedes optional layout parsing and attachment.
+    unified = mutable_config.get("unified", False)
+    if not isinstance(unified, bool):
+        raise ConfigError("unified must be a boolean.")
+    if unified:
+        resolved["unified"] = True
+    raw_layout = mutable_config.get("seeded_initial_layout")
+    if raw_layout is not None:
+        if mode != "single_game":
+            raise ConfigError(
+                "seeded_initial_layout is only supported for single_game configs."
+            )
+        try:
+            layout = validate_seeded_initial_layout(
+                seeded_initial_layout_from_mapping(raw_layout),
+                num_players=len(roster_players),
+            )
+        except ValueError as exc:
+            raise ConfigError(f"seeded_initial_layout is invalid: {exc}") from exc
+        resolved = attach_layout(resolved, layout)
+    return resolved
+
+
+def _attach_seat_display_names(identity_display, raw_game, resolved_game):
+    """Validate and retain explicitly configured physical seat names.
+
+    Args:
+        identity_display: Resolved identity presentation mode.
+        raw_game: Unnormalized game settings.
+        resolved_game: Resolved game settings.
+    """
+
+    # Seat names are meaningful only in the explicit seat-name display mode.
+    if identity_display != "seat_names" and "seat_display_names" in raw_game:
+        raise ConfigError(
+            "game.seat_display_names requires identity_display: seat_names."
+        )
+    if identity_display == "seat_names":
+        raw_seat_display_names = raw_game.get("seat_display_names")
+        if not isinstance(raw_seat_display_names, list) or any(
+            not isinstance(name, str) or not name.strip()
+            for name in raw_seat_display_names
+        ):
+            raise ConfigError(
+                "game.seat_display_names must be a list of non-empty strings."
+            )
+        resolved_game["seat_display_names"] = list(raw_seat_display_names)
+
+
+def _resolve_player_display_name(settings, kind, roster_index, display_name_candidates):
+    """Resolve the single explicit display name for one player.
+
+    Args:
+        settings: Settings for the selected player kind.
+        kind: Configured player runtime kind.
+        roster_index: Zero-based configured roster index.
+        display_name_candidates: Candidate explicit display-name fields and values.
+
+    Returns:
+        Player kind, cleaned settings, and explicit display name.
+    """
+
+    # Combine top-level and nested aliases before rejecting duplicate names.
+    settings, nested_display_name_candidates = _extract_nested_display_name_settings(
+        settings,
+        kind=str(kind),
+        roster_index=roster_index,
+    )
+    explicit_display_name = _resolve_explicit_display_name(
+        [*display_name_candidates, *nested_display_name_candidates],
+        roster_index=roster_index,
+    )
+    return str(kind), settings, explicit_display_name

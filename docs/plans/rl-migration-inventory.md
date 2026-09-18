@@ -398,3 +398,32 @@ direct proxy-wrapper boundary case both passed. These checks cover retained
 evaluation boundaries, not HDR training runtime. The read-only audit is recorded
 in `/tmp/ticket8-resource-test-review.md`, with per-file evidence in
 `/tmp/ticket8-test-hashes.json` and `/tmp/ticket8-resource-hashes.json`.
+
+## Ticket 9 Live and WillFlame consumer preparation
+
+Live now imports seed, layout, action-prefix, and progress helpers from their
+`rl` owners. WillFlame imports `rl.game_seed` and `rl.game_layout`, and its
+checkpoint/configuration factories use qualified `obl.obl_train.proxy_eval`
+imports. Live's model adapter keeps its evaluation-policy import lazy. Legacy
+proxy lookup paths remain until Ticket 10 activates the coordinated namespace;
+algorithm and checkpoint identifiers retain their existing OBL spellings.
+
+Nine existing Live adapter scenarios move from `test_eval_inference.py` to
+`tests/hanabi_live/test_obl_model_adapter.py`; two direct evaluation scenarios
+stay under RL. Three original checkpoint fixture helpers now have the shared
+owner `tests/checkpoint_test_support.py`. The 23 WillFlame evaluation scenarios
+remain: the external-toolchain smoke test stays in `test_eval_driver.py`, and
+22 others move into `test_eval_driver_results.py`, `test_eval_driver_lifecycle.py`,
+`test_eval_driver_actions.py`, and `test_eval_driver_policy.py`. Extracted fake
+classes retain their original per-scenario lifetime. No scenario is retired.
+
+The test/support inventory grows from 188 to 194 Python files while preserving
+all 1,271 named tests and 5,148 explicit assertions. All names, signatures,
+decorators, module pytest marks, and assertion ASTs match Ticket 8; 186 original
+files remain byte-identical. The two changed original files are the splits
+above. Dedicated extraction proofs preserve their original executable bodies,
+including helper bindings and returned values. All 135 retained JSON/YAML/model
+resources audited across Live, WillFlame, RL, tests, and configs remain
+byte-identical to Ticket 8 and the fixed starting revision. Static evidence is
+recorded in `/tmp/ticket9-resource-test-review.md`, with file hashes in
+`/tmp/ticket9-test-hashes.json` and `/tmp/ticket9-resource-hashes.json`.

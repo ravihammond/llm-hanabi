@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
+from rl.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 from hanabi_live import timing
 from hanabi_live.bot_game_mirror import BotGameMirror
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
@@ -20,13 +20,29 @@ DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
 
 
 def _print_replay_written(path: Path) -> None:
-    """Announce the Saved Replay produced by a completed Game Attempt."""
+    """Announce the Saved Replay produced by a completed Game Attempt.
+
+    Args:
+        path: Path of the saved replay artifact.
+    """
+
+    # Keep the replay destination visible in the ordinary host output.
     print(f"replay written: {path}")
 
 
 def _player_name_for_seat(payload: dict, *, player: dict, seat: int) -> str:
-    """Return the configured presentation name for one physical seat."""
+    """Return the configured presentation name for one physical seat.
 
+    Args:
+        payload: Game configuration and authoritative layout payload.
+        player: Resolved player metadata.
+        seat: Zero-based physical seat index.
+
+    Returns:
+        Configured physical-seat name or the existing player-name fallback.
+    """
+
+    # Explicit seat names take precedence over configured player identities.
     game = payload["game"]
     if game.get("identity_display") == "seat_names":
         return str(game["seat_display_names"][seat])
@@ -36,7 +52,18 @@ def _player_name_for_seat(payload: dict, *, player: dict, seat: int) -> str:
 def _start_game_payload(
     created_game: CreatedSingleGame, payload: dict, player: dict
 ) -> dict:
-    """Describe one physical seat and its seeded layout to a bot."""
+    """Describe one physical seat and its seeded layout to a bot.
+
+    Args:
+        created_game: Created game metadata and session links.
+        payload: Game configuration and authoritative layout payload.
+        player: Resolved player metadata.
+
+    Returns:
+        Bot start message describing its controller, seat, and seeded layout.
+    """
+
+    # Translate controller assignments back into the physical seat in this layout.
     layout = payload["seeded_initial_layout"]
     roster_index = player["roster_index"]
     current_seat_id = payload.get("controller_seat_assignments", {}).get(
@@ -73,7 +100,21 @@ def _replay_payload(
     final_score: int = 0,
     terminal_reason: str = "completed",
 ) -> dict:
-    """Describe a completed Game Attempt as a reproducible Saved Replay."""
+    """Describe a completed Game Attempt as a reproducible Saved Replay.
+
+    Args:
+        created_game: Created game metadata and session links.
+        payload: Game configuration and authoritative layout payload.
+        actions: Ordered actions recorded during the game.
+        replay_path: Destination path of the game replay.
+        final_score: Final score reported by the game authority.
+        terminal_reason: Reason the game attempt ended.
+
+    Returns:
+        Saved replay payload with seed, physical seats, actions, and outcome.
+    """
+
+    # Record the shared seed-contract version alongside the authoritative layout.
     game = payload["game"]
     return {
         "game_id": created_game.game_id,
@@ -98,7 +139,20 @@ def _write_failure_artifact(
     replay_path: Path,
     failure: dict[str, Any],
 ) -> Path:
-    """Save the partial replay and the original runtime failure details."""
+    """Save the partial replay and the original runtime failure details.
+
+    Args:
+        created_game: Created game metadata and session links.
+        payload: Game configuration and authoritative layout payload.
+        actions: Ordered actions recorded during the game.
+        replay_path: Destination path of the game replay.
+        failure: Original structured bot failure report.
+
+    Returns:
+        Path of the written partial replay and failure report.
+    """
+
+    # Keep the original failure report together with the partial replay.
     failure_path = replay_path.with_suffix(".failure.json")
     partial_replay = _replay_payload(
         created_game=created_game,
@@ -120,7 +174,16 @@ def _write_failure_artifact(
 
 
 def _players_by_seat(payload: dict) -> list[dict]:
-    """Resolve presentation metadata in physical seat order."""
+    """Resolve presentation metadata in physical seat order.
+
+    Args:
+        payload: Game configuration and authoritative layout payload.
+
+    Returns:
+        Roster and controller presentation metadata in physical seat order.
+    """
+
+    # Describe physical seats separately from any reassigned controllers.
     layout = payload["seeded_initial_layout"]
     controller_by_seat = {
         seat_id: controller_id
@@ -152,7 +215,16 @@ def _players_by_seat(payload: dict) -> list[dict]:
 
 
 def _bot_runtime_kind(player: dict) -> str:
-    """Resolve the bot runtime from current or legacy roster metadata."""
+    """Resolve the bot runtime from current or legacy roster metadata.
+
+    Args:
+        player: Resolved player metadata.
+
+    Returns:
+        Configured runtime kind or the existing legacy metadata fallback.
+    """
+
+    # Prefer current runtime metadata before interpreting legacy model paths.
     runtime = player.get("runtime")
     if isinstance(runtime, dict) and isinstance(runtime.get("kind"), str):
         return str(runtime["kind"])
@@ -165,7 +237,16 @@ def _bot_runtime_kind(player: dict) -> str:
 
 
 def _bot_bridge_model_path(player: dict) -> str:
-    """Resolve the bridge entrypoint for supported repository bots."""
+    """Resolve the bridge entrypoint for supported repository bots.
+
+    Args:
+        player: Resolved player metadata.
+
+    Returns:
+        Supported model path or built-in random bot bridge identifier.
+    """
+
+    # Unsupported runtimes retain their structured bridge failure reports.
     runtime = player.get("runtime")
     if isinstance(runtime, dict):
         kind = runtime.get("kind")
@@ -204,7 +285,18 @@ def _persistent_attempt_game(
     payload: dict,
     attempt_number: int,
 ) -> CreatedSingleGame:
-    """Retain session links while naming the replacement Game Attempt."""
+    """Retain session links while naming the replacement Game Attempt.
+
+    Args:
+        session: Persistent single-game session metadata.
+        payload: Game configuration and authoritative layout payload.
+        attempt_number: Number identifying the replacement game attempt.
+
+    Returns:
+        Replacement game metadata retaining the persistent session links.
+    """
+
+    # Replace attempt-specific fields while retaining persistent session links.
     game = payload["game"]
     game_id = (
         f"{session.game_id}_game_{int(game['game_index']):04d}"
@@ -227,7 +319,19 @@ def _start_persistent_attempt_bots(
     created_game: CreatedSingleGame,
     payload: dict,
 ) -> dict[str, dict[str, Any]]:
-    """Start each retained bot bridge against the new Game Attempt."""
+    """Start each retained bot bridge against the new Game Attempt.
+
+    Args:
+        bot_players: Configured bot players requiring subprocess bridges.
+        bridges: Retained bot bridges keyed by roster player ID.
+        created_game: Created game metadata and session links.
+        payload: Game configuration and authoritative layout payload.
+
+    Returns:
+        Started bridge and mirror records keyed by roster player ID.
+    """
+
+    # Trained bots require policy inputs while other mirrors retain public state.
     bot_records: dict[str, dict[str, Any]] = {}
     for player in bot_players:
         bridge = bridges[player["roster_player_id"]]
@@ -258,7 +362,17 @@ def _end_persistent_attempt_bots(
     replay_path: str | None,
     num_actions: int,
 ) -> None:
-    """Deliver the final attempt summary to every retained bot bridge."""
+    """Deliver the final attempt summary to every retained bot bridge.
+
+    Args:
+        bot_records: Bridge and mirror records for the active game.
+        final_score: Final score reported by the game authority.
+        terminal_reason: Reason the game attempt ended.
+        replay_path: Destination path of the game replay.
+        num_actions: Number of actions in the completed attempt.
+    """
+
+    # Deliver the same terminal summary to every retained bot bridge.
     for record in bot_records.values():
         record["bridge"].end_game(
             {
@@ -280,15 +394,23 @@ def _apply_persistent_restart(
 ) -> dict:
     """Apply an authoritative restart request and resolve the next payload.
 
+    Args:
+        session_id: Persistent live session identifier.
+        payload: Game configuration and authoritative layout payload.
+        restart_request: Authoritative same-seed or next-game restart request.
+        control_client: Client applying the authoritative restart.
+        layout_resolver: Callable resolving the seeded initial layout.
+
     Returns:
         A copied payload for either the exact-layout Same-Seed Restart or the
-        resolved layout of the Next-Index Game.
+    resolved layout of the Next-Index Game.
 
     Raises:
         BotFailureError: If the Restart Controller supplies an unknown request
-            kind.
+        kind.
     """
 
+    # Only next-game restarts advance the index and resolve a fresh layout.
     restart_kind = restart_request.get("kind")
     if restart_kind not in {"same_seed", "next_game"}:
         raise BotFailureError(
@@ -337,8 +459,15 @@ def _advance_trained_bot_policy_state_for_turn(
     current_turn_roster_player_id: str | None,
     event_count: int,
 ) -> None:
-    """Advance trained bot policy state once for the current public turn."""
+    """Advance trained bot policy state once for the current public turn.
 
+    Args:
+        bot_records: Bridge and mirror records for the active game.
+        current_turn_roster_player_id: Configured player whose public turn is active.
+        event_count: Public event count identifying this policy tick.
+    """
+
+    # The event-count/player key prevents duplicate recurrent updates.
     if current_turn_roster_player_id is None:
         return
     tick_key = (event_count, current_turn_roster_player_id)

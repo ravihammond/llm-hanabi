@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from llm_hanabi.cli_progress import (
+from rl.cli_progress import (
     ProgressReporter,
     ProgressTask as _SetupTask,
     supports_ansi_control as _supports_ansi_control,
@@ -24,7 +24,13 @@ class _SetupReporter(ProgressReporter):
     """Register the shared renderer for Hanabi lifecycle callbacks."""
 
     def __enter__(self):
-        """Activate this lifecycle reporter within its context."""
+        """Activate this lifecycle reporter within its context.
+
+        Returns:
+            This active setup reporter.
+        """
+
+        # Start rendering before publishing this reporter to lifecycle callbacks.
         self.start()
         with _ACTIVE_SETUP_REPORTER_LOCK:
             global _ACTIVE_SETUP_REPORTER
@@ -32,7 +38,15 @@ class _SetupReporter(ProgressReporter):
         return self
 
     def __exit__(self, _exc_type, _exc, _traceback) -> None:
-        """Release the active reporter and stop its animation."""
+        """Release the active reporter and stop its animation.
+
+        Args:
+            _exc_type: Exception type passed by the context manager.
+            _exc: Exception instance passed by the context manager.
+            _traceback: Traceback passed by the context manager.
+        """
+
+        # Clear only this active reporter before stopping its animation.
         with _ACTIVE_SETUP_REPORTER_LOCK:
             global _ACTIVE_SETUP_REPORTER
             if _ACTIVE_SETUP_REPORTER is self:
@@ -41,12 +55,30 @@ class _SetupReporter(ProgressReporter):
 
 
 def _setup_reporter_for_payload(payload: dict) -> _SetupReporter:
-    """Create the progress reporter for this configured lifecycle."""
+    """Create the progress reporter for this configured lifecycle.
+
+    Args:
+        payload: Game configuration and authoritative layout payload.
+
+    Returns:
+        Lifecycle reporter initialized with the required setup tasks.
+    """
+
+    # Use the same task selection for all lifecycle progress updates.
     return _SetupReporter(_setup_tasks_for_payload(payload))
 
 
 def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
-    """Select setup tasks required by the lifecycle and roster."""
+    """Select setup tasks required by the lifecycle and roster.
+
+    Args:
+        payload: Game configuration and authoritative layout payload.
+
+    Returns:
+        Ordered setup tasks required by the roster and game mode.
+    """
+
+    # Remote access tasks precede session creation and optional bot startup.
     tasks = []
     tasks.append(_SetupTask("stack", "Start Hanabi.live stack"))
     if _has_remote_human(payload):
@@ -66,7 +98,15 @@ def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
 
 
 def _setup_update(task_id: str, status: str, detail: str | None = None) -> None:
-    """Publish progress to the active lifecycle reporter."""
+    """Publish progress to the active lifecycle reporter.
+
+    Args:
+        task_id: Lifecycle progress task identifier.
+        status: Lifecycle progress state to publish.
+        detail: Optional diagnostic detail accompanying the status.
+    """
+
+    # Read the active reporter under the lock before publishing the update.
     with _ACTIVE_SETUP_REPORTER_LOCK:
         reporter = _ACTIVE_SETUP_REPORTER
     if reporter is None:
@@ -76,7 +116,14 @@ def _setup_update(task_id: str, status: str, detail: str | None = None) -> None:
 
 
 def _print_play_overview(payload: dict, *, seed_was_generated: bool) -> None:
-    """Print the resolved game configuration before startup."""
+    """Print the resolved game configuration before startup.
+
+    Args:
+        payload: Game configuration and authoritative layout payload.
+        seed_was_generated: Whether configuration required generating the seed.
+    """
+
+    # Expose the resolved public seed needed to reproduce this game.
     game = payload["game"]
     print(_style("Hanabi Live", "1"))
     _print_section("Configuration")
@@ -93,13 +140,31 @@ def _print_play_overview(payload: dict, *, seed_was_generated: bool) -> None:
 
 
 def _player_summary(payload: dict) -> str:
-    """Describe the configured roster in seat order."""
+    """Describe the configured roster in seat order.
+
+    Args:
+        payload: Game configuration and authoritative layout payload.
+
+    Returns:
+        Comma-separated runtime labels in configured roster order.
+    """
+
+    # Preserve configured roster order in the startup overview.
     labels = [_player_label(player) for player in payload["roster_players"]]
     return ", ".join(labels)
 
 
 def _player_label(player: dict) -> str:
-    """Format the runtime and location of one roster player."""
+    """Format the runtime and location of one roster player.
+
+    Args:
+        player: Resolved player metadata.
+
+    Returns:
+        Human-readable runtime and location label for the player.
+    """
+
+    # Prefer current runtime metadata while retaining legacy player fallback.
     runtime = player.get("runtime", {})
     kind = runtime.get("kind")
     if kind == "human":
@@ -117,7 +182,14 @@ def _player_label(player: dict) -> str:
 
 
 def _print_section(title: str, *, file=None) -> None:
-    """Print a separated lifecycle section title."""
+    """Print a separated lifecycle section title.
+
+    Args:
+        title: Section title to print.
+        file: Destination stream, or None for the function default.
+    """
+
+    # Flush section boundaries so asynchronous startup output stays readable.
     if file is None:
         file = sys.stdout
     print("", file=file)
@@ -125,7 +197,13 @@ def _print_section(title: str, *, file=None) -> None:
 
 
 def _print_shutdown_section(*, file=None) -> None:
-    """Print the cleanup section to the diagnostic stream."""
+    """Print the cleanup section to the diagnostic stream.
+
+    Args:
+        file: Destination stream, or None for the function default.
+    """
+
+    # Cleanup headings default to the diagnostic stream.
     if file is None:
         file = sys.stderr
     print("", file=file)
@@ -133,14 +211,30 @@ def _print_shutdown_section(*, file=None) -> None:
 
 
 def _print_key_value(key: str, value: str, *, file=None) -> None:
-    """Print one labeled configuration value."""
+    """Print one labeled configuration value.
+
+    Args:
+        key: Configuration label to display.
+        value: Formatted configuration value to print.
+        file: Destination stream, or None for the function default.
+    """
+
+    # Flush each labeled value before subsequent lifecycle work begins.
     if file is None:
         file = sys.stdout
     print(f"  {key}: {value}", file=file, flush=True)
 
 
 def _print_step(label: str, detail: str | None = None, *, file=None) -> None:
-    """Print one pending operation and optional detail."""
+    """Print one pending operation and optional detail.
+
+    Args:
+        label: Action or progress label to interpret or display.
+        detail: Optional diagnostic detail accompanying the status.
+        file: Destination stream, or None for the function default.
+    """
+
+    # Show optional detail without changing the pending-operation indicator.
     if file is None:
         file = sys.stdout
     suffix = f" ({detail})" if detail else ""
@@ -148,7 +242,15 @@ def _print_step(label: str, detail: str | None = None, *, file=None) -> None:
 
 
 def _print_done(label: str, detail: str | None = None, *, file=None) -> None:
-    """Print one completed operation and optional detail."""
+    """Print one completed operation and optional detail.
+
+    Args:
+        label: Action or progress label to interpret or display.
+        detail: Optional diagnostic detail accompanying the status.
+        file: Destination stream, or None for the function default.
+    """
+
+    # Use the shared color capability check for the completion indicator.
     if file is None:
         file = sys.stdout
     suffix = f": {detail}" if detail else ""
@@ -156,7 +258,18 @@ def _print_done(label: str, detail: str | None = None, *, file=None) -> None:
 
 
 def _style(text: str, code: str, *, file=None) -> str:
-    """Apply color when the selected output supports it."""
+    """Apply color when the selected output supports it.
+
+    Args:
+        text: Text to decorate with terminal color.
+        code: ANSI color or emphasis code.
+        file: Destination stream, or None for the function default.
+
+    Returns:
+        Text with ANSI styling when supported, otherwise the original text.
+    """
+
+    # Leave text unchanged when the selected stream cannot use colors.
     if file is None:
         file = sys.stdout
     if not _supports_color(file):
@@ -165,7 +278,16 @@ def _style(text: str, code: str, *, file=None) -> str:
 
 
 def _supports_color(file) -> bool:
-    """Check whether the output accepts enabled terminal colors."""
+    """Check whether the output accepts enabled terminal colors.
+
+    Args:
+        file: Destination stream, or None for the function default.
+
+    Returns:
+        Whether terminal colors are enabled and supported by the stream.
+    """
+
+    # Honor NO_COLOR before consulting the stream terminal capability.
     return bool(
         os.environ.get("NO_COLOR") is None and hasattr(file, "isatty") and file.isatty()
     )

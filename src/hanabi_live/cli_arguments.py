@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from llm_hanabi.action_prefix import parse_action_prefix
+from rl.action_prefix import parse_action_prefix
 
 from hanabi_live import timing
 from hanabi_live.action_codec import decode_action_prefix
@@ -28,7 +28,16 @@ _UNIFIED_SEAT_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily", "Felix")
 
 
 def _resolve_play_options(args: argparse.Namespace) -> tuple[dict, bool]:
-    """Resolve configuration and roster overrides before starting any resources."""
+    """Resolve configuration and roster overrides before starting any resources.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        Resolved configuration and whether its seed was generated.
+    """
+
+    # Resolve overrides before starting any external live-game resources.
     _validate_unified_args(args)
     with timing.span("config.load"):
         config = (
@@ -64,7 +73,14 @@ def _resolve_play_options(args: argparse.Namespace) -> tuple[dict, bool]:
 
 
 def _validate_play_options(args: argparse.Namespace, resolved: dict) -> None:
-    """Reject unsupported lifecycle and delay settings before startup."""
+    """Reject unsupported lifecycle and delay settings before startup.
+
+    Args:
+        args: Parsed command-line arguments.
+        resolved: Normalized play configuration.
+    """
+
+    # Reject lifecycle combinations that cannot support the requested actions.
     if getattr(args, "preset_actions", None) is not None:
         if resolved["mode"] != "single_game" or any(
             player["type"] != "human" for player in resolved["roster_players"]
@@ -83,7 +99,14 @@ def _validate_play_options(args: argparse.Namespace, resolved: dict) -> None:
 
 
 def _attach_preset_actions(args: argparse.Namespace, payload: dict) -> None:
-    """Translate an explicit startup prefix into ordinary authority actions."""
+    """Translate an explicit startup prefix into ordinary authority actions.
+
+    Args:
+        args: Parsed command-line arguments.
+        payload: Game configuration and authoritative layout payload.
+    """
+
+    # Decode against the resolved physical deck and player count.
     action_ids = getattr(args, "preset_actions", None)
     if action_ids is None:
         return
@@ -98,7 +121,13 @@ def _attach_preset_actions(args: argparse.Namespace, payload: dict) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    """Build the installed command's lifecycle and diagnostic argument groups."""
+    """Build the installed command's lifecycle and diagnostic argument groups.
+
+    Returns:
+        Parser containing the supported live command groups.
+    """
+
+    # Keep lifecycle commands and replay subcommands under the installed CLI.
     parser = argparse.ArgumentParser(
         prog="hanabi-live",
         epilog="Unified manual game: hanabi-live --unified --num-players 5",
@@ -130,7 +159,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _add_play_arguments(play: argparse.ArgumentParser) -> None:
-    """Add configuration overrides and resource options for live play."""
+    """Add configuration overrides and resource options for live play.
+
+    Args:
+        play: Argument parser for the live play command.
+    """
+
+    # Retain option names and defaults used by existing live launch commands.
     play.add_argument("--unified", action="store_true")
     play.add_argument("--num-players", type=int)
     play.add_argument("--config")
@@ -170,7 +205,16 @@ def _add_play_arguments(play: argparse.ArgumentParser) -> None:
 
 
 def _normalize_argv(argv: Sequence[str] | None) -> list[str] | None:
-    """Insert the default play command for top-level options."""
+    """Insert the default play command for top-level options.
+
+    Args:
+        argv: Explicit command arguments, or None to use process arguments.
+
+    Returns:
+        Argument list with the default play command inserted when needed.
+    """
+
+    # Top-level option flags imply play while explicit commands pass through.
     if argv is None:
         raw_args = sys.argv[1:]
     else:
@@ -185,14 +229,32 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str] | None:
 
 
 def _load_play_config(config_path: str | None) -> dict:
-    """Read the requested configuration or return the default Single Game."""
+    """Read the requested configuration or return the default Single Game.
+
+    Args:
+        config_path: Optional model configuration path.
+
+    Returns:
+        Loaded play configuration or a fresh copy of the default.
+    """
+
+    # Return an independent default mapping for each config-free invocation.
     if config_path is None:
         return copy.deepcopy(_DEFAULT_PLAY_CONFIG)
     return load_config(Path(config_path))
 
 
 def _unified_play_config(num_players: int | None) -> dict:
-    """Build the fixed local-human roster used by unified manual play."""
+    """Build the fixed local-human roster used by unified manual play.
+
+    Args:
+        num_players: Number of physical player seats.
+
+    Returns:
+        Unified single-game configuration with fixed local-human seats.
+    """
+
+    # Bind each local human to its named physical seat.
     if num_players is None:
         raise ConfigError("--unified requires --num-players.")
     if not 2 <= num_players <= len(_UNIFIED_SEAT_NAMES):
@@ -212,7 +274,13 @@ def _unified_play_config(num_players: int | None) -> dict:
 
 
 def _validate_unified_args(args: argparse.Namespace) -> None:
-    """Reject incompatible overrides before constructing a unified roster."""
+    """Reject incompatible overrides before constructing a unified roster.
+
+    Args:
+        args: Parsed command-line arguments.
+    """
+
+    # Unified play constructs its own roster and forbids conflicting overrides.
     if not getattr(args, "unified", False):
         if getattr(args, "num_players", None) is not None:
             raise ConfigError("--num-players requires --unified.")
@@ -237,7 +305,16 @@ def _validate_unified_args(args: argparse.Namespace) -> None:
 
 
 def _parse_set_override(raw_override: str) -> tuple[str, object]:
-    """Parse one dot-path configuration override."""
+    """Parse one dot-path configuration override.
+
+    Args:
+        raw_override: Dot-path assignment in key=value form.
+
+    Returns:
+        Configuration path and its parsed replacement value.
+    """
+
+    # Split once so replacement values may themselves contain equals signs.
     if "=" not in raw_override:
         raise ConfigError("--set overrides must use dot.path=value syntax.")
     path, raw_value = raw_override.split("=", 1)
@@ -247,7 +324,17 @@ def _parse_set_override(raw_override: str) -> tuple[str, object]:
 def _parse_player_overrides(
     args: argparse.Namespace, *, fill_missing_defaults: bool = False
 ) -> dict[int, object]:
-    """Resolve player flags and fill omitted preceding human seats."""
+    """Resolve player flags and fill omitted preceding human seats.
+
+    Args:
+        args: Parsed command-line arguments.
+        fill_missing_defaults: Whether omitted preceding roster slots become humans.
+
+    Returns:
+        Replacement player definitions keyed by zero-based roster index.
+    """
+
+    # Fill only preceding omitted slots when configuration-free play requires it.
     overrides = {}
     highest_index = -1
     for player_number in range(1, 7):
@@ -268,7 +355,18 @@ def _has_explicit_seed_after_overrides(
     named_overrides: dict[str, object],
     dot_path_overrides: list[tuple[str, object]],
 ) -> bool:
-    """Determine whether the resolved seed was supplied by the user."""
+    """Determine whether the resolved seed was supplied by the user.
+
+    Args:
+        config: Play configuration before normalization.
+        named_overrides: Named CLI override values by configuration path.
+        dot_path_overrides: Ordered dot-path override assignments.
+
+    Returns:
+        Whether a non-None seed remains after applying the overrides.
+    """
+
+    # Replay override precedence on a copy before deciding to generate a seed.
     config_after_overrides = copy.deepcopy(config)
     for path, value in named_overrides.items():
         if value is not None:
