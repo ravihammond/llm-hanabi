@@ -1,0 +1,280 @@
+# RL migration ownership inventory
+
+This inventory is anchored to `df844b204234bc02e397ced47a661640967f821c`.
+Counts are static test definitions, not expanded parametrized pytest cases.
+The external baseline's `test-definitions.tsv` preserves each definition's AST
+fingerprint, including assertions and decorators. Its detached `original/`
+checkout preserves fixtures, support, parameter expressions, and every resource.
+No aggregate expensive-test collection was run.
+
+## Tests and support
+
+All files below are accounted for. `move` preserves the cases and fixtures;
+`split` preserves every case while separating its existing responsibility.
+Retirement is limited to the explicitly obsolete replay suite (19 files total)
+and two LLM-only utility test modules. Searches of active RL, Live, and Willflame
+source found no imports of either LLM utility being tested.
+
+| Original file | Test definitions | Disposition | Final owner |
+| --- | ---: | --- | --- |
+| `tests/__init__.py` | 0 | retain | `tests` |
+| `tests/hanabi_live/cli_pregame_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/cli_profile_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/cli_random_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/cli_remote_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/cli_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/cli_willflame_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/profiler_note_test_support.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/terminal_browser_fixture.py` | 0 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_action_codec.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_bot_failures.py` | 26 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_browser_terminal.py` | 26 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_build_cache.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_browser_links.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_cleanup.py` | 8 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_configuration.py` | 7 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_output.py` | 9 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_play.py` | 8 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_player_flags.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_pregame.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_presets.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_profile.py` | 7 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_random_bot.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_remote_access.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_remote_setup.py` | 5 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_replay.py` | 8 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_unified.py` | 6 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cli_willflame.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_cloudflare.py` | 17 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_compose_progress.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_compose_smoke.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_config.py` | 32 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_control_api.py` | 10 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_doctor.py` | 6 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_documentation.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_hsm_profiler_terminal.py` | 9 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_layout.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_live_hsm_profiler.py` | 16 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_live_profiler_worker.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_persistent_single_game.py` | 5 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_pregame_table.py` | 5 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_actions.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_metadata.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_notes.py` | 3 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_notes_entrypoint.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_report_bridge.py` | 7 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_profiler_worker_terminal.py` | 3 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_single_game_viewer_links.py` | 2 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_source_identity.py` | 3 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_stack.py` | 58 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_terminal_compose_smoke.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_terminal_entrypoint.py` | 14 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_terminal_shell_startup.py` | 8 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_timing.py` | 8 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_trained_bot.py` | 4 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_unified_compose_smoke.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_willflame.py` | 15 | retain | `tests/hanabi_live` |
+| `tests/hanabi_live/test_willflame_offline.py` | 1 | retain | `tests/hanabi_live` |
+| `tests/llm_hanabi/test_cli_progress.py` | 3 | move | `tests/rl` |
+| `tests/llm_hanabi/test_game_layout.py` | 1 | move | `tests/rl` |
+| `tests/llm_hanabi/test_game_seed.py` | 12 | move | `tests/rl` |
+| `tests/llm_hanabi/test_hsm_capture_cli.py` | 7 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_hsm_capture_storage.py` | 9 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_hsm_profiler_cli.py` | 6 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_cache_diagnostics.py` | 7 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_compiler_configuration.py` | 7 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_performance_metrics.py` | 6 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_performance_output.py` | 2 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_persistent_cache.py` | 3 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_startup.py` | 4 | move | `tests/rl/hsm_profiler` |
+| `tests/llm_hanabi/test_profiler_worker_reset.py` | 4 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/__init__.py` | 0 | retain | `tests/obl` |
+| `tests/obl/obl_train/__init__.py` | 0 | move | `tests/rl` |
+| `tests/obl/obl_train/constraints/test_adaptive_config.py` | 37 | move | `tests/rl/constraints` |
+| `tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py` | 8 | move | `tests/rl/constraints` |
+| `tests/obl/obl_train/constraints/test_adaptive_legacy_shim.py` | 1 | move | `tests/rl/constraints` |
+| `tests/obl/obl_train/constraints/test_adaptive_training_wiring.py` | 12 | move | `tests/rl/constraints` |
+| `tests/obl/obl_train/conventions/__init__.py` | 0 | move | `tests/rl/conventions` |
+| `tests/obl/obl_train/conventions/h_group/approved_verifier_test_support.py` | 0 | move | `tests/rl/hgroup_verifier` |
+| `tests/obl/obl_train/conventions/h_group/profiler_test_support.py` | 0 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/semantic_test_fixtures.py` | 0 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_approved_comparison.py` | 6 | move | `tests/rl/hgroup_verifier` |
+| `tests/obl/obl_train/conventions/h_group/test_approved_verifier.py` | 3 | move | `tests/rl/hgroup_verifier` |
+| `tests/obl/obl_train/conventions/h_group/test_approved_verifier_errors.py` | 5 | move | `tests/rl/hgroup_verifier` |
+| `tests/obl/obl_train/conventions/h_group/test_approved_verifier_output.py` | 10 | move | `tests/rl/hgroup_verifier` |
+| `tests/obl/obl_train/conventions/h_group/test_authority_preparation.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_authority_projection.py` | 15 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_batch_interface.py` | 14 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_boundary_compilation.py` | 1 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_compilation_memory.py` | 5 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_conditional_established_plays.py` | 12 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_conditional_finesse_lifecycle.py` | 4 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_conditional_side_touches.py` | 10 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_connection_lifecycle.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_convention_trash.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_copy_grounding.py` | 29 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_discard_semantics.py` | 19 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_established_connections.py` | 6 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_finesse_connections.py` | 6 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_finesse_responses.py` | 8 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_good_touch_plays.py` | 9 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_matching_batches.py` | 3 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_matching_compilation.py` | 2 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_matching_queries.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_matching_retention.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_matching_subsets.py` | 2 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_minimum_clue_value.py` | 15 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_mixed_connection_views.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_action_snapshot.py` | 3 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_beliefs.py` | 7 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_capture.py` | 3 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_capture_failures.py` | 1 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_clue_identities.py` | 3 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_corpus.py` | 2 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_discard_boundaries.py` | 2 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_finesse.py` | 6 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_focus.py` | 2 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_hand_order.py` | 3 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_integration.py` | 18 | split by responsibility | `tests/rl/conventions/h_group + tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_performance.py` | 4 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_runtime_reset.py` | 1 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_save_focus.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_semantic_evidence.py` | 7 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_session.py` | 4 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_snapshot.py` | 7 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_profiler_terminal.py` | 1 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_prompt_connections.py` | 5 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_public_interface.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_recipient_clue_meanings.py` | 9 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_redundancy.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_redundancy_projection.py` | 1 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_rollout_performance.py` | 1 | move | `tests/rl/hsm_profiler` |
+| `tests/obl/obl_train/conventions/h_group/test_route_storage.py` | 15 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_semantic_examples.py` | 20 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_semantic_trash.py` | 2 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_single_useful_clues.py` | 9 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_training_integration.py` | 2 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group/test_two_save_connections.py` | 8 | move | `tests/rl/conventions/h_group` |
+| `tests/obl/obl_train/conventions/h_group_slow/capacity_proof_oracle.py` | 0 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/physical_csp_oracle.py` | 0 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/profiler_command_test_support.py` | 0 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_boundary_catalogue_command.py` | 12 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_canonical_replay.py` | 7 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_capacity_proofs.py` | 4 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_config.py` | 3 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_physical_csp_oracle.py` | 5 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profile_resource_regression.py` | 6 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_command.py` | 16 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_corpus.py` | 5 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_corpus_generation.py` | 4 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_progress.py` | 14 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_supervision.py` | 12 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_profiler_transition.py` | 10 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_replay_architecture.py` | 4 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_selected_rollout_timing.py` | 18 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_timing_failure_atomicity.py` | 8 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/h_group_slow/test_workflow_adapters.py` | 3 | retire (Ticket 14) | `obsolete replay implementation` |
+| `tests/obl/obl_train/conventions/test_adaptive_constraint_wrapper.py` | 6 | move | `tests/rl/conventions` |
+| `tests/obl/obl_train/conventions/test_adaptive_logging.py` | 5 | move | `tests/rl/conventions` |
+| `tests/obl/obl_train/conventions/test_configuration_routes.py` | 9 | move | `tests/rl/conventions` |
+| `tests/obl/obl_train/conventions/test_resolved_classifier.py` | 63 | split by scenario family | `tests/rl/conventions` |
+| `tests/obl/obl_train/test_eval_folder.py` | 32 | move | `tests/rl` |
+| `tests/obl/obl_train/test_eval_inference.py` | 11 | move | `tests/rl` |
+| `tests/obl/obl_train/test_manual_game.py` | 8 | move | `tests/rl` |
+| `tests/test_changed_size_check.py` | 10 | retain | `tests` |
+| `tests/test_dependency_tooling.py` | 23 | retain | `tests` |
+| `tests/test_h_group_architecture_acceptance.py` | 3 | retain | `tests` |
+| `tests/test_h_group_integration_boundaries.py` | 1 | retain | `tests` |
+| `tests/test_h_group_performance_contract.py` | 2 | retain | `tests` |
+| `tests/test_h_group_semantic_anchor_contract.py` | 2 | retain | `tests` |
+| `tests/test_hsm_free_workflows.py` | 11 | retain | `tests` |
+| `tests/utils/test_json_validator.py` | 47 | retire (Ticket 14) | `legacy-only LLM utilities` |
+| `tests/utils/test_llm_model_wrapper.py` | 15 | retire (Ticket 14) | `legacy-only LLM utilities` |
+| `tests/willflame_interface/test_bridge.py` | 5 | retain | `tests/willflame_interface` |
+| `tests/willflame_interface/test_client.py` | 2 | retain | `tests/willflame_interface` |
+| `tests/willflame_interface/test_eval_driver.py` | 23 | retain | `tests/willflame_interface` |
+| `tests/willflame_interface/test_golden_parity.py` | 1 | retain | `tests/willflame_interface` |
+
+## Semantic cases in mixed profiler modules
+
+Keep semantic verdicts with HSM even when their fixture reaches a boundary through
+the profiler. Move terminal rendering, snapshot transport, seed selection,
+compilation reuse, and timing cases to the profiler. In particular:
+
+- `test_profiler_integration.py`: keep narrow/rich semantic evidence agreement,
+  unsupported-play verdicts, unique Two Save, Early Game chop restriction, and
+  actor-known Prompt prerequisites with HSM; move command/report/timing cases.
+- `test_profiler_focus.py`: keep active actor focus alternatives with HSM; move
+  stable-ID-to-current-slot snapshot rendering to the profiler.
+- `test_profiler_clue_identities.py`: keep foreign/inactive-variant evidence
+  exclusion with HSM; move identity-set report rendering to the profiler.
+- `test_profiler_finesse.py`: keep profiled ambiguous-clue connection and
+  conditional-owner/blocking-card evidence with HSM; move explanation rendering.
+- `test_profiler_beliefs.py`: keep universally known Trash, literal copy exclusion,
+  trusted Play/Good Touch propagation, and partial Trash semantics with HSM;
+  move reader coordinates and card-note rendering to the profiler.
+- `test_profiler_semantic_evidence.py`, `test_profiler_save_focus.py`, and
+  `test_profiler_discard_boundaries.py` retain their semantic HSM ownership.
+- Move shared builders to support modules, preserving current fixture scopes;
+  do not make either owner import another test module.
+
+## Supported prototypes and historical experiments
+
+- Retain all eighteen executable toy examples in
+  `src/obl/obl_train/toy_examples/{cat_dog,cat_dog_rabbit,cat_dog_rabbit_lottery}` as supported training
+  examples. Tickets 7 and 8 prepare their code; Ticket 10 moves them with RL.
+- Starting classification: `prototypes/hsm-realtime` is historical research. Its integrated
+  scanners, replay experiments, and even the exploratory forward-reward-machine
+  adapter import retired `replay`, `solver`, or `profiler.transition` APIs. The
+  forward prototype's README explicitly disclaims full equivalence and records
+  a different summary/Unknown contract. None becomes a second production HSM.
+- The user subsequently confirmed concurrent deletion of this historical tree.
+  Preserve those deletions; do not restore or port its experiments. Any remaining
+  historical source and evidence stays unchanged unless a supported operation
+  consumes it. Do not rewrite imports merely to remove text.
+- The supported operational tools are existing `scripts/validate_hsm_profiler_corpora.py`,
+  checkpoint/download/sync tools, the memory guard, training/pipeline launchers,
+  Live launchers, and their applicable AWS counterparts. Ticket 13 migrates them.
+- Retire only `scripts/generate_preset_game_corpus.py` and
+  `scripts/preset_game_corpus_authoring.py` as obsolete corpus authoring tools.
+  Legacy-only LLM launchers and their support commands are handled in Ticket 14
+  after their consumers are checked again.
+
+## Resources
+
+`resources.sha256.tsv` records 95 starting JSON/binary resource candidates;
+`approved.sha256.tsv` separately records the one approved file, its SHA-256,
+byte length, and physical JSON line count. The four profiler corpus resources
+and committed proxy/model weights are retained resources. Approval data stays
+at its original location through Ticket 11, then moves directly to its sole
+final destination in Ticket 12. No approval has been edited or regenerated.
+The starting manifest also includes historical prototype evidence; the user's
+confirmed deletions retire those resources and do not permit changing retained
+corpora, model weights, or approvals.
+
+## Subsequent AH2AC2 removal request
+
+The user added removal of the entire `src/obl/obl_train/ah2ac2/` directory and
+its exclusively owned tests. No dedicated `tests/.../ah2ac2/` directory exists
+in the starting test inventory. A repository-wide test-source audit found no direct imports or tests of the
+removed AH2AC2 trainers, datasets, or neural-network modules. The only AH2AC2
+reference in tests is the launcher path in
+`test_dependency_tooling.py::test_make_and_shell_entrypoints_run_python_through_uv`;
+retain that general tooling test and remove its retired launcher entry in
+Ticket 14. Existing Live and proxy checkpoint tests consume the independent
+proxy implementation and stay with their current owners.
+All eighteen toy examples remain retained. AH2AC2 trainers inside the removed
+tree require neither preparation nor behavioral reference capture. Shared
+helpers needed by retained workflows acquire owners outside `ah2ac2`.
+
+Required shared consumers identified before deletion:
+
+- `bc.py`: dataset, dataloader, `make_trajectory_batcher`, and
+  `transform_trajectory_batch`. Extract these without keeping AH2AC2 training.
+- `ippo_hdr_ah2ac2.py`: `LstmCellWithHiddenStateReset`; preserve its parameter
+  structure through a canonical recurrent-helper owner.
+- `bc_ah2ac2.py` is an excluded standalone cloning trainer; it cannot justify
+  retaining the removed package. Resolve its retirement/install status during
+  the final contraction instead of restoring a compatibility package.
+- `proxy_eval/multi_layer_lstm.py` already has an independent owner and is the
+  implementation required by the retained proxy workflow.

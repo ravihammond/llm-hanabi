@@ -15,10 +15,16 @@
   - the nearest relevant test module or directory
   - at most one explicitly relevant H-Group test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time
 - Do not use repo-wide test targets as the first validation pass.
-- Temporary resource guardrail: aggregate H-Group test runs are prohibited until the performance and memory work removes this restriction. This applies to both:
+- Temporary resource guardrail: aggregate HSM, profiler, and verifier test runs are prohibited until the performance and memory work removes this restriction. During migration this applies to all current and prospective locations:
   - `tests/obl/obl_train/conventions/h_group/**`
-- For either H-Group path, do not run a whole directory, a glob selecting all test files, a loop over every test file, or any broader command that collects those tests.
-- Run at most one explicitly relevant H-Group test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time. Do not broaden H-Group coverage solely because many H-Group modules changed.
+  - `tests/obl/obl_train/hsm_profiler/**`
+  - `tests/obl/obl_train/hgroup_verifier/**`
+  - `tests/rl/conventions/h_group/**`
+  - `tests/rl/hsm_profiler/**`
+  - `tests/rl/hgroup_verifier/**`
+  - Profiler and capture test files currently under `tests/llm_hanabi/`.
+- For these groups, do not run a whole directory, a glob selecting all test files, a loop over every test file, or any broader command that collects those tests.
+- Run at most one explicitly relevant HSM, profiler, or verifier test file, or selected nodes from that file, per pytest process; run only one pytest process at a time. Do not broaden coverage solely because many HSM modules changed.
 - Run JAX verification only if you will run JAX-marked tests or touch code under `env/`:
   - `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 - Escalate to broader coverage only when:
@@ -28,9 +34,9 @@
   - targeted tests suggest wider regression
   - the user explicitly asks for full regression
 - When broader non-JAX coverage is justified, use:
-  - `uv run pytest tests/ -q -m "not jax" --ignore=tests/obl/obl_train/conventions/h_group`
+  - `uv run pytest tests/ -q -m "not jax" --ignore=tests/obl/obl_train/conventions/h_group --ignore=tests/obl/obl_train/hsm_profiler --ignore=tests/obl/obl_train/hgroup_verifier --ignore=tests/llm_hanabi --ignore=tests/rl/conventions/h_group --ignore=tests/rl/hsm_profiler --ignore=tests/rl/hgroup_verifier`
 - While the H-Group resource guardrail is active, do not run `uv run pytest tests/ -q`. The broadest permitted suite is:
-  - `uv run pytest tests/ -q --ignore=tests/obl/obl_train/conventions/h_group`
+  - `uv run pytest tests/ -q --ignore=tests/obl/obl_train/conventions/h_group --ignore=tests/obl/obl_train/hsm_profiler --ignore=tests/obl/obl_train/hgroup_verifier --ignore=tests/llm_hanabi --ignore=tests/rl/conventions/h_group --ignore=tests/rl/hsm_profiler --ignore=tests/rl/hgroup_verifier`
 - Docker-backed validation is optional:
   - use Docker commands only when Docker access is explicitly available
 
@@ -58,9 +64,10 @@
 - Run `uv run python scripts/check_changed_size.py <fixed-comparison-revision>`
   for implementation work. The command checks the complete final changed tree,
   including untracked files, against the caller-supplied commit.
-- Every added, modified, or renamed final-tree file must contain at most 1,000
-  physical lines. Every added or modified Python callable must contain at most
-  100 physical lines. Approved game JSON is data and is exempt from line limits.
+- Every added, modified, or renamed code file must contain at most 800 code
+  lines, and every Python callable in those files at most 50 code lines.
+  Blank lines, comments, and docstrings do not count. Other text files retain
+  the 1,000-physical-line limit. Approved game JSON is exempt from line limits.
 
 ## Scope of this file
 

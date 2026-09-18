@@ -12,9 +12,173 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check_changed_size.py"
 
 
+def test_python_size_excludes_comments_blanks_and_nested_docstrings(
+    tmp_path: Path,
+) -> None:
+    """Accept documented code even when its physical span is very large.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+    """
+    # Give each scope a long explanation, leaving only a few executable lines.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    explanation = "A useful explanation.\n" * 300
+    source = (
+        f'"""{explanation}"""\n'
+        "# An introductory comment.\n"
+        + "def outer():\n"
+        + f'    """{explanation}"""\n'
+        + "    # Explain the inner step.\n" * 100
+        + "\n" * 100
+        + "    def inner():\n"
+        + f'        """{explanation}"""\n'
+        + "        return 1\n"
+        + "    return inner()\n"
+    )
+    _write(repository, "src/documented.py", source)
+
+    # The installed command must judge executable content rather than prose.
+    completed = _run_check(repository, base)
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("count, expected_status", [(49, 0), (50, 1)])
+def test_multiline_function_counts_each_code_row(
+    tmp_path: Path,
+    count: int,
+    expected_status: int,
+) -> None:
+    """Enforce fifty code rows even when one expression spans many rows.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+        count: Code rows following the function's declaration.
+        expected_status: Required CLI exit code at this boundary.
+    """
+    # Continuation rows count; inline comments do not erase executable content.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    source = "def values():\n    return (\n"
+    source += "        1,  # a value\n" * (count - 2)
+    source += "    )\n"
+    _write(repository, "src/values.py", source)
+
+    completed = _run_check(repository, base)
+    assert completed.returncode == expected_status, completed.stderr
+    if expected_status:
+        assert "callable values has 51 code lines (limit 50)" in completed.stderr
+
+
+@pytest.mark.parametrize("count, expected_status", [(800, 0), (801, 1)])
+def test_python_file_limit_counts_code_rows(
+    tmp_path: Path,
+    count: int,
+    expected_status: int,
+) -> None:
+    """Accept eight hundred code rows and reject the next row.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+        count: Number of executable assignments in the new file.
+        expected_status: Required command exit status for that size.
+    """
+    # Interleaved comments and blank lines never consume the code budget.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    _write(repository, "src/rows.py", "VALUE = 1\n# explanation\n\n" * count)
+    completed = _run_check(repository, base)
+    assert completed.returncode == expected_status, completed.stderr
+    if expected_status:
+        assert "file has 801 code lines (limit 800)" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        ("tool.sh", "# explain\n\n" * 1000 + "echo '# literal'\n"),
+        (
+            "tool.js",
+            "/* explain\n"
+            + "still explain\n" * 1000
+            + "*/\nconst text = '// literal';\n",
+        ),
+    ],
+    ids=["shell", "javascript"],
+)
+def test_other_executable_files_exclude_comments(
+    tmp_path: Path,
+    name: str,
+    source: str,
+) -> None:
+    """Apply code-row accounting to shell and C-style comment syntax.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+        name: Executable filename selecting the comment syntax.
+        source: Documented executable with one meaningful row.
+    """
+    # Comment delimiters inside string literals remain ordinary executable data.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    _write(repository, name, source)
+    completed = _run_check(repository, base)
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("rename", [False, True], ids=["modified", "relocated"])
+def test_changed_file_checks_unchanged_oversized_functions(
+    tmp_path: Path,
+    rename: bool,
+) -> None:
+    """Require complete changed and relocated code files to meet the limits.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+        rename: Whether to relocate the file instead of changing its module data.
+    """
+    # An untouched function is still part of the file being prepared or moved.
+    source = "def unchanged():\n" + "    value = 1\n" * 50
+    repository, base = _repository(tmp_path, {"original.py": source})
+    if rename:
+        _git(repository, "mv", "original.py", "relocated.py")
+    else:
+        _write(repository, "original.py", source + "MODULE_VALUE = 1\n")
+
+    completed = _run_check(repository, base)
+    assert completed.returncode == 1
+    assert "callable unchanged has 51 code lines (limit 50)" in completed.stderr
+
+
+def test_unicode_function_name_preserves_inline_docstring_exclusion(
+    tmp_path: Path,
+) -> None:
+    """Translate Python's byte columns when a docstring follows a Unicode name.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+    """
+    # AST columns count UTF-8 bytes while tokenizer columns count characters.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    source = 'def café(): """Explain\n' + "    details\n" * 60 + '    """; return 1\n'
+    _write(repository, "unicode.py", source)
+    completed = _run_check(repository, base)
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_binary_resources_do_not_consume_a_code_line_budget(tmp_path: Path) -> None:
+    """Keep retained binary assets outside code and text line limits.
+
+    Args:
+        tmp_path: Isolated directory for the command's fixture repository.
+    """
+    # Binary payloads have no meaningful physical source rows to constrain.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    (repository / "weights.npz").write_bytes(b"\x00\n" * 1001)
+    completed = _run_check(repository, base)
+    assert completed.returncode == 0, completed.stderr
+
+
 def _git(repository: Path, *args: str) -> str:
     """Run Git in a fixture repository and return stripped stdout."""
 
+    # Use a real fixture repository so CLI tests exercise Git discovery.
     completed = subprocess.run(
         ["git", *args],
         cwd=repository,
@@ -28,6 +192,7 @@ def _git(repository: Path, *args: str) -> str:
 def _repository(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
     """Create a committed Git fixture and return its fixed base revision."""
 
+    # Commit the starting files before making the changes under test.
     repository = tmp_path / "repository"
     repository.mkdir()
     _git(repository, "init", "--quiet")
@@ -45,6 +210,7 @@ def _repository(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
 def _write(repository: Path, relative: str, source: str) -> None:
     """Write one final-tree fixture file."""
 
+    # Create the fixture exactly where final-tree discovery will find it.
     path = repository / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
@@ -53,6 +219,7 @@ def _write(repository: Path, relative: str, source: str) -> None:
 def _run_check(repository: Path, revision: str) -> subprocess.CompletedProcess[str]:
     """Run the public checker command against a fixture repository."""
 
+    # Exercise the public CLI with the same interpreter as the test process.
     return subprocess.run(
         [sys.executable, str(CHECKER), revision],
         cwd=repository,
@@ -65,7 +232,10 @@ def _run_check(repository: Path, revision: str) -> subprocess.CompletedProcess[s
 def _callable_fixture(value: int, *, include_added: bool) -> str:
     """Return Python source containing every required callable form."""
 
+    # Cover each Python callable shape without relying on checker internals.
     def body(indent: str, count: int) -> str:
+        """Build executable assignment rows at the requested indentation."""
+        # Vary the first assignment so the existing callable is visibly changed.
         return "".join(
             f"{indent}value_{index} = {value if index == 0 else index}\n"
             for index in range(count)
@@ -89,6 +259,7 @@ def test_check_enumerates_every_added_modified_and_renamed_final_tree_file(
 ) -> None:
     """All required file categories participate in the final-tree size gate."""
 
+    # Make each file category exceed its applicable budget, then check every diagnostic.
     oversized = "entry\n" * 1001
     repository, base = _repository(
         tmp_path,
@@ -97,15 +268,15 @@ def test_check_enumerates_every_added_modified_and_renamed_final_tree_file(
             "docs/original.md": oversized,
         },
     )
-    _write(repository, "src/service.py", "# production\n" * 1001)
+    _write(repository, "src/service.py", "VALUE = 1\n" * 1001)
     additions = {
-        "tests/test_service.py": "# test\n" * 1001,
-        "scripts/tool.sh": "# script\n" * 1001,
+        "tests/test_service.py": "VALUE = 1\n" * 1001,
+        "scripts/tool.sh": "echo value\n" * 1001,
         "config/settings.yaml": oversized,
         "docs/design.md": oversized,
         "generated/schema.txt": oversized,
         "data/corpus.json": "[\n" + '"entry",\n' * 998 + '"entry"\n]\n',
-        "src/adapters/gateway.py": "# adapter\n" * 1001,
+        "src/adapters/gateway.py": "VALUE = 1\n" * 1001,
     }
     for relative, source in additions.items():
         _write(repository, relative, source)
@@ -121,7 +292,9 @@ def test_check_enumerates_every_added_modified_and_renamed_final_tree_file(
         *additions,
         "docs/renamed.md",
     ):
-        assert f"{relative}: file has 1001 lines (limit 1000)" in diagnostics
+        executable = relative.endswith((".py", ".sh"))
+        unit, limit = ("code lines", 800) if executable else ("lines", 1000)
+        assert f"{relative}: file has 1001 {unit} (limit {limit})" in diagnostics
 
 
 def test_check_gates_complete_changed_python_callables_of_every_form(
@@ -129,6 +302,7 @@ def test_check_gates_complete_changed_python_callables_of_every_form(
 ) -> None:
     """Syntax-aware discovery includes existing and added callable variants."""
 
+    # Change existing callables and add a new one in the same final-tree file.
     repository, base = _repository(
         tmp_path,
         {"src/callables.py": _callable_fixture(0, include_added=False)},
@@ -154,7 +328,7 @@ def test_check_gates_complete_changed_python_callables_of_every_form(
         "added_callable",
     ):
         assert f"src/callables.py: callable {name} has" in completed.stderr
-        assert "lines (limit 100)" in completed.stderr
+        assert "code lines (limit 50)" in completed.stderr
 
 
 def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
@@ -162,6 +336,7 @@ def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
 ) -> None:
     """Unsafe executable inputs are named instead of silently skipped."""
 
+    # Unrecognized content must produce an explicit failure, never a silent pass.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(repository, "scripts/broken.py", "def broken(:\n    pass\n")
     _write(
@@ -184,6 +359,7 @@ def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
 def test_check_rejects_minified_executable_code(tmp_path: Path) -> None:
     """Executable statements cannot evade limits through physical minification."""
 
+    # Pack statements into one row to verify the anti-minification safeguard.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     minified = "".join(f"let value{index} = {index};" for index in range(40)) + "\n"
     _write(repository, "scripts/minified.js", minified)
@@ -200,6 +376,7 @@ def test_check_rejects_executable_complexity_disguised_as_nominal_data(
 ) -> None:
     """A data suffix cannot conceal executable source from the check."""
 
+    # Put executable syntax in a nominal JSON field and require rejection.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(
         repository,
@@ -222,6 +399,7 @@ def test_check_classifies_json_lines_and_rejects_disguised_code(
 ) -> None:
     """JSON Lines is nominal structured data with the existing code scan."""
 
+    # Accept ordinary event data before checking the same path with hidden code.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(repository, "data/events.jsonl", '{"event": "ready"}\n')
 
@@ -249,6 +427,7 @@ def test_check_requires_a_revision_and_includes_untracked_final_tree_files(
 ) -> None:
     """The caller supplies the fixed base and need not hand-stage added files."""
 
+    # Leave the oversized file untracked so index-only discovery cannot pass.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(repository, "notes/untracked.txt", "entry\n" * 1001)
 
@@ -287,14 +466,18 @@ def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -
     assert "changed-size check passed: 1 final-tree files" in completed.stdout
 
 
-@pytest.mark.parametrize("relative", [
-    "data/0-2.json",
-    "tests/obl/obl_train/conventions/h_group/approved/0-2.json",
-    "tests/obl/obl_train/conventions/h_group/approved/games/nested/0-2.json",
-    "tests/obl/obl_train/conventions/h_group/approved/games/helper.py",
-])
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "data/0-2.json",
+        "tests/obl/obl_train/conventions/h_group/approved/0-2.json",
+        "tests/obl/obl_train/conventions/h_group/approved/games/nested/0-2.json",
+        "tests/obl/obl_train/conventions/h_group/approved/games/helper.py",
+    ],
+)
 def test_approved_data_exemption_does_not_extend_to_other_files(
-    tmp_path: Path, relative: str,
+    tmp_path: Path,
+    relative: str,
 ) -> None:
     """Keep the existing file-line gate outside immediate approved game JSON.
 
@@ -304,14 +487,17 @@ def test_approved_data_exemption_does_not_extend_to_other_files(
     """
     # Neither a similar directory nor arbitrary JSON inherits the exemption.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
-    source = "# comment\n" * 1001 if relative.endswith(".py") else (
-        "[\n" + "  0,\n" * 998 + "  0\n]\n"
+    source = (
+        "VALUE = 1\n" * 1001
+        if relative.endswith(".py")
+        else ("[\n" + "  0,\n" * 998 + "  0\n]\n")
     )
     _write(repository, relative, source)
 
     completed = _run_check(repository, base)
     assert completed.returncode == 1
-    assert f"{relative}: file has 1001 lines (limit 1000)" in completed.stderr
+    unit, limit = ("code lines", 800) if relative.endswith(".py") else ("lines", 1000)
+    assert f"{relative}: file has 1001 {unit} (limit {limit})" in completed.stderr
 
 
 def test_approved_game_json_still_rejects_disguised_executable_content(
@@ -326,7 +512,8 @@ def test_approved_game_json_still_rejects_disguised_executable_content(
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     relative = "tests/obl/obl_train/conventions/h_group/approved/games/0-2.json"
     _write(
-        repository, relative,
+        repository,
+        relative,
         '{"payload": "function concealed() { return 1; }"}\n' + "\n" * 1001,
     )
 

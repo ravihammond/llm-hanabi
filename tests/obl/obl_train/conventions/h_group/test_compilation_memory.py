@@ -32,7 +32,7 @@ _EXPECTED_STATE_BYTES = {2: 5_420, 3: 5_425, 4: 5_042, 5: 5_046}
 @pytest.mark.jax
 @pytest.mark.parametrize("catalogue", [False, True], ids=["selected", "catalogue"])
 def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> None:
-    """Keep one game's compiled temporary storage below 800 decimal kilobytes.
+    """Keep one game's compiled temporary storage below 700 decimal kilobytes.
 
     Compile the production HSM operation and inspect the compiler's
     argument, output, and temporary buffers separately from executable code.
@@ -64,7 +64,7 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
         "generated_code": memory.generated_code_size_in_bytes,
     }
     assert sizes["arguments"] < 1_000_000 and sizes["outputs"] < 1_000_000, sizes
-    assert memory.temp_size_in_bytes < 800_000, sizes
+    assert memory.temp_size_in_bytes < 700_000, sizes
     assert _bytes_per_game(state) < 6_000
 
 
@@ -84,6 +84,7 @@ def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:
         A tuple (environment, authority) containing the engine and reset state
         with a leading batch_size game dimension.
     """
+    # Reset the same topology and seed used by the established memory cases.
     environment = jaxmarl.make(
         "hanabi", num_agents=num_players, shuffle_player_order=False
     )
@@ -105,9 +106,9 @@ def _bytes_per_game(state: object) -> int:
     Returns:
         The sum of array bytes stored for the first game.
     """
+    # Count only retained array payloads, without host or executable overhead.
     return sum(
-        int(leaf[0].size * leaf.dtype.itemsize)
-        for leaf in jax.tree.leaves(state)
+        int(leaf[0].size * leaf.dtype.itemsize) for leaf in jax.tree.leaves(state)
     )
 
 
@@ -119,12 +120,13 @@ def test_persistent_state_fits_the_compact_variant_representation() -> None:
     totals with the expected table and memory ceiling, and check that temporary
     beliefs and assignments are absent from persistent state.
     """
+    # Each topology must keep its existing compact representation exactly.
     observed = []
     for num_players in range(2, 6):
         _, authority = _reset_batch(num_players, 1)
-        state = h_group.HSM(
-            game_topology.Topology.standard(num_players)
-        ).initialize(authority)
+        state = h_group.HSM(game_topology.Topology.standard(num_players)).initialize(
+            authority
+        )
         observed.append(_bytes_per_game(state))
 
     assert observed == list(_EXPECTED_STATE_BYTES.values())
@@ -141,6 +143,7 @@ def test_belief_projection_is_independent_of_action_width() -> None:
     the full action list. Check belief dimensions, retained Trash support,
     copy-count shapes, and equality of every projected array.
     """
+    # Reach the same real boundary before comparing different query widths.
     runtime = runtime_lib.BoundaryRuntime(
         configuration.parse_args(
             ["--inspect-boundary", "--num-players", "5", "--seed", "0"]
@@ -169,8 +172,7 @@ def test_belief_projection_is_independent_of_action_width() -> None:
     assert one.card_notes.masks.shape == (1, 32, 5, 4, 9)
     assert bool(
         jnp.any(
-            one.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)]
-            & (1 << 20)
+            one.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)] & (1 << 20)
         )
     )
     assert one.grounding.subject_capacities.shape == (1, 32, 25)
@@ -189,6 +191,7 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
     legal-action mask. Run the executable and check that all three result arrays
     use that layout's exact action count.
     """
+    # Compile the full legal catalogue independently for every hand geometry.
     for num_players in range(2, 6):
         environment, authority = _reset_batch(num_players, 1)
         topology = game_topology.Topology.standard(num_players)
@@ -196,18 +199,16 @@ def test_every_standard_topology_compiles_its_exact_action_catalogue() -> None:
         state = machine.initialize(authority)
         action_ids = jnp.arange(topology.action_count, dtype=jnp.int32)[None, :]
         unbatched = jax.tree.map(lambda value: value[0], authority)
-        legal = environment.get_legal_moves(unbatched)["agent_0"][
-            None, :
-        ].astype(jnp.bool_)
+        legal = environment.get_legal_moves(unbatched)["agent_0"][None, :].astype(
+            jnp.bool_
+        )
 
         compiled = (
             jax.jit(machine.evaluate_actions)
             .lower(state, authority, action_ids, legal)
             .compile()
         )
-        result = jax.block_until_ready(
-            compiled(state, authority, action_ids, legal)
-        )
+        result = jax.block_until_ready(compiled(state, authority, action_ids, legal))
 
         assert result.follows.shape == (1, topology.action_count)
         assert result.violations.shape == (1, topology.action_count)
@@ -229,6 +230,7 @@ def test_1024_selected_games_execute_as_one_batched_jax_call(
         num_players: Player count selecting the standard hand and action
             dimensions.
     """
+    # Advance a real batch before checking the shared compiled step's outputs.
     batch_size = 1_024
     environment, before = _reset_batch(num_players, batch_size)
     topology = game_topology.Topology.standard(num_players)

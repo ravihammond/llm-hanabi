@@ -1,4 +1,4 @@
-"""Enforce physical size limits across a revision's final changed tree.
+"""Enforce code size limits across a revision's final changed tree.
 
 The command compares the working tree and index directly with one caller-supplied
 commit. It reports added, modified, and renamed final-tree files; deleted paths
@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
 FILE_LINE_LIMIT = 1000
+CODE_FILE_LINE_LIMIT = 800
 APPROVED_GAMES_DIRECTORY = Path(
     "tests/obl/obl_train/conventions/h_group/approved/games"
 )
-CALLABLE_LINE_LIMIT = 100
+CALLABLE_LINE_LIMIT = 50
 EXECUTABLE_LINE_LIMIT = 500
 EXECUTABLE_STATEMENT_LIMIT = 10
 EXECUTABLE_SUFFIXES = {
@@ -116,7 +119,7 @@ class ChangedFile:
 
 @dataclass(frozen=True)
 class CallableSurface:
-    """One qualified Python callable and its complete physical source span."""
+    """One qualified Python callable, its code count, and complete source."""
 
     name: str
     lines: int
@@ -126,15 +129,18 @@ class CallableSurface:
 class _CallableVisitor(ast.NodeVisitor):
     """Discover qualified callable surfaces without flattening nested scopes."""
 
-    def __init__(self, lines: list[str]) -> None:
+    def __init__(self, lines: list[str], code_lines: set[int]) -> None:
         """Initialize source lines and the callable scope collected during traversal."""
+        # Reuse the file's token accounting in each enclosing callable scope.
         self._lines = lines
+        self._code_lines = code_lines
         self._scope: list[str] = []
         self.surfaces: list[CallableSurface] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         """Visit methods with their owning class in the qualified name."""
 
+        # Carry the class name into each nested method's diagnostic.
         self._scope.append(node.name)
         self.generic_visit(node)
         self._scope.pop()
@@ -142,16 +148,19 @@ class _CallableVisitor(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         """Record a synchronous callable and then inspect nested callables."""
 
+        # Use the same accounting for ordinary functions and nested helpers.
         self._visit_callable(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         """Record an asynchronous callable and then inspect nested callables."""
 
+        # Async functions have the same code budget as synchronous functions.
         self._visit_callable(node)
 
     def _visit_callable(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Record one callable using its decorator-inclusive physical span."""
+        """Count one callable's code within its decorator-inclusive source span."""
 
+        # Include decorators and nested definitions in the enclosing code budget.
         starts = [node.lineno, *(item.lineno for item in node.decorator_list)]
         start = min(starts)
         end = node.end_lineno
@@ -159,7 +168,8 @@ class _CallableVisitor(ast.NodeVisitor):
             raise CheckError(f"cannot determine callable extent: {node.name}")
         qualified = ".".join((*self._scope, node.name))
         source = "\n".join(self._lines[start - 1 : end])
-        self.surfaces.append(CallableSurface(qualified, end - start + 1, source))
+        count = len(self._code_lines.intersection(range(start, end + 1)))
+        self.surfaces.append(CallableSurface(qualified, count, source))
         self._scope.append(node.name)
         self.generic_visit(node)
         self._scope.pop()
@@ -168,6 +178,7 @@ class _CallableVisitor(ast.NodeVisitor):
 def _git(*args: str) -> bytes:
     """Run Git in the current repository and return its raw output."""
 
+    # Ask Git for authoritative state and keep command failures visible.
     completed = subprocess.run(
         ["git", *args],
         check=False,
@@ -182,6 +193,7 @@ def _git(*args: str) -> bytes:
 def _fixed_revision(revision: str) -> str:
     """Resolve an explicit comparison value to exactly one commit object."""
 
+    # Resolve the caller's fixed baseline before inspecting any changes.
     resolved = _git("rev-parse", "--verify", f"{revision}^{{commit}}")
     lines = resolved.decode().splitlines()
     if len(lines) != 1:
@@ -192,6 +204,7 @@ def _fixed_revision(revision: str) -> str:
 def _changed_files(revision: str) -> tuple[ChangedFile, ...]:
     """Return rename-aware tracked and ignored-aware untracked final files."""
 
+    # Combine tracked changes and untracked files into one final-tree inventory.
     raw = _git(
         "diff",
         "--name-status",
@@ -229,41 +242,145 @@ def _changed_files(revision: str) -> tuple[ChangedFile, ...]:
     return tuple(sorted(changed, key=lambda entry: entry.path))
 
 
-def _physical_lines(path: Path) -> int:
-    """Count physical lines without assuming that an artifact is text."""
+def _file_lines(path: Path) -> int:
+    """Count code rows in executables and physical rows in other files."""
 
+    # Links and submodules describe another location rather than inline code.
     if path.is_symlink():
         return len(path.readlink().as_posix().encode().splitlines()) or 1
     if path.is_dir():
         return 1
-    return len(path.read_bytes().splitlines())
+    if path.suffix in {".py", ".pyi"}:
+        source = path.read_text(encoding="utf-8")
+        try:
+            return len(_python_code_lines(source, ast.parse(source)))
+        except SyntaxError:
+            # Callable validation will report the precise parsing failure later.
+            return len(source.splitlines())
+    content = path.read_bytes()
+    # Retained binary resources have bytes to preserve, not source rows to count.
+    if b"\0" in content or path.suffix.lower() in ARTIFACT_SUFFIXES:
+        return 0
+    if _is_executable(path, content):
+        return _other_code_lines(path, content.decode("utf-8"))
+    return len(content.splitlines())
 
 
-def _base_source(revision: str, path: str) -> str | None:
-    """Read a UTF-8 file from the comparison tree when it exists there."""
+def _is_executable(path: Path, content: bytes) -> bool:
+    """Recognize source files by their suffix, established name, or shebang.
 
-    completed = subprocess.run(
-        ["git", "show", f"{revision}:{path}"],
-        check=False,
-        capture_output=True,
+    Args:
+        path: File whose naming convention is being inspected.
+        content: Original bytes needed to recognize a script's shebang.
+
+    Returns:
+        Whether executable-source size rules apply to the file.
+    """
+    # Keep size accounting and minification checks on the same source inventory.
+    return (
+        path.suffix.lower() in {".py", ".pyi"} | EXECUTABLE_SUFFIXES
+        or path.name in EXECUTABLE_NAMES
+        or content.startswith(b"#!")
     )
-    if completed.returncode:
-        return None
-    try:
-        return completed.stdout.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise CheckError(f"{path}: comparison Python source is not UTF-8") from error
+
+
+def _other_code_lines(path: Path, source: str) -> int:
+    """Count nonblank code rows while preserving quoted comment delimiters.
+
+    Args:
+        path: Executable path selecting hash or C-style comment syntax.
+        source: Complete source text before comments are removed.
+
+    Returns:
+        Number of rows with non-comment source text.
+    """
+    # Shell-like files use hash comments; other supported sources use C syntax.
+    hash_comments = path.suffix in {".sh", ".bash", ".zsh"} or (
+        path.name in EXECUTABLE_NAMES or source.startswith("#!")
+    )
+    comments = r"\#[^\n]*" if hash_comments else r"//[^\n]*|/\*[\s\S]*?\*/"
+    strings = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"""
+    pattern = re.compile(f"(?P<string>{strings})|(?P<comment>{comments})")
+    pieces = []
+    previous_end = 0
+    for match in pattern.finditer(source):
+        pieces.append(source[previous_end : match.start()])
+        pieces.append(
+            match.group()
+            if match.lastgroup == "string"
+            else "\n" * match.group().count("\n")
+        )
+        previous_end = match.end()
+    pieces.append(source[previous_end:])
+    return sum(bool(line.strip()) for line in "".join(pieces).splitlines())
+
+
+def _python_code_lines(source: str, tree: ast.AST) -> set[int]:
+    """Find physical rows containing Python code rather than explanations.
+
+    Args:
+        source: Complete Python source whose rows will be counted.
+        tree: Parsed source used to distinguish docstrings from string data.
+
+    Returns:
+        One-based row numbers containing at least one code token.
+    """
+    # Python identifies docstrings only at the start of a module or scope.
+    docstrings = []
+    for node in ast.walk(tree):
+        if not isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            continue
+        if ast.get_docstring(node, clean=False) is not None:
+            expression = node.body[0]
+            docstrings.append(
+                (
+                    (expression.lineno, expression.col_offset),
+                    (expression.end_lineno, expression.end_col_offset),
+                )
+            )
+
+    # Keep punctuation and every row of string data; ignore prose-only tokens.
+    ignored = {
+        tokenize.ENCODING,
+        tokenize.ENDMARKER,
+        tokenize.COMMENT,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+    }
+    source_rows = source.splitlines()
+    rows = set()
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in ignored:
+            continue
+        # AST columns count bytes, including after non-ASCII identifiers.
+        token_start = (
+            token.start[0],
+            len(source_rows[token.start[0] - 1][: token.start[1]].encode("utf-8")),
+        )
+        token_end = (
+            token.end[0],
+            len(source_rows[token.end[0] - 1][: token.end[1]].encode("utf-8")),
+        )
+        if any(start <= token_start and token_end <= end for start, end in docstrings):
+            continue
+        rows.update(range(token.start[0], token.end[0] + 1))
+    return rows
 
 
 def _python_callables(path: str, source: str) -> dict[str, CallableSurface]:
     """Parse Python and return unambiguous qualified callable surfaces."""
 
+    # Parse once so nested scopes and their docstrings share one code count.
     try:
         tree = ast.parse(source, filename=path)
     except SyntaxError as error:
         location = f"line {error.lineno}" if error.lineno else "unknown line"
         raise CheckError(f"{path}: cannot parse Python source ({location})") from error
-    visitor = _CallableVisitor(source.splitlines())
+    visitor = _CallableVisitor(source.splitlines(), _python_code_lines(source, tree))
     visitor.visit(tree)
     surfaces: dict[str, CallableSurface] = {}
     for surface in visitor.surfaces:
@@ -273,9 +390,10 @@ def _python_callables(path: str, source: str) -> dict[str, CallableSurface]:
     return surfaces
 
 
-def _callable_failures(entry: ChangedFile, revision: str) -> list[str]:
-    """Return size failures for Python callables changed as complete surfaces."""
+def _callable_failures(entry: ChangedFile) -> list[str]:
+    """Check every Python callable in a changed or relocated final-tree file."""
 
+    # Check the whole final file, including unchanged functions moved with it.
     path = Path(entry.path)
     if path.suffix not in {".py", ".pyi"} or path.is_symlink() or path.is_dir():
         return []
@@ -284,21 +402,11 @@ def _callable_failures(entry: ChangedFile, revision: str) -> list[str]:
     except UnicodeDecodeError as error:
         raise CheckError(f"{entry.path}: Python source is not UTF-8") from error
     final = _python_callables(entry.path, final_source)
-    previous_path = entry.previous_path or entry.path
-    previous_source = _base_source(revision, previous_path)
-    previous = (
-        _python_callables(previous_path, previous_source)
-        if previous_source is not None
-        else {}
-    )
     failures = []
     for name, surface in final.items():
-        old = previous.get(name)
-        if old is not None and old.source == surface.source:
-            continue
         if surface.lines > CALLABLE_LINE_LIMIT:
             failures.append(
-                f"{entry.path}: callable {name} has {surface.lines} lines "
+                f"{entry.path}: callable {name} has {surface.lines} code lines "
                 f"(limit {CALLABLE_LINE_LIMIT})"
             )
     return failures
@@ -307,6 +415,7 @@ def _callable_failures(entry: ChangedFile, revision: str) -> list[str]:
 def _classification_failure(entry: ChangedFile) -> str | None:
     """Return a diagnostic when changed content cannot be classified safely."""
 
+    # Recognize supported content before attempting a meaningful size verdict.
     path = Path(entry.path)
     if path.is_symlink() or path.is_dir():
         return None
@@ -328,17 +437,13 @@ def _classification_failure(entry: ChangedFile) -> str | None:
 def _minification_failure(entry: ChangedFile) -> str | None:
     """Reject executable lines dense enough to conceal physical complexity."""
 
+    # Reject compressed executable rows that would conceal their complexity.
     path = Path(entry.path)
     if path.is_symlink() or path.is_dir():
         return None
     content = path.read_bytes()
     suffix = path.suffix.lower()
-    executable = (
-        suffix in {".py", ".pyi"} | EXECUTABLE_SUFFIXES
-        or path.name in EXECUTABLE_NAMES
-        or content.startswith(b"#!")
-    )
-    if not executable:
+    if not _is_executable(path, content):
         return None
     try:
         source = content.decode("utf-8")
@@ -360,6 +465,7 @@ def _minification_failure(entry: ChangedFile) -> str | None:
 def _disguised_executable_failure(entry: ChangedFile) -> str | None:
     """Reject executable syntax embedded in nominal structured data."""
 
+    # Keep nominal data files from becoming a hiding place for executable code.
     path = Path(entry.path)
     if path.suffix.lower() not in STRUCTURED_DATA_SUFFIXES:
         return None
@@ -394,15 +500,16 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
     failures = []
     for entry in changed:
         path = Path(entry.path)
-        lines = _physical_lines(path)
+        lines = _file_lines(path)
+        executable = path.is_file() and _is_executable(path, path.read_bytes())
+        limit = CODE_FILE_LINE_LIMIT if executable else FILE_LINE_LIMIT
+        unit = "code lines" if executable else "lines"
         approved_game_data = (
             path.parent == APPROVED_GAMES_DIRECTORY and path.suffix == ".json"
         )
         # Reviewed JSON is data; its exemption changes only the file-line gate.
-        if lines > FILE_LINE_LIMIT and not approved_game_data:
-            failures.append(
-                f"{entry.path}: file has {lines} lines (limit {FILE_LINE_LIMIT})"
-            )
+        if lines > limit and not approved_game_data:
+            failures.append(f"{entry.path}: file has {lines} {unit} (limit {limit})")
         classification_failure = _classification_failure(entry)
         if classification_failure:
             failures.append(classification_failure)
@@ -413,7 +520,7 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
         if disguised_failure:
             failures.append(disguised_failure)
         try:
-            failures.extend(_callable_failures(entry, fixed_revision))
+            failures.extend(_callable_failures(entry))
         except CheckError as error:
             failures.append(str(error))
     if failures:
@@ -424,6 +531,7 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
 def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
 
+    # Require a caller-selected revision so repeated checks keep the same baseline.
     parser = argparse.ArgumentParser(
         description="Check changed files and Python callables against size limits."
     )
@@ -437,6 +545,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run the changed-size check and render concise diagnostics."""
 
+    # Turn the complete changed-tree verdict into a useful command exit status.
     args = _parser().parse_args(argv)
     try:
         changed = check(args.comparison_revision)
