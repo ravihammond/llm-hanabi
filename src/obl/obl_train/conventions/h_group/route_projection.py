@@ -74,7 +74,8 @@ def _candidate_support(
 
 
 def _stage_candidates(
-    state: hsm_types.HSMState, support: jax.Array, position: int
+    state: hsm_types.HSMState, support: jax.Array, position: int,
+    candidate_bits: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Find supported candidates for one required Route step.
 
@@ -87,6 +88,7 @@ def _stage_candidates(
         state: Current retained Routes and Stable Card IDs.
         support: Packed semantic hand support shaped [B, V, P, H].
         position: Static prerequisite index shared across stored Routes.
+        candidate_bits: Optional owner-relative choice support [B, V, R, K].
 
     Returns:
         A tuple (cards, required, available, effective). Cards are [B, R, H],
@@ -106,6 +108,9 @@ def _stage_candidates(
         _candidate_support(state, support, cards) & required[:, None, :, None]
     ) != 0
     available = retained[:, None] & supported & (cards[:, None] >= 0)
+    if candidate_bits is not None:
+        bits = jnp.left_shift(jnp.uint8(1), candidates.astype(jnp.uint8))
+        available &= (candidate_bits[..., position, None] & bits) != 0
     first = jnp.min(jnp.where(available, candidates, cards.shape[-1]), axis=-1)
     effective = jnp.where(first < cards.shape[-1], first, stored[:, None])
     return cards, required, available, effective
@@ -185,7 +190,8 @@ def _stage_meanings(
 
 
 def project_routes(
-    state: hsm_types.HSMState, support: jax.Array
+    state: hsm_types.HSMState, support: jax.Array,
+    candidate_bits: jax.Array | None = None,
 ) -> RouteProjection:
     """Read all remaining Route meanings without changing stored state.
 
@@ -197,6 +203,8 @@ def project_routes(
     Args:
         state: Current retained Routes, memberships, and Stable Card IDs.
         support: Packed semantic hand support shaped [B, V, P, H].
+        candidate_bits: Optional original candidates supported by complete
+            compatible owner-frame group combinations, shaped [B, V, R, K].
 
     Returns:
         A RouteProjection over the first V stored observer variants. All
@@ -228,7 +236,7 @@ def project_routes(
             A new projection with this stage's meanings and current candidate
             indices.
         """
-        candidates = _stage_candidates(state, support, position)
+        candidates = _stage_candidates(state, support, position, candidate_bits)
         meanings, ready = _stage_meanings(
             state, membership, position, candidates, support.shape
         )

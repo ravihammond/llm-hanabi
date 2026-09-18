@@ -3,16 +3,9 @@
 
 """Classify Hanabi actions and update H-group state.
 
-Read each player's possible cards, check the H-group rules, and combine the
-results from the actor's possible interpretations. Call HSM.initialize at game
-reset, evaluate_actions to check candidate actions, and step_selected after the
-game engine executes a real action. Use evaluate_actions_profiled to read the
-facts used to explain each result. Receive new values without changing inputs.
-
-Use B games, A actions, V observer variants, P players, and H hand slots to read
-the array shapes. Store one possible set of hand restrictions and conventions
-per player variant. Flatten [B, A, V] in that order into N rows for rule
-calculations.
+Initialize at reset, evaluate candidate actions, and advance real transitions.
+Shapes use B games, A actions, V variants, P players, and H hand slots;
+flatten [B, A, V] in that order into N rule rows.
 """
 
 from __future__ import annotations
@@ -23,9 +16,11 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from obl.obl_train.conventions.h_group import action_batches
 from obl.obl_train.conventions.h_group import action_projection
 from obl.obl_train.conventions.h_group import authority as authority_lib
 from obl.obl_train.conventions.h_group import clue_analysis
+from obl.obl_train.conventions.h_group import clue_promises
 from obl.obl_train.conventions.h_group import discard_semantics
 from obl.obl_train.conventions.h_group import early_game_semantics
 from obl.obl_train.conventions.h_group import game_topology
@@ -155,13 +150,13 @@ def _response_rule_bits(
     follows = follows.at[:, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)].set(
         pre.active & finesse_answered
     )
-    violations = violations.at[
-        :, int(rule_hierarchy.RuleKind.PROMPT_RESPONSE)
-    ].set(response_required & prompt & ~(is_play & selected_prompt))
+    violations = violations.at[:, int(rule_hierarchy.RuleKind.PROMPT_RESPONSE)].set(
+        response_required & prompt & ~(is_play & selected_prompt)
+    )
     # Once the finesse is required, even an otherwise useful discard waits.
-    violations = violations.at[
-        :, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
-    ].set(pre.active & finesse & ~finesse_answered)
+    violations = violations.at[:, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)].set(
+        pre.active & finesse & ~finesse_answered
+    )
     return follows, violations
 
 
@@ -190,15 +185,9 @@ def _clue_rule_bits(
     """
     # Keep clue meaning evidence separate from response-priority vetoes.
     supported = analysis.supported_focus_lanes
-    recognized = (
-        analysis.direct_play_lanes
-        | analysis.connection_lanes
-        | analysis.save.valid
-    )
+    recognized = clue_analysis.giver_recognized_lanes(analysis)
     is_clue = pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
-    focus_valid = (pre.focus_card_id >= 0) & jnp.any(
-        pre.touched_card_mask, axis=1
-    )
+    focus_valid = (pre.focus_card_id >= 0) & jnp.any(pre.touched_card_mask, axis=1)
     capacity_ok = analysis.capacity_ok
     focus_follow = (
         is_clue
@@ -214,21 +203,17 @@ def _clue_rule_bits(
         & jnp.all(~supported | ~recognized, axis=1)
         & capacity_ok
     )
-    follows, violations = rule_hierarchy.empty_rule_bits(
-        view.early_game.shape[0]
-    )
-    follows = follows.at[:, int(rule_hierarchy.RuleKind.FOCUSED_CLUE)].set(
-        focus_follow
-    )
+    follows, violations = rule_hierarchy.empty_rule_bits(view.early_game.shape[0])
+    follows = follows.at[:, int(rule_hierarchy.RuleKind.FOCUSED_CLUE)].set(focus_follow)
     follows = follows.at[:, int(rule_hierarchy.RuleKind.GOOD_TOUCH)].set(
         is_clue & focus_valid & analysis.good_touch_follow & capacity_ok
     )
     follows = follows.at[:, int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)].set(
-        jnp.any(analysis.save.valid, axis=1) & capacity_ok
+        jnp.any(analysis.save.valid & recognized, axis=1) & capacity_ok
     )
-    violations = violations.at[
-        :, int(rule_hierarchy.RuleKind.FOCUSED_CLUE)
-    ].set(focus_violation)
+    violations = violations.at[:, int(rule_hierarchy.RuleKind.FOCUSED_CLUE)].set(
+        focus_violation
+    )
     violations = violations.at[:, int(rule_hierarchy.RuleKind.GOOD_TOUCH)].set(
         focus_valid & analysis.good_touch_violation & capacity_ok
     )
@@ -263,9 +248,7 @@ def _variant_rules(
     # Collect ordinary convention evidence alongside the shared response
     # decision.
     known_trash, chop = discard.known_trash, discard.chop
-    is_discard = pre.active & (
-        pre.action_kind == int(hsm_types.ActionKind.DISCARD)
-    )
+    is_discard = pre.active & (pre.action_kind == int(hsm_types.ActionKind.DISCARD))
     discard_follow = is_discard & (known_trash | chop)
     discard_violation = is_discard & ~discard.trash_before_chop
     rule_follow, rule_violation = _response_rule_bits(view, pre, response)
@@ -273,9 +256,7 @@ def _variant_rules(
     rule_follow |= clue_follow
     rule_violation |= clue_violation
     reasons = play_semantics.play_reasons(view, pre.card_id)
-    legal_play = pre.active & (
-        pre.action_kind == int(hsm_types.ActionKind.PLAY)
-    )
+    legal_play = pre.active & (pre.action_kind == int(hsm_types.ActionKind.PLAY))
     eligible = legal_play & (pre.card_id >= 0)
     play = eligible & play_semantics.ordinary_play_supported(reasons)
     prompt = eligible & reasons.prompt
@@ -319,8 +300,7 @@ def _reduce_variants(
     # classification.
     batch_size, action_width, _ = shape
     flat_active = variant_work.pre.active & (
-        variant_work.pre.view.outer_observer
-        == variant_work.pre.view.subject_player
+        variant_work.pre.view.outer_observer == variant_work.pre.view.subject_player
     )
     active = flat_active.reshape(shape)
     rules_shape = shape + (len(rule_hierarchy.RuleKind),)
@@ -335,10 +315,7 @@ def _reduce_variants(
     )
     focused = (
         flat_active
-        & (
-            variant_work.pre.action_kind
-            >= int(hsm_types.ActionKind.REVEAL_COLOR)
-        )
+        & (variant_work.pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
         & (variant_work.pre.focus_card_id >= 0)
         & jnp.any(variant_work.pre.touched_card_mask, axis=1)
     )
@@ -355,65 +332,22 @@ def _reduce_variants(
     )
 
 
-def _prepare_action_clues(
-    views: hsm_types.SafeProjection,
-    actions: authority_lib.ActionFacts,
-    action_ids: jax.Array,
-    legal_mask: jax.Array,
-    topology: game_topology.Topology,
-    context: _BoundaryFacts,
-    actor_only: bool,
-) -> tuple[
-    hsm_types.PreAction,
-    clue_analysis.ClueAnalysis,
-    hsm_types.CluePromiseProjection,
-    jax.Array,
-]:
-    """Build action facts and check which clue meanings can fit.
-
-    Repeat the shared Good Touch context across the requested actions and find
-    each clue's focus. Calculate Minimum Value before adding new promises, then
-    keep the clue meanings that have a valid card assignment under those
-    promises.
+def _boundary_facts(views, good_touch):
+    """Complete reusable original-boundary facts for catalogue and selected rules.
 
     Args:
-        views: Solved boundary projections with leading axes [B, V].
-        actions: Decoded public ActionFacts with leading axes [B, A].
-        action_ids: Standard action IDs [B, A] aligned with actions.
-        legal_mask: Boolean [B, A] legality supplied by the game engine and
-            caller-enabled actions.
-        topology: Static game geometry matching views.
-        context: Reusable B * V boundary evidence, before action expansion.
-        actor_only: Whether to deactivate non-actor observers and retain one
-            unsplit clue group, sufficient for read-only actor classification.
+        views: Solved boundary projections with their original observer rows.
+        good_touch: Good Touch context already calculated for these views.
 
     Returns:
-        A tuple containing flattened PreAction facts, conditioned ClueAnalysis,
-        CluePromiseProjection, and Minimum Value flags [B, A]. The first three
-        have N = B * A * V rows; Minimum Value is measured before proposed
-        promise conditioning and reduced across actor interpretations.
+        Shared context, subject-established trash, and original response rows.
     """
-    # Reuse the boundary facts while preparing each requested clue.
-    shape = action_ids.shape + (views.variant_active.shape[1],)
-    action_context = action_projection.expand_action_context(
-        context.good_touch, views.variant_active.shape, action_ids.shape[1]
+    # Every caller uses the same subject and response interpretation.
+    return _BoundaryFacts(
+        good_touch,
+        trash_semantics.known_trash_for_subject(views),
+        play_semantics.response_priority(views, views.subject_player[:, 0]),
     )
-    pre = action_projection.build_pre(views, actions, legal_mask)
-    if actor_only:
-        pre = pre.replace(
-            active=pre.active
-            & (pre.view.outer_observer == pre.view.subject_player)
-        )
-    analysis = clue_analysis.analyze_clue(
-        pre.view, pre, topology, action_context
-    )
-    value = rule_hierarchy.all_actor_variants(
-        early_game_semantics.minimum_clue_value(pre, analysis), pre, shape
-    )
-    analysis, clue_projection = action_projection.condition_action_clues(
-        views, pre, analysis, action_ids.shape, actor_only=actor_only
-    )
-    return pre, analysis, clue_projection, value
 
 
 def _classify_projected_actions(
@@ -450,11 +384,48 @@ def _classify_projected_actions(
         been applied, and no stored H-group state is changed.
     """
     # Prepare each action once, then combine its observer-safe rule evidence.
+    pre, analysis, clue_projection, value = action_projection.prepare_action_clues(
+        views,
+        actions,
+        legal_mask,
+        topology,
+        context.good_touch,
+        actor_only,
+        semantic_group_limit=(1 if actor_only else clue_promises.MAX_SEMANTIC_GROUPS),
+    )
+    return _complete_action_classification(
+        views, pre, analysis, clue_projection, value, action_ids, legal_mask, context
+    )
+
+
+def _complete_action_classification(
+    views,
+    pre,
+    analysis,
+    clue_projection,
+    value,
+    action_ids,
+    legal_mask,
+    context,
+):
+    """Complete ordinary rules using clue evidence already proved for this query.
+
+    Args:
+        views: Exact original boundary views.
+        pre: Prepared action facts and flattened observer rows.
+        analysis: Conditioned clue meanings for these exact restrictions.
+        clue_projection: Supported prospective meanings and literal support.
+        value: Raw Minimum Value before promise conditioning.
+        action_ids: Canonical requested IDs.
+        legal_mask: Authority legality and request enablement.
+        context: Shared Good Touch, trash, and response facts.
+
+    Returns:
+        Classification work before the independent Early Game discard gate.
+    """
+    # Catalogue and selected schedules combine the same independent rule bits.
     variant_limit = views.variant_active.shape[1]
     shape = action_ids.shape + (variant_limit,)
-    pre, analysis, clue_projection, value = _prepare_action_clues(
-        views, actions, action_ids, legal_mask, topology, context, actor_only
-    )
     discard = discard_semantics.discard_facts(
         views, action_ids, legal_mask, context.known_trash_by_card
     )
@@ -463,9 +434,7 @@ def _classify_projected_actions(
         pre,
         analysis,
         _expand_discard(discard, variant_limit),
-        play_semantics.expand_response_priority(
-            context.response, action_ids.shape[1]
-        ),
+        play_semantics.expand_response_priority(context.response, action_ids.shape[1]),
     )
     variants = _VariantWork(
         pre,
@@ -495,7 +464,7 @@ def _scan_actions_available(
     context: _BoundaryFacts,
     enabled: jax.Array,
 ) -> jax.Array:
-    """Find a qualifying play or clue in groups of four.
+    """Find a qualifying play or clue with bounded action temporaries.
 
     Read the available action IDs and split them into equally sized groups,
     padding the final group with disabled actions. Reuse the boundary views and
@@ -518,7 +487,7 @@ def _scan_actions_available(
     ids, actions, legal = authority_lib.alternative_action_facts(
         state, authority, topology
     )
-    tile_width = 4
+    tile_width = 1
     padding = (-ids.shape[1]) % tile_width
 
     def action_tiles(value: jax.Array) -> jax.Array:
@@ -537,9 +506,7 @@ def _scan_actions_available(
         shape = (value.shape[0], -1, tile_width) + value.shape[2:]
         return jnp.moveaxis(padded.reshape(shape), 1, 0)
 
-    candidates = jax.tree.map(
-        action_tiles, (ids, actions, legal & enabled[:, None])
-    )
+    candidates = jax.tree.map(action_tiles, (ids, actions, legal & enabled[:, None]))
 
     def inspect(
         available: jax.Array,
@@ -606,6 +573,21 @@ def _complete_catalogue(
     )
 
 
+def _needs_discard_alternatives(views, discard):
+    """Identify opening chop discards requiring complete alternative evidence.
+
+    Args:
+        views: Exact boundary views with public Early Game flags.
+        discard: Known Trash and chop facts for requested actions.
+
+    Returns:
+        Per-game need for a complete play-and-clue availability check.
+    """
+    # A selected clue or a known-Trash discard never triggers this opening gate.
+    nontrash_chop = discard.chop & ~discard.known_trash
+    return views.early_game[:, 0] & jnp.any(nontrash_chop, axis=-1)
+
+
 def _actions_available(
     state: hsm_types.HSMState,
     authority: object,
@@ -614,6 +596,7 @@ def _actions_available(
     topology: game_topology.Topology,
     context: _BoundaryFacts,
     report_actions_available: bool,
+    complete_catalogue: bool,
 ) -> jax.Array:
     """Find alternatives needed to classify discards or report availability.
 
@@ -632,6 +615,8 @@ def _actions_available(
         context: Prepared boundary evidence reusable across alternative actions.
         report_actions_available: Whether profiler evidence requires complete
             availability independently of the phase and queried actions.
+        complete_catalogue: Static contract from the profiler-owned canonical
+            catalogue with complete, unfiltered authority legality.
 
     Returns:
         Boolean [B] availability. Complete requested catalogues reuse
@@ -640,13 +625,12 @@ def _actions_available(
         evidence; other games retain availability from the requested actions.
     """
     # Reuse complete catalogues before asking the shared alternative scan.
-    nontrash_chop = work.discard.chop & ~work.discard.known_trash
-    needs_discard_check = work.views.early_game[:, 0] & jnp.any(
-        nontrash_chop, axis=-1
-    )
+    existing = early_game_semantics.actions_available(work)
+    if complete_catalogue:
+        return existing
+    needs_discard_check = _needs_discard_alternatives(work.views, work.discard)
     needs_complete = report_actions_available | needs_discard_check
     scan = needs_complete & ~_complete_catalogue(action_ids, topology)
-    existing = early_game_semantics.actions_available(work)
     inspected = jax.lax.cond(
         jnp.any(scan),
         lambda: _scan_actions_available(
@@ -708,6 +692,8 @@ def _classify_action_matrix(
     all_outer: bool = False,
     variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
     report_actions_available: bool = False,
+    complete_catalogue: bool = False,
+    prepared_boundary: object | None = None,
 ) -> ClassificationWork:
     """Read safe player views and classify the requested actions.
 
@@ -729,6 +715,10 @@ def _classify_action_matrix(
             slot.
         report_actions_available: Whether profiler evidence needs complete
             availability in addition to classification's alternative checks.
+        complete_catalogue: Private static contract for a boundary that owns
+            every canonical ID and receives full authority legality.
+        prepared_boundary: Optional opaque preparation for these same hands,
+            engine boundary, and action IDs, shared with selected refinement.
 
     Returns:
         ClassificationWork containing final [B, A] masks, shared boundary views,
@@ -737,20 +727,24 @@ def _classify_action_matrix(
         state.
     """
     # Solve this boundary once so candidate and selected paths share facts.
-    views, actions = authority_lib.project_safe_actions(
+    if prepared_boundary is None:
+        prepared_boundary = authority_lib.prepare_action_boundary(
+            state, authority_state, action_ids, topology
+        )
+    views, actions = authority_lib.project_prepared_actions(
         state,
-        authority_state,
-        action_ids,
-        topology,
+        prepared_boundary,
         all_outer=all_outer,
         variant_limit=variant_limit,
     )
-    context = _BoundaryFacts(
-        action_projection.boundary_context(views),
-        trash_semantics.known_trash_for_subject(views),
-        play_semantics.response_priority(views, views.subject_player[:, 0]),
+    context = _boundary_facts(views, action_projection.boundary_context(views))
+    # A failed boundary proof cannot authorize any action from partial support.
+    views = views.replace(
+        capacity_overflow=views.capacity_overflow
+        | context.good_touch.capacity_overflow.reshape(views.variant_active.shape)
     )
-    work = _classify_projected_actions(
+    work = action_batches.classify_actions(
+        _classify_projected_actions,
         views,
         actions,
         action_ids,
@@ -767,6 +761,7 @@ def _classify_action_matrix(
         topology,
         context,
         report_actions_available,
+        complete_catalogue,
     )
     return _apply_early_game_check(work, actions_available)
 
@@ -805,9 +800,7 @@ def _expand_discard(
             Boolean [B * A * variants] in game, action, then variant order.
         """
         # Repeat only these small facts in action-and-variant order.
-        return jnp.broadcast_to(
-            value[..., None], value.shape + (variants,)
-        ).reshape(-1)
+        return jnp.broadcast_to(value[..., None], value.shape + (variants,)).reshape(-1)
 
     return discard_semantics.DiscardFacts(
         expand(discard.known_trash),
@@ -977,16 +970,8 @@ class HSM:
             classifications still describe the supplied pre-action query. Inputs
             are never mutated.
         """
-        # Pass the accepted engine transition to the shared update pipeline.
-        work = _classify_action_matrix(
-            state,
-            authority_before,
-            selected_action_ids[:, None],
-            selected_legal[:, None],
-            self.topology,
-            all_outer=True,
-        )
-        return selected_actions.advance_selected(
+        # One schedule owns original classification and every restricted proof.
+        return selected_actions.step_selected(
             self,
             state,
             authority_before,
@@ -994,5 +979,4 @@ class HSM:
             selected_action_ids,
             selected_legal,
             reset_mask,
-            work,
         )

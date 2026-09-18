@@ -16,6 +16,36 @@ import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
+
+
+def grouped_focus_masks(
+    state: hsm_types.HSMState, membership: jax.Array
+) -> jax.Array:
+    """Union alternatives within each clue while keeping independent clues apart.
+
+    Args:
+        state: Live Route identities, focus cards, and bounded clue-group IDs.
+        membership: Applicable Route membership shaped [games, variants, routes].
+
+    Returns:
+        Focus restrictions with the membership shape. Each record receives its
+        group's union in that variant; a negative group ID stays independent.
+    """
+    # Include the focus because different observer variants can select different
+    # cards for the same public clue. Unassigned records each get a unique key.
+    width = state.route_group_id.shape[1]
+    independent = jnp.arange(width, dtype=jnp.int32) + width
+    groups = jnp.where(
+        state.route_group_id >= 0, state.route_group_id, independent
+    )
+    keys = groups * hsm_types.MAX_CARDS + state.route_focus_card_id
+    masks = jnp.where(
+        membership, state.route_identity_mask[:, None], jnp.uint32(0)
+    )
+    return mask_reductions.lookup(
+        jnp.broadcast_to(keys[:, None], membership.shape), masks, keys[:, None]
+    )
 
 
 class CurrentRoutes(NamedTuple):
@@ -50,9 +80,8 @@ def card_owner_and_slot(
 ) -> tuple[jax.Array, jax.Array]:
     """Find the owner and hand slot of every stable card ID.
 
-    Compare the IDs in the current hands with every supported card ID. Record
-    the matching player and slot, using -1 for both when the card is no longer
-    in a hand.
+    Record each current card's player and slot at its Stable Card ID. Leave -1
+    for both coordinates when the card is no longer in a hand.
 
     Args:
         hand_card_ids: Unique current Stable Card IDs shaped [B, P, H], with -1
@@ -62,21 +91,18 @@ def card_owner_and_slot(
         A tuple (owner, slot) of int8 arrays shaped [B, C]. Each identifies the
         current coordinates of a card, or -1 when that card is absent.
     """
-    # Locate each original physical card in the current hands.
-    card_axis = jnp.arange(hsm_types.MAX_CARDS, dtype=jnp.int8)
-    matches = hand_card_ids[..., None] == card_axis
-    present = jnp.any(matches, axis=(1, 2))
-    players = jnp.arange(hand_card_ids.shape[1], dtype=jnp.int8)
-    slots = jnp.arange(hand_card_ids.shape[2], dtype=jnp.int8)
-    owner = jnp.max(
-        jnp.where(matches, players[None, :, None, None], jnp.int8(-1)),
-        axis=(1, 2),
-    )
-    slot = jnp.max(
-        jnp.where(matches, slots[None, None, :, None], jnp.int8(-1)),
-        axis=(1, 2),
-    )
-    return jnp.where(present, owner, -1), jnp.where(present, slot, -1)
+    # Stable Card IDs are unique across the hands. Write their coordinates
+    # directly instead of comparing every hand slot with all fifty IDs.
+    batch, players, hand_size = hand_card_ids.shape
+    cards = hand_card_ids.reshape(batch, -1)
+    destinations = jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
+    row = jnp.arange(batch)[:, None]
+    empty = jnp.full((batch, hsm_types.MAX_CARDS), -1, dtype=jnp.int8)
+    owners = jnp.repeat(jnp.arange(players, dtype=jnp.int8), hand_size)
+    slots = jnp.tile(jnp.arange(hand_size, dtype=jnp.int8), players)
+    owner = empty.at[row, destinations].set(owners[None], mode="drop")
+    slot = empty.at[row, destinations].set(slots[None], mode="drop")
+    return owner, slot
 
 
 def _current_stage_card(

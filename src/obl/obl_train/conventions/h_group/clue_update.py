@@ -62,6 +62,7 @@ def _insert_identity_route(
     enabled: jax.Array,
     variant_bits: jax.Array,
     kind: hsm_types.RouteKind,
+    group_id: jax.Array,
     reason_flags: int = 0,
 ) -> hsm_types.HSMState:
     """Add one direct Play or Save Route for each enabled game.
@@ -77,6 +78,7 @@ def _insert_identity_route(
         enabled: Boolean insertion gates shaped [B].
         variant_bits: uint32 exact child membership bitsets shaped [B].
         kind: Final RouteKind.PLAY or RouteKind.SAVE prescription.
+        group_id: Shared clue-group IDs shaped [B].
         reason_flags: Save provenance flags to encode alongside kind.
 
     Returns:
@@ -105,6 +107,7 @@ def _insert_identity_route(
         prerequisite_kinds=kinds,
         prerequisite_owners=owners,
         prerequisite_count=jnp.zeros((batch_size,), dtype=jnp.int8),
+        group_id=group_id,
     )
 
 
@@ -116,12 +119,12 @@ def _insert_save_routes(
     variant_bits: jax.Array,
     allowed: jax.Array,
     recipient_support: jax.Array,
+    group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Add the accepted five, two, and critical Save meanings.
 
-    Check each Save reason in order. If the group includes an accepted identity
-    for that reason, keep the recipient's supported identities from the same
-    Save class and add a Save Route with that reason flag.
+    Store each accepted Save identity set with its reason flag. The child and
+    recipient filters may narrow it; insertion never reconstructs a meaning.
 
     Args:
         state: Batched state carrying earlier insertions for this clue group.
@@ -132,41 +135,29 @@ def _insert_save_routes(
         allowed: Boolean focus identities belonging to this group, shaped [B,
             25].
         recipient_support: uint32 recipient-frame focus support shaped [B].
+        group_id: Shared clue-group IDs shaped [B].
 
     Returns:
         A new state after five, two, and critical Save insertions in that order.
-        A reason applies if any accepted identity belongs to the group; its
-        stored support is the recipient support intersected with that reason's
-        identity class. Capacity failures remain recorded for outer rollback.
+        Each stored mask is the accepted meaning intersected with this child's
+        recipient support. Capacity failures remain recorded for outer rollback.
     """
     membership = (recipient_support[:, None] & hsm_types.IDENTITY_BITS) != 0
     groups = (
-        (
-            analysis.save.five_save,
-            analysis.save.five_class,
-            hsm_types.SAVE_FIVE_FLAG,
-        ),
-        (
-            analysis.save.two_save,
-            analysis.save.two_class,
-            hsm_types.SAVE_TWO_FLAG,
-        ),
-        (
-            analysis.save.critical_save,
-            analysis.save.critical_class,
-            hsm_types.SAVE_CRITICAL_FLAG,
-        ),
+        (analysis.save.five_save, hsm_types.SAVE_FIVE_FLAG),
+        (analysis.save.two_save, hsm_types.SAVE_TWO_FLAG),
+        (analysis.save.critical_save, hsm_types.SAVE_CRITICAL_FLAG),
     )
-    for accepted_lanes, identity_class, reason_flags in groups:
-        accepted = jnp.any(accepted_lanes & allowed, axis=1)
+    for accepted_lanes, reason_flags in groups:
         state = _insert_identity_route(
             state,
             pre,
-            valid_lanes=membership & identity_class & accepted[:, None],
+            valid_lanes=membership & allowed & accepted_lanes,
             enabled=enabled,
             variant_bits=variant_bits,
             kind=hsm_types.RouteKind.SAVE,
             reason_flags=reason_flags,
+            group_id=group_id,
         )
     return state
 
@@ -212,6 +203,7 @@ def _insert_connection_routes(
     variant_bits: jax.Array,
     identity_filter: jax.Array,
     recipient_support: jax.Array,
+    group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Add the supported connection plans for the focus card.
 
@@ -228,6 +220,7 @@ def _insert_connection_routes(
         variant_bits: uint32 child membership bitsets shaped [B].
         identity_filter: uint32 group focus-identity filters shaped [B].
         recipient_support: uint32 recipient-frame focus support shaped [B].
+        group_id: Shared clue-group IDs shaped [B].
 
     Returns:
         A new state after a bounded JAX loop over connection plans. Each valid
@@ -274,6 +267,7 @@ def _insert_connection_routes(
             prerequisite_kinds=plan.prerequisite_kinds[:, lane],
             prerequisite_owners=plan.prerequisite_owners[:, lane],
             prerequisite_count=plan.prerequisite_count[:, lane],
+            group_id=group_id,
         )
 
     return jax.lax.fori_loop(
@@ -346,12 +340,12 @@ def _insert_focus_routes(
     variant_bits: jax.Array,
     identity_filter: jax.Array,
     recipient_support: jax.Array,
+    group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Add direct Play, connection, and Save meanings for one focus group.
 
-    Check whether the group accepts a direct Play and keep playable recipient
-    identities for that record. Then add its supported connection plans and Save
-    reasons, using the same enabled games and child memberships throughout.
+    Keep accepted direct Play identities for this child, then add accepted
+    connections and Saves with the same clue-group ID and child memberships.
 
     Args:
         state: Batched state carrying this clue group's Good Touch facts.
@@ -361,23 +355,19 @@ def _insert_focus_routes(
         variant_bits: uint32 exact child memberships shaped [B].
         identity_filter: uint32 group focus-identity filters shaped [B].
         recipient_support: uint32 recipient-frame focus support shaped [B].
+        group_id: Shared clue-group IDs shaped [B].
 
     Returns:
         A new state after direct Play, connection, and Save insertions. Direct
-        support uses playable recipient identities when the group accepts a
-        direct meaning; connections and Saves retain their own constraints.
+        support uses accepted identities; connections and Saves retain their
+        own constraints.
         Storage failures are recorded for the selected-update rollback owner.
     """
     allowed = (identity_filter[:, None] & hsm_types.IDENTITY_BITS) != 0
-    playable = (
-        pre.view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
-        == hsm_types.IDENTITY_RANKS
-    )
-    direct_accepted = jnp.any(analysis.direct_play_lanes & allowed, axis=1)
+    # Store exactly the accepted masks; insertion does not interpret the clue.
     direct = (
         ((recipient_support[:, None] & hsm_types.IDENTITY_BITS) != 0)
-        & playable
-        & direct_accepted[:, None]
+        & allowed & analysis.direct_play_lanes
     )
     state = _insert_identity_route(
         state,
@@ -386,6 +376,7 @@ def _insert_focus_routes(
         enabled=enabled,
         variant_bits=variant_bits,
         kind=hsm_types.RouteKind.PLAY,
+        group_id=group_id,
     )
     state = _insert_connection_routes(
         state,
@@ -395,6 +386,7 @@ def _insert_focus_routes(
         variant_bits,
         identity_filter,
         recipient_support,
+        group_id,
     )
     return _insert_save_routes(
         state,
@@ -404,6 +396,7 @@ def _insert_focus_routes(
         variant_bits,
         allowed,
         recipient_support,
+        group_id,
     )
 
 
@@ -416,6 +409,7 @@ def _apply_identity_group(
     touch_identity_masks: jax.Array,
     identity_filter: jax.Array,
     recipient_masks: jax.Array,
+    group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Add the facts and Routes for one accepted focus-identity group.
 
@@ -432,6 +426,7 @@ def _apply_identity_group(
         touch_identity_masks: Validated useful-touch masks shaped [B, H].
         identity_filter: uint32 group focus-identity filters shaped [B].
         recipient_masks: uint32 accepted recipient-hand support shaped [B, H].
+        group_id: Shared clue-group IDs shaped [B].
 
     Returns:
         A new state with useful-touch facts followed by focus Routes. Insertion
@@ -459,6 +454,7 @@ def _apply_identity_group(
         variant_bits,
         identity_filter,
         recipient_support,
+        group_id,
     )
 
 
@@ -598,6 +594,7 @@ def apply_following_clue(
     touch_identity_masks: jax.Array,
     identity_filter: jax.Array,
     recipient_masks: jax.Array,
+    group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Add the stored meanings of one prepared clue child.
 
@@ -615,6 +612,7 @@ def apply_following_clue(
         touch_identity_masks: Validated useful-touch masks shaped [B, H].
         identity_filter: uint32 child focus-identity filters shaped [B].
         recipient_masks: uint32 accepted recipient-hand support shaped [B, H].
+        group_id: Shared clue-group IDs shaped [B].
 
     Returns:
         A new state with enabled active clue meanings merged or inserted into
@@ -630,4 +628,5 @@ def apply_following_clue(
         touch_identity_masks,
         identity_filter,
         recipient_masks,
+        group_id,
     )

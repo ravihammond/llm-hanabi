@@ -27,6 +27,7 @@ NUM_IDENTITIES = 25
 MAX_PREREQUISITES = 4
 MAX_OBSERVER_VARIANTS = 32
 MAX_GOOD_TOUCH_FACTS = 64
+MAX_CONNECTION_LANES = 5
 IDENTITY_INDEX = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
 IDENTITY_BITS = jnp.left_shift(
     jnp.uint32(1), IDENTITY_INDEX.astype(jnp.uint32)
@@ -147,6 +148,7 @@ class HSMState:
         route_variant_bits: Interpretations that use each Route, one bit
             each.
         route_focus_card_id: Focus-card ID for each Route.
+        route_group_id: Shared clue-group ID; -1 means an independent record.
         route_identity_mask: Possible focus identities for each Route.
         route_final_kind: Final meaning, with any Save reasons in separate
             bits.
@@ -176,6 +178,7 @@ class HSMState:
     good_touch_variant_bits: jax.Array
     route_variant_bits: jax.Array
     route_focus_card_id: jax.Array
+    route_group_id: jax.Array
     route_identity_mask: jax.Array
     route_final_kind: jax.Array
     route_candidate_card_ids: jax.Array
@@ -220,6 +223,21 @@ class OwnerGrounding(NamedTuple):
     promise_capacities: jax.Array
     promise_minimums: jax.Array
     stable_promised: jax.Array
+
+
+@struct.dataclass
+class GroundingProgram:
+    """Share retained constraints across temporary matching queries.
+
+    Attributes:
+        state: Original game bank; queries select existing membership bits.
+        physical: Exact hand masks, used only outside each query's hidden hands.
+        unreachable: Publicly unusable identity masks, one per game.
+    """
+
+    state: HSMState
+    physical: jax.Array
+    unreachable: jax.Array
 
 
 @struct.dataclass
@@ -282,6 +300,8 @@ class GroundingContext:
             selected recipient's joint frame.
         owners: All modeled-owner assignments before action expansion, or
             None after the needed assignments have been selected.
+        program: Shared original constraints, never expanded across actions.
+        query_coordinates: Original game/variant indices for each matching row.
     """
 
     subject_domains: jax.Array
@@ -310,6 +330,20 @@ class GroundingContext:
     recipient_promise_minimums: jax.Array
     stable_promised: jax.Array
     owners: OwnerGrounding | None
+    program: GroundingProgram | None = None
+    query_coordinates: jax.Array | None = None
+
+
+class ClueMeaningValidity(NamedTuple):
+    """Distinguish rejected meanings from incomplete conditional proof.
+
+    Attributes:
+        valid: Whether each queried observer retains a complete clue meaning.
+        capacity_overflow: Whether that observer's proof exceeded its bound.
+    """
+
+    valid: jax.Array
+    capacity_overflow: jax.Array
 
 
 @struct.dataclass
@@ -326,8 +360,8 @@ class CluePromiseProjection:
         guards: Allowed identities for observer-hand slots in each candidate
             or kept child interpretation.
         valid: Meaning groups whose cards have a possible joint assignment.
-        identity_filters: Allowed focus identities per meaning group. Views
-            of players other than the recipient use an unrestricted filter.
+        identity_filters: Allowed focus identities per meaning group.
+            Unconditional alternatives share their union in every viewpoint.
         literal_guards: Observer-hand possibilities after applying the clue
             alone.
         literal_feasible: Whether those possibilities allow a complete
@@ -342,6 +376,9 @@ class CluePromiseProjection:
             Touch.
         good_touch_feasible: Whether Good Touch by itself allows an
             assignment.
+        capacity_overflow: Whether a required conditional repair was incomplete.
+        unconditional_masks: Accepted immediate Play and Save identities [N].
+        connection_masks: Accepted identities for each connection plan [N, L].
     """
 
     guards: jax.Array
@@ -355,6 +392,9 @@ class CluePromiseProjection:
     touch_identity_masks: jax.Array
     good_touch_trusted: jax.Array
     good_touch_feasible: jax.Array
+    capacity_overflow: jax.Array
+    unconditional_masks: jax.Array
+    connection_masks: jax.Array
 
 
 @struct.dataclass
@@ -444,6 +484,8 @@ class BeliefProjection:
     checks; it does not save those assignments in HSMState.
 
     Attributes:
+        observer_identity_masks: Stable-card possibilities hiding only the
+            outer observer's hand, for preparing other modeled viewpoints.
         subject_identity_masks: Possible identities from the actor's view,
             indexed by stable card ID.
         grounded_masks: Literal and physical-copy possibilities by
@@ -462,8 +504,10 @@ class BeliefProjection:
         variant_feasible: Whether each saved observer interpretation has a
             complete card assignment.
         grounding: Temporary assignments reused when checking actions.
+        capacity_overflow: Conditional repair exhaustion per observer variant.
     """
 
+    observer_identity_masks: jax.Array
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
     semantic_identity_masks: jax.Array
@@ -474,6 +518,7 @@ class BeliefProjection:
     conditional_finesses: ConditionalFinesseProjection
     variant_feasible: jax.Array
     grounding: GroundingContext
+    capacity_overflow: jax.Array
 
 
 @struct.dataclass
@@ -500,6 +545,8 @@ class SafeProjection:
             absent.
         chop_slots: Lowest occupied, literally unclued slot, or hand size
             when there is none.
+        observer_identity_masks: Stable-card possibilities hiding only the
+            outer observer's hand, before choosing a modeled player.
         subject_identity_masks: Possible identities from the actor's view,
             indexed by stable card ID.
         grounded_masks: Literal and physical-copy possibilities by
@@ -536,6 +583,7 @@ class SafeProjection:
     variant_active: jax.Array
     hand_card_ids: jax.Array
     chop_slots: jax.Array
+    observer_identity_masks: jax.Array
     subject_identity_masks: jax.Array
     grounded_masks: jax.Array
     semantic_identity_masks: jax.Array

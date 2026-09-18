@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
+import psutil
 import pytest
 from websockets.exceptions import (
     ConnectionClosed,
@@ -93,9 +94,7 @@ def test_terminal_startup_failure_cleans_up_its_shell(
         killed.append((pid, sent_signal))
         real_killpg(pid, sent_signal)
 
-    monkeypatch.setattr(
-        browser_terminal.socket, "create_server", fail_to_listen
-    )
+    monkeypatch.setattr(browser_terminal.socket, "create_server", fail_to_listen)
     monkeypatch.setattr(browser_terminal.os, "killpg", record_killpg)
     terminal = browser_terminal.BrowserTerminal(repository_root=tmp_path)
     try:
@@ -483,10 +482,43 @@ def test_large_terminal_input_reaches_the_shell_without_truncation(
     assert b"__LARGE__" in output
 
 
+def _replay_after_output(endpoint: str, marker: bytes) -> bytes:
+    """Wait for shell output before checking its retained replay.
+
+    Args:
+        endpoint: Browser terminal WebSocket endpoint.
+        marker: Byte regular expression matching a complete output record.
+
+    Returns:
+        Transcript replayed by a fresh connection after the marker was observed.
+    """
+    # Scheduling may leave output in either the snapshot or its live continuation.
+    with connect(
+        endpoint, origin="http://127.0.0.1:1212", proxy=None, compression=None
+    ) as connection:
+        output = bytearray(_finish_replay(connection))
+        while re.search(marker, output) is None:
+            message = connection.recv(timeout=2)
+            if isinstance(message, bytes):
+                output.extend(message)
+
+    # The reader writes its transcript before publishing live bytes to the browser.
+    with connect(
+        endpoint, origin="http://127.0.0.1:1212", proxy=None, compression=None
+    ) as connection:
+        return _finish_replay(connection)
+
+
 def test_reload_replays_ansi_and_detached_output_from_the_same_shell(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Retain ANSI output and shell identity across detached execution and reload.
+
+    Args:
+        tmp_path: Isolated working and shell startup directory.
+        monkeypatch: Environment isolation for shell startup files.
+    """
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -507,14 +539,9 @@ def test_reload_replays_ansi_and_detached_output_from_the_same_shell(
                 b"sleep 0.1; printf '__DETACHED__%s|%s\\n' "
                 b"$TERMINAL_RELOAD $$\n"
             )
-        time.sleep(0.2)
-        with connect(
-            descriptor["endpoint"],
-            origin="http://127.0.0.1:1212",
-            proxy=None,
-            compression=None,
-        ) as connection:
-            replay = _finish_replay(connection)
+        replay = _replay_after_output(
+            descriptor["endpoint"], rb"__DETACHED__alive\|[0-9]+\r?\n"
+        )
 
     ansi = b"__ANSI__\x1b[38;2;1;2;3mCOLOR\x1b[0m|"
     assert ansi in replay
@@ -572,6 +599,12 @@ def test_shell_exit_does_not_start_another_shell(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    """Wait for the original shell to exit before testing terminal reuse.
+
+    Args:
+        tmp_path: Isolated working and shell startup directory.
+        monkeypatch: Environment isolation for shell startup files.
+    """
     from hanabi_live.browser_terminal import BrowserTerminal
 
     monkeypatch.setenv("ZDOTDIR", str(tmp_path))
@@ -585,13 +618,18 @@ def test_shell_exit_does_not_start_another_shell(
             compression=None,
         ) as connection:
             _finish_replay(connection)
-            connection.send(b"printf '__EXITING__\\n'; exit\n")
+            connection.send(b"printf '\\001__EXITING__%s\\002' $$; exit\n")
             output = bytearray()
-            while b"__EXITING__" not in output:
+            marker = rb"\x01__EXITING__([0-9]+)\x02"
+            while (exiting := re.search(marker, output)) is None:
                 message = connection.recv(timeout=2)
                 if isinstance(message, bytes):
                     output.extend(message)
-        time.sleep(0.1)
+        # The known child's exit, rather than its echoed command, gates reconnect.
+        try:
+            psutil.Process(int(exiting.group(1))).wait(timeout=2)
+        except psutil.NoSuchProcess:
+            pass
         with connect(
             descriptor["endpoint"],
             origin="http://127.0.0.1:1212",

@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 
 
 def initialize_variants(owner_masks: jax.Array) -> dict[str, jax.Array]:
@@ -169,7 +170,7 @@ def _remap_memberships(
     """
     parents = variant_membership(stored_bits).transpose(0, 2, 1)
     parents = parents[..., : child_bits.shape[1]]
-    propagated = jnp.bitwise_or.reduce(
+    propagated = mask_reductions.union(
         jnp.where(parents, child_bits[:, None, :], jnp.uint32(0)), axis=2
     )
     return (stored_bits & ~selected_bits[:, None]) | propagated
@@ -248,9 +249,9 @@ def _allocate_partition_slots(
             parents must have no feasible children.
 
     Returns:
-        A tuple (membership, writes_target, dropped_slots, capacity_ok).
+        A tuple (membership, child_slots, dropped_slots, capacity_ok).
         membership is uint32 [B, V, G], with one allocated bit per child.
-        writes_target is boolean [B, V, G, W] and maps children to storage.
+        child_slots is int32 [B, V, G], with W marking children without a write.
         dropped_slots is boolean [B, W] and marks selected childless parents.
         capacity_ok is boolean [B]. Failed games have no memberships or writes.
         A parent's first child reuses its slot; later children use free slots,
@@ -286,9 +287,8 @@ def _allocate_partition_slots(
         jnp.left_shift(jnp.uint32(1), child_slots.astype(jnp.uint32)),
         jnp.uint32(0),
     )
-    target = jnp.arange(storage_count, dtype=jnp.int32)
-    writes_target = write[..., None] & (child_slots[..., None] == target)
-    return membership, writes_target, dropped_slots, capacity_ok
+    child_slots = jnp.where(write, child_slots, storage_count)
+    return membership, child_slots, dropped_slots, capacity_ok
 
 
 def split_all_variants_with_membership(
@@ -330,25 +330,25 @@ def split_all_variants_with_membership(
     )
     selected = selected_parents & (outer >= 0)
     feasible = partition_valid & selected[..., None]
-    membership, writes_target, dropped_slots, capacity_ok = (
+    membership, child_slots, dropped_slots, capacity_ok = (
         _allocate_partition_slots(state.variant_outer, selected, feasible)
     )
-    has_write = jnp.any(writes_target, axis=(1, 2))
-    next_outer = jnp.max(
-        jnp.where(writes_target, outer[:, :, None, None], -1), axis=(1, 2)
+    # Allocation assigns at most one child per slot. Write it directly without
+    # expanding every child against every storage slot; inactive writes drop.
+    batch_size, _, _, hand_size = guards.shape
+    batch = jnp.arange(batch_size)[:, None]
+    slots = child_slots.reshape(batch_size, -1)
+    child_outer = jnp.broadcast_to(outer[..., None], child_slots.shape)
+    next_outer = jnp.full_like(state.variant_outer, -1).at[batch, slots].set(
+        child_outer.reshape(batch_size, -1), mode="drop"
     )
-    next_guards = jnp.bitwise_or.reduce(
-        jnp.bitwise_or.reduce(
-            jnp.where(
-                writes_target[..., None], guards[..., None, :], jnp.uint32(0)
-            ),
-            axis=2,
-        ),
-        axis=1,
+    next_guards = jnp.zeros_like(state.variant_guard_masks).at[batch, slots].set(
+        guards.reshape(batch_size, -1, hand_size), mode="drop"
     )
-    child_bits = jnp.bitwise_or.reduce(membership, axis=2)
+    has_write = next_outer >= 0
+    child_bits = mask_reductions.union(membership, axis=2)
     parent_bits = jnp.left_shift(jnp.uint32(1), parents.astype(jnp.uint32))
-    selected_bits = jnp.bitwise_or.reduce(
+    selected_bits = mask_reductions.union(
         jnp.where(selected, parent_bits[None, :], jnp.uint32(0)), axis=1
     )
     replace = capacity_ok[:, None] & (has_write | dropped_slots)
@@ -522,7 +522,7 @@ def merge_variants(
     merged = jnp.any(assigned, axis=2)
     removed = jnp.any(assigned, axis=1)
     contributors = assigned | jnp.eye(variant_limit, dtype=jnp.bool_)[None]
-    guard_unions = jnp.bitwise_or.reduce(
+    guard_unions = mask_reductions.union(
         jnp.where(
             contributors[..., None],
             stored_guards[:, None, :, :],
@@ -535,7 +535,7 @@ def merge_variants(
     bits = jnp.left_shift(
         jnp.uint32(1), jnp.arange(variant_limit, dtype=jnp.uint32)
     )
-    keep_bits = jnp.bitwise_or.reduce(
+    keep_bits = mask_reductions.union(
         jnp.where(keep, bits[None, :], jnp.uint32(0)), axis=1
     )
     keep = jnp.pad(
@@ -585,7 +585,7 @@ def retain_variants(
         jnp.uint32(1),
         jnp.arange(hsm_types.MAX_OBSERVER_VARIANTS, dtype=jnp.uint32),
     )
-    keep_bits = jnp.bitwise_or.reduce(
+    keep_bits = mask_reductions.union(
         jnp.where(full_keep, bits[None, :], jnp.uint32(0)), axis=1
     )
     return state.replace(

@@ -4,8 +4,10 @@ import os
 import sys
 
 from .configuration import ProfilerConfig, parse_args
+from .compiler_configuration import configure_compiler
 from .client import SOCKET_ENVIRONMENT, request_report
 from .output import publish, validate_capture_destination, write_capture
+from .performance import mark_command_start
 
 
 def run_capture(config: ProfilerConfig) -> int:
@@ -24,10 +26,13 @@ def run_capture(config: ProfilerConfig) -> int:
     # Reject unsuitable paths before loading or running the semantic engine.
     if config.json_output is not None:
         validate_capture_destination(config.json_output)
-    from obl.obl_train.conventions.h_group.profiler.capture import capture_game
+    from .cache_diagnostics import compilation_diagnostics
 
     # Calculation finishes before saving to approved storage or an export path.
-    return write_capture(capture_game(config), config.json_output)
+    with compilation_diagnostics():
+        from obl.obl_train.conventions.h_group.profiler.capture import capture_game
+
+        return write_capture(capture_game(config), config.json_output)
 
 
 def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
@@ -39,8 +44,11 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
     Returns:
         The selected workload's process exit status.
     """
+    # Readiness includes parsing and lazy runtime imports in the calculating process.
+    mark_command_start()
     # Capture is a standalone request even when a live inspection worker exists.
     config = parse_args(argv)
+    configure_compiler()
     if config.capture_game:
         return run_capture(config)
     if config.serve:
@@ -56,9 +64,13 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
         )
         status = publish(request_report(config, address), config.json_output)
     else:
-        from obl.obl_train.conventions.h_group.profiler.command import run
+        from .cache_diagnostics import compilation_diagnostics
 
-        status = run(config)
+        # Observe real cache events only in the process performing calculation.
+        with compilation_diagnostics():
+            from obl.obl_train.conventions.h_group.profiler.command import run
+
+            status = run(config)
 
     # Print outside the finished panels so the same game can be copied directly.
     if config.inspect_boundary and status == 0:

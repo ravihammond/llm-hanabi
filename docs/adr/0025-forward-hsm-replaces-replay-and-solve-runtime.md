@@ -36,7 +36,8 @@ explicit signal if bounded state cannot represent the update.
 `HSMState` stores bounded current card IDs, observer variants, Good Touch facts,
 Routes, a public Early Game bit per game, and Capacity Overflow. Literal
 knowledge and current board facts are projected from authority. No replay
-history or search exists in the runtime HSM.
+history or persistent search state exists in the runtime HSM. Temporary repair
+of conditional Clue Groups has the narrow allowance described below.
 
 The HSM has three operations:
 
@@ -99,6 +100,46 @@ semantic-parity verification. Tests and offline validation own those proofs.
 The profiler may traverse a real prefix to reconstruct current state, but the
 HSM never stores or searches that history.
 
+## Conditional established Play repair
+
+Recipient meanings can include a delayed focus identity only when an earlier
+established Play supplies its matching prerequisite identity. Independent card
+masks lose this relationship: two individually possible clue groups may demand
+different identities from the same connector and have no joint explanation.
+
+The shared promise compiler may therefore traverse a fixed-capacity set of
+temporary combinations of retained Clue Group alternatives. Each complete
+combination selects one compatible alternative per conditional group, keeps its
+focus restriction paired with every remaining prerequisite, and reuses the
+existing capacitated matching repair. Candidate choices refer only to original
+eligible Stable Card IDs. All prerequisite stages and candidate dimensions
+remain represented. Unconditional alternatives retain their inexpensive union.
+The same pairing applies to supported Prompt suppliers: a recipient-possible
+focus cannot impose its Prompt requirement in an owner frame where that focus
+identity is impossible. This reuses the existing Prompt supplier constraints
+and candidate order without adding a convention or response obligation.
+
+Semantic Support is the union of support from complete feasible combinations
+that satisfy every retained group jointly. Later literal clues, observer guards,
+prospective promises, collective identity proofs, and omitted-target redundancy
+comparisons must use the same relationships. Independently repairing each group
+and unioning its marginals does not establish joint support. A representative
+matching is a reusable repair seed, not a replacement for those relationships.
+
+These choices describe retained Route alternatives, not assignments of hidden
+Physical Card Identities. They are transient and cannot create Observer
+Variants, hypothetical transitions, replay history, a separate belief engine,
+or persistent search state. Exhausting the combination capacity reports Capacity
+Overflow and must not publish or commit partial support as complete. The
+training classifier, selected advancement, owner-frame projection, and profiler
+consume the same machinery; presentation performs no additional inference.
+
+Recipient possibilities remain separate from giver proof. In particular, a
+possibly matching established card in the giver's own hand cannot establish
+Follow unless the giver's knowledge guarantees the required support or an
+independent valid meaning justifies the clue. Accepting recipient alternatives
+does not waive existing giver evidence or create new Prompt/Finesse obligations.
+
 ## Consequences
 
 Selected-action training carries only environment state plus bounded
@@ -108,7 +149,8 @@ Violation, and overflow metrics. RCPO consumes the violation mask.
 Boundary inspection advances its supplied prefix as real transitions, then
 makes one `[1,A]` call. ADR 0026 amends the original masks-only report wording
 to permit profiler-only explanation evidence retained from that same forward
-classification. It still contains no search or explanation solve.
+classification. It adds no explanation solve; any conditional repair is the
+same bounded semantic calculation described above.
 
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.

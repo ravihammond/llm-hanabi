@@ -244,7 +244,7 @@ def conditioned_frames(
         state, grid, literal, raw, trash, omitted_card_ids, modeled_owners
     )
     responses = conditional_finesse.project_pending(
-        state, grid, domains, physical_domains
+        state, grid, domains, physical_domains, omitted_card_ids
     )
     local, frame_promised, stable_promised = _frame_promises(
         state, raw, responses, omitted_card_ids

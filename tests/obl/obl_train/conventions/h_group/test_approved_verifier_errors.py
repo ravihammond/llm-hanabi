@@ -11,8 +11,15 @@ from tests.obl.obl_train.conventions.h_group import (
 )
 
 
+@pytest.fixture(autouse=True)
+def memory_game_files(tmp_path, monkeypatch):
+    """Run approved-file fixtures without creating or modifying JSON files."""
+    cases.install_memory_game_files(monkeypatch, tmp_path)
+
+
 def test_replay_failure_preserves_earlier_mismatches_and_continues(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     """Report an earlier changed belief and a later illegal action independently.
 
@@ -20,7 +27,7 @@ def test_replay_failure_preserves_earlier_mismatches_and_continues(
         tmp_path: Temporary documents standing in for reviewed games.
         monkeypatch: Replace only the shared runtime generation dependency.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # The first boundary differs before a later action makes this game unreplayable.
     calls = cases.install_fake_replay(monkeypatch)
@@ -45,7 +52,9 @@ def test_replay_failure_preserves_earlier_mismatches_and_continues(
 
 @pytest.mark.parametrize("problem", ("malformed", "missing_boundary"))
 def test_invalid_expectations_fail_without_skipping_the_next_game(
-    tmp_path, monkeypatch, problem: str,
+    tmp_path,
+    monkeypatch,
+    problem: str,
 ) -> None:
     """Reject malformed or incomplete approval data and keep running the suite.
 
@@ -54,7 +63,7 @@ def test_invalid_expectations_fail_without_skipping_the_next_game(
         monkeypatch: Replace the shared replay dependency only.
         problem: Whether the first file is invalid JSON or lacks its boundary.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # Keep a valid following game so continuation is observable in either case.
     cases.install_fake_replay(monkeypatch)
@@ -78,14 +87,16 @@ def test_invalid_expectations_fail_without_skipping_the_next_game(
     assert failed.read_bytes() == before
 
 
-def test_verbose_replay_error_explains_failure_and_continues(tmp_path, monkeypatch) -> None:
+def test_verbose_replay_error_explains_failure_and_continues(
+    tmp_path, monkeypatch
+) -> None:
     """Include useful failure details while a later game still succeeds.
 
     Args:
         tmp_path: Temporary game files for an operational-error scenario.
         monkeypatch: Replace only the replay generation dependency.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # A valid opening is followed by a deliberate error at the runtime boundary.
     cases.install_fake_replay(monkeypatch)
@@ -103,7 +114,8 @@ def test_verbose_replay_error_explains_failure_and_continues(tmp_path, monkeypat
 
 
 def test_trajectories_share_a_runtime_without_creating_or_changing_files(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     """Replay both branches of one seed using one cached generation runtime.
 
@@ -111,7 +123,7 @@ def test_trajectories_share_a_runtime_without_creating_or_changing_files(
         tmp_path: Temporary directory holding two independent approved branches.
         monkeypatch: Observe construction through the replay dependency seam.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # Divergent legal histories keep their own expectations and canonical names.
     calls = cases.install_fake_replay(monkeypatch)
@@ -124,19 +136,21 @@ def test_trajectories_share_a_runtime_without_creating_or_changing_files(
     assert verify.run_suite(tmp_path, stream=output) == 0
     text = output.getvalue()
     assert f"PASS  {first.name}" in text and f"PASS  {second.name}" in text
-    assert "2 passed" in text and "0 mismatches" in text
+    assert "2 passed" in text and "0 differences" in text
     assert calls == [(2, 0)]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
-def test_semantic_mismatches_continue_through_later_boundaries_and_games(tmp_path, monkeypatch):
+def test_semantic_mismatches_continue_through_later_boundaries_and_games(
+    tmp_path, monkeypatch
+):
     """Report both an opening regression and a later regression before moving on.
 
     Args:
         tmp_path: Temporary approved-document directory.
         monkeypatch: Replace only the shared generation dependency.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # The first mismatch must not stop replay before the last approved boundary.
     cases.install_fake_replay(monkeypatch)
@@ -151,7 +165,7 @@ def test_semantic_mismatches_continue_through_later_boundaries_and_games(tmp_pat
     output = io.StringIO()
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
-    assert "boundary 0" in text and "boundary 2" in text
+    assert "Boundary 0" in text and "Boundary 2" in text
     assert "grounded" in text and "meanings.play" in text
     assert f"PASS  {healthy.name}" in text
-    assert "1 passed · 1 failed · 2 mismatches" in text
+    assert "1 passed · 1 failed · 2 differences" in text

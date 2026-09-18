@@ -1,43 +1,59 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Skip previously impossible matching rows while retaining full result shapes."""
+"""Repair feasible matching rows in bounded batches without losing capacity."""
 
 from __future__ import annotations
+
+import functools
 
 import jax
 import jax.numpy as jnp
 
+# Bound matcher scratch independently of the number of retained observer rows.
+_REPAIR_BATCH_SIZE = 8
 
-def _repair_compact(repair, problems, feasible, matching, failed, width):
-    """Repair the retained rows and restore their original batch positions.
+
+def _repair_batch(
+    batch, result, *, repair, problems, feasible, matching, indices, width
+):
+    """Gather one bounded group and return its results to their original rows.
 
     Args:
+        batch: Current batch number in the feasible-row schedule.
+        result: Full-shaped results accumulated from earlier batches.
         repair: Existing full-frame repair callable.
         problems: Matching constraints with a leading frame axis.
         feasible: Previous frame feasibility flags [F].
         matching: Previous card assignments [F, N].
-        failed: Full-shaped result containing the established failure sentinels.
-        width: Static row capacity containing every previously feasible frame.
+        indices: Feasible row IDs followed by out-of-range padding IDs.
+        width: Static maximum number of rows repaired together.
 
     Returns:
-        Full-shaped repair results, with skipped impossible rows unchanged.
+        Full-shaped results with this batch restored and padding discarded.
     """
-    # Gather every possible frame before any padded rows, keeping their order.
-    indices = jnp.argsort(~feasible, stable=True)[:width]
-    packed = jax.tree.map(
-        lambda value: value[indices], (problems, feasible, matching)
+    # Clip reads only; padded writes must never replace the last real row.
+    frames = feasible.shape[0]
+    offsets = batch * width + jnp.arange(width, dtype=jnp.int32)
+    row_ids = jnp.take(indices, offsets, mode="fill", fill_value=frames)
+    read_ids = jnp.minimum(row_ids, frames - 1)
+    batch_problems, batch_feasible, batch_matching = jax.tree.map(
+        lambda value: value[read_ids], (problems, feasible, matching)
     )
-    result = repair(*packed)
+    repaired = repair(
+        batch_problems, batch_feasible & (row_ids < frames), batch_matching
+    )
 
-    # Only these original positions can gain support; all other rows stay failed.
+    # Only original feasible rows can gain support; all other rows stay failed.
     return jax.tree.map(
-        lambda empty, value: empty.at[indices].set(value), failed, result
+        lambda current, value: current.at[row_ids].set(value, mode="drop"),
+        result,
+        repaired,
     )
 
 
 def repair_frames(repair, problems, feasible, matching, failed):
-    """Use a smaller matching batch when all possible rows fit inside it.
+    """Visit every possible row through one bounded matching workspace.
 
     Args:
         repair: Existing full-frame repair callable with its static options set.
@@ -47,20 +63,25 @@ def repair_frames(repair, problems, feasible, matching, failed):
         failed: Full-shaped result containing the established failure sentinels.
 
     Returns:
-        Exact full-shaped results from compact repair or the original full path.
-        Empty-card and very small batches keep the original path unchanged.
+        Exact full-shaped results without a separate full-width matcher branch.
+        Empty-card and already bounded batches keep their direct repair path.
     """
     # Empty-card results have their own contract; small batches need no packing.
     frames, cards = problems.domains.shape
-    if cards == 0 or frames < 4:
+    if cards == 0 or frames <= _REPAIR_BATCH_SIZE:
         return repair(problems, feasible, matching)
 
-    # Reserve a power-of-two batch up to half size, leaving room for new rows.
-    width = 1 << ((frames // 2).bit_length() - 1)
-    return jax.lax.cond(
-        jnp.count_nonzero(feasible) <= width,
-        lambda: _repair_compact(
-            repair, problems, feasible, matching, failed, width
-        ),
-        lambda: repair(problems, feasible, matching),
+    # Pack row IDs, not input banks, and visit every feasible row in stable order.
+    indices = jnp.nonzero(feasible, size=frames, fill_value=frames)[0]
+    count = jnp.count_nonzero(feasible)
+    batches = (count + _REPAIR_BATCH_SIZE - 1) // _REPAIR_BATCH_SIZE
+    visit = functools.partial(
+        _repair_batch,
+        repair=repair,
+        problems=problems,
+        feasible=feasible,
+        matching=matching,
+        indices=indices,
+        width=_REPAIR_BATCH_SIZE,
     )
+    return jax.lax.fori_loop(0, batches, visit, failed)

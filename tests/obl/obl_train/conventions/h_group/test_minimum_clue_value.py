@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from llm_hanabi.hsm_profiler import configuration
+from obl.obl_train.hsm_profiler import configuration
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types

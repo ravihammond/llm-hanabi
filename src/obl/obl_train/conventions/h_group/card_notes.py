@@ -16,511 +16,86 @@ import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import hsm_types
-from obl.obl_train.conventions.h_group import observer_state
-from obl.obl_train.conventions.h_group import promise_constraints
+from obl.obl_train.conventions.h_group import promise_ledger
+from obl.obl_train.conventions.h_group import promise_records
 from obl.obl_train.conventions.h_group import route_projection
-from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import trash_semantics
-
-
-def _empty_promises(
-    state: hsm_types.HSMState, variant_limit: int
-) -> hsm_types.PromiseProjection:
-    """Create empty promise arrays for the current hands.
-
-    Give each occupied card all possible identities and each absent slot an
-    empty identity set. Start with no promised useful cards, note reasons, ready
-    Plays, or required useful-copy counts, and repeat these arrays for the
-    requested observer variants.
-
-    Args:
-        state: Current Stable Card IDs shaped [B, P, H].
-        variant_limit: Number V of observer rows to allocate.
-
-    Returns:
-        A PromiseProjection with card fields [B, V, P, H], full domains for
-        present cards, zero domains for absent cards, and no retained promises.
-    """
-    shape = (
-        state.hand_card_ids.shape[0],
-        variant_limit,
-    ) + state.hand_card_ids.shape[1:]
-    live = jnp.broadcast_to(state.hand_card_ids[:, None] >= 0, shape)
-    return hsm_types.PromiseProjection(
-        local_masks=jnp.where(
-            live, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0)
-        ),
-        promised=jnp.zeros(shape, dtype=jnp.bool_),
-        prompt_eligible_masks=jnp.full(
-            shape, hsm_types.FULL_IDENTITY_MASK, dtype=jnp.uint32
-        ),
-        promise_minimums=jnp.zeros(
-            shape[:2] + (hsm_types.NUM_IDENTITIES,), dtype=jnp.int8
-        ),
-        reason_masks=jnp.zeros(
-            shape + (hsm_types.NUM_CARD_NOTES,), dtype=jnp.uint32
-        ),
-        play_ready_masks=jnp.zeros(shape, dtype=jnp.uint32),
-    )
-
-
-def _apply_records(
-    projection: hsm_types.PromiseProjection,
-    hand_card_ids: jax.Array,
-    memberships: jax.Array,
-    card_ids: jax.Array,
-    identity_masks: jax.Array,
-    reason_lanes: jax.Array,
-    ready: jax.Array,
-    omitted_card_ids: jax.Array | None = None,
-) -> hsm_types.PromiseProjection:
-    """Apply stored card meanings to the matching hand slots.
-
-    Visit each record, find its card in the current hands, and apply it only to
-    the observer variants listed in that record. Narrow the card's identities,
-    add its note reasons, and mark ready Plays. Skip records for an omitted
-    target card.
-
-    Args:
-        projection: Existing promise projection with hand fields [B, V, P, H].
-        hand_card_ids: Current Stable Card IDs shaped [B, P, H].
-        memberships: Applicable record memberships shaped [B, V, R].
-        card_ids: Referenced Stable Card IDs shaped [B, R].
-        identity_masks: Record identity restrictions shaped [B, R].
-        reason_lanes: Boolean note-kind membership shaped [B, R, N].
-        ready: Whether each record supplies immediate Play readiness, [B, R].
-        omitted_card_ids: Optional Stable Card ID per game whose records are
-            excluded from this projection.
-
-    Returns:
-        A new PromiseProjection with applicable domains intersected and promise,
-        note, and ready masks accumulated; unrelated fields retain their values.
-    """
-    hands = hand_card_ids[:, None]
-
-    def apply(
-        row: int, current: hsm_types.PromiseProjection
-    ) -> hsm_types.PromiseProjection:
-        """Apply the current stored record to matching cards.
-
-        Match the record's Stable Card ID to the hand arrays, leaving out the
-        omitted target when supplied. For matching variants, intersect the
-        allowed identities and add the useful-card flag, note reasons, and ready
-        Play identities to the carried result.
-
-        Args:
-            row: Scalar retained-record index.
-            current: Accumulated PromiseProjection on the captured hand
-                coordinates.
-
-        Returns:
-            A new projection including this record's applicable identities and
-            reasons.
-        """
-        matches = hands == card_ids[:, row, None, None, None]
-        if omitted_card_ids is not None:
-            matches &= hands != omitted_card_ids[:, None, None, None]
-        applies = memberships[:, :, row, None, None] & matches
-        mask = identity_masks[:, row, None, None, None]
-        local = current.local_masks & jnp.where(
-            applies, mask, hsm_types.FULL_IDENTITY_MASK
-        )
-        contribution = jnp.where(
-            applies[..., None] & reason_lanes[:, row, None, None, None, :],
-            mask[..., None],
-            jnp.uint32(0),
-        )
-        ready_mask = jnp.where(
-            applies & ready[:, row, None, None, None], mask, jnp.uint32(0)
-        )
-        return hsm_types.PromiseProjection(
-            local,
-            current.promised | applies,
-            current.prompt_eligible_masks,
-            current.promise_minimums,
-            current.reason_masks | contribution,
-            current.play_ready_masks | ready_mask,
-        )
-
-    return jax.lax.fori_loop(0, card_ids.shape[1], apply, projection)
-
-
-def _route_reason_lanes(kind: jax.Array, save_reasons: jax.Array) -> jax.Array:
-    """Choose the card-note kinds named by each Route.
-
-    Map Play, Prompt, and Finesse to their corresponding note kinds. For a Save,
-    read its reason flags and select the five, two, or critical Save notes that
-    those flags name.
-
-    Args:
-        kind: RouteKind values with arbitrary leading record coordinates.
-        save_reasons: Packed Save reason flags on the same coordinates.
-
-    Returns:
-        Boolean membership with an appended CardNoteKind axis. Save records may
-        contribute several Save lanes; unsupported kinds contribute no lanes.
-    """
-    lanes = jnp.arange(hsm_types.NUM_CARD_NOTES, dtype=jnp.int8)
-    note_kind = jnp.where(
-        kind[..., None] == int(hsm_types.RouteKind.PLAY),
-        lanes == int(hsm_types.CardNoteKind.PLAY),
-        jnp.where(
-            kind[..., None] == int(hsm_types.RouteKind.PROMPT),
-            lanes == int(hsm_types.CardNoteKind.PROMPT),
-            jnp.where(
-                kind[..., None] == int(hsm_types.RouteKind.FINESSE),
-                lanes == int(hsm_types.CardNoteKind.FINESSE),
-                False,
-            ),
-        ),
-    )
-    save = kind[..., None] == int(hsm_types.RouteKind.SAVE)
-    note_kind |= (
-        save
-        & (lanes == int(hsm_types.CardNoteKind.FIVE_SAVE))
-        & (save_reasons[..., None] & hsm_types.SAVE_FIVE_FLAG != 0)
-    )
-    note_kind |= (
-        save
-        & (lanes == int(hsm_types.CardNoteKind.TWO_SAVE))
-        & (save_reasons[..., None] & hsm_types.SAVE_TWO_FLAG != 0)
-    )
-    note_kind |= (
-        save
-        & (lanes == int(hsm_types.CardNoteKind.CRITICAL_SAVE))
-        & (save_reasons[..., None] & hsm_types.SAVE_CRITICAL_FLAG != 0)
-    )
-    return note_kind
-
-
-def _route_focus_promises(
-    state: hsm_types.HSMState,
-    membership: jax.Array,
-    projection: hsm_types.PromiseProjection,
-    omitted_card_ids: jax.Array | None = None,
-) -> hsm_types.PromiseProjection:
-    """Add each Route's final meaning to its focus card.
-
-    Read the final Play or Save kind and its reason flags, then apply the
-    Route's identity mask to the focus in its listed variants. Mark a Play as
-    ready only when that Route has no remaining prerequisites.
-
-    Args:
-        state: Current focus cards, identity restrictions, and Route cursors.
-        membership: Applicable Route memberships shaped [B, V, R].
-        projection: Existing PromiseProjection with hand fields [B, V, P, H].
-        omitted_card_ids: Optional Stable Card ID per game whose own notes to
-            omit.
-
-    Returns:
-        A new projection with focus promises and reasons. Only a final Play
-        whose prerequisites are complete contributes immediate Play readiness.
-    """
-    kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
-    waiting = state.route_cursor < state.route_prerequisite_count
-    lanes = _route_reason_lanes(kind, state.route_final_kind)
-    return _apply_records(
-        projection,
-        state.hand_card_ids,
-        membership,
-        state.route_focus_card_id,
-        state.route_identity_mask,
-        lanes,
-        ~waiting & (kind == int(hsm_types.RouteKind.PLAY)),
-        omitted_card_ids,
-    )
-
-
-def _stage_candidate(state: hsm_types.HSMState, position: int) -> jax.Array:
-    """Read the current candidate card for a prerequisite.
-
-    Select the candidate list for the requested prerequisite position. Read each
-    Route's saved candidate index, clip it to the list bounds, and return the
-    card at that index.
-
-    Args:
-        state: Current Route candidate arrays and stored candidate indices.
-        position: Scalar prerequisite index shared across Routes.
-
-    Returns:
-        Stable Card IDs shaped [B, R], with -1 when the selected stored slot is
-        empty. This helper does not determine semantic candidate support.
-    """
-    candidates = state.route_candidate_card_ids[:, :, position]
-    index = state.route_candidate_indices[:, :, position]
-    return jnp.take_along_axis(
-        candidates,
-        jnp.clip(index, 0, candidates.shape[2] - 1)[..., None],
-        axis=2,
-    )[..., 0]
-
-
-def _supplier_frame(
-    state: hsm_types.HSMState,
-    memberships: jax.Array,
-    position: int,
-    omitted_card_ids: jax.Array | None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array | None]:
-    """Gather the cards and remaining candidates for a prerequisite.
-
-    Read the requested stage's candidate lists, counts, and current indices.
-    Mark candidates that have not been passed over, repeat the current hands
-    across observer variants, and repeat any omitted target ID on the same game
-    and variant axes.
-
-    Args:
-        state: Current hands and Route candidates.
-        memberships: Variant membership shaped [B, V, R], supplying variant
-            width.
-        position: Scalar prerequisite index shared across Routes.
-        omitted_card_ids: Optional target Stable Card ID per game.
-
-    Returns:
-        A tuple (cards, retained, frame_cards, targets). Candidate IDs and
-        retained flags are [B, R, H]; flattened hand IDs are [B, V, P*H];
-        targets are [B, V], or None when no target is omitted.
-    """
-    hands = state.hand_card_ids
-    cards = state.route_candidate_card_ids[:, :, position]
-    indices = state.route_candidate_indices[:, :, position]
-    counts = state.route_candidate_counts[:, :, position]
-    candidate_axis = jnp.arange(cards.shape[2], dtype=jnp.int8)
-    omitted_targets = (
-        None
-        if omitted_card_ids is None
-        else jnp.broadcast_to(omitted_card_ids[:, None], memberships.shape[:2])
-    )
-    frame_cards = jnp.broadcast_to(
-        hands.reshape(hands.shape[0], 1, -1),
-        (
-            hands.shape[0],
-            memberships.shape[1],
-            hands.shape[1] * hands.shape[2],
-        ),
-    )
-
-    retained = (candidate_axis >= indices[..., None]) & (
-        candidate_axis < counts[..., None]
-    )
-    return cards, retained, frame_cards, omitted_targets
-
-
-def _apply_supplier_records(
-    state: hsm_types.HSMState,
-    memberships: jax.Array,
-    stage_active: jax.Array,
-    position: int,
-    projection: hsm_types.PromiseProjection,
-    omitted_card_ids: jax.Array | None = None,
-) -> hsm_types.PromiseProjection:
-    """Apply each Route's supplier requirement at one stage.
-
-    Read the remaining candidates for the stage, then visit each stored Route.
-    For its active observer memberships, apply the shared Prompt or established
-    Play rule to the useful-card flags, eligible identities, and required copy
-    counts.
-
-    Args:
-        state: Current Route prerequisite roles, candidates, and identities.
-        memberships: Applicable Route memberships shaped [B, V, R].
-        stage_active: Remaining-stage flags shaped [B, R].
-        position: Scalar prerequisite index shared across Routes.
-        projection: Existing PromiseProjection with hand fields [B, V, P, H].
-        omitted_card_ids: Optional target Stable Card ID per game.
-
-    Returns:
-        A new projection with supplier promise flags, eligible identity masks,
-        and lower bounds updated; candidate alternatives stay disjunctive.
-    """
-    cards, retained, frame_cards, omitted_targets = _supplier_frame(
-        state, memberships, position, omitted_card_ids
-    )
-
-    def apply(
-        row: int, current: hsm_types.PromiseProjection
-    ) -> hsm_types.PromiseProjection:
-        """Add one Route's supplier rule to the carried promises.
-
-        Repeat this Route's remaining candidates across variants and select the
-        memberships where its stage still applies. Call the shared supplier
-        rule, then reshape the updated card flags and identity masks back to the
-        hand layout.
-
-        Args:
-            row: Scalar stored-Route index.
-            current: Accumulated PromiseProjection on the captured hand
-                coordinates.
-
-        Returns:
-            A new projection with this group's promise, eligibility, and count
-            bounds.
-        """
-        candidate_cards = jnp.broadcast_to(
-            cards[:, row, None],
-            (cards.shape[0], memberships.shape[1], cards.shape[2]),
-        )
-        candidate_valid = jnp.broadcast_to(
-            retained[:, row, None], candidate_cards.shape
-        )
-        active = memberships[:, :, row] & stage_active[:, row, None]
-        required = state.route_prerequisite_identity_masks[:, row, position]
-        promised, eligible, minimums, _ = (
-            promise_constraints.apply_supplier_group(
-                current.promised.reshape(frame_cards.shape),
-                current.prompt_eligible_masks.reshape(frame_cards.shape),
-                current.promise_minimums,
-                frame_cards,
-                candidate_cards,
-                candidate_valid,
-                jnp.broadcast_to(required[:, None], active.shape),
-                active,
-                kinds=state.route_prerequisite_kinds[:, row, position, None],
-                omitted_card_ids=omitted_targets,
-            )
-        )
-        return current.replace(
-            promised=promised.reshape(current.promised.shape),
-            prompt_eligible_masks=eligible.reshape(
-                current.prompt_eligible_masks.shape
-            ),
-            promise_minimums=minimums,
-        )
-
-    return jax.lax.fori_loop(0, cards.shape[1], apply, projection)
-
-
-def _route_prerequisite_promises(
-    state: hsm_types.HSMState,
-    membership: jax.Array,
-    projection: hsm_types.PromiseProjection,
-    omitted_card_ids: jax.Array | None = None,
-) -> hsm_types.PromiseProjection:
-    """Add the requirements of every unfinished Route stage.
-
-    Visit each prerequisite position. Apply a Finesse's required identities to
-    its current candidate, showing a Finesse note only for the current stage.
-    Then apply the Prompt or established Play supplier rules for the remaining
-    stage.
-
-    Args:
-        state: Current Route cursors, candidates, identities, and roles.
-        membership: Applicable Route memberships shaped [B, V, R].
-        projection: Existing PromiseProjection with hand fields [B, V, P, H].
-        omitted_card_ids: Optional target Stable Card ID per game.
-
-    Returns:
-        A new projection after every remaining prerequisite position. Waiting
-        Finesse restrictions are retained, while Finesse note reasons require
-        the current stage; supplier groups retain their disjunctive constraints.
-    """
-    positions = jnp.arange(
-        state.route_candidate_indices.shape[2], dtype=jnp.int8
-    )
-
-    def apply(
-        position: int, current: hsm_types.PromiseProjection
-    ) -> hsm_types.PromiseProjection:
-        """Apply Finesse and supplier rules for one prerequisite position.
-
-        Find the Routes that still need this stage and read its kind. Add the
-        Finesse card restriction and any current-stage Finesse note, then update
-        the supplier groups for the same stage and return the new promise
-        arrays.
-
-        Args:
-            position: Scalar prerequisite index visited by the fixed-bound loop.
-            current: Accumulated PromiseProjection for the captured state.
-
-        Returns:
-            A new projection including applicable constraints at this position.
-        """
-        remaining = route_state.remaining_prerequisites(state)[:, :, position]
-        kind = state.route_prerequisite_kinds[:, :, position]
-        finesse = remaining & (kind == int(hsm_types.RouteKind.FINESSE))
-        current_stage = position == state.route_cursor
-        lanes = jnp.broadcast_to(
-            jnp.arange(hsm_types.NUM_CARD_NOTES)
-            == int(hsm_types.CardNoteKind.FINESSE),
-            kind.shape + (hsm_types.NUM_CARD_NOTES,),
-        )
-        current = _apply_records(
-            current,
-            state.hand_card_ids,
-            membership & finesse[:, None],
-            _stage_candidate(state, position),
-            state.route_prerequisite_identity_masks[:, :, position],
-            lanes & current_stage[..., None],
-            jnp.zeros_like(kind, dtype=jnp.bool_),
-            omitted_card_ids,
-        )
-        return _apply_supplier_records(
-            state, membership, remaining, position, current, omitted_card_ids
-        )
-
-    return jax.lax.fori_loop(0, positions.shape[0], apply, projection)
 
 
 def compile_promises(
     state: hsm_types.HSMState,
     variant_limit: int,
     omitted_card_ids: jax.Array | None = None,
+    *,
+    defer_conditional: bool = True,
 ) -> hsm_types.PromiseProjection:
-    """Collect the card restrictions from Good Touch facts and Routes.
-
-    Start with empty promise arrays, apply the stored Good Touch records, then
-    add Route focus and prerequisite meanings. Finally, restrict promised useful
-    cards to their eligible supplier identities. The state and its stored
-    records are not changed.
+    """Collect stored card restrictions through the shared promise ledger.
 
     Args:
-        state: Current hands, Good Touch facts, Route memberships, and cursors.
-        variant_limit: Number V of leading observer variants to include.
-        omitted_card_ids: Optional Stable Card ID per game whose own meanings
-            are omitted; negative IDs select no present target.
+        state: Current hands, retained records, memberships, and Route cursors.
+        variant_limit: Number of leading observer variants to include.
+        omitted_card_ids: Optional Stable Card target per game.
+        defer_conditional: Whether grouped prerequisites await complete choices.
 
     Returns:
-        A PromiseProjection with hand fields [B, V, P, H], note reasons [B, V,
-        P, H, N], and useful-copy lower bounds [B, V, 25]. Omitting a target
-        also removes a supplier-group lower bound containing that target while
-        retaining other suppliers' usefulness. Guards are applied later.
+        Exact direct meanings and useful-copy constraints for this query.
     """
-    projection = _empty_promises(state, variant_limit)
-    fact_membership = observer_state.variant_membership(
-        state.good_touch_variant_bits, variant_limit
+    # Ordinary and omitted queries share the same record interpretation.
+    ledger = promise_ledger.build_ledger(
+        state, variant_limit, defer_conditional=defer_conditional
     )
-    fact_lanes = jnp.arange(hsm_types.NUM_CARD_NOTES) == int(
-        hsm_types.CardNoteKind.GOOD_TOUCH
+    return promise_ledger.derive_promises(ledger, omitted_card_ids)
+
+
+def retain_supported_focus_notes(state, projection, focus_masks):
+    """Keep a focus meaning only when its own Route has a joint explanation.
+
+    Args:
+        state: Current stable focuses, final meanings, and Route cursors.
+        projection: Compiled notes with hand coordinates [B, V, P, H].
+        focus_masks: Route identities from each focus owner's frame [B, V, R].
+
+    Returns:
+        PromiseProjection with supported focus notes and immediate readiness.
+    """
+    # Save support and Play support stay separate even when their identities
+    # overlap; one surviving branch cannot revive another branch's note.
+    lanes = jnp.arange(hsm_types.NUM_CARD_NOTES)
+    focus_lanes = (lanes == int(hsm_types.CardNoteKind.PLAY)) | (
+        (lanes >= int(hsm_types.CardNoteKind.FIVE_SAVE))
+        & (lanes <= int(hsm_types.CardNoteKind.CRITICAL_SAVE))
     )
-    fact_lanes = jnp.broadcast_to(
-        fact_lanes, state.good_touch_card_id.shape + (hsm_types.NUM_CARD_NOTES,)
-    )
-    projection = _apply_records(
-        projection,
-        state.hand_card_ids,
-        fact_membership,
-        state.good_touch_card_id,
-        state.good_touch_identity_mask,
-        fact_lanes,
-        jnp.zeros_like(state.good_touch_card_id, dtype=jnp.bool_),
-        omitted_card_ids,
-    )
-    route_membership = observer_state.variant_membership(
-        state.route_variant_bits, variant_limit
-    )
-    projection = _route_focus_promises(
-        state, route_membership, projection, omitted_card_ids
-    )
-    projection = _route_prerequisite_promises(
-        state, route_membership, projection, omitted_card_ids
-    )
-    return projection.replace(
-        local_masks=projection.local_masks
-        & jnp.where(
-            projection.promised,
-            projection.prompt_eligible_masks,
-            hsm_types.FULL_IDENTITY_MASK,
+    reasons = jnp.where(focus_lanes, jnp.uint32(0), projection.reason_masks)
+    ready = jnp.zeros_like(projection.play_ready_masks)
+    kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
+    note_lanes = promise_records.route_reason_lanes(kind, state.route_final_kind)
+
+    def collect(row, carry):
+        """Add one independently supported focus meaning to its current slot.
+
+        Args:
+            row: Retained Route index.
+            carry: Accumulated note masks and ready Play masks.
+
+        Returns:
+            Notes and readiness including this Route's own supported identities.
+        """
+        # Resolve the Stable Card ID afresh after hand compaction or draws.
+        notes, playable = carry
+        matches = state.hand_card_ids[:, None] == (
+            state.route_focus_card_id[:, row, None, None, None]
         )
+        masks = jnp.where(matches, focus_masks[:, :, row, None, None], jnp.uint32(0))
+        notes |= jnp.where(note_lanes[:, row, None, None, None], masks[..., None], 0)
+        complete = state.route_cursor[:, row] >= state.route_prerequisite_count[:, row]
+        is_play = kind[:, row] == int(hsm_types.RouteKind.PLAY)
+        playable |= jnp.where((complete & is_play)[:, None, None, None], masks, 0)
+        return notes, playable
+
+    reasons, ready = jax.lax.fori_loop(
+        0, focus_masks.shape[-1], collect, (reasons, ready)
     )
+    return projection.replace(reason_masks=reasons, play_ready_masks=ready)
 
 
 def _redundancy_support(
@@ -587,9 +162,7 @@ def condition_card_notes(
         visible when convention frames are inactive; convention reasons are
         suppressed.
     """
-    possible, useful = _redundancy_support(
-        grounded_masks, active, redundancy_masks
-    )
+    possible, useful = _redundancy_support(grounded_masks, active, redundancy_masks)
     convention_enabled = active[..., None, None]
     reasons = jnp.where(
         convention_enabled,
@@ -608,9 +181,7 @@ def condition_card_notes(
             jnp.uint32(0),
         )
     )
-    reasons = reasons.at[..., int(hsm_types.CardNoteKind.GROUNDED)].set(
-        grounded_masks
-    )
+    reasons = reasons.at[..., int(hsm_types.CardNoteKind.GROUNDED)].set(grounded_masks)
     reasons = reasons.at[..., int(hsm_types.CardNoteKind.TRASH)].set(
         trash_semantics.trash_masks(
             grounded_masks, trash_identity_masks[..., None], possible, useful

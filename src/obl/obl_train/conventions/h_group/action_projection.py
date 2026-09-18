@@ -15,6 +15,7 @@ B * A * V rows for rule inputs. Return new values without changing input arrays.
 
 from __future__ import annotations
 
+
 import jax
 import jax.numpy as jnp
 
@@ -25,6 +26,10 @@ from obl.obl_train.conventions.h_group import good_touch_semantics
 from obl.obl_train.conventions.h_group import hand_geometry
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import identity_masks
+
+from obl.obl_train.conventions.h_group import early_game_semantics
+from obl.obl_train.conventions.h_group import recipient_grounding
+from obl.obl_train.conventions.h_group import rule_hierarchy
 
 
 def _empty_last_axis(value: jax.Array) -> jax.Array:
@@ -70,6 +75,8 @@ def _without_matching_buffers(
     return views.replace(
         grounding=grounding.replace(
             owners=None,
+            program=None,
+            query_coordinates=None,
             subject_domains=_empty_last_axis(grounding.subject_domains),
             subject_valid=_empty_last_axis(grounding.subject_valid),
             subject_capacities=_empty_last_axis(grounding.subject_capacities),
@@ -83,9 +90,7 @@ def _without_matching_buffers(
             ),
             observer_domains=_empty_last_axis(grounding.observer_domains),
             observer_valid=_empty_last_axis(grounding.observer_valid),
-            observer_capacities=_empty_last_axis(
-                grounding.observer_capacities
-            ),
+            observer_capacities=_empty_last_axis(grounding.observer_capacities),
             observer_matching=_empty_last_axis(grounding.observer_matching),
             observer_promised=_empty_last_axis(grounding.observer_promised),
             observer_promise_capacities=_empty_last_axis(
@@ -96,9 +101,7 @@ def _without_matching_buffers(
             ),
             recipient_domains=_empty_last_axis(grounding.recipient_domains),
             recipient_valid=_empty_last_axis(grounding.recipient_valid),
-            recipient_capacities=_empty_last_axis(
-                grounding.recipient_capacities
-            ),
+            recipient_capacities=_empty_last_axis(grounding.recipient_capacities),
             recipient_matching=_empty_last_axis(grounding.recipient_matching),
             recipient_promised=_empty_last_axis(grounding.recipient_promised),
             recipient_promise_capacities=_empty_last_axis(
@@ -109,9 +112,7 @@ def _without_matching_buffers(
             ),
             stable_promised=_empty_last_axis(grounding.stable_promised),
         ),
-        effective_route_indices=_empty_last_axis(
-            views.effective_route_indices
-        ),
+        effective_route_indices=_empty_last_axis(views.effective_route_indices),
     )
 
 
@@ -197,9 +198,7 @@ def _focus_identity_mask(
         axis=3,
     )[..., 0]
     clue_mask = identity_masks.pack_membership(
-        identity_masks.clue_membership(
-            actions.clue_is_color, actions.clue_value
-        )
+        identity_masks.clue_membership(actions.clue_is_color, actions.clue_value)
     )
     focus_mask &= clue_mask[:, :, None]
     return focus_mask
@@ -243,17 +242,13 @@ def _action_variant_arrays(
         (batch_size, action_width, variants, hsm_types.MAX_CARDS),
     )
     hand_gotten = jnp.take_along_axis(gotten, safe_cards, axis=3)
-    touched = jnp.broadcast_to(
-        actions.touched_slots[:, :, None, :], target_cards.shape
-    )
+    touched = jnp.broadcast_to(actions.touched_slots[:, :, None, :], target_cards.shape)
     valid = target_cards >= 0
     batch = jnp.arange(batch_size)[:, None, None]
     variant = jnp.arange(variants)[None, None, :]
     target = jnp.clip(actions.target_player, 0, views.chop_slots.shape[-1] - 1)
     chop = views.chop_slots[batch, variant, target[..., None]]
-    focus_slot = hand_geometry.select_focus_slots(
-        touched & valid, hand_gotten, chop
-    )
+    focus_slot = hand_geometry.select_focus_slots(touched & valid, hand_gotten, chop)
     focus_card = jnp.take_along_axis(
         target_cards,
         jnp.clip(focus_slot, 0, target_cards.shape[-1] - 1)[..., None],
@@ -311,9 +306,7 @@ def build_pre(
         shaped = jnp.broadcast_to(
             value[:, :, None], value.shape[:2] + (variants,) + value.shape[2:]
         )
-        return shaped.reshape(
-            (batch_size * action_width * variants,) + value.shape[2:]
-        )
+        return shaped.reshape((batch_size * action_width * variants,) + value.shape[2:])
 
     touched = jnp.broadcast_to(
         actions.touched_card_mask[:, :, None, :],
@@ -321,9 +314,7 @@ def build_pre(
     ).reshape(-1, hsm_types.MAX_CARDS)
     return hsm_types.PreAction(
         flat_view,
-        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(
-            -1
-        ),
+        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(-1),
         expand(actions.actor),
         expand(actions.action_kind),
         expand(actions.card_id),
@@ -390,76 +381,67 @@ def flatten_boundary_views(
     """
     # Keep selected assignments while removing the unneeded full owner table.
     batch_size, variants = views.variant_active.shape
-    views = views.replace(grounding=views.grounding.replace(owners=None))
-    return jax.tree.map(
-        lambda value: value.reshape(
-            (batch_size * variants,) + value.shape[2:]
-        ),
+    program = views.grounding.program
+    views = views.replace(grounding=views.grounding.replace(owners=None, program=None))
+    flattened = jax.tree.map(
+        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
         views,
     )
+    return flattened.replace(grounding=flattened.grounding.replace(program=program))
 
 
 def condition_action_clues(
-    views: hsm_types.SafeProjection,
-    pre: hsm_types.PreAction,
-    analysis: clue_analysis.ClueAnalysis,
-    action_shape: tuple[int, int],
+    views,
+    pre,
+    analysis,
+    action_shape,
     *,
-    actor_only: bool = False,
-) -> tuple[clue_analysis.ClueAnalysis, hsm_types.CluePromiseProjection]:
-    """Check clue promises using agreement across the giver's variants.
-
-    Require Good Touch acceptance in every active giver variant, with at least
-    one such variant present. Select each action's recipient assignment, check
-    the new clue promises, and remove meanings whose promises have no valid
-    assignment.
+    grounding,
+    literal_recipient,
+    literal_recipient_masks,
+    literal_overflow,
+    semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
+    original_giver_trust=None,
+    establish_giver_trust=True,
+):
+    """Condition meanings with newly established or preserved giver trust.
 
     Args:
-        views: Original [B, V] views retaining the saved assignments for every
-            modeled owner.
-        pre: Flattened [N] action inputs from build_pre, aligned with views.
-        analysis: Unconditioned clue analysis with the same N rows.
-        action_shape: Tuple (B, A) of game and requested-action dimensions.
-        actor_only: Whether only acting-observer rows are used and recipient
-            children are unnecessary; restricts semantic projection to one
-            group.
+        views: Original boundary projections retaining every owner witness.
+        pre: Flattened action facts and active observer rows.
+        analysis: Raw clue meanings before promise conditioning.
+        action_shape: Static game and action dimensions.
+        grounding: Saved assignments selected for this action.
+        literal_recipient: Exact literal recipient witness.
+        literal_recipient_masks: Complete literal recipient hand support.
+        literal_overflow: Incomplete literal or required-identity proofs.
+        semantic_group_limit: Static group width; actor queries may use one.
+        original_giver_trust: Optional original trust for restricted queries.
+        establish_giver_trust: Whether this request establishes the decision.
 
     Returns:
-        A tuple (conditioned_analysis, projection) retaining N flattened rows.
-        Trust requires at least one active giver variant and Good Touch
-        acceptance in every active giver variant. projection contains literal
-        card support, possible semantic hand restrictions, and feasibility
-        flags used to condition the analysis.
-
-    Raises:
-        ValueError: views no longer contains the saved assignments for every
-            owner.
+        Conditioned clue analysis and the exact prospective promise projection.
     """
-    # Establish giver agreement before testing the new recipient promises.
-    variant_limit = views.variant_active.shape[1]
-    shape = action_shape + (variant_limit,)
-    giver_variant = pre.active & (
-        pre.view.outer_observer == pre.view.subject_player
-    )
-    giver_variant = giver_variant.reshape(shape)
-    giver_accepted = analysis.good_touch.giver_accepted.reshape(shape)
-    trusted = jnp.all(~giver_variant | giver_accepted, axis=2) & jnp.any(
-        giver_variant, axis=2
-    )
+    # Establish agreement before restrictions can influence recipient meanings.
+    shape = action_shape + (views.variant_active.shape[1],)
+    giver = pre.active & (pre.view.outer_observer == pre.view.subject_player)
+    giver = giver.reshape(shape)
+    accepted = analysis.good_touch.giver_accepted.reshape(shape)
+    trusted = jnp.all(~giver | accepted, axis=2) & jnp.any(giver, axis=2)
     trusted = jnp.broadcast_to(trusted[..., None], shape).reshape(-1)
-
-    grounding = action_grounding(views, pre, action_shape)
-    clue_projection = clue_promises.project_clue_promises(
+    if original_giver_trust is not None:
+        trusted = jnp.where(establish_giver_trust, trusted, original_giver_trust)
+    projection = clue_promises.project_clue_promises(
         pre,
         analysis,
         grounding,
         trusted,
-        semantic_group_limit=(
-            1 if actor_only else clue_promises.MAX_SEMANTIC_GROUPS
-        ),
+        literal_recipient=literal_recipient,
+        literal_recipient_masks=literal_recipient_masks,
+        literal_overflow=literal_overflow,
+        semantic_group_limit=semantic_group_limit,
     )
-    analysis = clue_promises.condition_clue_analysis(analysis, clue_projection)
-    return analysis, clue_projection
+    return clue_promises.condition_clue_analysis(analysis, projection), projection
 
 
 def action_grounding(
@@ -509,17 +491,13 @@ def action_grounding(
             enclosing action_shape and variant count.
         """
         # Broadcast saved facts in the same game/action/variant order.
-        expanded = jnp.broadcast_to(
-            value[:, None], action_shape + value.shape[1:]
-        )
+        expanded = jnp.broadcast_to(value[:, None], action_shape + value.shape[1:])
         return expanded.reshape((rows,) + value.shape[2:])
 
-    grounding = jax.tree.map(expand, views.grounding.replace(owners=None))
+    grounding = jax.tree.map(expand, views.grounding.replace(owners=None, program=None))
     owners = views.grounding.owners
     if owners is None:
-        raise ValueError(
-            "Action grounding requires the native owner witness bank"
-        )
+        raise ValueError("Action grounding requires the native owner witness bank")
     target = jnp.where(pre.target_player >= 0, pre.target_player, pre.actor)
     target = target.reshape(action_shape + (variants,))
     batch = jnp.arange(action_shape[0])[:, None, None]
@@ -530,7 +508,7 @@ def action_grounding(
         ].reshape((rows,) + value.shape[3:])
         for name, value in zip(owners._fields, owners)
     }
-    return grounding.replace(**selected)
+    return grounding.replace(**selected, program=views.grounding.program)
 
 
 def boundary_context(
@@ -606,3 +584,74 @@ def expand_action_context(
         )
 
     return jax.tree.map(expand, context)
+
+
+def prepare_action_clues(
+    views,
+    actions,
+    legal_mask,
+    topology,
+    context,
+    actor_only,
+    *,
+    semantic_group_limit,
+    original_giver_trust=None,
+    establish_giver_trust=True,
+    include_context_overflow=False,
+):
+    """Prepare exact clue evidence for catalogue or scheduled action requests.
+
+    Args:
+        views: Current boundary views with their original owner witness bank.
+        actions: Decoded public action facts with game and action axes.
+        legal_mask: Authority legality and request enablement.
+        topology: Static game geometry.
+        context: Good Touch facts for these exact views.
+        actor_only: Static or dynamic request for acting-observer rows only.
+        semantic_group_limit: Static retained group width for this caller.
+        original_giver_trust: Optional original decision for restricted states.
+        establish_giver_trust: Whether this request may establish new trust.
+        include_context_overflow: Whether required-identity overflow belongs in
+            the conditional projection instead of the original boundary views.
+
+    Returns:
+        Action facts, conditioned meanings, promise projection, and raw Minimum
+        Value. Each request uses its own recipient restrictions and witnesses.
+    """
+    # Keep unchanged boundary facts separate from the action's fresh proof.
+    shape = legal_mask.shape + (views.variant_active.shape[1],)
+    context = expand_action_context(
+        context, views.variant_active.shape, legal_mask.shape[1]
+    )
+    pre = build_pre(views, actions, legal_mask)
+    giver = pre.view.outer_observer == pre.view.subject_player
+    pre = pre.replace(active=pre.active & (~jnp.asarray(actor_only) | giver))
+    grounding = action_grounding(views, pre, legal_mask.shape)
+    recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(
+        pre, grounding
+    )
+    analysis = clue_analysis.analyze_clue(
+        pre.view,
+        pre,
+        topology,
+        context,
+        recipient_grounding.interpretation_pre(pre, recipient, masks),
+    )
+    value = rule_hierarchy.all_actor_variants(
+        early_game_semantics.minimum_clue_value(pre, analysis), pre, shape
+    )
+    analysis, projection = condition_action_clues(
+        views,
+        pre,
+        analysis,
+        legal_mask.shape,
+        grounding=grounding,
+        literal_recipient=recipient,
+        literal_recipient_masks=masks,
+        literal_overflow=overflow
+        | (include_context_overflow & context.capacity_overflow),
+        semantic_group_limit=semantic_group_limit,
+        original_giver_trust=original_giver_trust,
+        establish_giver_trust=establish_giver_trust,
+    )
+    return pre, analysis, projection, value

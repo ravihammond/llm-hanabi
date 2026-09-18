@@ -187,8 +187,10 @@ _Avoid_: Raw authority state, persistent physical truth table
 One bounded symbolic possibility for an outer observer's current hidden hand,
 stored as Candidate Identity Masks with exact remaining-copy and Hall
 constraints. Facts and Routes identify the variants under which they apply.
-One variant is a conjunction of trusted meanings; all surviving variants form
-a disjunction. Variants are neither ranked nor intersected.
+One variant is a conjunction of independent trusted Clue Groups; compatible
+meanings within one group form a disjunction. Conditional meanings keep their
+focus and prerequisite identities paired. All surviving
+variants form a disjunction. Variants are neither ranked nor intersected.
 _Avoid_: Complete world, deck world, marginal-only observer row
 
 **HSM Classification**:
@@ -288,10 +290,21 @@ _Avoid_: Semantic exclusion, identity useful in another comparison variant
 **Route**:
 A bounded current Save, Play, Prompt, or Finesse prescription with a stable
 focus, candidates, prerequisites, cursor, and exact Observer Variant
-membership. Conditional finesse connections retain their original eligible
+membership. Routes from one accepted clue share a compact Clue Group ID.
+Conditional finesse connections retain their original eligible
 cards and response window in this bounded machinery; waiting cannot recruit a
 replacement draw or turn every possible supplier into a promise.
 _Avoid_: Search path, action sequence, replay connection graph
+
+**Clue Group**:
+The compatible Route alternatives retained from one accepted clue. Immediate
+Play and Save alternatives combine through identity union; independent clue
+groups constrain each other through intersection. Each meaning retains its own
+identity mask. A conditional alternative pairs its focus identity with the
+earlier established Plays that would enable it; all independent groups must
+have a jointly compatible explanation. Group IDs come from bounded Route storage and may be reused only
+after no live Route refers to them.
+_Avoid_: Observer Variant, clue history, independent meaning conjunction
 
 **Good Touch Fact**:
 A compact stable-card identity support record tagged with exact Observer

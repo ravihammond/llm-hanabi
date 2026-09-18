@@ -16,7 +16,7 @@ from time import monotonic, sleep
 
 import pytest
 
-from llm_hanabi.hsm_profiler.configuration import parse_args
+from obl.obl_train.hsm_profiler.configuration import parse_args
 
 _BLOCKED_IMPORT = '''
 import importlib.abc
@@ -42,7 +42,7 @@ class DependencyGate(importlib.abc.MetaPathFinder):
         raise ImportError("dependency startup failed")
 
 sys.meta_path.insert(0, DependencyGate())
-from llm_hanabi.hsm_profiler.command import main
+from obl.obl_train.hsm_profiler.command import main
 raise SystemExit(main(["--serve", "--socket", sys.argv[1]]))
 '''
 
@@ -179,3 +179,32 @@ def test_terminal_animation_stops_before_exit_diagnostics(interrupt: bool) -> No
     assert "\x1b[1F" in frames and "\x1b[34m" in frames
     assert "\x1b[" not in diagnostics
     assert ("ImportError: dependency startup failed" in diagnostics) != interrupt
+
+
+def test_startup_reports_one_combined_compilation_interval(monkeypatch, capsys):
+    """Count overlapping HSM and action-analysis preparation as one interval.
+
+    Args:
+        monkeypatch: Supply deterministic progress timestamps without compiling.
+        capsys: Capture the ordinary noninteractive startup rows.
+    """
+    from llm_hanabi import cli_progress
+    from obl.obl_train.hsm_profiler.startup import WorkerStartup
+
+    # Selected and catalogue callbacks overlap, so only their outer interval counts.
+    timestamps = iter((10.0, 14.0, 20.0, 21.0))
+    monkeypatch.setattr(cli_progress, "perf_counter", lambda: next(timestamps))
+    startup = WorkerStartup()
+    startup._progress("selected", "running")
+    startup._progress("catalogue", "running")
+    startup._progress("selected", "done")
+    startup._progress("catalogue", "done")
+    startup._progress("authority", "running")
+    startup._progress("authority", "done")
+    startup.finish()
+    output = capsys.readouterr().out
+    assert output.count("Compile HSM + analysis") == 1
+    assert "4.0 s" in output
+    assert "Compile HSM step" not in output
+    assert "Compile action analysis" not in output
+    assert "Compile game step" in output and "1.0 s" in output

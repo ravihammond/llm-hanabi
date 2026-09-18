@@ -97,6 +97,27 @@ def test_catalogue_returns_masks_only_and_silences_illegal_actions() -> None:
 
 
 @pytest.mark.jax
+def test_catalogue_preserves_game_order_repeated_queries_and_masks() -> None:
+    """Keep independent games and repeated action columns in caller order."""
+    # Unknown plays violate, while masked queries contribute no classification.
+    topology = game_topology.Topology.standard(2)
+    _, authority = _reset_batch(2, 2)
+    machine = h_group.HSM(topology)
+    play, noop = topology.hand_size, topology.noop_action_id
+    actions = jnp.asarray([[play, noop, play], [noop, play + 1, play]])
+    legal = jnp.asarray([[True, False, True], [False, True, True]])
+
+    # A catalogue must retain both the game axis and the requested column order.
+    result = machine.evaluate_actions(
+        machine.initialize(authority), authority, actions, legal
+    )
+
+    assert result.follows.tolist() == [[False] * 3, [False] * 3]
+    assert result.violations.tolist() == [[True, False, True], [False, True, True]]
+    assert result.capacity_overflow.tolist() == [[False] * 3, [False] * 3]
+
+
+@pytest.mark.jax
 def test_selected_matrix_rejects_unsupported_legal_plays() -> None:
     """Check that an unsupported play violates in every game.
 

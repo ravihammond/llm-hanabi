@@ -179,6 +179,36 @@ def _focus_facts(action: dict, snapshot: dict) -> tuple[dict, ...]:
     return tuple(facts) or ({"label": "None"},)
 
 
+def _clue_meaning_facts(action):
+    """Attach canonical identity sets to the existing positive clue meanings.
+
+    Args:
+        action: Canonical clue record with optional sparse identity sets.
+
+    Returns:
+        Existing meaning facts with optional transient parenthetical details.
+    """
+    # Keep immediate and connected Plays distinct inside their shared label.
+    identities = action.get("meaning_identities", {})
+    immediate = ",".join(identities.get("immediate_play", ()))
+    delayed = ",".join(identities.get("delayed_play", ()))
+    play = "; ".join(part for part in (
+        immediate, f"delayed {delayed}" if delayed else ""
+    ) if part)
+    facts = []
+    for label, name, detail in (
+        ("Play", "play", play),
+        ("5 Save", "five_save", ",".join(identities.get("five_save", ()))),
+        ("2 Save", "two_save", ",".join(identities.get("two_save", ()))),
+        ("Critical Save", "critical_save", ",".join(identities.get("critical_save", ()))),
+    ):
+        fact = {"label": label, "established": action[f"{name}_meaning"]}
+        if fact["established"] and detail:
+            fact["detail"] = detail
+        facts.append(fact)
+    return tuple(facts)
+
+
 def _clue_explanations(
     action: dict, snapshot: dict
 ) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
@@ -216,15 +246,7 @@ def _clue_explanations(
         {"heading": "Focus", "facts": _focus_facts(action, snapshot)},
         {
             "heading": "Meaning",
-            "facts": _facts(
-                action,
-                (
-                    ("Play", "play_meaning"),
-                    ("5 Save", "five_save_meaning"),
-                    ("2 Save", "two_save_meaning"),
-                    ("Critical Save", "critical_save_meaning"),
-                ),
-            ),
+            "facts": _clue_meaning_facts(action),
         },
         {"heading": "Play via", "facts": relationships},
         {"heading": "Checks", "facts": checks},

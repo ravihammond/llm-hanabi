@@ -62,6 +62,33 @@ def _profile_action(
     )
 
 
+def _stored_two_save_mask(authority, action_id, *, target):
+    """Read accepted two-Save identities through selected advancement and notes.
+
+    Args:
+        authority: Three-player boundary before a rank-two clue.
+        action_id: Canonical rank-two clue to the target.
+        target: Recipient seat whose chop receives the clue.
+
+    Returns:
+        Packed two-Save identities in the giver's model of the recipient.
+    """
+    # Store the real clue, then inspect its meanings from the original giver.
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    after = semantic_cases.after_clue(authority, target=target, rank=1)
+    clue = machine.step_selected(
+        machine.initialize(authority), authority, after,
+        jnp.asarray([action_id]), jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert clue.follows.tolist() == [True]
+    assert clue.capacity_overflow.tolist() == [False]
+    inspected = after.replace(cur_player_idx=authority.cur_player_idx)
+    result = _profile_action(inspected, 0, clue.next_state)
+    return int(result.evidence.card_note_masks[
+        0, target, 0, int(hsm_types.CardNoteKind.TWO_SAVE)
+    ])
+
+
 @pytest.fixture(scope="module")
 def donald_clue_states() -> tuple[hsm_types.HSMState, hsm_types.HSMState]:
     """Replay the states before and after the rank-two clue to Donald.
@@ -94,13 +121,14 @@ def donald_clue_states() -> tuple[hsm_types.HSMState, hsm_types.HSMState]:
 
 
 @pytest.mark.jax
-def test_established_blue_one_connection_excludes_two_save() -> None:
+def test_established_blue_one_preserves_other_recipient_two_saves() -> None:
     """Check a rank-two clue backed by an established blue-one play.
 
     Inspect action 39 after the fixed five-action history. Compare its direct
-    Play, Good Touch, Save checks, focus, and classification flags, requiring no
-    two-Save meaning and one catalogue HSM call.
+    Play, Good Touch, Save checks, focus, and classification flags. Other colors
+    retain recipient two-Save meanings, with one catalogue HSM call.
     """
+    # Keep the established connection while checking the recipient's alternatives.
     config = configuration.parse_args(
         [
             "--inspect-boundary",
@@ -126,7 +154,7 @@ def test_established_blue_one_connection_excludes_two_save() -> None:
         "direct_route": True,
         "finesse_route": False,
         "five_save_meaning": False,
-        "two_save_meaning": False,
+        "two_save_meaning": True,
         "critical_save_meaning": False,
         "good_touch": True,
         "save_principle": True,
@@ -200,9 +228,10 @@ def test_collectively_known_ones_establish_delayed_play() -> None:
 
     Give the actor two cards that each allow red one or yellow one in a position
     whose copy counts establish the needed red one. Preserve those uncertain
-    Grounded masks while requiring a direct Play clue without Prompt
-    or two Save.
+    Grounded masks while requiring an established Play without Prompt. Green
+    two remains a Save through the existing double-chop exception.
     """
+    # Establish the two ones jointly without making either card individually exact.
     authority = semantic_cases.authority_boundary(
         3,
         {
@@ -232,7 +261,8 @@ def test_collectively_known_ones_establish_delayed_play() -> None:
     assert profiled.evidence.play_meaning.tolist() == [[True]]
     assert profiled.evidence.prompt_route.tolist() == [[False]]
     assert profiled.evidence.direct_route.tolist() == [[True]]
-    assert profiled.evidence.two_save_meaning.tolist() == [[False]]
+    assert profiled.evidence.two_save_meaning.tolist() == [[True]]
+    assert _stored_two_save_mask(authority, 21, target=1) == 1 << 11
 
 
 @pytest.mark.jax
@@ -278,16 +308,18 @@ def test_collectively_known_one_still_requires_ready_candidates() -> None:
 def test_visible_connector_requires_owner_play_readiness(
     owner_knows_one: bool,
 ) -> None:
-    """Check whether a visible connector removes the two Save.
+    """Check whether a visible connector removes its own two Save.
 
     Place a visible red one before the rank-two clue recipient and vary whether
     its owner knows it is a one. Require the clue to follow in both cases,
-    retaining two Save only while the connector is not known ready.
+    retaining other-color Saves in both cases. Only R2 Save depends on whether
+    the red-one connector is known ready.
 
     Args:
         owner_knows_one: Whether the connector owner knows exact red one instead
             of red one or red two.
     """
+    # Only the connector owner's readiness changes between these two boundaries.
     authority = semantic_cases.authority_boundary(
         3,
         {
@@ -309,9 +341,10 @@ def test_visible_connector_requires_owner_play_readiness(
 
     assert profiled.result.follows.tolist() == [[True]]
     assert profiled.result.capacity_overflow.tolist() == [[False]]
-    assert profiled.evidence.two_save_meaning.tolist() == [
-        [not owner_knows_one]
-    ]
+    assert profiled.evidence.two_save_meaning.tolist() == [[True]]
+    rank_twos = sum(1 << identity for identity in range(1, 25, 5))
+    expected = rank_twos ^ ((1 << 1) if owner_knows_one else 0)
+    assert _stored_two_save_mask(authority, 26, target=2) == expected
 
 
 @pytest.mark.jax

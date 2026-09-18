@@ -44,7 +44,7 @@ class _Client:
     """One attached browser and its non-blocking output queue."""
 
     connection: ServerConnection
-    output: queue.Queue[str | bytes | _Replay | None]
+    output: queue.Queue[str | bytes | _Replay | _SessionOutput | None]
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,14 @@ class _Replay:
     size: int
     generation: int | None = None
     boundary: TerminalSessionId | None = None
+
+
+@dataclass(frozen=True)
+class _SessionOutput:
+    """Keep live profiler output attached to its original attempt generation."""
+
+    generation: int
+    data: bytes
 
 
 @dataclass
@@ -141,15 +149,28 @@ class BrowserTerminal:
             self.stop()
             raise
 
-    def reset_sessions(self) -> None:
-        """Discard one profiler attempt and start a fresh generation."""
+    def reset_sessions(self, *, preserve_worker: bool = False) -> None:
+        """Discard an attempt while optionally retaining its shared worker.
+
+        Args:
+            preserve_worker: Keep the existing worker PTY, process, and socket
+                directory while clearing its old transcript and all turn shells.
+        """
 
         if not self._profiler:
             raise RuntimeError("profiler sessions require profiler mode")
         with self._client_lock:
-            sessions = list(self._sessions.values())
-            self._sessions = {}
+            worker = self._sessions.get("worker") if preserve_worker else None
+            sessions = [
+                session for session in self._sessions.values() if session is not worker
+            ]
+            self._sessions = {} if worker is None else {"worker": worker}
             self._generation += 1
+            # The retained process keeps compiling, but its old attempt cannot replay.
+            if worker is not None:
+                worker.generation = self._generation
+                worker.transcript.seek(0)
+                worker.transcript.truncate()
             self._active_boundary = None
             self._requested_boundary = 0
             if self._client is not None:
@@ -160,9 +181,10 @@ class BrowserTerminal:
                 self._client.output.put(json.dumps(control, separators=(",", ":")))
         for session in sessions:
             self._stop_session(session)
-        if self._session_directory is not None:
-            self._session_directory.cleanup()
-        self._session_directory = tempfile.TemporaryDirectory(prefix="hsm-")
+        if worker is None:
+            if self._session_directory is not None:
+                self._session_directory.cleanup()
+            self._session_directory = tempfile.TemporaryDirectory(prefix="hsm-")
 
     def start_session(
         self,
@@ -391,10 +413,26 @@ class BrowserTerminal:
             while (item := client.output.get()) is not None:
                 if isinstance(item, _Replay):
                     self._send_replay(client.connection, item)
+                elif isinstance(item, _SessionOutput):
+                    self._send_session_output(client.connection, item)
                 else:
                     client.connection.send(item)
         except (ConnectionClosed, OSError):
             return
+
+    def _send_session_output(
+        self, connection: ServerConnection, output: _SessionOutput
+    ) -> None:
+        """Publish queued bytes only while their original attempt is current.
+
+        Args:
+            connection: Browser receiving the selected profiler terminal.
+            output: Live bytes tagged before they entered the sender queue.
+        """
+        # Share replay's lock so a reset cannot overtake a checked live write.
+        with self._client_lock:
+            if output.generation == self._generation:
+                connection.send(output.data)
 
     def _current_replay(self) -> _Replay:
         """Describe the retained transcript for the selected terminal."""
@@ -624,6 +662,7 @@ class BrowserTerminal:
     def _read_session_output(self, session: _Session) -> None:
         """Retain each shell output and publish it when selected."""
         while not self._stopping.is_set():
+            generation = session.generation
             try:
                 data = os.read(session.master_fd, 65536)
             except OSError as error:
@@ -639,6 +678,9 @@ class BrowserTerminal:
                 session.failed = not session.closed
                 return
             with self._client_lock:
+                # Bytes read before migration belong to the discarded attempt.
+                if generation != self._generation:
+                    continue
                 session.transcript.write(data)
                 session.transcript.flush()
                 visible = (
@@ -646,7 +688,7 @@ class BrowserTerminal:
                     and session.boundary == self._active_boundary
                 )
                 if visible and self._client is not None:
-                    self._client.output.put(data)
+                    self._client.output.put(_SessionOutput(generation, data))
 
     def _write_fd(self, master_fd: int, data: bytes) -> None:
         """Write terminal input while handling nonblocking PTY backpressure."""
@@ -729,14 +771,18 @@ def _session_jobs(session_id: int) -> list[psutil.Process]:
     """Find jobs that remain in the PTY session after shell exit."""
 
     jobs = []
-    for process in psutil.process_iter(["pid"]):
-        if process.pid == session_id:
-            continue
-        try:
-            if os.getsid(process.pid) == session_id:
-                jobs.append(process)
-        except (PermissionError, ProcessLookupError):
-            pass
+    try:
+        for process in psutil.process_iter(["pid"]):
+            if process.pid == session_id:
+                continue
+            try:
+                if os.getsid(process.pid) == session_id:
+                    jobs.append(process)
+            except (PermissionError, ProcessLookupError):
+                pass
+    except PermissionError:
+        # Restricted hosts still allow cleanup of the known owned process group.
+        return jobs
     return jobs
 
 

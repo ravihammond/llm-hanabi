@@ -39,7 +39,7 @@ including on known-Trash discards and after Early Game. A tick records truth,
 not permission to discard. Targets and checks come from the same calculation
 that determines Follow.
 
-Boundary JSON schema version 10 retains `early_game_active` and
+Boundary JSON schema version 11 retains `early_game_active` and
 `actions_available` as Booleans, with no companion availability count or list
 of action IDs. It retains the removal of `early_game_blocked`,
 `finesse_available`, and `save_available`. A finesse block is instead taken
@@ -47,16 +47,26 @@ from the existing `FINESSE_RESPONSE` violation evidence for that action.
 Human and JSON reports expose this overriding reason while keeping factual
 meanings such as Direct or Chop independent of final Follow.
 
-The `hsm-profiler-boundary-v10` report publishes one canonical semantic
+The `hsm-profiler-boundary-v11` report publishes one canonical semantic
 `result.snapshot` before formatting. It contains observer-relative hands,
 stable card coordinates, physical and literal facts, Grounded and concrete
 meaning sets, paired conditions, public board facts, and the complete action
 catalogue with named rule flags and supporting checks. Identity sets use codes
-such as `["R1", "Y2"]`; every supported meaning is present, including empty
+such as `["R1", "Y2"]`; every supported card meaning is present, including empty
 lists. Focus alternatives retain complete stable-card and seat/slot references.
 The terminal and live consumers derive their views from this snapshot; terminal
 action rows remain legal-only. Serialized reports do not duplicate the derived
 `beliefs`, `actions`, `authority_hands`, or `game_state_rows` views.
+
+Legal clue action records additionally retain one optional `meaning_identities`
+object with nonempty `immediate_play`, `delayed_play`, `five_save`, `two_save`,
+and `critical_save` sets. Missing entries mean empty sets; the object is absent
+when all sets are empty and for illegal or non-clue actions. These masks come
+from the same accepted analysis, filtered to active actor interpretations, and
+also supply the existing meaning Booleans. Terminal parentheses render those
+canonical sets, keeping immediate and delayed Plays distinct. No combined Play
+set, formatted string, tick, or Route internal is added to JSON. Training's
+narrow result and classification pipeline remain unchanged.
 
 Run and display context, timings, state size, and Capacity Overflow remain
 outside the semantic snapshot. Training's narrow interfaces are unchanged.
@@ -80,12 +90,17 @@ export conditional annotations as unconditional identity knowledge.
 This annotation adds no identity-only CardNoteKind channel, stored note
 string, ownership enumeration, or public training mask. The same bounded
 response facts distinguish conditional meaning, established obligation, and
-required response across semantic consumers. The new convention logic uses
+required response across semantic consumers. The Conditional Finesse logic uses
 fixed array operations without new loops or search; existing update and
 matching loops remain.
 
+ADR 0025's conditional established Play amendment separately permits bounded
+temporary Clue Group combinations inside the shared matching repair. This is
+the only exception to the runtime-search prohibition; the profiler must consume
+its retained results without another evaluation or presentation-specific solve.
+
 This amendment does not permit replay-and-solve history, hypothetical
-candidate states or transitions, global MCVP enforcement, exact search, a
+candidate states or transitions, global MCVP enforcement, hidden-card world search, a
 second semantic implementation, a second semantic evaluation, or rich training
 outputs.
 Capacity overflow remains explicit operational evidence and cannot be turned

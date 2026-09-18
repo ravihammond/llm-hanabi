@@ -17,11 +17,30 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import clue_analysis
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import rule_hierarchy
 from obl.obl_train.conventions.h_group import trash_semantics
 
 if TYPE_CHECKING:
     from obl.obl_train.conventions.h_group import semantic_model
+
+
+class ClueMeaningMasks(NamedTuple):
+    """Retain accepted clue identities without repeating semantic evaluation.
+
+    Attributes:
+        immediate_play: Immediately playable focus identities [games, actions].
+        delayed_play: Connected focus identities with remaining prerequisites.
+        five_save: Accepted Five Save identities on the same action axes.
+        two_save: Accepted Two Save identities on the same action axes.
+        critical_save: Accepted Critical Save identities on the same action axes.
+    """
+
+    immediate_play: jax.Array
+    delayed_play: jax.Array
+    five_save: jax.Array
+    two_save: jax.Array
+    critical_save: jax.Array
 
 
 class ProfilerEvidence(NamedTuple):
@@ -93,6 +112,8 @@ class ProfilerEvidence(NamedTuple):
             hand_size], using -1 where no actor interpretation finds a bad touch.
         necessary_save_exception: Whether any active actor interpretation
             applies the existing necessary-save exception for each action.
+        meaning_identities: Separate accepted clue identity masks, reduced only
+            across surviving actor interpretations.
     """
 
     rule_follows: jax.Array
@@ -127,6 +148,7 @@ class ProfilerEvidence(NamedTuple):
     focus_bad_touch_card_ids: jax.Array
     side_bad_touch_card_ids: jax.Array
     necessary_save_exception: jax.Array
+    meaning_identities: ClueMeaningMasks
 
 
 class ProfiledClassification(NamedTuple):
@@ -225,7 +247,7 @@ def profile_card_notes(
     active = views.variant_active & (
         views.outer_observer == views.subject_player
     )
-    notes = jnp.bitwise_or.reduce(
+    notes = mask_reductions.union(
         jnp.where(
             active[..., None, None, None],
             views.card_notes.masks,
@@ -234,7 +256,7 @@ def profile_card_notes(
         axis=1,
     )
     grounded = views.literal_grounded_masks[:, 0]
-    possible = jnp.bitwise_or.reduce(
+    possible = mask_reductions.union(
         jnp.where(
             active[..., None, None],
             views.card_notes.redundancy_possible_masks,
@@ -242,7 +264,7 @@ def profile_card_notes(
         ),
         axis=1,
     )
-    possibly_useful = jnp.bitwise_or.reduce(
+    possibly_useful = mask_reductions.union(
         jnp.where(
             active[..., None, None],
             views.card_notes.redundancy_useful_masks,
@@ -258,7 +280,7 @@ def profile_card_notes(
             grounded, literal_trash, possible, possibly_useful
         )
     )
-    ready = jnp.bitwise_or.reduce(
+    ready = mask_reductions.union(
         jnp.where(
             active[..., None, None, None],
             views.card_notes.ready_masks,
@@ -349,23 +371,21 @@ def _profile_rule_evidence(
 
 def _clue_route_evidence(
     analysis: clue_analysis.ClueAnalysis,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Read the Play, Prompt, and Finesse paths found for a clue.
 
     Check valid connection plans for new Prompt or Finesse steps. Count a
     direct play, or a valid connection made only of already-established Play
-    steps, as direct support; report all connected Play support
-    separately.
+    steps, as direct support. Meaning identity sets are retained separately.
 
     Args:
         analysis: Clue checks with flattened action rows and a connection
             plan for each possible focus identity.
 
     Returns:
-        A tuple (direct, prompt, finesse, connected) of Boolean [rows]
+        A tuple (direct, prompt, finesse) of Boolean [rows]
         arrays. Direct includes already-established Play prerequisites;
-        prompt and finesse identify newly required steps; connected records
-        any supported connected Play meaning.
+        prompt and finesse identify newly required steps.
     """
     # Explain the already-computed clue paths without interpreting the clue again.
     plan = analysis.connection_plan
@@ -395,8 +415,7 @@ def _clue_route_evidence(
         axis=-1,
     )
     direct |= jnp.any(plan.valid & established, axis=-1)
-    connected = jnp.any(analysis.connection_lanes, axis=1)
-    return direct, prompt, finesse, connected
+    return direct, prompt, finesse
 
 
 def _profile_responses(
@@ -520,6 +539,34 @@ def _profile_additional_outcomes(
     )
 
 
+def _profile_meaning_identities(work):
+    """Keep each accepted identity set from the already completed clue analysis.
+
+    Args:
+        work: Shared classification with flattened accepted clue meanings.
+
+    Returns:
+        Five packed identity sets on [games, actions] axes, excluding foreign
+        and inactive observer interpretations.
+    """
+    # Pack identities before reducing variants; each meaning keeps its own set.
+    analysis = work.variants.analysis
+    lanes = jnp.stack((
+        analysis.direct_play_lanes, analysis.connection_lanes,
+        analysis.save.five_save, analysis.save.two_save,
+        analysis.save.critical_save,
+    ), axis=1)
+    masks = mask_reductions.union(
+        jnp.where(lanes, hsm_types.IDENTITY_BITS, jnp.uint32(0)), axis=-1
+    )
+    active = rule_hierarchy.actor_variant_mask(work.variants.pre, work.shape)
+    masks = mask_reductions.union(
+        jnp.where(active[..., None], masks.reshape(work.shape + (5,)), 0),
+        axis=2,
+    )
+    return ClueMeaningMasks(*(masks[..., index] for index in range(5)))
+
+
 def profile_evidence(
     work: semantic_model.ClassificationWork,
 ) -> ProfilerEvidence:
@@ -541,10 +588,11 @@ def profile_evidence(
     # Assemble retained facts once; presentation consumes this result directly.
     variant = work.variants
     focus_ids = _profile_focus(work)
-    direct, prompt, finesse, connected = _clue_route_evidence(variant.analysis)
+    direct, prompt, finesse = _clue_route_evidence(variant.analysis)
     card_notes, ready_masks = profile_card_notes(work.views)
     rule_follows, rule_violations = _profile_rule_evidence(work)
     good_touch_playable, known_playable = _profile_play_reasons(work)
+    meanings = _profile_meaning_identities(work)
     return ProfilerEvidence(
         rule_follows,
         rule_violations,
@@ -557,12 +605,10 @@ def profile_evidence(
         rule_follows[..., int(rule_hierarchy.RuleKind.GOOD_TOUCH)],
         good_touch_playable,
         rule_follows[..., int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)],
-        _variant_any(direct | connected, work),
-        _variant_any(jnp.any(variant.analysis.save.five_save, axis=1), work),
-        _variant_any(jnp.any(variant.analysis.save.two_save, axis=1), work),
-        _variant_any(
-            jnp.any(variant.analysis.save.critical_save, axis=1), work
-        ),
+        (meanings.immediate_play | meanings.delayed_play) != 0,
+        meanings.five_save != 0,
+        meanings.two_save != 0,
+        meanings.critical_save != 0,
         card_notes,
         ready_masks,
         work.result.capacity_overflow,
@@ -573,4 +619,5 @@ def profile_evidence(
         work.actions_available,
         _profile_conditions(work.views),
         *_profile_additional_outcomes(work, known_playable),
+        meanings,
     )

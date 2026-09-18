@@ -3,8 +3,8 @@
 
 """Try hand restrictions that may give a clue different meanings.
 
-Use guard_refinement_parents to find unresolved card-identity tests, then
-plan_guard_children to try the matching and nonmatching choices. Check card-copy
+Find unresolved card-identity tests, then suspend at each complete restriction
+until the selected scheduler supplies its clue meaning. Check card-copy
 feasibility and clue meaning before keeping each result. The search returns a
 plan without changing state. Shapes use B games, V original variants, P
 observers, H hand slots, Q identity tests, and stack depth D=Q*H+1; a game can
@@ -13,7 +13,6 @@ keep at most MAX_OBSERVER_VARIANTS children.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import functools
 from typing import NamedTuple
 
@@ -22,6 +21,7 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import semantic_queries
 
 
 class _GuardPlan(NamedTuple):
@@ -69,30 +69,56 @@ class _GuardStack(NamedTuple):
     parents: jax.Array
 
 
-class _SearchInputs(NamedTuple):
-    """Store the original cards, identity tests, and meaning checker.
-
-    Read card assignments from the original state and views throughout the
-    search. Use identities and eligible to choose card tests, and call
-    evaluate_meaning to check whether a fully tested hand restriction gives an
-    accepted clue meaning.
+class SearchInputs(NamedTuple):
+    """Keep immutable parent facts used by existing physical-search helpers.
 
     Attributes:
-        state: Original HSMState for B games throughout the traversal.
-        views: Safe original projections with leading axes [B, V].
-        identities: Packed identity predicates [B, V, Q].
-        eligible: Boolean [B, V, Q, H] slots eligible for each predicate.
-        evaluate_meaning: Callable(state, parents, guards, selected) -> bool[B,
-            P]. Parents and selected have shape [B, P], guards [B, P, H].
-            Selected columns name distinct outers while all original
-            alternatives remain available in state.
+        state: Original pre-allocation convention state.
+        views: Exact original views and physical matching witnesses.
+        identities: Packed identity questions indexed by original parent.
+        eligible: Original parent, question, and hand-slot eligibility.
     """
 
-    state: hsm_types.HSMState
-    views: hsm_types.SafeProjection
-    identities: jax.Array
-    eligible: jax.Array
-    evaluate_meaning: Callable
+    state: object
+    views: object
+    identities: object
+    eligible: object
+
+
+class SearchState(NamedTuple):
+    """Keep traversal progress without retaining a semantic evaluator.
+
+    Attributes:
+        stack: Existing per-game and per-observer pending guard stacks.
+        plan: Existing accepted-child plan and sticky capacity failures.
+        selected: Parents enabled after initial shared-capacity failures.
+        changed: Whether each game originally requested guard refinement.
+    """
+
+    stack: object
+    plan: object
+    selected: object
+    changed: object
+
+
+class GuardRequest(NamedTuple):
+    """Describe pending terminal guards and the exact suspended visit.
+
+    Attributes:
+        parents: Original parent row for each game and observer column.
+        guards: Current top-of-stack restrictions for those parents.
+        selected: Live terminal columns requiring a semantic proof.
+        ready: Scalar readiness across every game and observer column.
+        predicate: Next unresolved question, retained for physical branching.
+        live: Columns with a pending stack entry at suspension.
+    """
+
+    parents: object
+    guards: object
+    selected: object
+    ready: object
+    predicate: object
+    live: object
 
 
 def _inherit(values: jax.Array, origins: jax.Array) -> jax.Array:
@@ -110,6 +136,7 @@ def _inherit(values: jax.Array, origins: jax.Array) -> jax.Array:
         Values [B, P, ...] from clipped parent indices. Callers must separately
         mask inactive origins because sentinel entries receive a real row.
     """
+    # Read original rows first, then mask sentinels at their consuming operation.
     return values[
         jnp.arange(origins.shape[0])[:, None],
         jnp.clip(origins, 0, values.shape[1] - 1),
@@ -136,6 +163,7 @@ def _split_identity_guard(
         set. Other hand slots retain their restrictions. Physical feasibility is
         not checked.
     """
+    # Separate the tested identity from its complement without adding identities.
     selected = jnp.arange(guards.shape[-1]) == jnp.asarray(slot)[..., None]
     matching = guards & jnp.where(
         selected, identity_bits[..., None], hsm_types.FULL_IDENTITY_MASK
@@ -153,7 +181,7 @@ def _feasible_children(
     origins: jax.Array,
     guards: jax.Array,
     selected: jax.Array,
-) -> jax.Array:
+) -> hsm_types.ClueMeaningValidity:
     """Check whether each proposed child still allows a card assignment.
 
     Read the saved observer assignment for each parent and apply the child's
@@ -169,13 +197,13 @@ def _feasible_children(
             be unselected.
 
     Returns:
-        Boolean [B, P, 2] exact assignment feasibility, including inherited
-        promises and copy capacities. Inactive branches are false. Original
-        witnesses and persistent state remain unchanged.
+        ClueMeaningValidity with [B, P, 2] exact feasibility and proof-overflow
+        flags. Inactive branches are false. Original witnesses and persistent
+        state remain unchanged.
     """
     grounding = jax.tree.map(
         functools.partial(_inherit, origins=origins),
-        views.grounding.replace(owners=None),
+        views.grounding.replace(owners=None, program=None),
     )
     domains = grounding.observer_domains
     restriction = jnp.pad(
@@ -198,6 +226,7 @@ def _feasible_children(
             Array [B, P, 2, ...] repeating each parent witness on the child
             axis.
         """
+        # Repeat the original witness for each physical branch being checked.
         return jnp.broadcast_to(
             value[:, :, None], restriction.shape[:-1] + value.shape[2:]
         )
@@ -213,7 +242,20 @@ def _feasible_children(
         promise_capacities=expand(grounding.observer_promise_capacities),
         promise_minimums=expand(grounding.observer_promise_minimums),
     )
-    return repaired.feasible
+    # Every retained relationship must also fit the new observer-hand guard.
+    query = semantic_queries.MatchingQuery(
+        expand(grounding.query_coordinates),
+        expand(_inherit(views.outer_observer, origins)),
+        expand(domains) & restriction,
+        expand(grounding.observer_valid),
+        expand(grounding.observer_capacities),
+        expand(grounding.observer_feasible) & selected[..., None],
+        expand(grounding.observer_matching),
+    )
+    repaired, overflow = semantic_queries.repair_queries(
+        views.grounding.program, query, repaired
+    )
+    return hsm_types.ClueMeaningValidity(repaired.feasible, overflow)
 
 
 def _ambiguous_predicates(
@@ -235,6 +277,7 @@ def _ambiguous_predicates(
         identities in the slot's domain. This checks local support, not joint
         feasibility.
     """
+    # Search only questions with both matching and nonmatching support.
     support = domains[..., None, :]
     identity = identities[..., None]
     return eligible & ((support & identity) != 0) & ((support & ~identity) != 0)
@@ -262,6 +305,7 @@ def _initial_plan(
         with no valid focus group retain their original guard in child 0.
         Capacity failure is flagged only in games that request refinement.
     """
+    # Reserve unchanged meanings before counting children against shared capacity.
     batch_size, variants = selected.shape
     hand_size = state.hand_card_ids.shape[-1]
     groups = projection.valid.shape[-1]
@@ -286,7 +330,7 @@ def _initial_plan(
 
 
 def _next_parents(
-    inputs: _SearchInputs, selected: jax.Array, parents: jax.Array
+    inputs: SearchInputs, selected: jax.Array, parents: jax.Array
 ) -> jax.Array:
     """Find the next selected parent for each outer observer.
 
@@ -303,17 +347,17 @@ def _next_parents(
         Int [B, P] smallest selected parent greater than the current index and
         owned by that column's observer, or sentinel V when none remains.
     """
+    # Continue with the next selected original row for each observer.
     variants = jnp.arange(selected.shape[1], dtype=jnp.int32)
     outer = jnp.arange(parents.shape[1], dtype=jnp.int32)
     eligible = selected[:, None] & (variants > parents[..., None])
     eligible &= (
-        inputs.state.variant_outer[:, None, : selected.shape[1]]
-        == outer[None, :, None]
+        inputs.state.variant_outer[:, None, : selected.shape[1]] == outer[None, :, None]
     )
     return jnp.min(jnp.where(eligible, variants, selected.shape[1]), axis=-1)
 
 
-def _initial_stack(inputs: _SearchInputs, selected: jax.Array) -> _GuardStack:
+def _initial_stack(inputs: SearchInputs, selected: jax.Array) -> _GuardStack:
     """Start one search stack for each game and outer observer.
 
     Find each observer's first selected parent and put its original hand guard
@@ -328,6 +372,7 @@ def _initial_stack(inputs: _SearchInputs, selected: jax.Array) -> _GuardStack:
         A stack with depth Q * H + 1, one original guard per active outer, and
         zero pending entries where no selected parent exists.
     """
+    # Open one stack per observer at that observer's first selected parent.
     batch_size, _, predicates, hand_size = inputs.eligible.shape
     owners = inputs.state.hand_card_ids.shape[1]
     parents = _next_parents(
@@ -335,9 +380,7 @@ def _initial_stack(inputs: _SearchInputs, selected: jax.Array) -> _GuardStack:
     )
     depth = predicates * hand_size + 1
     guards = jnp.zeros((batch_size, owners, depth, hand_size), dtype=jnp.uint32)
-    guards = guards.at[:, :, 0].set(
-        _inherit(inputs.state.variant_guard_masks, parents)
-    )
+    guards = guards.at[:, :, 0].set(_inherit(inputs.state.variant_guard_masks, parents))
     return _GuardStack(
         guards,
         jnp.zeros((batch_size, owners, depth), dtype=jnp.int32),
@@ -347,7 +390,7 @@ def _initial_stack(inputs: _SearchInputs, selected: jax.Array) -> _GuardStack:
 
 
 def _next_predicate(
-    inputs: _SearchInputs,
+    inputs: SearchInputs,
     parents: jax.Array,
     guards: jax.Array,
     start: jax.Array,
@@ -369,6 +412,7 @@ def _next_predicate(
         Int [B, P] first ambiguous index at or after start, or Q * H if none
         remains. Divide by H for the predicate and take modulo H for the slot.
     """
+    # Skip questions already settled by the current hand restriction.
     domains = _inherit(inputs.views.grounding.observer_domains, parents)
     ambiguous = _ambiguous_predicates(
         domains[..., : guards.shape[-1]] & guards,
@@ -405,9 +449,7 @@ def _append_leaves(
     batch = jnp.arange(parents.shape[0])[:, None]
     safe_parents = jnp.clip(parents, 0, plan.valid.shape[1] - 1)
     count = jnp.sum(plan.valid[batch, safe_parents], axis=-1)
-    remaining = hsm_types.MAX_OBSERVER_VARIANTS - jnp.sum(
-        plan.valid, axis=(1, 2)
-    )
+    remaining = hsm_types.MAX_OBSERVER_VARIANTS - jnp.sum(plan.valid, axis=(1, 2))
     rank = jnp.cumsum(accepted.astype(jnp.int32), axis=1)
     append = accepted & (rank <= remaining[:, None]) & ~plan.overflow[:, None]
     # Active parents are distinct. Dropped indices prevent inactive seats from
@@ -443,6 +485,7 @@ def _push_children(
         A stack containing nonmatching then matching children, so matching is
         popped first. Each child's next predicate starts after the resolved one.
     """
+    # Keep feasible branches in deterministic order on the bounded stack.
     batch = jnp.arange(children.shape[0])[:, None]
     outer = jnp.arange(children.shape[1])[None]
     for child in (1, 0):
@@ -468,12 +511,12 @@ def _push_children(
 
 
 def _branch_guard(
-    inputs: _SearchInputs,
+    inputs: SearchInputs,
     stack: _GuardStack,
     guards: jax.Array,
     predicate: jax.Array,
     selected: jax.Array,
-) -> _GuardStack:
+) -> tuple[_GuardStack, jax.Array]:
     """Split the current guard at the selected identity test.
 
     Translate the flattened test index into an identity mask and hand slot.
@@ -489,27 +532,27 @@ def _branch_guard(
             refer to unresolved predicates and live parents.
 
     Returns:
-        The stack with physically feasible matching and nonmatching children
-        pushed for each selected parent.
+        The stack with feasible children, plus incomplete-proof flags per game.
     """
+    # Test both physical restrictions before placing them on the pending stack.
     hand_size = guards.shape[-1]
-    identity_slot = jnp.minimum(
-        predicate // hand_size, inputs.identities.shape[-1] - 1
-    )
+    identity_slot = jnp.minimum(predicate // hand_size, inputs.identities.shape[-1] - 1)
     identity = jnp.take_along_axis(
         _inherit(inputs.identities, stack.parents),
         identity_slot[..., None],
         axis=-1,
     )[..., 0]
     children = _split_identity_guard(guards, predicate % hand_size, identity)
-    valid = _feasible_children(inputs.views, stack.parents, children, selected)
-    return _push_children(stack, children, valid, predicate)
+    checked = _feasible_children(inputs.views, stack.parents, children, selected)
+    failed = jnp.any(checked.capacity_overflow, axis=(1, 2))
+    valid = checked.valid & ~failed[:, None, None]
+    return _push_children(stack, children, valid, predicate), failed
 
 
 def _advance_parents(
     stack: _GuardStack,
     plan: _GuardPlan,
-    inputs: _SearchInputs,
+    inputs: SearchInputs,
     selected: jax.Array,
 ) -> tuple[_GuardStack, _GuardPlan]:
     """Start the next parent after an observer finishes its current search.
@@ -530,11 +573,10 @@ def _advance_parents(
         every stack in that game; otherwise empty stacks advance in original
         parent order.
     """
+    # Close exhausted parents before opening the next original alternatives.
     finished = (stack.size == 0) & (stack.parents < selected.shape[1])
     finished &= ~plan.overflow[:, None]
-    literal_only = finished & ~jnp.any(
-        _inherit(plan.valid, stack.parents), axis=-1
-    )
+    literal_only = finished & ~jnp.any(_inherit(plan.valid, stack.parents), axis=-1)
     plan = _append_leaves(
         plan,
         stack.parents,
@@ -557,107 +599,6 @@ def _advance_parents(
     )
     size = jnp.where(plan.overflow[:, None], 0, stack.size + started)
     return _GuardStack(guards, cursor, size, parents), plan
-
-
-def _visit_guard(
-    carry: tuple[_GuardStack, _GuardPlan],
-    *,
-    inputs: _SearchInputs,
-    selected: jax.Array,
-) -> tuple[_GuardStack, _GuardPlan]:
-    """Check the next pending hand restriction for every observer.
-
-    Read each stack's top guard and find its next unresolved test. Split guards
-    that still need a test. Once every live observer is at a finished guard,
-    check their clue meanings together and save accepted results, then move on
-    to any next parents.
-
-    Args:
-        carry: Tuple of the current traversal stack and accepted-child plan.
-        inputs: Immutable original witnesses and semantic-validation callback.
-        selected: Boolean [B, V] original parents enabled for traversal.
-
-    Returns:
-        An updated (stack, plan) tuple after one traversal step. Terminal guards
-        wait until all live outer stacks reach terminals, then validate
-        together; nonterminal guards branch, and exhausted parents advance. No
-        persistent state is changed.
-    """
-    stack, plan = carry
-    batch = jnp.arange(stack.size.shape[0])[:, None]
-    outer = jnp.arange(stack.size.shape[1])[None]
-    slot = jnp.maximum(stack.size - 1, 0)
-    guards = stack.guards[batch, outer, slot]
-    predicate = _next_predicate(
-        inputs, stack.parents, guards, stack.next_predicate[batch, outer, slot]
-    )
-    live = stack.size > 0
-    limit = inputs.eligible.shape[-2] * inputs.eligible.shape[-1]
-    terminal = live & (predicate == limit)
-    # Keep each terminal guard at its stack top while other outers branch.
-    # The immutable scratch state makes these pending meanings independent.
-    ready = jnp.all(~live | terminal)
-    consumed = live & (~terminal | ready)
-    stack = stack._replace(size=stack.size - consumed.astype(jnp.int32))
-
-    def accept(current: _GuardPlan) -> _GuardPlan:
-        """Check completed guards and append the accepted clue meanings.
-
-        Call the supplied meaning checker with the current parent IDs and
-        completed hand restrictions. Keep only completed guards that the checker
-        accepts, then add them to the carried child plan.
-
-        Args:
-            current: Child plan before this batch of terminal validations.
-
-        Returns:
-            A plan containing the captured terminal guards accepted by the
-            semantic callback, with shared capacity failures recorded.
-        """
-        valid = inputs.evaluate_meaning(
-            inputs.state, stack.parents, guards, terminal
-        )
-        return _append_leaves(current, stack.parents, guards, terminal & valid)
-
-    plan = jax.lax.cond(
-        ready & jnp.any(terminal), accept, lambda value: value, plan
-    )
-    branch = live & ~terminal & ~plan.overflow[:, None]
-    stack = jax.lax.cond(
-        jnp.any(branch),
-        lambda value: _branch_guard(inputs, value, guards, predicate, branch),
-        lambda value: value,
-        stack,
-    )
-    return _advance_parents(stack, plan, inputs, selected)
-
-
-def _search_guards(
-    plan: _GuardPlan, *, inputs: _SearchInputs, selected: jax.Array
-) -> _GuardPlan:
-    """Search until no observer has a pending hand restriction.
-
-    Disable selected parents in games that already overflowed and build the
-    observer stacks. Repeatedly visit pending guards until all stacks are empty,
-    then return the accumulated child plan.
-
-    Args:
-        plan: Initial reservations and any preexisting capacity failures.
-        inputs: Original guards, predicates, and terminal-meaning validator.
-        selected: Boolean [B, V] parents requested for refinement.
-
-    Returns:
-        The final accepted-child plan. Games already over capacity do not
-        search. Execution uses a JAX while loop with bounded stack storage;
-        rejected leaves can increase traversal time without consuming final
-        child slots.
-    """
-    enabled = selected & ~plan.overflow[:, None]
-    stack = _initial_stack(inputs, enabled)
-    visit = functools.partial(_visit_guard, inputs=inputs, selected=enabled)
-    return jax.lax.while_loop(
-        lambda carry: jnp.any(carry[0].size > 0), visit, (stack, plan)
-    )[1]
 
 
 def guard_refinement_parents(
@@ -685,55 +626,209 @@ def guard_refinement_parents(
         Boolean [B, V] parents with an ambiguous eligible slot after applying
         their original guard. Games with prior capacity overflow are excluded.
     """
-    domains = views.grounding.observer_domains[
-        ..., : state.hand_card_ids.shape[-1]
-    ]
+    # Select only enabled observers with an unresolved identity question.
+    domains = views.grounding.observer_domains[..., : state.hand_card_ids.shape[-1]]
     domains &= state.variant_guard_masks[:, : domains.shape[1]]
     ambiguous = _ambiguous_predicates(domains, identities, eligible)
     selected = enabled & jnp.any(ambiguous, axis=(-2, -1))
     return selected & ~state.capacity_overflow[:, None]
 
 
-def plan_guard_children(
-    state: hsm_types.HSMState,
-    views: hsm_types.SafeProjection,
-    identities: jax.Array,
-    eligible: jax.Array,
-    enabled: jax.Array,
-    projection: hsm_types.CluePromiseProjection,
-    evaluate_meaning: Callable,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Build the accepted child-hand restrictions for a proposed clue.
-
-    Find parents that need more identity tests and keep unchanged parents in the
-    starting plan. Search the selected parents, checking card feasibility and
-    clue meanings, then return their guards, validity flags, selected-game
-    flags, and overflow flags.
+def initialize_search(state, views, identities, eligible, enabled, projection):
+    """Reserve unchanged children and prepare exactly the existing search.
 
     Args:
-        state: Original persistent state for B games, unchanged during search.
-        views: Original observer views and witnesses with leading axes [B, V].
-        identities: Packed relevant identity predicates [B, V, Q].
-        eligible: Boolean [B, V, Q, H] slots eligible for each predicate.
-        enabled: Boolean [B, V] active parents allowed to refine.
-        projection: Original proven focus groups with B * V flattened rows.
-        evaluate_meaning: Callable(state, parents, guards, selected) -> bool[B,
-            P]. Parent indices and selection have shape [B, P], guards [B, P,
-            H]. Selected columns refer to distinct outers; the callback must
-            retain all original same-observer alternatives when validating a
-            guard.
+        state: Original state before any child allocation.
+        views: Original solved observer views.
+        identities: Parent-indexed packed identity questions.
+        eligible: Parent-indexed question and slot eligibility.
+        enabled: Parents allowed to refine in this planning pass.
+        projection: Original supported clue groups and literal restrictions.
 
     Returns:
-        A tuple of packed guards [B, V, MAX_OBSERVER_VARIANTS, H], boolean valid
-        children [B, V, MAX_OBSERVER_VARIANTS], requested-refinement games [B],
-        and capacity-overflow flags [B]. Unselected live parents reserve their
-        proven focus groups or a literal fallback. Plans with overflow must be
-        discarded atomically; the input state is never mutated.
+        Immutable inputs and resumable search state.
     """
-    selected = guard_refinement_parents(
-        state, views, identities, eligible, enabled
-    )
+    # Reserve unchanged children before opening the first parent stack.
+    selected = guard_refinement_parents(state, views, identities, eligible, enabled)
     plan = _initial_plan(state, projection, selected)
-    inputs = _SearchInputs(state, views, identities, eligible, evaluate_meaning)
-    plan = _search_guards(plan, inputs=inputs, selected=selected)
-    return plan.guards, plan.valid, jnp.any(selected, axis=1), plan.overflow
+    inputs = SearchInputs(state, views, identities, eligible)
+    searching = selected & ~plan.overflow[:, None]
+    stack = _initial_stack(inputs, searching)
+    return inputs, SearchState(stack, plan, searching, jnp.any(selected, axis=1))
+
+
+def _observe_visit(inputs, search):
+    """Read the next guard without consuming a pending semantic request.
+
+    Args:
+        inputs: Immutable physical-search inputs.
+        search: Current stack, retained children, and selected parents.
+
+    Returns:
+        The exact request and physical-branch facts for this visit.
+    """
+    # Read the top guard and leave terminal work on its stack until answered.
+    stack = search.stack
+    batch = jnp.arange(stack.size.shape[0])[:, None]
+    outer = jnp.arange(stack.size.shape[1])[None]
+    slot = jnp.maximum(stack.size - 1, 0)
+    guards = stack.guards[batch, outer, slot]
+    predicate = _next_predicate(
+        inputs, stack.parents, guards, stack.next_predicate[batch, outer, slot]
+    )
+    live = stack.size > 0
+    limit = inputs.eligible.shape[-2] * inputs.eligible.shape[-1]
+    terminal = live & (predicate == limit)
+    # Readiness is intentionally global, preserving the existing batch order.
+    ready = jnp.all(~live | terminal) & jnp.any(terminal)
+    return GuardRequest(stack.parents, guards, terminal, ready, predicate, live)
+
+
+def _finish_visit(inputs, search, request, meaning=None):
+    """Advance a physical visit or accept an already terminal semantic request.
+
+    Args:
+        inputs: Immutable physical-search inputs.
+        search: Unconsumed traversal state for this request.
+        request: Non-ready physical visit, or a globally ready terminal request.
+        meaning: Exact terminal validity and proof overflow [B, P], or None
+            when the caller's loop condition guarantees physical progression.
+
+    Returns:
+        Search state after acceptance, branching, and parent advancement.
+    """
+    # The caller establishes readiness, so each path compiles only possible work.
+    stack, plan = search.stack, search.plan
+    if meaning is None:
+        consumed = request.live & ~request.selected
+        stack = stack._replace(size=stack.size - consumed.astype(jnp.int32))
+        branch = consumed & ~plan.overflow[:, None]
+        stack, failed = jax.lax.cond(
+            jnp.any(branch),
+            lambda current: _branch_guard(
+                inputs, current, request.guards, request.predicate, branch
+            ),
+            lambda current: (current, jnp.zeros_like(plan.overflow)),
+            stack,
+        )
+        plan = plan._replace(overflow=plan.overflow | failed)
+    else:
+        # Globally ready means every live column is terminal: no branch exists.
+        stack = stack._replace(size=stack.size - request.live.astype(jnp.int32))
+        plan = plan._replace(
+            overflow=plan.overflow
+            | jnp.any(request.selected & meaning.capacity_overflow, axis=-1)
+        )
+        plan = _append_leaves(
+            plan, request.parents, request.guards, request.selected & meaning.valid
+        )
+    stack, plan = _advance_parents(stack, plan, inputs, search.selected)
+    return search._replace(stack=stack, plan=plan)
+
+
+def next_request(inputs, search):
+    """Run physical visits until a semantic proof is needed or search ends.
+
+    Args:
+        inputs: Immutable original-bank physical-search inputs.
+        search: Current traversal, either initialized or just resumed.
+
+    Returns:
+        Search state and request. A true request.ready requires evaluation;
+        false means traversal is exhausted. No terminal is consumed here.
+    """
+    # Suspended terminals remain on the stack until resume_search accepts them.
+    request = _observe_visit(inputs, search)
+
+    def advance(carry):
+        """Visit a physical branch without inventing semantic acceptance."""
+        current, pending = carry
+        # This branch runs only when no semantic request is ready.
+        current = _finish_visit(inputs, current, pending)
+        return current, _observe_visit(inputs, current)
+
+    return jax.lax.while_loop(
+        lambda carry: jnp.any(carry[0].stack.size > 0) & ~carry[1].ready,
+        advance,
+        (search, request),
+    )
+
+
+def resume_search(inputs, search, request, meaning):
+    """Apply exact semantic evidence and resume the suspended terminal visit.
+
+    Args:
+        inputs: Immutable original-bank physical-search inputs.
+        search: Unchanged search returned with the pending request.
+        request: Matching ready request returned by next_request.
+        meaning: Exact selected-parent validity and overflow [B, P].
+
+    Returns:
+        Traversal ready for next_request. Exhausted requests are harmless.
+    """
+    # Never advance an exhausted request or evaluate a terminal a second time.
+    return jax.lax.cond(
+        request.ready,
+        lambda current: _finish_visit(inputs, current, request, meaning),
+        lambda current: current,
+        search,
+    )
+
+
+def condition_request(inputs, request):
+    """Restrict every same-observer alternative in the original parent bank.
+
+    Args:
+        inputs: Immutable original-bank physical-search inputs.
+        request: Ready terminal restrictions for distinct observer columns.
+
+    Returns:
+        Scratch state retaining every original same-observer alternative.
+    """
+    # The proof must retain all same-observer alternatives, not just each parent.
+    state = inputs.state
+    batch = jnp.arange(state.variant_outer.shape[0])[:, None]
+    parents = jnp.clip(request.parents, 0, state.variant_outer.shape[1] - 1)
+    outer = state.variant_outer[batch, parents]
+    same_outer = state.variant_outer[:, :, None] == outer[:, None]
+    applies = same_outer & request.selected[:, None] & (outer[:, None] >= 0)
+    restrictions = jnp.bitwise_and.reduce(
+        jnp.where(
+            applies[..., None], request.guards[:, None], hsm_types.FULL_IDENTITY_MASK
+        ),
+        axis=2,
+    )
+    return state.replace(
+        variant_guard_masks=(
+            state.variant_guard_masks & restrictions.astype(jnp.uint32)
+        )
+    )
+
+
+def select_request_meaning(request, meaning):
+    """Select requested original parents from a complete scratch-state proof.
+
+    Args:
+        request: Pending parents and terminal selection [B, P].
+        meaning: Exact complete-bank validity and proof overflow [B, V].
+
+    Returns:
+        Validity and overflow [B, P], false for unselected columns.
+    """
+    # Sentinel parents are clipped before gathering and then masked away.
+    batch = jnp.arange(meaning.valid.shape[0])[:, None]
+    parents = jnp.clip(request.parents, 0, meaning.valid.shape[1] - 1)
+    return jax.tree.map(lambda value: value[batch, parents] & request.selected, meaning)
+
+
+def result(search):
+    """Return the complete retained-child plan after traversal finishes.
+
+    Args:
+        search: Exhausted traversal with complete child plans and failures.
+
+    Returns:
+        Guard masks, validity, requested-refinement games, and capacity failure.
+    """
+    # Preserve the original requested-change flag even if capacity stopped search.
+    return search.plan.guards, search.plan.valid, search.changed, search.plan.overflow

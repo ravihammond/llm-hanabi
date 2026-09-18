@@ -1,0 +1,213 @@
+"""Keep profiler compiler defaults early, repeatable, and subordinate to users."""
+
+from dataclasses import replace
+import os
+import shlex
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from obl.obl_train.hsm_profiler import command
+from obl.obl_train.hsm_profiler import compiler_configuration
+from obl.obl_train.hsm_profiler.configuration import parse_args
+
+_DEFAULT_PASS = "--xla_disable_hlo_passes=while-loop-invariant-code-motion"
+
+
+@pytest.mark.parametrize("existing", (None, "", "--xla_cpu_enable_fast_math=false"))
+def test_default_preserves_flags_and_is_idempotent(monkeypatch, existing):
+    """Append the measured compiler default once without replacing other flags.
+
+    Args:
+        monkeypatch: Isolated process-environment changes for this test.
+        existing: Unrelated inherited flags, or an absent environment setting.
+    """
+    # Existing compilation settings keep their original spelling and order.
+    if existing is None:
+        monkeypatch.delenv("XLA_FLAGS", raising=False)
+    else:
+        monkeypatch.setenv("XLA_FLAGS", existing)
+    compiler_configuration.configure_compiler()
+    configured = os.environ["XLA_FLAGS"]
+    assert configured == (f"{existing} {_DEFAULT_PASS}" if existing else _DEFAULT_PASS)
+    compiler_configuration.configure_compiler()
+    assert os.environ["XLA_FLAGS"] == configured
+
+
+@pytest.mark.parametrize(
+    "explicit",
+    (
+        "--xla_disable_hlo_passes=simplify-while-loops",
+        "--xla_disable_hlo_passes simplify-while-loops",
+        "--xla_disable_hlo_passes=",
+        "--xla_enable_hlo_passes_only=algsimp",
+        "--xla_enable_hlo_passes_only algsimp",
+        _DEFAULT_PASS,
+    ),
+)
+def test_explicit_pass_selection_is_preserved(monkeypatch, explicit):
+    """Leave explicit user pass configuration entirely unchanged.
+
+    Args:
+        monkeypatch: Isolated process-environment changes for this test.
+        explicit: Existing disabling or allow-list setting in accepted flag form.
+    """
+    # A user-selected pass policy owns the decision, including an empty disable list.
+    original = f'--xla_dump_to="/tmp/profiler compile" {explicit} '
+    monkeypatch.setenv("XLA_FLAGS", original)
+    compiler_configuration.configure_compiler()
+    compiler_configuration.configure_compiler()
+    assert os.environ["XLA_FLAGS"] == original
+
+
+def test_pass_name_inside_an_unrelated_value_does_not_override(monkeypatch):
+    """Recognize whole flag names while retaining quoted unrelated values.
+
+    Args:
+        monkeypatch: Isolated process-environment changes for this test.
+    """
+    # A diagnostic path containing a pass-flag name is still just a path.
+    existing = '--xla_dump_to="/tmp/--xla_disable_hlo_passes=trace output"'
+    monkeypatch.setenv("XLA_FLAGS", existing)
+    compiler_configuration.configure_compiler()
+    assert os.environ["XLA_FLAGS"] == f"{existing} {_DEFAULT_PASS}"
+    assert shlex.split(os.environ["XLA_FLAGS"])[0].endswith("trace output")
+
+
+@pytest.mark.parametrize("mode", ("timing", "inspection", "serve", "capture"))
+def test_each_computation_branch_configures_before_loading_work(monkeypatch, mode):
+    """Apply one compiler policy before dispatching any computation workload.
+
+    Args:
+        monkeypatch: Isolated environment and inert workload replacements.
+        mode: One of the existing profiler computation dispatch branches.
+    """
+    # Substitute inert endpoints: no JAX import, worker startup, or capture occurs.
+    config = replace(
+        parse_args([]),
+        inspect_boundary=mode == "inspection",
+        serve=mode == "serve",
+        capture_game=mode == "capture",
+    )
+    monkeypatch.setattr(command, "parse_args", lambda argv: config)
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    monkeypatch.delenv(command.SOCKET_ENVIRONMENT, raising=False)
+    observed = []
+
+    def workload(received):
+        """Record the environment seen by the first computation endpoint."""
+        # The stub returns before any simulation, capture, or socket work starts.
+        assert received is config
+        observed.append(os.environ.get("XLA_FLAGS"))
+        return 19
+
+    monkeypatch.setattr(command, "run_capture", workload)
+    monkeypatch.setitem(
+        sys.modules,
+        "obl.obl_train.hsm_profiler.worker",
+        SimpleNamespace(serve=workload),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "obl.obl_train.conventions.h_group.profiler.command",
+        SimpleNamespace(run=workload),
+    )
+    assert command.main([]) == 19
+    assert observed == [_DEFAULT_PASS]
+
+
+@pytest.fixture(autouse=True)
+def _restore_cache_directory(monkeypatch):
+    """Restore the inherited cache setting even when configuration creates it.
+
+    Args:
+        monkeypatch: Test-local environment restoration.
+    """
+    # Register an undo entry even when this process initially has no cache setting.
+    name = "JAX_COMPILATION_CACHE_DIR"
+    original = os.environ.get(name)
+    monkeypatch.setenv(name, original if original is not None else "")
+    if original is None:
+        monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize("location", ("xdg", "home", "empty_xdg"))
+def test_default_cache_directory_uses_platform_root_without_creating_it(
+    monkeypatch, tmp_path, location
+):
+    """Choose one persistent cache directory before any computation is imported.
+
+    Args:
+        monkeypatch: Isolated environment and platform-home lookup.
+        tmp_path: Parent of nonexistent cache directories for this test.
+        location: Explicit XDG root, absent XDG setting, or empty XDG setting.
+    """
+    # Filesystem creation belongs to JAX; lightweight launchers only set defaults.
+    from pathlib import Path
+
+    monkeypatch.delenv("JAX_COMPILATION_CACHE_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "xdg" if location == "xdg" else tmp_path / "home" / ".cache"
+    if location == "home":
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CACHE_HOME", str(root) if location == "xdg" else "")
+    expected = root / "jax" / "llm-hanabi"
+    compiler_configuration.configure_compiler()
+    compiler_configuration.configure_compiler()
+    assert os.environ["JAX_COMPILATION_CACHE_DIR"] == str(expected)
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("explicit", ("", "/tmp/user-selected-jax-cache"))
+def test_explicit_cache_settings_and_disable_are_preserved(monkeypatch, explicit):
+    """Leave an explicit cache path, disabled caching, and write thresholds intact.
+
+    Args:
+        monkeypatch: Isolated inherited JAX cache configuration.
+        explicit: Explicit user cache directory, including an intentionally empty one.
+    """
+    # Default ownership never changes user policy or forces cache entries to be written.
+    existing = {
+        "JAX_COMPILATION_CACHE_DIR": explicit,
+        "JAX_ENABLE_COMPILATION_CACHE": "false",
+        "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "17.5",
+        "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "8192",
+    }
+    for name, value in existing.items():
+        monkeypatch.setenv(name, value)
+    compiler_configuration.configure_compiler()
+    compiler_configuration.configure_compiler()
+    assert {name: os.environ[name] for name in existing} == existing
+
+
+@pytest.mark.parametrize(
+    "passes",
+    (
+        "--xla_disable_hlo_passes=simplify-while-loops",
+        "--xla_enable_hlo_passes_only=algsimp",
+    ),
+)
+def test_explicit_pass_selection_does_not_skip_cache_default(
+    monkeypatch, tmp_path, passes
+):
+    """Configure cache defaults independently from explicit compiler pass ownership.
+
+    Args:
+        monkeypatch: Isolated cache, disable, and compiler-pass environment.
+        tmp_path: Existing parent of the prospective JAX cache directory.
+        passes: Explicit inherited selection that causes pass configuration to return.
+    """
+    # Even disabled caching retains its directory default without being re-enabled.
+    monkeypatch.delenv("JAX_COMPILATION_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("XLA_FLAGS", passes)
+    monkeypatch.setenv("JAX_ENABLE_COMPILATION_CACHE", "false")
+    compiler_configuration.configure_compiler()
+    assert os.environ["JAX_COMPILATION_CACHE_DIR"] == str(
+        tmp_path / "jax" / "llm-hanabi"
+    )
+    assert os.environ["XLA_FLAGS"] == passes
+    assert os.environ["JAX_ENABLE_COMPILATION_CACHE"] == "false"
+    assert not (tmp_path / "jax").exists()

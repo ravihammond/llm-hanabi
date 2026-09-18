@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from llm_hanabi.hsm_profiler import command, output
-from llm_hanabi.hsm_profiler.configuration import parse_args
+from obl.obl_train.hsm_profiler import command, output
+from obl.obl_train.hsm_profiler.configuration import parse_args
 
 
 def test_capture_mode_accepts_one_exact_requested_prefix(tmp_path) -> None:

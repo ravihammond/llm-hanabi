@@ -140,7 +140,7 @@ def test_boundary_retains_reader_coordinates_and_semantic_snapshot(
     )
     document = report_lib.structured_boundary(report)
 
-    assert document["schema"] == "hsm-profiler-boundary-v10"
+    assert document["schema"] == "hsm-profiler-boundary-v11"
     _assert_reset_coordinates(report)
     assert all(
         set(belief)
@@ -281,7 +281,7 @@ def test_trusted_yellow_play_publishes_grounded_and_meaning_notes() -> None:
     }
     expected = _yellow_play_expected_notes(beliefs)
     _assert_belief_labels(report)
-    assert document["schema"] == "hsm-profiler-boundary-v10"
+    assert document["schema"] == "hsm-profiler-boundary-v11"
     assert report.hsm_call_count == 1
     for coordinate, wanted in expected.items():
         for label, mask in wanted.items():

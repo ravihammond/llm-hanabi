@@ -18,6 +18,7 @@ import jax.numpy as jnp
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import good_touch_semantics
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import trash_semantics
 
@@ -32,7 +33,7 @@ class SaveProjection:
 
     Attributes:
         valid: Supported focus identities satisfying Save Principle.
-        supported: Focus identities present in the actor's safe view.
+        supported: Focus identities present in the recipient's prepared view.
         protective: Identities protected by Play, five, two, or critical Save.
         five_class: Identities eligible for the rank-five Save class.
         two_class: Identities eligible for the rank-two Save class.
@@ -146,10 +147,8 @@ def _two_save_eligible(
     other_live = (card_owner >= 0) & (
         card_axis[None, :] != pre.focus_card_id[:, None]
     )
-    support = (
-        view.subject_identity_masks[:, :, None] == identity_bits[None, None, :]
-    )
-    visible_other = other_live[:, :, None] & support
+    domains = view.subject_identity_masks
+    exact = (domains != 0) & ((domains & (domains - 1)) == 0)
 
     hands = view.hand_card_ids
     hand_size = hands.shape[2]
@@ -163,14 +162,12 @@ def _two_save_eligible(
     card_is_chop = jnp.any(
         card_axis[None, None, :] == chop_cards[:, :, None], axis=1
     )
-    duplicate_on_chop = jnp.any(
-        visible_other & card_is_chop[:, :, None], axis=1
+    # The double-chop exception permits all duplicates on chop. Exactly the
+    # identities with a known off-chop duplicate are therefore excluded.
+    off_chop = mask_reductions.union(
+        jnp.where(other_live & exact & ~card_is_chop, domains, 0), axis=1
     )
-    duplicate_off_chop = jnp.any(
-        visible_other & ~card_is_chop[:, :, None], axis=1
-    )
-    visible_duplicate = jnp.any(visible_other, axis=1)
-    return ~visible_duplicate | (duplicate_on_chop & ~duplicate_off_chop)
+    return (off_chop[:, None] & identity_bits[None]) == 0
 
 
 def _save_clue_eligible(
@@ -180,9 +177,8 @@ def _save_clue_eligible(
 ) -> jax.Array:
     """Check whether a clue can be considered as a Save.
 
-    Require a clue focused on the recipient's current Chop. Reject it when Good
-    Touch marks the focus as bad or the recipient already has a Known Trash
-    card.
+    Require a clue focused on the recipient's current Chop, with no Known Trash
+    card in that hand. Focus usefulness is checked separately per identity.
 
     Args:
         view: Flattened safe views at the pre-clue boundary.
@@ -191,16 +187,38 @@ def _save_clue_eligible(
             Trash facts.
 
     Returns:
-        One Boolean per row, requiring a clue focused on Chop, an acceptable
-        focus, and no known-Trash card in the recipient hand.
+        One Boolean per row, requiring a clue focused on Chop and no known-Trash
+        card in the recipient hand.
     """
     base = (
         (pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
         & _focus_on_chop(view, pre)
-        & ~good_touch.focus_bad
         & ~jnp.any(good_touch.known_trash_by_card, axis=-1)
     )
     return base
+
+
+def _useful_focus_lanes(pre, good_touch):
+    """Keep useful focus identities without rejecting their valid alternatives.
+
+    Args:
+        pre: Prepared recipient view and canonical focus geometry.
+        good_touch: Shared recipient useful support from Good Touch analysis.
+
+    Returns:
+        Boolean focus usefulness shaped [rows, identities]. Giver violations
+        remain separate classification evidence.
+    """
+    # An ambiguous color clue may include both trash and a valid critical Save.
+    # Its bad possibilities cannot erase the useful identities in the same hand.
+    rows = jnp.arange(pre.active.shape[0])
+    target = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
+    focus = pre.view.hand_card_ids[rows, target] == pre.focus_card_id[:, None]
+    masks = mask_reductions.union(
+        jnp.where(focus, good_touch.useful_identity_masks[:, 0], jnp.uint32(0)),
+        axis=-1,
+    )
+    return (masks[:, None] & hsm_types.IDENTITY_BITS) != 0
 
 
 def save_principle_lanes(
@@ -257,7 +275,9 @@ def save_principle_lanes(
     )
     protective = play_lanes | five_save | two_save | critical
     base = _save_clue_eligible(view, pre, good_touch)
-    eligible = base[:, None] & supported & ~trash
+    eligible = (
+        base[:, None] & supported & ~trash & _useful_focus_lanes(pre, good_touch)
+    )
     valid = eligible & protective
     return SaveProjection(
         valid=valid,

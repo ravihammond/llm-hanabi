@@ -94,8 +94,8 @@ search. Guard-dependent grounding and redundancy support are still recomputed.
 The prepared bank is transient; allocated children and final projections
 compile fresh constraints after record memberships may have changed.
 
-Boundary output uses `hsm-profiler-boundary-v10`: `Grounded` keeps its
+Boundary output uses `hsm-profiler-boundary-v11`: `Grounded` keeps its
 literal/copy-only meaning, and `result.snapshot` publishes explicit identity
 sets for Grounded and the eight concrete convention meanings. The internal
-note tensor is not serialized. Empty meanings remain explicit, and no
+note tensor is not serialized. Empty card meanings remain explicit, and no
 compatibility alias or legacy schema path is retained.

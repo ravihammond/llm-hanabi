@@ -5,9 +5,27 @@ import copy
 import pytest
 
 
+def test_differences_expose_categories_and_unambiguous_json_pointers():
+    """Navigate unusual keys without confusing array positions with action IDs."""
+    from obl.obl_train.hgroup_comparison import compare_value
+
+    expected = {"a.b/~": [{"null": None, "old": [], "typed": False}]}
+    actual = {"a.b/~": [{"null": False, "new": [], "typed": 0}]}
+    differences = list(compare_value(expected, actual))
+    assert [(item.category, item.pointer) for item in differences] == [
+        ("ADDED", "/a.b~1~0/0/new"),
+        ("TYPE", "/a.b~1~0/0/null"),
+        ("REMOVED", "/a.b~1~0/0/old"),
+        ("TYPE", "/a.b~1~0/0/typed"),
+    ]
+    changed = list(compare_value([1, 2], [2, 1], "deck_order"))
+    assert changed[0].category == "CHANGED"
+    assert changed[0].pointer == "/deck_order"
+
+
 def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> None:
     """Keep false distinct from zero and count one changed meaning as one field."""
-    from llm_hanabi.hgroup_comparison import (
+    from obl.obl_train.hgroup_comparison import (
         Mismatch,
         compare_value,
     )
@@ -28,7 +46,7 @@ def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> Non
 
 def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
     """Report every missing field or record without supplying semantic defaults."""
-    from llm_hanabi.hgroup_comparison import (
+    from obl.obl_train.hgroup_comparison import (
         MISSING,
         Mismatch,
         compare_value,
@@ -49,7 +67,7 @@ def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
 
 def test_comparison_preserves_record_order_and_nested_field_paths() -> None:
     """Identify fields in reordered boundaries instead of comparing them as sets."""
-    from llm_hanabi.hgroup_comparison import (
+    from obl.obl_train.hgroup_comparison import (
         Mismatch,
         compare_value,
     )
@@ -69,14 +87,17 @@ def test_comparison_preserves_record_order_and_nested_field_paths() -> None:
     ]
 
 
-@pytest.mark.parametrize("expected, actual", [
-    (0, 0.0),
-    (None, ""),
-    ([], None),
-    ([False, 1], [0, 1]),
-    ([1, 2], [2, 1]),
-    (["R1"], ["R1", "Y1"]),
-])
+@pytest.mark.parametrize(
+    "expected, actual",
+    [
+        (0, 0.0),
+        (None, ""),
+        ([], None),
+        ([False, 1], [0, 1]),
+        ([1, 2], [2, 1]),
+        (["R1"], ["R1", "Y1"]),
+    ],
+)
 def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> None:
     """Count each changed scalar or primitive list as one complete field.
 
@@ -84,7 +105,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
         expected: Approved scalar or list whose exact kind and order matter.
         actual: Changed value that must not be coerced or partially accepted.
     """
-    from llm_hanabi.hgroup_comparison import compare_value
+    from obl.obl_train.hgroup_comparison import compare_value
 
     # Preserve the original values in the diagnostic instead of normalizing them.
     differences = list(compare_value(expected, actual, "field"))
@@ -96,7 +117,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
 
 def test_comparison_leaves_equal_values_unchanged_and_formats_absence() -> None:
     """Ignore dictionary insertion order while keeping input values intact."""
-    from llm_hanabi.hgroup_comparison import (
+    from obl.obl_train.hgroup_comparison import (
         MISSING,
         compare_value,
         format_value,

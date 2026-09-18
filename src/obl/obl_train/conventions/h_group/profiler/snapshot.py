@@ -265,8 +265,32 @@ def _literal_knowledge(authority: Any, seat: int, slot: int) -> dict:
     }
 
 
+def _clue_identity_fields(evidence, action_id, is_legal_clue):
+    """Serialize only nonempty accepted identity sets for a legal clue.
+
+    Args:
+        evidence: Host identity masks retained from the shared classifier.
+        action_id: Canonical index in the complete action catalogue.
+        is_legal_clue: Whether this record is an authority-legal clue.
+
+    Returns:
+        One sparse meaning_identities field, or an empty mapping.
+    """
+    # A missing entry means an empty set. No formatted or internal Route data
+    # belongs in this canonical object, and non-clues receive no new fields.
+    if not is_legal_clue:
+        return {}
+    identities = {
+        name: identity_codes(int(masks[0, action_id]))
+        for name, masks in evidence.meaning_identities._asdict().items()
+        if int(masks[0, action_id]) != 0
+    }
+    return {"meaning_identities": identities} if identities else {}
+
+
 def _action(
-    action_id: int, legal: bool, result: Any, evidence: Any, references: dict
+    action_id: int, legal: bool, result: Any, evidence: Any, references: dict,
+    clue_actions: range,
 ) -> dict:
     """Copy final action classifications and all supporting semantic flags.
 
@@ -276,6 +300,7 @@ def _action(
         result: Host classification from the production HSM.
         evidence: Explanation evidence from the same call.
         references: Current stable card coordinates.
+        clue_actions: Canonical clue range, excluding card actions and NOOP.
 
     Returns:
         A complete action record without operational or rendering values.
@@ -314,6 +339,7 @@ def _action(
             name: bool(getattr(evidence, name)[0, action_id])
             for name in ACTION_FACTS
         },
+        **_clue_identity_fields(evidence, action_id, legal and action_id in clue_actions),
     }
 
 
@@ -396,6 +422,7 @@ def project_snapshot(
         raise ValueError("cannot inspect a decision boundary after game-over")
     references = card_references(hand_ids)
     evidence = profiled.evidence
+    clue_actions = range(2 * hand_ids.shape[1], len(legal) - 1)
     return {
         "boundary": boundary,
         "observer_seat": int(np.argmax(authority.cur_player_idx)),
@@ -405,7 +432,8 @@ def project_snapshot(
         ),
         "actions": [
             _action(
-                action_id, bool(allowed), profiled.result, evidence, references
+                action_id, bool(allowed), profiled.result, evidence, references,
+                clue_actions,
             )
             for action_id, allowed in enumerate(legal)
         ],

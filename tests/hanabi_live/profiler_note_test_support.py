@@ -41,8 +41,17 @@ def _profiler_handler(state):
 
         def handle(self):
             """Exchange the profiler's ordinary newline-delimited JSON."""
-            state.requests.put(json.loads(self.rfile.readline()))
-            response = state.responses.get(timeout=5)
+            # Reset acknowledgement must not wait behind an unfinished report.
+            request = json.loads(self.rfile.readline())
+            if request.get("operation") == "reset":
+                response = {
+                    "operation": "reset",
+                    "attempt_id": request["attempt_id"],
+                    "accepted": True,
+                }
+            else:
+                state.requests.put(request)
+                response = state.responses.get(timeout=5)
             self.wfile.write(json.dumps(response).encode() + b"\n")
 
     return Handler
@@ -130,8 +139,14 @@ class ProfilerTerminal:
         """Select the attempt's worker socket."""
         self.session_directory = address.parent
 
-    def reset_sessions(self):
-        """Let the test own external worker process replacement."""
+    def reset_sessions(self, *, preserve_worker=False):
+        """Let the test own external worker process replacement.
+
+        Args:
+            preserve_worker: Whether production would retain the existing worker.
+        """
+        # The fixture's context owns the worker, so either reset keeps it alive.
+        del preserve_worker
 
     def start_session(self, *_args, **_kwargs):
         """Let the test's socket server supply completed profiler reports."""
@@ -160,7 +175,7 @@ def report(observer, cards, actions=(), turn=None):
     return {
         "text": "completed report",
         "document": {
-            "schema": "hsm-profiler-boundary-v10",
+            "schema": "hsm-profiler-boundary-v11",
             "result": {
                 "acting_seat": observer,
                 "turn": boundary,

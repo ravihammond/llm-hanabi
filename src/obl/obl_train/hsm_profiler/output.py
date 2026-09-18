@@ -7,7 +7,7 @@ from typing import Any
 from .terminal import present
 
 APPROVED_DIRECTORY = (
-    Path(__file__).resolve().parents[3]
+    Path(__file__).resolve().parents[4]
     / "tests/obl/obl_train/conventions/h_group/approved"
 )
 

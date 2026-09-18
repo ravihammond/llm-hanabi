@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Queue
 
-from llm_hanabi.hsm_profiler.client import request_report
-from llm_hanabi.hsm_profiler.configuration import ProfilerConfig
+from obl.obl_train.hsm_profiler.client import request_report
+from obl.obl_train.hsm_profiler.configuration import ProfilerConfig
 
 from hanabi_live.control_api import ResearchControlClient
 from hanabi_live.profiler_actions import project_action_snapshot
@@ -36,6 +36,7 @@ class _ReportRequest:
     socket_path: Path
     target: ReportTarget
     hands: tuple[tuple[int | None, ...], ...]
+    attempt_id: str | None
 
 
 class ProfilerReportBridge:
@@ -45,7 +46,7 @@ class ProfilerReportBridge:
         """Start the lightweight consumer for this live session."""
         self._requests: Queue[_ReportRequest | None] = Queue()
         self._stopped = threading.Event()
-        self._socket_path: Path | None = None
+        self._active_attempt: tuple[Path | None, str | None] = (None, None)
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -67,17 +68,30 @@ class ProfilerReportBridge:
         """Wait for delivery cleanup after the profiler worker exits."""
         self._thread.join()
 
-    def activate(self, socket_path: Path | None) -> None:
+    def activate(self, socket_path: Path | None, attempt_id: str | None = None) -> None:
         """Replace the active attempt, invalidating its pending delivery work.
 
         Args:
             socket_path: New worker socket, or None before stopping an old worker.
+            attempt_id: Worker attempt token, independent of the authority's ID.
         """
-        self._socket_path = socket_path
+        # Replace both coordinates together when the same worker serves a new game.
+        self._active_attempt = (socket_path, attempt_id)
 
     def _is_current(self, job: _ReportRequest) -> bool:
-        """Check attempt identity and shutdown in one place."""
-        return not self._stopped.is_set() and job.socket_path == self._socket_path
+        """Check both attempt coordinates and shutdown in one place.
+
+        Args:
+            job: Frozen worker request and authoritative delivery destination.
+
+        Returns:
+            Whether this request still belongs to the current active attempt.
+        """
+        # A reused socket alone cannot identify the game that requested a report.
+        return (
+            not self._stopped.is_set()
+            and (job.socket_path, job.attempt_id) == self._active_attempt
+        )
 
     def submit(
         self,
@@ -85,6 +99,8 @@ class ProfilerReportBridge:
         socket_path: Path,
         target: ReportTarget,
         hands: list[list[int | None]],
+        *,
+        attempt_id: str | None = None,
     ) -> None:
         """Queue a boundary with its current physical card orders.
 
@@ -93,11 +109,17 @@ class ProfilerReportBridge:
             socket_path: The active attempt's existing profiler socket.
             target: The authoritative attempt and existing control client.
             hands: Card orders at this boundary, copied before they can change.
+            attempt_id: Worker attempt token frozen with this boundary request.
         """
+        # Keep the original attempt even if this job waits behind a calculation.
         if not self._stopped.is_set():
             self._requests.put(
                 _ReportRequest(
-                    config, socket_path, target, tuple(tuple(hand) for hand in hands)
+                    config,
+                    socket_path,
+                    target,
+                    tuple(tuple(hand) for hand in hands),
+                    attempt_id,
                 )
             )
 
@@ -130,7 +152,8 @@ class ProfilerReportBridge:
             ValueError: A reported card refers to an empty boundary hand slot.
         """
         # A completed calculation belongs only to the attempt that requested it.
-        response = request_report(job.config, str(job.socket_path))
+        arguments = {} if job.attempt_id is None else {"attempt_id": job.attempt_id}
+        response = request_report(job.config, str(job.socket_path), **arguments)
         if not self._is_current(job):
             return
         report = response["document"]["result"]
@@ -146,13 +169,14 @@ class ProfilerReportBridge:
                 notes.append({"order": order, "note": format_card_note(card)})
 
         # Deliver notes and action verdicts together to the observer's notebook.
-        job.target.control_client.update_profiler_report(
-            job.target.session_id,
-            {
-                "expected_table_id": job.target.table_id,
-                "expected_attempt_id": job.target.attempt_id,
-                "observer_seat": snapshot["observer_seat"],
-                "notes": notes,
-                "action_snapshot": project_action_snapshot(report, job.hands),
-            },
-        )
+        payload = {
+            "expected_table_id": job.target.table_id,
+            "expected_attempt_id": job.target.attempt_id,
+            "observer_seat": snapshot["observer_seat"],
+            "notes": notes,
+            "action_snapshot": project_action_snapshot(report, job.hands),
+        }
+        if self._is_current(job):
+            job.target.control_client.update_profiler_report(
+                job.target.session_id, payload
+            )

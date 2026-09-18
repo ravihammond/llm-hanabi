@@ -23,7 +23,7 @@ order, Canonical Action IDs, same-call explanations, and hierarchy-resolved Foll
 and Violation.
 
 ADR 0025 replaces the action-local solver with one forward classification call.
-The v10 JSON report preserves every Canonical Action ID in `result.snapshot`,
+The v11 JSON report preserves every Canonical Action ID in `result.snapshot`,
 including illegal actions and NOOP, with explicit legality and false final and
 reduced rule flags for illegal actions. The human legal-only view is derived
 from that complete canonical catalogue.

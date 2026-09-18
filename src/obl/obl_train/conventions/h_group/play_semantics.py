@@ -18,6 +18,7 @@ import jax.numpy as jnp
 from obl.obl_train.conventions.h_group import good_touch_semantics
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import identity_masks
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import route_state
 
 
@@ -82,18 +83,15 @@ def _known_playable(
     Returns:
         Boolean flags with the same shape as masks; empty support is false.
     """
-    # Compare every supported identity with its stack's next rank.
-    supported = (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
-    playable = (
+    # Every supported bit must belong to the board's playable identity set.
+    playable = identity_masks.pack_membership(
         view.public_fireworks[:, hsm_types.IDENTITY_COLORS]
         == hsm_types.IDENTITY_RANKS
     )
     playable = playable.reshape(
-        (playable.shape[0],) + (1,) * (masks.ndim - 1) + (playable.shape[1],)
+        (playable.shape[0],) + (1,) * (masks.ndim - 1)
     )
-    return jnp.any(supported, axis=-1) & jnp.all(
-        ~supported | playable, axis=-1
-    )
+    return (masks != 0) & ((masks & ~playable) == 0)
 
 
 def play_reasons(
@@ -113,7 +111,8 @@ def play_reasons(
     Returns:
         PlayReasons with Boolean fields shaped like card_ids. Known playability
         requires nonempty, entirely playable support with no Trash identity;
-        ready Route and Good Touch reasons are reported independently.
+        ordinary Route and Good Touch readiness also requires entirely playable
+        support. Prompt and Finesse retain their established response readiness.
     """
     # Gather each card's beliefs and established response meanings.
     beliefs = route_state.gather_card_values(
@@ -125,15 +124,17 @@ def play_reasons(
     ready = route_state.gather_card_values(
         view.hand_card_ids, view.card_notes.ready_masks, card_ids
     )
+    # An ordinary reason cannot discard a surviving unplayable alternative.
+    all_playable = _known_playable(view, beliefs)
     return PlayReasons(
-        known_playable=_known_playable(view, beliefs)
+        known_playable=all_playable
         & ((beliefs & notes[..., int(hsm_types.CardNoteKind.TRASH)]) == 0),
-        direct=ready[..., 0] != 0,
+        direct=(ready[..., 0] != 0) & all_playable,
         prompt=ready[..., 1] != 0,
         finesse=ready[..., 2] != 0,
         good_touch_playable=_known_playable(
             view, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
-        ),
+        ) & all_playable,
     )
 
 
@@ -332,7 +333,7 @@ def _owner_play_membership(
         pre: Matching action inputs identifying the acting seat.
         context: Good Touch context containing actor-required supplier
             identities.
-        eligible: Boolean eligibility shaped [rows, players * hand_size, 25].
+        eligible: Packed eligibility shaped [rows, players * hand_size].
 
     Returns:
         Boolean guarantees shaped [rows, players, 25]. An exactly identified
@@ -346,30 +347,48 @@ def _owner_play_membership(
     safe_cards = jnp.clip(cards, 0, hsm_types.MAX_CARDS - 1)
     gotten = (cards >= 0) & view.gotten[batch, safe_cards]
     domains = view.subject_identity_masks[batch, safe_cards]
-    membership = (domains[..., None] & hsm_types.IDENTITY_BITS) != 0
-    exact = (
-        gotten[..., None]
-        & eligible
-        & (domains[..., None] == hsm_types.IDENTITY_BITS)
-    )
-    exact = jnp.any(
-        exact.reshape(hands.shape + (hsm_types.NUM_IDENTITIES,)), axis=2
-    )
+    singleton = (domains != 0) & ((domains & (domains - 1)) == 0)
+    exact = jnp.where(gotten & singleton, domains & eligible, 0)
+    exact = mask_reductions.union(exact.reshape(hands.shape), axis=2)
     owners = jnp.repeat(jnp.arange(hands.shape[1]), hands.shape[2])
     actor_cards = owners[None, :] == pre.actor[:, None]
-    actor_options = gotten[..., None] & actor_cards[..., None] & membership
-    required = (
-        context.actor_required_identity_mask[:, None] & hsm_types.IDENTITY_BITS
-    ) != 0
-    # Every possible hidden supplier must carry the relevant play evidence;
-    # a single visible or independently identified card suffices otherwise.
+    actor_options = jnp.where(gotten & actor_cards, domains, 0)
+    required = context.actor_required_identity_mask
+    # A required identity qualifies only when every possible gotten supplier
+    # is eligible. Keep those sets packed until the owner-level result is ready.
     actor_proven = (
         required
-        & jnp.any(actor_options, axis=1)
-        & jnp.all(~actor_options | eligible, axis=1)
+        & mask_reductions.union(actor_options, axis=1)
+        & ~mask_reductions.union(actor_options & ~eligible, axis=1)
     )
     actor_owner = jnp.arange(hands.shape[1])[None, :] == pre.actor[:, None]
-    return exact | (actor_owner[..., None] & actor_proven[:, None])
+    return identity_masks.unpack_membership(
+        exact | jnp.where(actor_owner, actor_proven[:, None], 0)
+    )
+
+
+def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
+    """Read pre-clue ordinary Play eligibility for every current card.
+
+    Args:
+        view: Safe boundary before applying the proposed clue's literal facts.
+
+    Returns:
+        Packed identity eligibility shaped like the current hands. Ordinary
+        readiness allows any compatible identity; waiting Play notes allow
+        only their retained identities. This does not prove an identity exists.
+    """
+    # A clue may use an existing play, but cannot establish its own connector.
+    cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
+    ready = ordinary_play_supported(play_reasons(view, cards))
+    notes = route_state.gather_card_values(
+        view.hand_card_ids, view.card_notes.masks, cards
+    )
+    masks = jnp.where(
+        ready, hsm_types.FULL_IDENTITY_MASK,
+        notes[..., int(hsm_types.CardNoteKind.PLAY)],
+    )
+    return masks.reshape(view.hand_card_ids.shape)
 
 
 def established_play_membership(
@@ -397,20 +416,14 @@ def established_play_membership(
     # Combine current play evidence with retained future dependencies.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
     ready = ordinary_play_supported(play_reasons(view, cards))
-    ready = jnp.broadcast_to(
-        ready[..., None], ready.shape + (hsm_types.NUM_IDENTITIES,)
-    )
-    notes = route_state.gather_card_values(
-        view.hand_card_ids, view.card_notes.masks, cards
-    )
-    play_masks = notes[..., int(hsm_types.CardNoteKind.PLAY)]
-    retained = ready | ((play_masks[..., None] & hsm_types.IDENTITY_BITS) != 0)
+    ready = jnp.where(ready, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
+    masks = established_card_masks(view)
     return EstablishedPlayProof(
         ready=_owner_play_membership(view, pre, context, ready),
-        retained=_owner_play_membership(view, pre, context, retained),
-        retained_card_masks=identity_masks.pack_membership(retained).reshape(
-            view.hand_card_ids.shape
+        retained=_owner_play_membership(
+            view, pre, context, masks.reshape(cards.shape)
         ),
+        retained_card_masks=masks,
     )
 
 
@@ -418,6 +431,7 @@ def established_two_play_lanes(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
     context: good_touch_semantics.GoodTouchContext,
+    recipient_view: hsm_types.SafeProjection,
 ) -> jax.Array:
     """Find twos whose ones already have a supported play.
 
@@ -429,14 +443,19 @@ def established_two_play_lanes(
         view: Flattened safe views with public firework heights.
         pre: Action inputs aligned with the view rows.
         context: Prepared Good Touch context for those action interpretations.
+        recipient_view: Prepared visibility used to prove identity guarantees,
+            while ordinary readiness still comes from the pre-clue boundary.
 
     Returns:
         Boolean flags shaped [rows, 25]. Only rank twos whose rank one is
         established and whose firework has not started can be true.
     """
-    # Reuse the established-play proof when checking each two identity.
+    # A visible physical one cannot erase the recipient's other possible Saves.
+    recipient_view = recipient_view.replace(
+        semantic_identity_masks=view.semantic_identity_masks
+    )
     established = jnp.any(
-        established_play_membership(view, pre, context).ready, axis=1
+        established_play_membership(recipient_view, pre, context).ready, axis=1
     )
     ready_ones = (
         established

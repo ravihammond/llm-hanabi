@@ -433,6 +433,54 @@ def test_infeasible_parent_retracts_without_capacity_overflow() -> None:
 
 
 @pytest.mark.jax
+@pytest.mark.parametrize("children", (31, 32))
+def test_partition_guards_fill_available_slots_or_fail_atomically(children):
+    """Preserve distinct child guards up to capacity and reject excess children.
+
+    Args:
+        children: Number of children requested while another observer stays put.
+    """
+    # Alice can occupy her original slot and the thirty currently unused slots.
+    state = _insert_play_route(_state(), 1, 1)
+    state = state.replace(
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, 0].set(1)
+    )
+    full = (1 << 25) - 1
+    partitions = jnp.full((1, 2, 32, 5), full, dtype=jnp.uint32)
+    identities = jnp.left_shift(jnp.uint32(1), jnp.arange(32, dtype=jnp.uint32) % 25)
+    partitions = partitions.at[0, 0, :, 0].set(identities)
+    valid = jnp.zeros((1, 2, 32), dtype=jnp.bool_)
+    valid = valid.at[0, 0, :children].set(True)
+    updated, memberships = jax.jit(
+        observer_state.split_all_variants_with_membership
+    )(
+        state, partition_guard_masks=partitions, partition_valid=valid,
+        selected_parents=jnp.asarray([[True, False]]),
+    )
+
+    # An overflowing split cannot publish even its otherwise valid first child.
+    assert bool(updated.capacity_overflow[0]) is (children == 32)
+    if children == 32:
+        assert not bool(jnp.any(memberships))
+        retained = updated.replace(capacity_overflow=state.capacity_overflow)
+        assert all(jnp.array_equal(a, b) for a, b in zip(
+            jax.tree.leaves(retained), jax.tree.leaves(state)
+        ))
+        return
+
+    # Successful allocation preserves each distinct guard and the other observer.
+    slots = [0] + list(range(2, 32))
+    expected = [[1 << (child % 25)] + [full] * 4 for child in range(31)]
+    assert updated.variant_guard_masks[0, jnp.asarray(slots)].tolist() == expected
+    assert jnp.array_equal(
+        updated.variant_guard_masks[0, 1], state.variant_guard_masks[0, 1]
+    )
+    assert memberships[0, 0].tolist() == [1 << slot for slot in slots] + [0]
+    assert int(updated.route_variant_bits[0, 0]) == (1 << 32) - 3
+    assert int(updated.good_touch_variant_bits[0, 0]) == (1 << 32) - 3
+
+
+@pytest.mark.jax
 def test_revealed_identity_retracts_exactly_unsupported_outer_variant() -> None:
     """Check that a reveal removes only the unsupported observer view.
 

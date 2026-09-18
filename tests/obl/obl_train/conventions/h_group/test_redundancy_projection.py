@@ -23,6 +23,7 @@ from obl.obl_train.conventions.h_group import belief_projection
 from obl.obl_train.conventions.h_group import convention_trash
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import game_topology
+from obl.obl_train.conventions.h_group import grouped_grounding
 from obl.obl_train.conventions.h_group import hsm_types
 
 
@@ -355,7 +356,7 @@ def _projection_inputs(case: _Case) -> tuple[object, ...]:
 
     Returns:
         A tuple (state, grid, literal, physical, unreachable) accepted by
-        project_redundancy. Keep one game and observer, and use an empty
+        the owner-query projection. Keep one game and observer, and use an empty
         public-unreachable mask.
     """
     owner, physical, capacities = _literal_arrays(case)
@@ -382,7 +383,30 @@ def _projection_inputs(case: _Case) -> tuple[object, ...]:
     return state, grid, literal, physical, jnp.zeros((1,), dtype=jnp.uint32)
 
 
-_compiled_projection = jax.jit(convention_trash.project_redundancy)
+def _project_target_comparisons(state, grid, literal, physical, unreachable):
+    """Read target support from the shared production owner-query traversal.
+
+    Args:
+        state: Current records and hand restrictions for the scenario.
+        grid: Original observer-owner matching coordinates.
+        literal: Literal support and witnesses before convention restrictions.
+        physical: Exact identities in the physical hands.
+        unreachable: Public identities no longer useful.
+
+    Returns:
+        Possible identities, useful identities, and incomplete-query flags.
+    """
+    # Only comparisons are observed here; normal-owner baseline notes are unused.
+    comparisons = convention_trash.prepare_redundancy_baseline(
+        state, grid, literal, physical, unreachable
+    )
+    grouped, comparisons = grouped_grounding.repair_owner_queries(
+        state, grid, literal, physical, unreachable, literal, comparisons
+    )
+    return comparisons[..., 0], comparisons[..., 1], grouped.overflow
+
+
+_compiled_projection = jax.jit(_project_target_comparisons)
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case.name)
@@ -401,7 +425,8 @@ def test_redundancy_support_matches_complete_assignments(case: _Case) -> None:
     arguments = _projection_inputs(case)
     expected_possible, expected_useful = _oracle(case)
 
-    for project in (convention_trash.project_redundancy, _compiled_projection):
-        possible, useful = project(*arguments)
+    for project in (_project_target_comparisons, _compiled_projection):
+        possible, useful, overflow = project(*arguments)
+        assert not bool(jnp.any(overflow))
         assert possible[0, 0, 0, :3].tolist() == expected_possible
         assert useful[0, 0, 0, :3].tolist() == expected_useful

@@ -229,20 +229,14 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     def tracked_compile(*args, **kwargs):
         """Count compilation and wrap the resulting selected step.
 
-        Increment the enclosing compilation counter and call the saved compiler
-        with the original arguments. Return a wrapper that records each use of
-        the compiled step.
-
         Args:
-            *args: Positional arguments forwarded to the saved selected-step
-                compiler.
-            **kwargs: Keyword arguments forwarded to the saved selected-step
-                compiler.
+            *args: Positional arguments for the saved compiler.
+            **kwargs: Keyword arguments for the saved compiler.
 
         Returns:
-            A callable that records selected-step inputs and outputs before
-            returning the original result.
+            The real selected step with input/output recording.
         """
+        # Preserve compilation and record each use of its resulting executable.
         nonlocal compile_count
         compile_count += 1
         selected_step = compile_selected_step(*args, **kwargs)
@@ -250,19 +244,14 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
         def tracked_step(*step_args, **step_kwargs):
             """Record one selected-step call and return its result.
 
-            Save the first three positional inputs, increment the execution
-            counter, and call the compiled step unchanged. Save its next-state
-            result so the test can check the following step's input.
-
             Args:
-                *step_args: Positional selected-step arguments, beginning with
-                    the states recorded by the test.
-                **step_kwargs: Keyword arguments forwarded to the compiled
-                    selected step.
+                *step_args: Selected-step inputs, starting with its three states.
+                **step_kwargs: Keyword arguments for the compiled step.
 
             Returns:
                 The unchanged result from the compiled selected step.
             """
+            # The next call must receive the convention state this one produced.
             nonlocal execution_count
             execution_count += 1
             inputs.append(step_args[:3])
@@ -273,25 +262,19 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
         return tracked_step
 
     def tracked_catalogue(*args, **kwargs):
-        """Record one catalogue evaluation and its action shapes.
-
-        Count the request and save the shapes of its action and legality arrays.
-        Forward all arguments to the saved compilation-and-evaluation function
-        and return its result unchanged.
+        """Record one catalogue evaluation and its full legality shape.
 
         Args:
-            *args: Positional arguments, with action and legality arrays at
-                indices three and four.
-            **kwargs: Keyword arguments forwarded to the saved catalogue
-                function.
+            *args: Catalogue inputs, with authority legality at index three.
+            **kwargs: Keyword arguments for the saved catalogue function.
 
         Returns:
-            The unchanged tuple of profiled results, compilation time, execution
-            time, and the compiled callable.
+            The unchanged profiled result, timings, and compiled callable.
         """
+        # The compiled catalogue now owns its action IDs; only legality crosses.
         nonlocal catalogue_count
         catalogue_count += 1
-        catalogue_shapes.append((args[3].shape, args[4].shape))
+        catalogue_shapes.append(args[3].shape)
         return compile_catalogue(*args, **kwargs)
 
     monkeypatch.setattr(compilation, "compile_selected_step", tracked_compile)
@@ -309,7 +292,7 @@ def test_boundary_prefix_compiles_selected_step_once_and_reuses_it(
     assert compile_count == 1
     assert execution_count == 2
     assert catalogue_count == 1
-    assert catalogue_shapes == [((1, 49), (1, 49))]
+    assert catalogue_shapes == [(1, 49)]
     _assert_prefix_transitions(inputs, outputs, report)
 
 

@@ -1,9 +1,53 @@
 """Supply temporary literal game documents and a controllable replay boundary."""
 
 import json
+import io
 from pathlib import Path
 import sys
 from types import ModuleType
+
+
+def install_memory_game_files(monkeypatch, directory: Path) -> None:
+    """Keep legacy filesystem fixtures in memory while exercising normal file APIs.
+
+    Args:
+        monkeypatch: Scoped filesystem substitutions restored after each test.
+        directory: Isolated fixture directory whose JSON files are virtual.
+    """
+    contents = {}
+    original_open, original_write = Path.open, Path.write_text
+    original_glob, original_iterdir = Path.glob, Path.iterdir
+
+    def write(path, data, *args, **kwargs):
+        """Store fixture source text without creating any JSON file on disk."""
+        if path.parent == directory and path.suffix == ".json":
+            contents[path] = data
+            return len(data)
+        return original_write(path, data, *args, **kwargs)
+
+    def open_file(path, mode="r", *args, **kwargs):
+        """Expose the same stored bytes to normal text and binary readers."""
+        if path in contents:
+            assert mode in ("r", "rb")
+            return (
+                io.BytesIO(contents[path].encode())
+                if mode == "rb"
+                else io.StringIO(contents[path])
+            )
+        return original_open(path, mode, *args, **kwargs)
+
+    def glob(path, pattern):
+        """Discover the fixture files at their ordinary directory boundary."""
+        return iter(contents) if path == directory else original_glob(path, pattern)
+
+    def iterdir(path):
+        """Allow existing byte-preservation assertions to inspect the virtual corpus."""
+        return iter(contents) if path == directory else original_iterdir(path)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(Path, "glob", glob)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
 
 
 class FakeRuntime:
@@ -49,8 +93,10 @@ def game_identity(runtime: FakeRuntime) -> dict:
         for _ in range(copies)
     ]
     return {
-        "num_players": runtime.num_players, "game_seed": runtime.game_seed,
-        "deck_order": deck, "seat_order": list(range(runtime.num_players)),
+        "num_players": runtime.num_players,
+        "game_seed": runtime.game_seed,
+        "deck_order": deck,
+        "seat_order": list(range(runtime.num_players)),
     }
 
 
@@ -66,14 +112,29 @@ def boundary(number: int, num_players: int = 2) -> dict:
     """
     # The catalogue makes selected-action comparison observable without JAX.
     return {
-        "boundary": number, "observer_seat": number % num_players,
-        "hands": [{"seat": 0, "cards": [{
-            "card_id": 0, "hand_slot": 0, "physical_identity": "R1",
-            "grounded": ["R1"], "meanings": {"play": []},
-        }]}],
+        "boundary": number,
+        "observer_seat": number % num_players,
+        "hands": [
+            {
+                "seat": 0,
+                "cards": [
+                    {
+                        "card_id": 0,
+                        "hand_slot": 0,
+                        "physical_identity": "R1",
+                        "grounded": ["R1"],
+                        "meanings": {"play": []},
+                    }
+                ],
+            }
+        ],
         "actions": [
-            {"action_id": action, "legal": action in (5, 6),
-             "follows": action == 6, "violations": action == 5}
+            {
+                "action_id": action,
+                "legal": action in (5, 6),
+                "follows": action == 6,
+                "violations": action == 5,
+            }
             for action in range(21)
         ],
     }
@@ -118,7 +179,8 @@ def write_game(directory: Path, seed: int = 0, actions: tuple[int, ...] = ()) ->
     """
     # Temporary expectations exercise infrastructure and confer no reviewed coverage.
     document = {
-        **game_identity(FakeRuntime(2, seed)), "actions": list(actions),
+        **game_identity(FakeRuntime(2, seed)),
+        "actions": list(actions),
         "boundaries": [boundary(turn) for turn in range(len(actions) + 1)],
     }
     filename = "-".join(map(str, (seed, 2, *actions))) + ".json"
@@ -136,7 +198,7 @@ def install_fake_replay(monkeypatch) -> list[tuple[int, int]]:
     Returns:
         Recorded runtime constructions for checking reuse across trajectories.
     """
-    from llm_hanabi import verify_hgroup as verify
+    from obl.obl_train import verify_hgroup as verify
 
     # Only generation is controlled; discovery, comparison and reporting remain real.
     calls = []

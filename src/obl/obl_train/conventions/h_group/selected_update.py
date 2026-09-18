@@ -24,6 +24,7 @@ from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import observer_state
 from obl.obl_train.conventions.h_group import relationship_lifecycle
+from obl.obl_train.conventions.h_group import route_store
 
 if TYPE_CHECKING:
     from obl.obl_train.conventions.h_group import semantic_model
@@ -157,6 +158,7 @@ def _apply_clue_group(
     recipient_masks: jax.Array,
     follows: jax.Array,
     ordered: jax.Array,
+    clue_group_id: jax.Array,
 ) -> hsm_types.HSMState:
     """Apply one clue meaning group using its parent interpretation.
 
@@ -168,6 +170,7 @@ def _apply_clue_group(
 
     Args:
         item: Scalar loop index into the final axis of ordered.
+        clue_group_id: Shared persistent group ID for this accepted clue.
         current: Batched state carrying previous groups' updates.
         work: Selected-action classification with shape [B, 1, V].
         flat_memberships: Allocated uint32 child bitsets shaped [B, V*G].
@@ -213,6 +216,7 @@ def _apply_clue_group(
         touches[batch, group],
         filters[batch, parent, group],
         recipient,
+        clue_group_id,
     )
 
 
@@ -284,6 +288,7 @@ def _apply_following_views(
         recipient_masks=recipient_masks,
         follows=follows,
         ordered=ordered,
+        clue_group_id=route_store.available_group_id(prepared),
     )
     # Sorted empty entries cannot insert facts, so stop after the last real one.
     allocated_count = jnp.max(jnp.sum(ordered < candidate_count, axis=1))

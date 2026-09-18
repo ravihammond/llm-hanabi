@@ -3,10 +3,10 @@
 
 """Find all possible identities from one complete card assignment.
 
-Check which cards can take another card's identity while moving the displaced
-card somewhere else. Combine those replacement chains with unused copies to find
-every supported identity through supported_identity_masks. Use the optional
-duplicate check to ask whether each possibility can supply another useful copy.
+Use tight subset bounds for small frames and replacement chains for larger
+frames to find every supported identity through supported_identity_masks. Use
+the optional duplicate check to ask whether each possibility can supply another
+useful copy.
 
 Use N <= 32 card positions and 25 identity counts to read the array shapes.
 Represent card positions with packed card bits and colors and ranks with
@@ -25,6 +25,8 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import identity_masks
+from obl.obl_train.conventions.h_group import mask_reductions
+from obl.obl_train.conventions.h_group import matching_subsets
 
 
 def replacement_allowed(
@@ -151,7 +153,7 @@ def _terminating_card_bits(
         promise_loads,
     )
     can_terminate = jnp.where(promised, promised_free, unpromised_free)
-    return jnp.bitwise_or.reduce(
+    return mask_reductions.union(
         jnp.where(
             card_valid & ((domains & can_terminate) != 0),
             card_bits,
@@ -211,7 +213,7 @@ def alternating_card_edges(
         & ((domains[:, None] & matched_bits[None, :]) != 0)
         & allowed
     )
-    return jnp.bitwise_or.reduce(
+    return mask_reductions.union(
         jnp.where(edges, card_bits[None, :], jnp.uint32(0)), axis=1
     )
 
@@ -385,7 +387,7 @@ def _card_support(
         promise_minimums,
         promise_loads,
     )
-    replaceable = jnp.bitwise_or.reduce(
+    replaceable = mask_reductions.union(
         jnp.where(displaceable & allowed, matched_bits, jnp.uint32(0)), axis=-1
     )
     terminal = terminal_identities(
@@ -487,7 +489,7 @@ def _reaches_free_cards(
         witness.promise_loads,
         card_bits,
     )
-    reaches_free = jnp.bitwise_or.reduce(
+    reaches_free = mask_reductions.union(
         jnp.where(
             witness.card_valid & ((reach & free_cards) != 0),
             card_bits,
@@ -632,9 +634,9 @@ def supported_identity_masks(
 ) -> tuple[jax.Array, jax.Array | None]:
     """Return all supported card identities from a complete assignment.
 
-    Put the assignment, counts, and copy limits into one shared record and build
-    its replacement-chain tables. Query each card using those tables, optionally
-    checking which identities cannot supply another useful copy.
+    Project small frames through exact subset bounds without changing their
+    witness. Larger frames retain the replacement-chain projection, including
+    the same optional check for identities unable to supply another useful copy.
 
     Args:
         domains: Allowed identity masks shaped [N], with N <= 32.
@@ -661,6 +663,13 @@ def supported_identity_masks(
     card_count = domains.shape[0]
     if card_count == 0:
         return domains, domains if project_duplicate_trash else None
+    # Bound subset enumeration while preserving the full public card capacity.
+    if card_count <= matching_subsets.MAX_SUBSET_CARDS:
+        return matching_subsets.project_support(
+            domains, card_valid, capacities, promised, promise_capacities,
+            promise_minimums, feasible,
+            project_duplicate_trash=project_duplicate_trash,
+        )
     witness = _SupportWitness(
         domains,
         card_valid,

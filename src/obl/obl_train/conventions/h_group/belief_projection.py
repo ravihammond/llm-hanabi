@@ -27,12 +27,27 @@ from obl.obl_train.conventions.h_group import (
     conditional_finesse,
     convention_trash,
     copy_grounding,
+    grouped_grounding,
     hsm_types,
     promise_frames,
     promise_preparation,
     route_projection,
     trash_semantics,
 )
+
+
+class _PreparedLiteralBoundary(NamedTuple):
+    """Keep literal assignments indexed by physical seats, before variants.
+
+    Attributes:
+        frames: Literal assignment inputs for each observer-owner pair.
+        grounded: Exact literal support and witnesses on those same pairs.
+        unreachable: Identities made unreachable by the public board.
+    """
+
+    frames: promise_frames.AssignmentFrames
+    grounded: copy_grounding.GroundedDomains
+    unreachable: jax.Array
 
 
 class _OwnerBeliefs(NamedTuple):
@@ -49,6 +64,7 @@ class _OwnerBeliefs(NamedTuple):
         notes: Concrete meanings and response readiness on the hand coordinates.
         effective_indices: Supported candidate indices shaped [B, V, routes].
         conditional_finesses: Paired conditional responders and earlier cards.
+        capacity_overflow: Incomplete conditional repair for each observer row.
     """
 
     grounded: jax.Array
@@ -57,6 +73,7 @@ class _OwnerBeliefs(NamedTuple):
     notes: hsm_types.CardNoteProjection
     effective_indices: jax.Array
     conditional_finesses: hsm_types.ConditionalFinesseProjection
+    capacity_overflow: jax.Array
 
 
 def scatter_hand_values(
@@ -270,6 +287,35 @@ def _scatter_view_cards(
     return scattered.reshape(result.shape)
 
 
+def _stable_observer_masks(state, grid, identity_masks, physical_domains):
+    """Retain observer-safe visibility before choosing another modeled hand.
+
+    Args:
+        state: Current Stable Card IDs and outer-observer variants.
+        grid: Joint assignment frames for each observer and modeled owner.
+        identity_masks: Repaired joint support indexed by game/variant/owner.
+        physical_domains: Visible physical hand masks from the authority seam.
+
+    Returns:
+        Stable-card masks with every outer observer's own hand hidden.
+    """
+    # Visible hands remain visible when switching the modeled player later.
+    outer = state.variant_outer[:, :identity_masks.shape[1]]
+    selected = promise_frames.gather_owner(
+        identity_masks, jnp.maximum(outer, 0)
+    )
+    physical = scatter_hand_values(
+        state.hand_card_ids, physical_domains, fill=0
+    )
+    result = jnp.broadcast_to(
+        physical[:, None], outer.shape + (hsm_types.MAX_CARDS,)
+    )
+    return _scatter_view_cards(
+        result, grid.outer_cards[:, :, 0],
+        selected[..., :state.hand_card_ids.shape[2]],
+    )
+
+
 def _stable_subject_masks(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
@@ -332,6 +378,7 @@ def _grounding_context(
     stable_promised: jax.Array,
     subject: jax.Array,
     recipient: jax.Array,
+    program: hsm_types.GroundingProgram,
 ) -> hsm_types.GroundingContext:
     """Collect saved assignments for the subject, observer, and recipient.
 
@@ -350,6 +397,7 @@ def _grounding_context(
         stable_promised: Frame-specific useful-card flags shaped [B, V, P, C].
         subject: Modeled-subject seat indices shaped [B].
         recipient: Modeled-recipient seat indices shaped [B].
+        program: Shared retained constraints for subsequent conditional queries.
 
     Returns:
         A GroundingContext carrying the three selected joint card assignments,
@@ -404,6 +452,8 @@ def _grounding_context(
         *recipient_values,
         promise_frames.gather_owner(stable_promised, recipient),
         owners,
+        program,
+        jnp.stack(jnp.indices(outer.shape, dtype=jnp.int32), axis=-1),
     )
 
 
@@ -471,9 +521,10 @@ def _repair_semantic_support(
         outer: Stored outer-observer coordinates shaped [B, V]; -1 is unused.
 
     Returns:
-        A tuple (support, constraints, responses). Constraints contain
+        A tuple (ordinary support, constraints, responses). Constraints contain
         promised flags, useful-copy upper/lower bounds, and frame-specific stable
-        promises. Unused variants and impossible visible promises are infeasible.
+        shared promises. Conditional prerequisites are compiled per complete
+        choice. Unused variants and impossible visible promises are infeasible.
     """
     # Repair the joint assignments using the shared established promises.
     (
@@ -520,6 +571,7 @@ def _project_owner_beliefs(
     outer: jax.Array,
     redundancy: tuple[jax.Array, jax.Array],
     responses: conditional_finesse.PendingResponses,
+    grouped: grouped_grounding.GroupedSupport,
 ) -> _OwnerBeliefs:
     """Build owner card notes from the remaining possible assignments.
 
@@ -538,6 +590,7 @@ def _project_owner_beliefs(
         redundancy: Ordered (ordinary, useful) comparison masks, each [B, V, P,
             H].
         responses: Conditional and established response records for these views.
+        grouped: Supported Route alternatives and explicit repair overflow.
 
     Returns:
         _OwnerBeliefs with literal masks kept separate from trusted masks and
@@ -559,9 +612,9 @@ def _project_owner_beliefs(
     )
     feasible = stored & observer_feasible
     active = feasible[..., None] & semantic_support.feasible
-    routes = _response_routes(state, conditioned, responses)
+    routes = _response_routes(state, conditioned, responses, grouped.candidate_bits)
     notes = card_notes.condition_card_notes(
-        raw,
+        card_notes.retain_supported_focus_notes(state, raw, grouped.focus_masks),
         grounded_masks=grounded,
         semantic_identity_masks=conditioned,
         redundancy_masks=redundancy,
@@ -576,22 +629,24 @@ def _project_owner_beliefs(
         notes,
         routes.effective_indices,
         responses.conditional,
+        jnp.any(grouped.overflow, axis=-1),
     )
 
 
-def _response_routes(state, conditioned, responses):
+def _response_routes(state, conditioned, responses, candidate_bits):
     """Add inferred responses to the existing Route meanings and readiness.
 
     Args:
         state: Current stable card references and retained Routes.
         conditioned: Exact supported owner-hand identities.
         responses: Conditional annotations and currently established responses.
+        candidate_bits: Original candidate support from complete group choices.
 
     Returns:
         Route projection with established conditional responses ready as Finesse.
     """
     # Reuse the inferred identity on its current card instead of inferring again.
-    routes = route_projection.project_routes(state, conditioned)
+    routes = route_projection.project_routes(state, conditioned, candidate_bits)
     required = conditional_finesse.required_hand_masks(state, responses)
     return routes._replace(
         meanings=routes.meanings.at[..., 2].set(
@@ -613,6 +668,7 @@ def _assemble_beliefs(
     physical_domains: jax.Array,
     subject: jax.Array,
     recipient: jax.Array,
+    program: hsm_types.GroundingProgram,
 ) -> hsm_types.BeliefProjection:
     """Put card identities, notes, and saved assignments into one result.
 
@@ -631,6 +687,7 @@ def _assemble_beliefs(
         physical_domains: Exact physical masks shaped [B, P, H].
         subject: Acting-subject seat indices shaped [B].
         recipient: Recipient seat indices shaped [B].
+        program: Original shared constraints for later restricted matching.
 
     Returns:
         A BeliefProjection combining safe Stable Card domains, owner hand views,
@@ -639,6 +696,9 @@ def _assemble_beliefs(
     """
     # Attach the supported notes and matching witnesses to one safe result.
     return hsm_types.BeliefProjection(
+        observer_identity_masks=_stable_observer_masks(
+            state, grid, semantic_support.identity_masks, physical_domains
+        ),
         subject_identity_masks=_stable_subject_masks(
             state,
             grid,
@@ -654,6 +714,7 @@ def _assemble_beliefs(
         card_notes=owner.notes,
         conditional_finesses=owner.conditional_finesses,
         variant_feasible=owner.feasible,
+        capacity_overflow=owner.capacity_overflow,
         grounding=_grounding_context(
             state,
             grid,
@@ -661,10 +722,12 @@ def _assemble_beliefs(
             *constraints,
             subject,
             recipient,
+            program,
         ),
     )
 
 
+@jax.jit
 def _project_convention_beliefs(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
@@ -700,14 +763,16 @@ def _project_convention_beliefs(
     """
     # Prepare promises once before solving their support and redundancy.
     variant_limit = literal.identity_masks.shape[1]
+    if prepared_promises is None:
+        prepared_promises = promise_preparation.prepare_promises(state, variant_limit)
     outer = state.variant_outer[:, :variant_limit]
     raw = promise_preparation.current_promises(
         state, variant_limit, prepared_promises
     )
-    semantic_support, constraints, responses = _repair_semantic_support(
+    baseline, constraints, responses = _repair_semantic_support(
         state, grid, literal, raw, physical_domains, unreachable, outer
     )
-    redundancy = convention_trash.project_redundancy(
+    comparisons = convention_trash.prepare_redundancy_baseline(
         state,
         grid,
         literal,
@@ -715,6 +780,11 @@ def _project_convention_beliefs(
         unreachable,
         prepared_promises=prepared_promises,
     )
+    # One scalar traversal keeps normal meanings separate from target omissions.
+    grouped, comparisons = grouped_grounding.repair_owner_queries(
+        state, grid, literal, physical_domains, unreachable, baseline, comparisons
+    )
+    semantic_support = grouped.grounding
     owner = _project_owner_beliefs(
         state,
         grid,
@@ -723,10 +793,44 @@ def _project_convention_beliefs(
         raw,
         unreachable[:, None, None],
         outer,
-        redundancy,
+        (comparisons[..., 0], comparisons[..., 1]),
         responses,
+        grouped,
     )
     return semantic_support, constraints, owner
+
+
+def prepare_literal_boundary(
+    state: hsm_types.HSMState,
+    owner_domains: jax.Array,
+    physical_domains: jax.Array,
+    public_capacities: jax.Array,
+    fireworks: jax.Array,
+    discards: jax.Array,
+) -> _PreparedLiteralBoundary:
+    """Solve literal hands once for unchanged engine and hand boundaries.
+
+    Args:
+        state: State supplying current Stable Card IDs, shaped [B, P, H].
+        owner_domains: Literal owner identity masks shaped [B, P, H].
+        physical_domains: Exact physical identity masks on the same hands.
+        public_capacities: Copies not publicly used, shaped [B, 25].
+        fireworks: Public color heights shaped [B, 5].
+        discards: Public discarded-copy counts shaped [B, 25] or [B, 5, 5].
+
+    Returns:
+        Private literal facts reusable across convention guards, memberships,
+        and row allocation. Changed hands, literal clues, or board invalidate it.
+    """
+    # Physical seats stay fixed while convention interpretations are refined.
+    frames = _literal_frame_grid(
+        state, owner_domains, physical_domains, public_capacities
+    )
+    grounded = copy_grounding.ground_domains(
+        frames.domains, frames.valid, frames.capacities
+    )
+    unreachable = trash_semantics.unreachable_identity_mask(fireworks, discards)
+    return _PreparedLiteralBoundary(frames, grounded, unreachable)
 
 
 def project_beliefs(
@@ -770,21 +874,50 @@ def project_beliefs(
         hands visible in the selected joint perspective. Stored H-group state is
         unchanged.
     """
-    # Ground the literal hands before applying current convention requirements.
-    frames = _literal_frame_grid(
-        state, owner_domains, physical_domains, public_capacities
+    # Ordinary callers prepare their literal boundary before projecting it.
+    prepared = prepare_literal_boundary(
+        state, owner_domains, physical_domains, public_capacities,
+        fireworks, discards,
     )
-    literal_distinct = copy_grounding.ground_domains(
-        frames.domains, frames.valid, frames.capacities
+    return project_prepared_beliefs(
+        state, prepared, physical_domains, subject, recipient, variant_limit,
+        prepared_promises=prepared_promises,
     )
+
+
+def project_prepared_beliefs(
+    state: hsm_types.HSMState,
+    prepared: _PreparedLiteralBoundary,
+    physical_domains: jax.Array,
+    subject: jax.Array,
+    recipient: jax.Array,
+    variant_limit: int,
+    *,
+    prepared_promises: promise_preparation.PreparedPromises | None = None,
+) -> hsm_types.BeliefProjection:
+    """Rebuild current convention beliefs from unchanged literal assignments.
+
+    Args:
+        state: Current guards, memberships, row mapping, and retained meanings.
+        prepared: Literal boundary whose hands, clues, and board still match.
+        physical_domains: Unchanged physical identity masks shaped [B, P, H].
+        subject: Acting-subject seat index per game, shaped [B].
+        recipient: Recipient seat index per game, shaped [B].
+        variant_limit: Number of leading stored observer variants to project.
+        prepared_promises: Optional guard-only bank; memberships, cursors,
+            contents, hand IDs, row mapping, and variant width must still match.
+
+    Returns:
+        Fresh support, notes, feasibility, and grounding program for state.
+    """
+    # New children gather literal facts by their current physical observer seat.
+    frames, literal_distinct, unreachable = prepared
     outer = state.variant_outer[:, :variant_limit]
     grid = _variant_frames(frames, outer)
     literal = jax.tree.map(
         lambda value: _gather_outer(value, outer), literal_distinct
     )
-    unreachable = trash_semantics.unreachable_identity_mask(
-        fireworks, discards
-    )
+    # Every convention-dependent result uses the supplied scratch state.
     semantic_support, constraints, owner = _project_convention_beliefs(
         state, grid, literal, physical_domains, unreachable, prepared_promises
     )
@@ -801,4 +934,5 @@ def project_beliefs(
         physical_domains,
         subject,
         recipient,
+        hsm_types.GroundingProgram(state, physical_domains, unreachable),
     )

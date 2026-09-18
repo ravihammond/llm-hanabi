@@ -1,10 +1,16 @@
 """Verify canonical semantic facts independently of profiler presentation."""
 
 import dataclasses
+import functools
 import json
 
+import jax
+import jax.numpy as jnp
 import pytest
 
+from obl.obl_train.conventions.h_group import semantic_model
+from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import compilation
 from obl.obl_train.conventions.h_group.profiler import report as report_lib
 from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 from tests.obl.obl_train.conventions.h_group.profiler_test_support import (
@@ -81,6 +87,42 @@ def test_snapshot_keeps_the_complete_action_catalogue(opening_runtime) -> None:
     assert {row["action_id"] for row in displayed} == {
         row["action_id"] for row in actions if row["legal"]
     }
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "num_players,action_count", [(2, 21), (3, 31), (4, 39), (5, 49)]
+)
+def test_compiled_catalogue_owns_canonical_actions_and_preserves_evidence(
+    num_players, action_count,
+):
+    """Classify every canonical action from the complete authority legality.
+
+    Args:
+        num_players: Supported topology with its original hand geometry.
+        action_count: Independently specified number of canonical actions.
+    """
+    # Callers provide the full authority mask, never an arbitrary action query.
+    runtime = BoundaryRuntime(boundary_config(num_players=num_players))
+    authority = boundary_inspection.batch(runtime.authority)
+    _, _, legal = boundary_inspection.acting_legal(
+        runtime.environment, runtime.authority
+    )
+    executable = compilation.compile_catalogue(
+        runtime.topology, runtime.state, authority, legal[None]
+    )
+    actual = executable(runtime.state, authority, legal[None])
+
+    # The general evaluator independently receives the complete explicit query.
+    evaluate = jax.jit(functools.partial(
+        semantic_model.evaluate_actions_profiled, topology=runtime.topology
+    ))
+    expected = evaluate(runtime.state, authority, runtime.action_ids, legal[None])
+    assert actual.result.follows.shape == (1, action_count)
+    assert not bool(jnp.any(actual.result.follows & ~legal[None]))
+    assert not bool(jnp.any(actual.result.violations & ~legal[None]))
+    for left, right in zip(jax.tree.leaves(expected), jax.tree.leaves(actual)):
+        assert jnp.array_equal(left, right)
 
 
 @pytest.mark.jax

@@ -69,6 +69,27 @@ class ClueAnalysis:
     capacity_ok: jax.Array
 
 
+def giver_recognized_lanes(analysis: ClueAnalysis) -> jax.Array:
+    """Read meanings justified by the giver without erasing recipient choices.
+
+    Args:
+        analysis: Accepted recipient meanings and original prerequisite proofs.
+
+    Returns:
+        Focus identity lanes that can justify giver classification. Conditional
+        supplier possibilities remain in analysis for interpretation and notes.
+    """
+    # A possible hidden supplier cannot certify its own required identity.
+    plan = analysis.connection_plan
+    connections = connection_semantics.expand_connection_lanes(
+        plan.replace(valid=plan.valid & plan.giver_valid)
+    )
+    return (
+        analysis.direct_play_lanes | connections | analysis.save.five_save
+        | analysis.save.two_save | analysis.save.critical_save
+    )
+
+
 def direct_clue_routes(
     view: hsm_types.SafeProjection, pre: hsm_types.PreAction
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -227,10 +248,9 @@ def _sibling_clue_pre(
     )
     sibling_is_color = ~pre.clue_is_color
     sibling_value = jnp.where(sibling_is_color, identity // 5, identity % 5)
-    support = (
-        view.subject_identity_masks[:, :, None] & hsm_types.IDENTITY_BITS
-    ) != 0
-    matches = identity_masks.clue_membership(sibling_is_color, sibling_value)
+    matches = identity_masks.pack_membership(
+        identity_masks.clue_membership(sibling_is_color, sibling_value)
+    )
     target = jnp.clip(
         pre.target_player.astype(jnp.int32),
         0,
@@ -238,7 +258,7 @@ def _sibling_clue_pre(
     )
     card_owner, _ = route_state.card_owner_and_slot(view.hand_card_ids)
     target_card = card_owner == target[:, None]
-    touched = target_card & jnp.any(support & matches[:, None, :], axis=2)
+    touched = target_card & ((view.subject_identity_masks & matches[:, None]) != 0)
     focus = _canonical_focus(view, pre, touched)
     batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)
     safe_focus = jnp.clip(focus.astype(jnp.int32), 0, hsm_types.MAX_CARDS - 1)
@@ -318,6 +338,7 @@ def _clue_meanings(
     context: good_touch_semantics.GoodTouchContext,
     good_touch: good_touch_semantics.GoodTouchProjection,
     delayed_play_lanes: jax.Array,
+    recipient_pre: hsm_types.PreAction,
 ) -> tuple[
     jax.Array,
     jax.Array,
@@ -340,19 +361,25 @@ def _clue_meanings(
         good_touch: Good Touch evidence for this clue.
         delayed_play_lanes: Boolean [N, 25] established delayed Two Play
             support.
+        recipient_pre: Prepared complete recipient view for direct Play and Save.
 
     Returns:
         A tuple containing direct Play lanes [N, 25], safe focus support [N,
         25], the compact ConnectionPlan, connected Play lanes [N, 25], and the
         SaveProjection. Lane arrays are boolean.
     """
-    direct, _, supported = direct_clue_routes(view, pre)
-    plan = connection_semantics.connection_plan(view, pre, topology, context)
+    # Meaning follows recipient knowledge; classification retains giver evidence.
+    direct, _, _ = direct_clue_routes(recipient_pre.view, recipient_pre)
+    supported = (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS) != 0
+    plan = connection_semantics.connection_plan(
+        view, pre, topology, context, recipient_pre
+    )
     connections = connection_semantics.expand_connection_lanes(plan)
     # The lower focus shares its conditional connection instead of a ready Play.
     direct &= ~connections
     save = save_semantics.save_principle_lanes(
-        view, pre, direct | connections, good_touch, delayed_play_lanes
+        recipient_pre.view, recipient_pre, direct | connections, good_touch,
+        delayed_play_lanes,
     )
     return direct, supported, plan, connections, save
 
@@ -492,6 +519,7 @@ def analyze_clue(
     pre: hsm_types.PreAction,
     topology: game_topology.Topology,
     context: good_touch_semantics.GoodTouchContext,
+    recipient_pre: hsm_types.PreAction,
 ) -> ClueAnalysis:
     """Calculate the meanings and storage needs of a clue.
 
@@ -506,6 +534,7 @@ def analyze_clue(
             present; callers must retain the action's applicability mask.
         topology: Static player order and action geometry matching view.
         context: Good Touch and copy-availability context prepared from view.
+        recipient_pre: Prepared complete recipient view of the selected clue.
 
     Returns:
         ClueAnalysis with N rows, including supported focus identities, Routes,
@@ -519,10 +548,10 @@ def analyze_clue(
         view, pre, sibling_pre, context
     )
     delayed_play_lanes = play_semantics.established_two_play_lanes(
-        view, pre, context
+        view, pre, context, recipient_pre.view
     )
     direct, supported, plan, connections, save = _clue_meanings(
-        view, pre, topology, context, good_touch, delayed_play_lanes
+        view, pre, topology, context, good_touch, delayed_play_lanes, recipient_pre
     )
     _, _, _, _, sibling_save = _clue_meanings(
         view,
@@ -531,6 +560,7 @@ def analyze_clue(
         context,
         sibling_good_touch,
         delayed_play_lanes,
+        sibling_pre,
     )
     side_override = _side_bad_save_override(
         pre,
@@ -543,7 +573,7 @@ def analyze_clue(
     )
     capacity_ok = _clue_capacity_available(
         view, pre, direct, plan, good_touch, save
-    )
+    ) & ~context.capacity_overflow
     return ClueAnalysis(
         direct_play_lanes=direct,
         supported_focus_lanes=supported,

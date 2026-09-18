@@ -1,8 +1,12 @@
 """Completed profiler reports reach ordinary player notes through live orchestration."""
 
+from dataclasses import replace
+
+from obl.obl_train.hsm_profiler.configuration import parse_args
+
 from hanabi_live.control_api import ResearchControlClient
 from hanabi_live.live_hsm_profiler import profiler_control_client_factory
-from hanabi_live.profiler_report_bridge import ProfilerReportBridge
+from hanabi_live.profiler_report_bridge import ProfilerReportBridge, ReportTarget
 import pytest
 
 from profiler_note_test_support import (
@@ -187,38 +191,35 @@ def test_restart_skips_old_work_and_delivers_the_new_attempt(
     """Prevent late completion from writing into a replacement attempt.
 
     Args:
-        completed: Whether the old report completes or its worker is stopped.
+        completed: Whether the old report completes successfully or fails.
         caplog: Capture unexpected delivery failures during replacement.
         unified: Whether the live game uses the unified session interface.
     """
-    # Replace the worker while its old report is still pending.
-    with (
-        profiler_socket() as old,
-        profiler_socket() as new,
-        note_authority() as authority,
-    ):
+    # Reuse the worker while one old report is pending and another is queued.
+    with profiler_socket() as worker, note_authority() as authority:
         with ProfilerReportBridge() as bridge:
-            terminal = ProfilerTerminal(old.address)
+            terminal = ProfilerTerminal(worker.address)
             client = profiler_control_client_factory(
                 ResearchControlClient, terminal, report_bridge=bridge
             )(base_url=authority.url, admin_token="test-token")
             create_game(client, unified)
-            old.requests.get(timeout=2)
+            old_request = worker.requests.get(timeout=2)
             authority.actions.append(
                 {"turn_index": 0, "type": 3, "target": 1, "value": 1}
             )
             client.get_session_status("notes")
-            terminal.session_directory = new.address.parent
             client.restart_single_game("notes", {"game_seed": 0})
-            old.responses.put(
+            worker.responses.put(
                 report(0, [card(0, 0, "play", ["R1"])])
                 if completed
-                else {"error": "worker stopped"}
+                else {"error": "obsolete calculation failed"}
             )
-            assert new.requests.get(timeout=2)["turn"] == 0
-            assert old.requests.empty()
+            new_request = worker.requests.get(timeout=2)
+            assert new_request["turn"] == 0
+            assert new_request["attempt_id"] != old_request["attempt_id"]
+            assert worker.requests.empty()
             assert authority.updates.empty()
-            new.responses.put(report(0, [card(0, 0, "play", ["Y1"])]))
+            worker.responses.put(report(0, [card(0, 0, "play", ["Y1"])]))
             payload = authority.updates.get(timeout=2)[2]
 
     assert payload["expected_attempt_id"] == 2
@@ -281,3 +282,107 @@ def expected_initial_report(num_players):
             ],
         },
     }
+
+
+@pytest.mark.parametrize("completed", [True, False])
+def test_reused_socket_drops_old_queued_and_awaiting_attempts(
+    completed, caplog, unified
+) -> None:
+    """Keep old jobs and failures out of a new attempt on the same worker socket.
+
+    Args:
+        completed: Whether the outstanding old request succeeds or fails.
+        caplog: Capture errors that an obsolete attempt must not publish.
+        unified: Exercise this contract under both live-session test modes.
+    """
+    # Freeze one outstanding and one queued request before reusing the worker.
+    config = parse_args(["--inspect-boundary", "--seed", "0", "--turn", "0"])
+    hands = [[seat * 4 + slot for slot in range(4)] for seat in range(5)]
+    with profiler_socket() as worker, note_authority() as authority:
+        client = ResearchControlClient(base_url=authority.url, admin_token="test-token")
+        old = ReportTarget(client, "notes", 7, 1)
+        new = replace(old, attempt_id=2)
+        with ProfilerReportBridge() as bridge:
+            bridge.activate(worker.address, attempt_id="old-worker-attempt")
+            bridge.submit(
+                config, worker.address, old, hands, attempt_id="old-worker-attempt"
+            )
+            assert worker.requests.get(timeout=2)["attempt_id"] == "old-worker-attempt"
+            bridge.submit(
+                replace(config, turn=1),
+                worker.address,
+                old,
+                hands,
+                attempt_id="old-worker-attempt",
+            )
+            bridge.activate(worker.address, attempt_id="new-worker-attempt")
+            bridge.submit(
+                config, worker.address, new, hands, attempt_id="new-worker-attempt"
+            )
+            worker.responses.put(
+                report(0, [card(0, 0, "play", ["R1"])])
+                if completed
+                else {"error": "obsolete calculation"}
+            )
+            request = worker.requests.get(timeout=2)
+            assert request["attempt_id"] == "new-worker-attempt"
+            assert request["turn"] == 0
+            assert authority.updates.empty()
+            worker.responses.put(report(0, [card(0, 0, "play", ["Y1"])]))
+            payload = authority.updates.get(timeout=2)[2]
+
+    assert payload["expected_attempt_id"] == 2
+    assert payload["notes"] == [{"order": 0, "note": "y1"}]
+    assert caplog.text == ""
+
+
+def test_attempt_is_rechecked_after_note_formatting(monkeypatch, unified) -> None:
+    """Drop a report when its attempt changes after calculation but before writing.
+
+    Args:
+        monkeypatch: Insert a deterministic restart while card notes are formatted.
+        unified: Exercise this contract under both live-session test modes.
+    """
+    from hanabi_live import profiler_report_bridge as bridge_module
+
+    # Restart within formatting to expose the gap after the first freshness check.
+    config = parse_args(["--inspect-boundary", "--seed", "0", "--turn", "0"])
+    hands = [[seat * 4 + slot for slot in range(4)] for seat in range(5)]
+    format_note = bridge_module.format_card_note
+    with profiler_socket() as worker, note_authority() as authority:
+        client = ResearchControlClient(base_url=authority.url, admin_token="test-token")
+        target = ReportTarget(client, "notes", 7, 1)
+        with ProfilerReportBridge() as bridge:
+
+            def restart_before_write(card_report):
+                """Replace the attempt after calculating the old report's first note.
+
+                Args:
+                    card_report: Card being formatted by the delivery consumer.
+
+                Returns:
+                    The same formatted note after scheduling the replacement.
+                """
+                # Restore formatting immediately so the replacement runs normally.
+                monkeypatch.setattr(bridge_module, "format_card_note", format_note)
+                bridge.activate(worker.address, attempt_id="new-worker-attempt")
+                bridge.submit(
+                    config,
+                    worker.address,
+                    replace(target, attempt_id=2),
+                    hands,
+                    attempt_id="new-worker-attempt",
+                )
+                return format_note(card_report)
+
+            monkeypatch.setattr(bridge_module, "format_card_note", restart_before_write)
+            bridge.activate(worker.address, attempt_id="old-worker-attempt")
+            bridge.submit(
+                config, worker.address, target, hands, attempt_id="old-worker-attempt"
+            )
+            worker.requests.get(timeout=2)
+            worker.responses.put(report(0, [card(0, 0, "play", ["R1"])]))
+            assert worker.requests.get(timeout=2)["attempt_id"] == "new-worker-attempt"
+            assert authority.updates.empty()
+            worker.responses.put(report(0, [card(0, 0, "play", ["Y1"])]))
+            assert authority.updates.get(timeout=2)[2]["expected_attempt_id"] == 2

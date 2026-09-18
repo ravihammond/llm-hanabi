@@ -8,8 +8,8 @@ parses its settings. Choose explicit capture, single game inspection, or a
 timed rollout, then send the result to the shared output code.
 """
 
-from llm_hanabi.hsm_profiler import command
-from llm_hanabi.hsm_profiler import output
+from obl.obl_train.hsm_profiler import command
+from obl.obl_train.hsm_profiler import output
 from obl.obl_train.conventions.h_group.profiler import boundary_inspection
 from obl.obl_train.conventions.h_group.profiler import configuration
 from obl.obl_train.conventions.h_group.profiler import presentation

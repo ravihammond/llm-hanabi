@@ -38,9 +38,12 @@ def empty_routes(
     """
     shape = (batch_size, route_capacity)
     prerequisites = shape + (hsm_types.MAX_PREREQUISITES,)
+    # Ordinary groups fit one byte; larger configured stores must not wrap IDs.
+    group_dtype = jnp.int8 if route_capacity < 128 else jnp.int32
     return {
         "route_variant_bits": jnp.zeros(shape, dtype=jnp.uint32),
         "route_focus_card_id": jnp.full(shape, -1, dtype=jnp.int8),
+        "route_group_id": jnp.full(shape, -1, dtype=group_dtype),
         "route_identity_mask": jnp.zeros(shape, dtype=jnp.uint32),
         "route_final_kind": jnp.zeros(shape, dtype=jnp.int8),
         "route_candidate_card_ids": jnp.full(
@@ -126,6 +129,7 @@ def _route_fields(state: hsm_types.HSMState) -> dict[str, jax.Array]:
     return {
         "route_variant_bits": state.route_variant_bits,
         "route_focus_card_id": state.route_focus_card_id,
+        "route_group_id": state.route_group_id,
         "route_identity_mask": state.route_identity_mask,
         "route_final_kind": state.route_final_kind,
         "route_candidate_card_ids": state.route_candidate_card_ids,
@@ -148,10 +152,9 @@ def _insert_route_fields(
 ) -> hsm_types.HSMState:
     """Merge a matching Route or write a complete new record.
 
-    Look for an unstarted Route with the same memberships and required-step
-    data. If one matches, combine its focus identities with the incoming
-    identities. Otherwise write all fields to the first free slot; when no slot
-    is free, keep the records and set Capacity Overflow.
+    Look for an unstarted Route with the same clue group and prescription.
+    Combine identities when memberships match, or memberships when identities
+    match. Otherwise use a free slot, reporting overflow when none remains.
 
     Args:
         state: Batched state with R fixed-capacity Route slots.
@@ -160,17 +163,25 @@ def _insert_route_fields(
             value omits the stored Route axis.
 
     Returns:
-        A new state. Matching unadvanced Routes must agree in every field
-        except focus identity mask and cursor; their identity masks are ORed.
-        Otherwise, a nonzero membership uses the first free slot. A requested
+        A new state. Unadvanced Routes with the same remaining fields may merge
+        only when their memberships or identities match exactly. This preserves
+        the identity-to-observer relationship. A requested
         allocation without space leaves its Route data unchanged and sets
         sticky capacity_overflow; the caller owns whole-update rollback.
     """
     stored = _route_fields(state)
     matching = (state.route_variant_bits != 0) & (state.route_cursor == 0)
     for name, value in incoming.items():
-        if name not in {"route_identity_mask", "route_cursor"}:
+        if name not in {"route_variant_bits", "route_identity_mask", "route_cursor"}:
             matching &= _equal_field(stored[name], value)
+    # Merge only one differing axis; merging both would invent cross-products.
+    matching &= (
+        (state.route_variant_bits == incoming["route_variant_bits"][:, None])
+        | (
+            (incoming["route_group_id"][:, None] >= 0)
+            & (state.route_identity_mask == incoming["route_identity_mask"][:, None])
+        )
+    )
     has_match = jnp.any(matching, axis=1)
     merge_slot = jnp.argmax(matching.astype(jnp.int8), axis=1)
     batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
@@ -183,6 +194,10 @@ def _insert_route_fields(
         merge_slot,
         valid & has_match,
         merged_identity,
+    )
+    stored["route_variant_bits"] = _write_slot(
+        state.route_variant_bits, merge_slot, valid & has_match,
+        state.route_variant_bits[batch, merge_slot] | incoming["route_variant_bits"],
     )
     free = state.route_variant_bits == 0
     has_free = jnp.any(free, axis=1)
@@ -213,6 +228,7 @@ def insert_route(
     prerequisite_kinds: jax.Array,
     prerequisite_owners: jax.Array,
     prerequisite_count: jax.Array,
+    group_id: jax.Array | None = None,
 ) -> hsm_types.HSMState:
     """Store one proposed Route per game.
 
@@ -235,6 +251,7 @@ def insert_route(
         prerequisite_kinds: Established Play, Prompt, or Finesse kinds [B, K].
         prerequisite_owners: Owner seats shaped [B, K], with -1 for unused rows.
         prerequisite_count: Required stage counts shaped [B], at most K.
+        group_id: Shared clue IDs [B], or None for independent records.
 
     Returns:
         A new state with merged or inserted Routes starting at cursor zero.
@@ -243,6 +260,9 @@ def insert_route(
         for the caller's atomic rollback.
     """
     incoming = {
+        "route_group_id": (
+            jnp.full_like(focus_card_id, -1) if group_id is None else group_id
+        ),
         "route_variant_bits": variant_bits,
         "route_focus_card_id": focus_card_id,
         "route_identity_mask": identity_mask,
@@ -257,6 +277,29 @@ def insert_route(
         "route_cursor": jnp.zeros_like(prerequisite_count),
     }
     return _insert_route_fields(state, valid, incoming)
+
+
+def available_group_id(state: hsm_types.HSMState) -> jax.Array:
+    """Choose a reusable ID absent from every live Route.
+
+    Args:
+        state: Current bounded Route records for each game.
+
+    Returns:
+        One compact ID per game. With all IDs occupied, insertion necessarily runs
+        out of Route rows and the ordinary atomic overflow path rejects it.
+    """
+    # A group needs a live Route, so the existing row bound also bounds IDs.
+    candidates = jnp.arange(
+        state.route_group_id.shape[1], dtype=state.route_group_id.dtype
+    )
+    used = jnp.any(
+        (state.route_group_id[..., None] == candidates)
+        & (state.route_variant_bits[..., None] != 0), axis=1,
+    )
+    return jnp.where(
+        jnp.any(~used, axis=1), jnp.argmax(~used, axis=1), candidates.size
+    ).astype(state.route_group_id.dtype)
 
 
 def clear_route_rows(

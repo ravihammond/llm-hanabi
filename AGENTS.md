@@ -37,7 +37,7 @@
 ### Approved H-Group regressions
 
 - Never create, modify, delete, rename, or regenerate anything under `tests/obl/obl_train/conventions/h_group/approved/`.
-- Never create, modify, delete, rename, or regenerate anything in src/llm_hanabi/verify_hgroup.py or src/llm_hanabi/hgroup_comparison.py.
+- Never create, modify, delete, rename, or regenerate anything in src/obl/obl_train/verify_hgroup.py or src/obl/obl_train/hgroup_comparison.py.
 - Never run `hsm-profiler --capture-game`. The user captures games manually.
 - Never modify or bypass the protected verifier, comparator, or protections.
 - After any changes to anything inside of src/obl/obl_train/conventions/h_group directory, run `uv run verify-hgroup` and report the result.

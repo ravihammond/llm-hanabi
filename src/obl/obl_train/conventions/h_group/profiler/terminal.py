@@ -3,12 +3,12 @@
 
 """Expose terminal output from the shared profiler command package.
 
-Expose present from llm_hanabi.hsm_profiler.terminal at its existing import
+Expose present from obl.obl_train.hsm_profiler.terminal at its existing import
 path. The command package handles terminal output for both standalone
 reports and saved sessions.
 """
 
-from llm_hanabi.hsm_profiler import terminal
+from obl.obl_train.hsm_profiler import terminal
 
 # Preserve the existing import surface for callers.
 present = terminal.present

@@ -1,23 +1,27 @@
 """Replay approved H-Group prefixes without changing their expectations."""
 
 import argparse
+from collections import Counter
+from contextlib import redirect_stdout
 from dataclasses import dataclass, field
+import io
 import json
 from pathlib import Path
 import sys
 import traceback
 from typing import Any, TextIO
+from obl.obl_train import hgroup_report
+from obl.obl_train.hgroup_source import JsonSource
+from obl.obl_train.hgroup_verbose import print_verbose
 
-from llm_hanabi.hgroup_comparison import (
+from obl.obl_train.hgroup_comparison import (
     MISSING,
     Mismatch,
     compare_value,
-    format_value,
-    is_scalar_list,
 )
 
 GAMES_DIRECTORY = (
-    Path(__file__).resolve().parents[2]
+    Path(__file__).resolve().parents[3]
     / "tests/obl/obl_train/conventions/h_group/approved/games"
 )
 
@@ -30,6 +34,8 @@ class Diagnostic:
     boundary: int | None = None
     observer: int | None = None
     context: dict | None = None
+    selected_action: int | None = None
+    selected_result: object = None
 
 
 @dataclass
@@ -40,6 +46,13 @@ class GameResult:
     differences: list[Diagnostic] = field(default_factory=list)
     error: str | None = None
     error_detail: str | None = None
+    game: dict = field(default_factory=dict)
+    source: JsonSource | None = None
+    actual_header: dict = field(default_factory=dict)
+    current_boundaries: dict = field(default_factory=dict)
+    completed: int | None = None
+    attempted_action: int | None = None
+    attempted_boundary: int | None = None
 
 
 def _invalid_constant(value: str) -> None:
@@ -55,14 +68,14 @@ def _invalid_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
-def _read_game(path: Path) -> dict:
+def _read_game(path: Path) -> tuple[dict, str]:
     """Read literal expectations and validate only the inputs needed for replay.
 
     Args:
         path: Approved file opened strictly for reading.
 
     Returns:
-        The original decoded document with no projection or defaults applied.
+        The original decoded document and its unchanged source text.
 
     Raises:
         ValueError: JSON or the required replay coordinates are malformed.
@@ -70,7 +83,8 @@ def _read_game(path: Path) -> dict:
     """
     # Interpret no convention data here; every expectation keeps its original type.
     with path.open(encoding="utf-8") as source:
-        game = json.load(source, parse_constant=_invalid_constant)
+        text = source.read()
+    game = json.loads(text, parse_constant=_invalid_constant)
     if type(game) is not dict:
         raise ValueError("game must be a JSON object")
     players, seed, actions = (
@@ -80,17 +94,11 @@ def _read_game(path: Path) -> dict:
         raise ValueError("num_players must be an integer from 2 through 5")
     if type(seed) is not int or seed < 0:
         raise ValueError("game_seed must be a non-negative integer")
-    if type(actions) is not list or any(
-        type(action) is not int for action in actions
-    ):
-        raise ValueError(
-            "actions must be an ordered list of integer action IDs"
-        )
+    if type(actions) is not list or any(type(action) is not int for action in actions):
+        raise ValueError("actions must be an ordered list of integer action IDs")
     if type(game.get("boundaries")) is not list:
-        raise ValueError(
-            "boundaries must be a list of approved decision records"
-        )
-    return game
+        raise ValueError("boundaries must be a list of approved decision records")
+    return game, text
 
 
 def _new_runtime(num_players: int, game_seed: int) -> Any:
@@ -103,10 +111,11 @@ def _new_runtime(num_players: int, game_seed: int) -> Any:
     Returns:
         The shared single-game runtime with no approved values supplied to it.
     """
-    from llm_hanabi.hsm_profiler.configuration import parse_args
-    from obl.obl_train.conventions.h_group.profiler.runtime import (
-        BoundaryRuntime,
-    )
+    # Dependency discovery banners are not verification diagnostics. Exceptions
+    # and stderr warnings remain available through the normal error reporting.
+    with redirect_stdout(io.StringIO()):
+        from obl.obl_train.hsm_profiler.configuration import parse_args
+        from obl.obl_train.conventions.h_group.profiler.runtime import BoundaryRuntime
 
     # Load the semantic engine only after discovering a valid approved game.
     config = parse_args(
@@ -128,6 +137,7 @@ def _record_differences(
     path: str,
     boundary: int | None = None,
     context: dict | None = None,
+    selected_action: int | None = None,
 ) -> None:
     """Attach replay coordinates to every exact structured difference.
 
@@ -138,11 +148,21 @@ def _record_differences(
         path: Semantic field path within the approved document.
         boundary: Completed action count when comparing a decision record.
         context: Actual boundary record for observer and verbose diagnostics.
+        selected_action: Canonical action ID when comparing a selected-step result.
     """
-    # Store complete values; only the terminal renderer may shorten their display.
+    # Store complete values; terminal formatting cannot change their interpretation.
     observer = context.get("observer_seat") if context is not None else None
+    if context is None and isinstance(expected, dict):
+        observer = expected.get("observer_seat")
     result.differences.extend(
-        Diagnostic(mismatch, boundary, observer, context)
+        Diagnostic(
+            mismatch,
+            boundary,
+            observer,
+            context,
+            selected_action,
+            actual if selected_action is not None else None,
+        )
         for mismatch in compare_value(expected, actual, path)
     )
 
@@ -170,6 +190,18 @@ def _selected_expectation(boundary: Any, action_id: int) -> Any:
     return MISSING
 
 
+def _selected_path(boundary: Any, number: int, action_id: int) -> str:
+    """Locate selected expectations by canonical ID, retaining the true array index."""
+    parent = f"boundaries[{number}].actions"
+    if isinstance(boundary, dict) and isinstance(boundary.get("actions"), list):
+        for index, action in enumerate(boundary["actions"]):
+            if isinstance(action, dict) and type(action.get("action_id")) is int:
+                if action["action_id"] == action_id:
+                    return f"{parent}[{index}]"
+    # No approved record exists: the source link must explicitly identify its parent.
+    return parent
+
+
 def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
     """Compare each boundary as it arrives from the shared seeded replay.
 
@@ -183,38 +215,44 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         replay_boundaries,
     )
 
+    result.completed = 0
+
     # Stored layouts are comparison targets only; the runtime generated its own.
     actual_header = {
         **game_identity(runtime),
         "actions": list(game["actions"]),
     }
-    expected_header = {
-        key: value for key, value in game.items() if key != "boundaries"
-    }
+    result.actual_header = actual_header
+    expected_header = {key: value for key, value in game.items() if key != "boundaries"}
     _record_differences(result, expected_header, actual_header, "")
     approved = game["boundaries"]
     previous = None
     for index, (actual, selected) in enumerate(
         replay_boundaries(runtime, game["actions"])
     ):
+        result.current_boundaries[index] = actual
+        result.completed = index
         expected = approved[index] if index < len(approved) else MISSING
         _record_differences(
             result, expected, actual, f"boundaries[{index}]", index, actual
         )
         if index:
             action_id = game["actions"][index - 1]
-            preceding = (
-                approved[index - 1] if index - 1 < len(approved) else MISSING
-            )
+            preceding = approved[index - 1] if index - 1 < len(approved) else MISSING
             _record_differences(
                 result,
                 _selected_expectation(preceding, action_id),
                 selected,
-                f"boundaries[{index - 1}].actions[action_id={action_id}].selected",
+                _selected_path(preceding, index - 1, action_id),
                 index - 1,
                 previous,
+                action_id,
             )
         previous = actual
+        result.attempted_action = (
+            game["actions"][index] if index < len(game["actions"]) else None
+        )
+        result.attempted_boundary = index
 
     # Expected records beyond the action-derived prefix are extra expectations.
     for index in range(len(game["actions"]) + 1, len(approved)):
@@ -223,9 +261,7 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         )
 
 
-def _verify_game(
-    path: Path, runtimes: dict[int, Any], verbose: bool
-) -> GameResult:
+def _verify_game(path: Path, runtimes: dict[int, Any], verbose: bool) -> GameResult:
     """Verify one game without allowing its failure to stop the remaining corpus.
 
     Args:
@@ -240,7 +276,9 @@ def _verify_game(
     runtime = None
     try:
         # Only seed and topology configure actual generation; reset every new case.
-        game = _read_game(path)
+        game, source = _read_game(path)
+        result.game = game
+        result.source = JsonSource(path, source) if verbose else None
         players, seed = game["num_players"], game["game_seed"]
         if players in runtimes:
             runtime = runtimes[players]
@@ -250,14 +288,46 @@ def _verify_game(
         _replay_game(game, runtime, result)
     except Exception as error:
         # Preserve earlier field differences when a later transition cannot run.
+        if runtime is not None and result.completed is not None:
+            result.completed = len(runtime.played_actions)
         location = (
-            f" at boundary {len(runtime.played_actions)}"
-            if runtime is not None
-            else ""
+            f" at boundary {result.completed}" if result.completed is not None else ""
         )
         result.error = f"{type(error).__name__}{location}: {error}"
         result.error_detail = traceback.format_exc() if verbose else None
     return result
+
+
+def _print_error(result: GameResult, verbose: bool, stream: TextIO) -> None:
+    """Explain incomplete replay separately from convention classifications."""
+    title = (
+        "Replay incomplete"
+        if result.completed is not None
+        else "Verification incomplete"
+    )
+    print(_color(f"ERROR  {title}", "31", stream), file=stream)
+    if result.attempted_action is not None:
+        players = result.game["num_players"]
+        seat = result.attempted_boundary % players
+        name = hgroup_report.player_names(players)[seat]
+        action = hgroup_report.action_label(result.attempted_action, seat, players)
+        label = (
+            "Attempted"
+            if result.completed == result.attempted_boundary
+            else "Last advanced action"
+        )
+        print(f"{label}: {name} — {action}", file=stream)
+    boundary = result.completed if result.completed is not None else "unavailable"
+    print(f"Last completed boundary: {boundary}\n{result.error}", file=stream)
+    if verbose:
+        print(result.error_detail, file=stream)
+        if result.completed is not None and not any(
+            item.boundary == result.completed for item in result.differences
+        ):
+            from obl.obl_train.hgroup_verbose import history, reproduction
+
+            history(result, result.completed, stream)
+            reproduction(result, result.completed, stream)
 
 
 def _color(text: str, code: str, stream: TextIO) -> str:
@@ -272,29 +342,10 @@ def _color(text: str, code: str, stream: TextIO) -> str:
         The status with optional terminal color codes.
     """
     # Logs and redirected files retain the same readable words without escapes.
-    return f"\033[{code}m{text}\033[0m" if stream.isatty() else text
+    return hgroup_report.color(text, code, stream)
 
 
-def _display_value(value: Any, verbose: bool) -> str:
-    """Render values concisely while making full detail available on request.
-
-    Args:
-        value: Literal expected or actual semantic value.
-        verbose: Whether to retain the complete value in the terminal output.
-
-    Returns:
-        JSON notation, shortened only in the normal display.
-    """
-    # Keep comparisons exact even when a long identity or record display is clipped.
-    text = format_value(value)
-    return (
-        text
-        if verbose or is_scalar_list(value) or len(text) <= 180
-        else text[:177] + "..."
-    )
-
-
-def _mismatch_count(count: int) -> str:
+def _difference_count(count: int) -> str:
     """Describe the number of semantic differences consistently.
 
     Args:
@@ -304,36 +355,7 @@ def _mismatch_count(count: int) -> str:
         A readable singular or plural mismatch count.
     """
     # Game lines and the suite summary use the same count wording.
-    return f"{count} mismatch{'es' if count != 1 else ''}"
-
-
-def _print_difference(
-    diagnostic: Diagnostic, verbose: bool, stream: TextIO
-) -> None:
-    """Show the affected decision and both sides of one semantic difference.
-
-    Args:
-        diagnostic: Complete structured difference with boundary context.
-        verbose: Whether to show full values.
-        stream: Terminal or redirected report destination.
-    """
-    # The game header supplies identity; each field names its precise perspective.
-    path = diagnostic.mismatch.path
-    context = []
-    if diagnostic.boundary is not None:
-        context.append(f"boundary {diagnostic.boundary}")
-        path = path.removeprefix(f"boundaries[{diagnostic.boundary}].")
-    if diagnostic.observer is not None:
-        context.append(f"observer seat {diagnostic.observer}")
-    print("  " + " · ".join([*context, path]), file=stream)
-    print(
-        f"    expected {_display_value(diagnostic.mismatch.expected, verbose)}",
-        file=stream,
-    )
-    print(
-        f"    actual   {_display_value(diagnostic.mismatch.actual, verbose)}",
-        file=stream,
-    )
+    return f"{count} difference{'s' if count != 1 else ''}"
 
 
 def _print_game(result: GameResult, verbose: bool, stream: TextIO) -> bool:
@@ -341,7 +363,7 @@ def _print_game(result: GameResult, verbose: bool, stream: TextIO) -> bool:
 
     Args:
         result: Differences and operational error for this game.
-        verbose: Whether to include complete boundary context and tracebacks.
+        verbose: Whether to include source assertions, profiler context, and tracebacks.
         stream: Destination for the professional, concise result display.
 
     Returns:
@@ -349,27 +371,44 @@ def _print_game(result: GameResult, verbose: bool, stream: TextIO) -> bool:
     """
     # Keep all differences visible; operational failures remain distinct from counts.
     failed = bool(result.differences or result.error)
-    status = _color(
-        "FAIL" if failed else "PASS", "31" if failed else "32", stream
-    )
+    status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
     count = len(result.differences)
-    suffix = f" — {_mismatch_count(count)}" if failed else ""
+    suffix = f" — {_difference_count(count)}" if failed else ""
     print(f"{status}  {result.name}{suffix}", file=stream)
-    contexts = {}
-    for diagnostic in result.differences:
-        _print_difference(diagnostic, verbose, stream)
-        if verbose and diagnostic.context is not None:
-            contexts[diagnostic.boundary] = diagnostic.context
-    for boundary, context in contexts.items():
+    if not verbose:
+        hgroup_report.print_compact(result, stream)
+    if verbose:
+        print_verbose(result, stream)
+    if result.error:
+        _print_error(result, verbose, stream)
+    return failed
+
+
+def _print_summary(total, failed, differences, categories, errors, verbose, stream):
+    """Show exact suite totals in the requested compact or assertion-runner layout."""
+    status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
+    counts = " · ".join(
+        f"{categories[name]} {name.lower()}"
+        for name in ("ADDED", "REMOVED", "CHANGED", "TYPE")
+    )
+    print(hgroup_report.SEPARATOR, file=stream)
+    if verbose:
+        outcome = "Verification failed" if failed else "Verification passed"
+        print(f"{status}  {outcome}\n", file=stream)
         print(
-            f"  actual boundary {boundary}: {format_value(context)}",
+            f"Games          {total} total · {total - failed} passed · {failed} failed",
             file=stream,
         )
-    if result.error:
-        print("  " + _color(result.error, "33", stream), file=stream)
-        if verbose:
-            print(result.error_detail, file=stream)
-    return failed
+        print(f"Differences    {differences} total · {counts}", file=stream)
+        print(
+            f"Replay errors  {errors}\nExit code      {int(bool(failed))}", file=stream
+        )
+    else:
+        print(
+            f"{status}  {total - failed} passed · {failed} failed · {_difference_count(differences)} · {errors} replay errors",
+            file=stream,
+        )
+        print(f"      {counts}", file=stream)
 
 
 def run_suite(
@@ -395,13 +434,17 @@ def run_suite(
         print("0 approved games — no reviewed coverage yet", file=stream)
         return 0
     runtimes = {}
+    print("H-Group verification\n" + hgroup_report.SEPARATOR, file=stream)
     failed = mismatches = 0
+    categories = Counter()
+    errors = 0
     for path in games:
         result = _verify_game(path, runtimes, verbose)
         failed += _print_game(result, verbose, stream)
         mismatches += len(result.differences)
-    summary = f"{len(games) - failed} passed · {failed} failed · {_mismatch_count(mismatches)}"
-    print(_color(summary, "31" if failed else "32", stream), file=stream)
+        categories.update(item.mismatch.category for item in result.differences)
+        errors += bool(result.error)
+    _print_summary(len(games), failed, mismatches, categories, errors, verbose, stream)
     return int(bool(failed))
 
 

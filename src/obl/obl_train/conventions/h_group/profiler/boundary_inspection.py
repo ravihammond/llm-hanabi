@@ -228,7 +228,6 @@ def compile_and_run_catalogue(
     topology: game_topology.Topology,
     hsm_state: hsm_types.HSMState,
     authority_state: Any,
-    action_ids: jax.Array,
     legal_mask: jax.Array,
     *,
     compiled: (
@@ -253,8 +252,7 @@ def compile_and_run_catalogue(
         hsm_state: Current HSM state with a size-one batch axis.
         authority_state: Matching game-engine state without a batch
             dimension.
-        action_ids: Complete action ID catalogue, shaped [1, actions].
-        legal_mask: Authority legality with the same shape as action_ids.
+        legal_mask: Complete authority legality, shaped [1, actions].
         compiled: Optional cached callable compiled for these input shapes.
         measure: Whether to collect compilation and execution durations.
 
@@ -270,14 +268,14 @@ def compile_and_run_catalogue(
     if compiled is None:
         started = measurement_time(measure)
         compiled = compilation.compile_catalogue(
-            topology, hsm_state, authority, action_ids, legal_mask
+            topology, hsm_state, authority, legal_mask
         )
         compilation_seconds = measurement_time(measure) - started
     # Match selected-step timing by finishing input preparation first.
-    jax.block_until_ready((hsm_state, authority, action_ids, legal_mask))
+    jax.block_until_ready((hsm_state, authority, legal_mask))
     started = measurement_time(measure)
     profiled = jax.block_until_ready(
-        compiled(hsm_state, authority, action_ids, legal_mask)
+        compiled(hsm_state, authority, legal_mask)
     )
     return (
         profiled,

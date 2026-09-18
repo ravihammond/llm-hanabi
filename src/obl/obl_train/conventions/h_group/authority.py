@@ -15,6 +15,8 @@ uint32 masks. Return new values without changing the game engine state.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 
@@ -32,6 +34,34 @@ from obl.obl_train.conventions.h_group import route_store
 
 # Keep the established public record import available to action projection.
 ActionFacts = authority_actions.ActionFacts
+
+
+class _PreparedActionBoundary(NamedTuple):
+    """Keep unchanged engine facts private to authority-safe projection.
+
+    Attributes:
+        literal: Seat-indexed literal assignment support and witnesses.
+        physical: Exact physical identity masks; never expose as player beliefs.
+        owner_gotten: Literal clue flags indexed by Stable Card ID.
+        chop: Positional chop slot for each hand.
+        fireworks: Public completed-rank counts for each color.
+        discards: Public discarded-copy counts for each identity.
+        tokens: Public clue-token count for each game.
+        subject: Acting seat for each game.
+        recipient: Modeled recipient seat for the requested action geometry.
+        actions: Decoded public action facts.
+    """
+
+    literal: belief_projection._PreparedLiteralBoundary
+    physical: jax.Array
+    owner_gotten: jax.Array
+    chop: jax.Array
+    fireworks: jax.Array
+    discards: jax.Array
+    tokens: jax.Array
+    subject: jax.Array
+    recipient: jax.Array
+    actions: ActionFacts
 
 
 def project_physical_truth(authority_state: object) -> jax.Array:
@@ -317,8 +347,8 @@ def _variant_belief_fields(
     # Select the requested observers before attaching their supported beliefs.
     outer = state.variant_outer[:, :variant_limit]
     selected = all_outer | (outer == subject[:, None])
-    live = beliefs.variant_feasible & selected
-    active = live & beliefs.grounding.subject_feasible
+    live = selected & (beliefs.variant_feasible | beliefs.capacity_overflow)
+    active = live & (beliefs.grounding.subject_feasible | beliefs.capacity_overflow)
     literal_active = (outer >= 0) & selected
     literal_grounded, literal_trash = _broadcast_literal_fallbacks(
         beliefs, state.hand_card_ids.shape[0], variant_limit
@@ -334,6 +364,9 @@ def _variant_belief_fields(
         hand_card_ids=jnp.broadcast_to(
             state.hand_card_ids[:, None],
             outer.shape + state.hand_card_ids.shape[1:],
+        ),
+        observer_identity_masks=jnp.where(
+            live[..., None], beliefs.observer_identity_masks, 0
         ),
         subject_identity_masks=jnp.where(
             active[..., None], beliefs.subject_identity_masks, 0
@@ -358,7 +391,7 @@ def _variant_belief_fields(
 
 def _public_view_fields(
     state: hsm_types.HSMState,
-    authority_state: object,
+    public_tokens: jax.Array,
     chop: jax.Array,
     public_fireworks: jax.Array,
     public_discards: jax.Array,
@@ -373,8 +406,7 @@ def _public_view_fields(
     Args:
         state: Batched stored H-group state with variant and storage for
             convention records.
-        authority_state: Authority boundary supplying public clue-token
-            counters.
+        public_tokens: Public clue-token counts shaped [B].
         chop: Current positional chop slots shaped [B, P].
         public_fireworks: Completed-rank counts shaped [B, 5].
         public_discards: Discarded-copy counts shaped [B, 25].
@@ -387,9 +419,6 @@ def _public_view_fields(
     """
     # Public counters repeat unchanged for each observer interpretation.
     shape = state.variant_outer[:, :variant_limit].shape
-    public_tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(
-        jnp.int8
-    )
     return dict(
         chop_slots=jnp.broadcast_to(
             chop[:, None], shape + (state.hand_card_ids.shape[1],)
@@ -414,78 +443,104 @@ def _public_view_fields(
     )
 
 
-def _project_safe_views(
+def prepare_action_boundary(
     state: hsm_types.HSMState,
     authority_state: object,
-    subject: jax.Array,
-    recipient: jax.Array,
-    *,
-    all_outer: bool,
-    variant_limit: int,
-    prepared_promises: promise_preparation.PreparedPromises | None = None,
-) -> hsm_types.SafeProjection:
-    """Build player views from cards, public counts, and kept meanings.
-
-    Read the current hands and clue marks, count publicly used cards, and
-    calculate which identities fit each observer's knowledge and conventions.
-    Combine those beliefs with public board facts in one SafeProjection.
+    action_ids: jax.Array,
+    topology: game_topology.Topology,
+) -> _PreparedActionBoundary:
+    """Prepare unchanged literal knowledge and requested action geometry.
 
     Args:
-        state: Batched stored H-group state aligned with the game engine state
-            before the action.
-        authority_state: Current game engine state hands, literal clues, and
-            board.
-        subject: Acting subject seats shaped [B].
-        recipient: Modeled recipient seats shaped [B], using subject for no
-            clue.
-        all_outer: Whether to retain every observer or only subject observers.
-        variant_limit: Number V of leading stored variants to project.
-        prepared_promises: Optional promise constraints prepared for this state.
+        state: State supplying Stable Card IDs at this engine boundary.
+        authority_state: Matching game engine hands, literal clues, and board.
+        action_ids: Nonnegative canonical requested IDs shaped [B, A].
+        topology: Static player, hand, and action geometry.
 
     Returns:
-        SafeProjection with leading [B, V] axes, observer-safe identity support,
-        public shared across actions facts, and reusable grounding card
-        assignments. Infeasible semantic views are masked while literal
-        fallbacks remain.
+        Opaque authority facts reusable while guards, memberships, and observer
+        allocation change. Hands, board, literal clues, actor, and requested
+        actions must remain unchanged. Pass this record back to projection;
+        its physical facts are not convention-visible evidence.
     """
-    # Ground each observer from the current deal and retained meanings together.
+    # Pack boundary facts once, before considering any convention interpretation.
     owner_domains, owner_gotten, physical, chop = _current_hand_facts(
         state, authority_state
     )
-    public_fireworks, public_discards = _public_card_counts(authority_state)
-    beliefs = belief_projection.project_beliefs(
-        state,
-        owner_domains,
-        physical,
-        copy_grounding.public_copy_capacities(
-            public_fireworks, public_discards
-        ),
-        public_fireworks,
-        public_discards,
-        subject,
-        recipient,
-        variant_limit,
+    fireworks, discards = _public_card_counts(authority_state)
+    literal = belief_projection.prepare_literal_boundary(
+        state, owner_domains, physical,
+        copy_grounding.public_copy_capacities(fireworks, discards),
+        fireworks, discards,
+    )
+    subject = jnp.argmax(authority_state.cur_player_idx, axis=1).astype(jnp.int8)
+    actions = authority_actions.decode_actions(
+        state, authority_state, action_ids, topology
+    )
+    # A single clue projects its recipient directly; catalogues keep all owners.
+    recipient = subject
+    if action_ids.shape[1] == 1:
+        recipient = jnp.where(
+            actions.target_player[:, 0] >= 0,
+            actions.target_player[:, 0], subject,
+        )
+    tokens = jnp.sum(authority_state.info_tokens, axis=1).astype(jnp.int8)
+    return _PreparedActionBoundary(
+        literal, physical, owner_gotten, chop, fireworks, discards, tokens,
+        subject, recipient, actions,
+    )
+
+
+def project_prepared_actions(
+    state: hsm_types.HSMState,
+    prepared: _PreparedActionBoundary,
+    *,
+    all_outer: bool = False,
+    variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
+    prepared_promises: promise_preparation.PreparedPromises | None = None,
+) -> tuple[hsm_types.SafeProjection, ActionFacts]:
+    """Project current convention interpretations at a prepared boundary.
+
+    Args:
+        state: Current guards, memberships, row mapping, and retained meanings.
+        prepared: Opaque boundary with unchanged hands, literal clues, board,
+            actor, and requested actions from prepare_action_boundary.
+        all_outer: Whether to retain every observer or only subject observers.
+        variant_limit: Number V of leading stored variants to project.
+        prepared_promises: Optional guard-only bank; memberships, cursors,
+            contents, hand IDs, row mapping, and variant width must still match.
+
+    Returns:
+        Fresh observer-safe views and the unchanged decoded action facts.
+    """
+    # Literal assignments are reusable, but semantic support belongs to state.
+    beliefs = belief_projection.project_prepared_beliefs(
+        state, prepared.literal, prepared.physical, prepared.subject,
+        prepared.recipient, variant_limit,
         prepared_promises=prepared_promises,
     )
     gotten = route_state.effective_gotten(
         state,
-        owner_gotten,
+        prepared.owner_gotten,
         variant_limit,
         beliefs.card_notes.masks[..., int(hsm_types.CardNoteKind.FINESSE)],
     )
-    return hsm_types.SafeProjection(
+    views = hsm_types.SafeProjection(
         **_variant_belief_fields(
-            state, beliefs, gotten, subject, all_outer, variant_limit
+            state, beliefs, gotten, prepared.subject, all_outer, variant_limit
         ),
         **_public_view_fields(
             state,
-            authority_state,
-            chop,
-            public_fireworks,
-            public_discards,
+            prepared.tokens,
+            prepared.chop,
+            prepared.fireworks,
+            prepared.discards,
             variant_limit,
         ),
+    ).replace(
+        capacity_overflow=beliefs.capacity_overflow | state.capacity_overflow[:, None]
     )
+    return views, prepared.actions
 
 
 def project_safe_actions(
@@ -523,32 +578,13 @@ def project_safe_actions(
         recipient selection. Neither result applies legality supplied by the
         game engine to the requested actions.
     """
-    # Decode public actions before choosing the observer and recipient frames.
-    subject = jnp.argmax(authority_state.cur_player_idx, axis=1).astype(
-        jnp.int8
-    )
-    actions = authority_actions.decode_actions(
+    # Keep ordinary projection on the same preparation and semantic path.
+    prepared = prepare_action_boundary(
         state, authority_state, action_ids, topology
     )
-    if action_ids.shape[1] == 1:
-        recipient = jnp.where(
-            actions.target_player[:, 0] >= 0,
-            actions.target_player[:, 0],
-            subject,
-        )
-    else:
-        recipient = subject
-    return (
-        _project_safe_views(
-            state,
-            authority_state,
-            subject,
-            recipient,
-            all_outer=all_outer,
-            variant_limit=variant_limit,
-            prepared_promises=prepared_promises,
-        ),
-        actions,
+    return project_prepared_actions(
+        state, prepared, all_outer=all_outer, variant_limit=variant_limit,
+        prepared_promises=prepared_promises,
     )
 
 

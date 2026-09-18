@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +12,8 @@ from typing import Any, Literal, Protocol
 from hanabi_live.config import ConfigError
 from hanabi_live.action_codec import ActionCodec
 from hanabi_live.profiler_report_bridge import ReportTarget, ProfilerReportBridge
-from llm_hanabi.hsm_profiler.configuration import parse_args
+from obl.obl_train.hsm_profiler import client as profiler_client
+from obl.obl_train.hsm_profiler.configuration import parse_args
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,8 +21,12 @@ _LOGGER = logging.getLogger(__name__)
 class ProfilerTerminal(Protocol):
     """Terminal operations needed by live profiler orchestration."""
 
-    def reset_sessions(self) -> None:
-        """Discard every terminal session from the previous Game Attempt."""
+    def reset_sessions(self, *, preserve_worker: bool = False) -> None:
+        """Replace attempt terminals, optionally retaining the worker and socket.
+
+        Args:
+            preserve_worker: Whether the existing worker process remains alive.
+        """
 
     @property
     def session_directory(self) -> Path:
@@ -52,6 +58,8 @@ class LiveHsmProfiler:
         self._action_ids: list[int] = []
         self._started_turns: set[int] = set()
         self._socket_path: Path | None = None
+        self._worker_num_players = 0
+        self._attempt_id = ""
         self._report_bridge = report_bridge
         self._report_target: ReportTarget | None = None
 
@@ -79,17 +87,63 @@ class LiveHsmProfiler:
         self._begin_attempt(game_seed=game_seed)
 
     def _begin_attempt(self, *, game_seed: int) -> None:
-        """Reset terminal and action state for one authoritative Game Seed."""
+        """Replace attempt state while keeping a compatible worker's compilation.
 
+        Args:
+            game_seed: Authoritative seed of the replacement game.
+        """
+        # Even a same-seed replacement gets a distinct transport identity.
         self._game_seed = game_seed
+        self._attempt_id = uuid.uuid4().hex
         self._action_ids = []
         self._started_turns = {0}
         if self._report_bridge is not None:
             self._report_bridge.activate(None)
-        self._terminal.reset_sessions()
-        self._socket_path = self._terminal.session_directory / "hsm.sock"
+        if not self._reuse_worker():
+            self._start_worker()
         if self._report_bridge is not None:
-            self._report_bridge.activate(self._socket_path)
+            self._report_bridge.activate(self._socket_path, attempt_id=self._attempt_id)
+        self._start_session(
+            0,
+            _profile_command(
+                game_seed=game_seed,
+                num_players=self._num_players,
+                action_ids=(),
+            ),
+            hands=ActionCodec(self._num_players, self._deck_size).hands,
+        )
+
+    def _reuse_worker(self) -> bool:
+        """Reset a compatible worker through its existing socket.
+
+        Returns:
+            True after the worker accepts this attempt, or False when a new
+            topology or failed worker needs a fresh process.
+        """
+        # Stop old boundary terminals before requesting the replacement opening.
+        if self._socket_path is None or self._worker_num_players != self._num_players:
+            return False
+        self._terminal.reset_sessions(preserve_worker=True)
+        try:
+            profiler_client.request_reset(
+                str(self._socket_path),
+                attempt_id=self._attempt_id,
+                game_seed=self._game_seed,
+                num_players=self._num_players,
+            )
+        except (OSError, RuntimeError, ValueError):
+            _LOGGER.warning(
+                "HSM profiler worker reset failed; replacing worker.", exc_info=True
+            )
+            return False
+        return True
+
+    def _start_worker(self) -> None:
+        """Replace an incompatible or failed process and its private socket."""
+        # A new process receives its initial identity through internal transport.
+        self._terminal.reset_sessions()
+        self._worker_num_players = 0
+        self._socket_path = self._terminal.session_directory / "hsm.sock"
         self._terminal.start_session(
             "worker",
             (
@@ -102,18 +156,11 @@ class LiveHsmProfiler:
                 "--num-players",
                 str(self._num_players),
                 "--seed",
-                str(game_seed),
+                str(self._game_seed),
             ),
+            environment={profiler_client.ATTEMPT_ENVIRONMENT: self._attempt_id},
         )
-        self._start_session(
-            0,
-            _profile_command(
-                game_seed=game_seed,
-                num_players=self._num_players,
-                action_ids=(),
-            ),
-            hands=ActionCodec(self._num_players, self._deck_size).hands,
-        )
+        self._worker_num_players = self._num_players
 
     def validate_game(self, payload: dict[str, Any]) -> None:
         """Reject topologies unsupported by the installed HSM profiler."""
@@ -179,7 +226,10 @@ class LiveHsmProfiler:
             self._terminal.start_session(
                 turn,
                 command,
-                environment={"HSM_PROFILER_SOCKET": str(self._socket_path)},
+                environment={
+                    profiler_client.SOCKET_ENVIRONMENT: str(self._socket_path),
+                    profiler_client.ATTEMPT_ENVIRONMENT: self._attempt_id,
+                },
             )
         except Exception:
             # A later boundary remains independently launchable after this failure.
@@ -187,7 +237,11 @@ class LiveHsmProfiler:
         if self._report_bridge is not None and self._report_target is not None:
             assert self._socket_path is not None
             self._report_bridge.submit(
-                parse_args(command[3:]), self._socket_path, self._report_target, hands
+                parse_args(command[3:]),
+                self._socket_path,
+                self._report_target,
+                hands,
+                attempt_id=self._attempt_id,
             )
 
 

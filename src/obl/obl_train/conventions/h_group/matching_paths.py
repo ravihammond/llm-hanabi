@@ -24,6 +24,7 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import grounding_support
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 
 
 class MatchingProblem(NamedTuple):
@@ -48,25 +49,6 @@ class MatchingProblem(NamedTuple):
     promised: jax.Array
     promise_capacities: jax.Array
     promise_minimums: jax.Array
-
-
-def _first_set_bit(mask: jax.Array) -> jax.Array:
-    """Return the index of the lowest set bit, or zero for an empty mask.
-
-    Isolate the lowest set bit and use its leading-zero count to find its index.
-    Clamp the empty-mask result to zero so callers get the same fallback as a
-    first-match array search.
-
-    Args:
-        mask: Unsigned 32-bit masks with arbitrary leading batch dimensions.
-
-    Returns:
-        Signed indices matching a Boolean least-index argmax, including zero
-        when no bit is set.
-    """
-    lowest = mask & (jnp.uint32(0) - mask)
-    index = jnp.int32(31) - lax.clz(lowest).astype(jnp.int32)
-    return jnp.maximum(index, jnp.int32(0))
 
 
 def _search_tables(
@@ -105,7 +87,7 @@ def _search_tables(
         card_bits,
     )
     # Search filters displaced cards; residual closure filters incoming cards.
-    valid_cards = jnp.bitwise_or.reduce(
+    valid_cards = mask_reductions.union(
         jnp.where(problem.card_valid, card_bits, jnp.uint32(0))
     )
     free_by_type = grounding_support.terminal_identities(
@@ -153,13 +135,11 @@ def _expand_frontier(
     exploring = active & ~found & (frontier != 0)
     path = path.at[depth].set(jnp.where(exploring, frontier, 0))
     in_frontier = (frontier & card_bits) != 0
-    free = jnp.bitwise_or.reduce(
-        jnp.where(in_frontier, free_identities, jnp.uint32(0))
-    )
+    free = mask_reductions.union(jnp.where(in_frontier, free_identities, jnp.uint32(0)))
     found_now = exploring & (free != 0)
-    free_index = _first_set_bit(free)
+    free_index = mask_reductions.first_set_bit(free)
     next_cards = (
-        jnp.bitwise_or.reduce(jnp.where(in_frontier, neighbors, jnp.uint32(0)))
+        mask_reductions.union(jnp.where(in_frontier, neighbors, jnp.uint32(0)))
         & ~seen_cards
     )
     return (
@@ -201,9 +181,7 @@ def _find_augmenting_path(
         not be applied.
     """
     card_count = problem.domains.shape[0]
-    card_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
-    )
+    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
     root_bit = jnp.left_shift(jnp.uint32(1), root.astype(jnp.uint32))
     layers = jnp.zeros((card_count,), dtype=jnp.uint32)
     initial = (
@@ -215,12 +193,8 @@ def _find_augmenting_path(
         jnp.asarray(False),
     )
 
-    neighbors, free = _search_tables(
-        problem, matching, loads, promise_loads, card_bits
-    )
-    expand = functools.partial(
-        _expand_frontier, neighbors, free, card_bits, active
-    )
+    neighbors, free = _search_tables(problem, matching, loads, promise_loads, card_bits)
+    expand = functools.partial(_expand_frontier, neighbors, free, card_bits, active)
 
     _, _, endpoint, end_depth, layers, found = lax.fori_loop(
         0, card_count, expand, initial
@@ -262,9 +236,7 @@ def _path_card(
     """
     depth = jnp.maximum(end_depth - step, 0)
     safe_identity = jnp.clip(identity, 0, hsm_types.NUM_IDENTITIES - 1)
-    identity_bit = jnp.left_shift(
-        jnp.uint32(1), safe_identity.astype(jnp.uint32)
-    )
+    identity_bit = jnp.left_shift(jnp.uint32(1), safe_identity.astype(jnp.uint32))
     terminal = (loads[safe_identity] < problem.capacities[safe_identity]) & (
         promise_loads[safe_identity] + problem.promised.astype(jnp.int8)
         <= problem.promise_capacities[safe_identity]
@@ -278,16 +250,14 @@ def _path_card(
         promise_loads,
     )
     typed = jnp.where(step == 0, terminal, replacement)
-    candidates = layers[depth] & jnp.bitwise_or.reduce(
+    candidates = layers[depth] & mask_reductions.union(
         jnp.where(
-            problem.card_valid
-            & typed
-            & ((problem.domains & identity_bit) != 0),
+            problem.card_valid & typed & ((problem.domains & identity_bit) != 0),
             card_bits,
             jnp.uint32(0),
         )
     )
-    card = _first_set_bit(candidates)
+    card = mask_reductions.first_set_bit(candidates)
     return card
 
 
@@ -340,9 +310,7 @@ def _flip_path(
     )
     previous = current_matching[card].astype(jnp.int32)
     selected = use_step & (jnp.arange(current_matching.shape[0]) == card)
-    current_matching = jnp.where(
-        selected, identity.astype(jnp.int8), current_matching
-    )
+    current_matching = jnp.where(selected, identity.astype(jnp.int8), current_matching)
     return (
         current_matching,
         jnp.where(use_step, previous, identity),
@@ -407,9 +375,7 @@ def _apply_augmenting_path(
     """
     endpoint, end_depth, layers, found = path
     card_count = problem.domains.shape[0]
-    card_bits = jnp.left_shift(
-        jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32)
-    )
+    card_bits = jnp.left_shift(jnp.uint32(1), jnp.arange(card_count, dtype=jnp.uint32))
 
     flip = functools.partial(
         _flip_path,
@@ -466,9 +432,7 @@ def augment_matching(
         assignment and loads and returns false. Successful paths preserve the
         useful-copy lower bounds and respect the upper bounds.
     """
-    path = _find_augmenting_path(
-        problem, matching, loads, promise_loads, root, active
-    )
+    path = _find_augmenting_path(problem, matching, loads, promise_loads, root, active)
     matching, loads, promise_loads = _apply_augmenting_path(
         problem, matching, loads, promise_loads, path
     )

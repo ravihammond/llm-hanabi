@@ -39,7 +39,11 @@ def boundary_result(report: report_lib.BoundaryReport) -> dict[str, Any]:
         report,
         timings={**report.timings, "rendering": time.perf_counter() - started},
     )
-    return {
+    result = {
         "text": report_text.render_boundary(report),
         "document": report_lib.structured_boundary(report),
     }
+    # Session clients receive diagnostics beside the unchanged canonical document.
+    if report.performance is not None:
+        result["performance"] = report.performance
+    return result

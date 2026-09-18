@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_hanabi.hsm_profiler import output
+from obl.obl_train.hsm_profiler import output
 
 
 def _game(actions=(), *, seed=0, players=5):

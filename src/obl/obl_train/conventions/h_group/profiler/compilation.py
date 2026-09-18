@@ -3,16 +3,17 @@
 
 """Compile the HSM calls used by profiler runs.
 
-Use compile_selected_step for real actions and compile_catalogue for an
-action list. Each function returns a JAX executable built for the given
+Use compile_selected_step for real actions and compile_catalogue for the
+complete canonical catalogue. Each returns a JAX executable built for the given
 array sizes; reuse it for later calls with the same shapes and dtypes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 import functools
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -55,18 +56,18 @@ def _disabled_step(
     return hsm_types.HSMUpdate(state, empty_mask, empty_mask, empty_mask)
 
 
-def compile_selected_step(
+def lower_selected_step(
     machine: semantic_model.HSM,
     state: hsm_types.HSMState,
     authority: Any,
     *,
     enabled: bool = True,
-) -> Callable[..., hsm_types.HSMUpdate]:
-    """Compile one selected-action HSM call for these array sizes.
+) -> jax.stages.Lowered:
+    """Prepare one selected-action HSM call for backend compilation.
 
     Choose the normal HSM step or the disabled version from enabled. Create
     example action and Boolean arrays for the game batch, then ask JAX to
-    compile that operation with the given HSM and game states.
+    lower that operation with the given HSM and game states.
 
     Args:
         machine: HSM with the required player, hand, and action counts.
@@ -76,9 +77,8 @@ def compile_selected_step(
             state and false flags on every call.
 
     Returns:
-        A compiled function taking HSM.step_selected's arguments in the same
-        order and returning HSMUpdate. Later inputs must have the same
-        shapes and dtypes. Compilation does not play an action.
+        A lowered operation with HSM.step_selected's argument and result
+        structure. Preparation does not play an action.
     """
     operation = machine.step_selected if enabled else _disabled_step
     batch_size = state.hand_card_ids.shape[0]
@@ -89,42 +89,168 @@ def compile_selected_step(
     return (
         jax.jit(operation)
         .lower(state, authority, authority, selected, empty_mask, empty_mask)
-        .compile()
     )
 
 
-def compile_catalogue(
+def compile_selected_step(machine, state, authority, *, enabled=True):
+    """Compile the shared selected operation for standalone or lazy use.
+
+    Args:
+        machine: HSM with the required topology.
+        state: Example batched convention state.
+        authority: Matching batched game-engine state.
+        enabled: Whether to advance the HSM rather than return disabled flags.
+
+    Returns:
+        Executable accepting the ordinary selected-step arguments.
+    """
+    # Standalone callers use exactly the same preparation as worker startup.
+    return lower_selected_step(machine, state, authority, enabled=enabled).compile()
+
+
+def _profile_catalogue(
+    state: hsm_types.HSMState,
+    authority: Any,
+    legal_mask: jax.Array,
+    *,
+    topology: game_topology.Topology,
+) -> profiler_evidence.ProfiledClassification:
+    """Own the complete action query at the profiler's compilation boundary.
+
+    Args:
+        state: Current batched convention state.
+        authority: Matching batched game-engine state.
+        legal_mask: Complete, unfiltered authority legality [B, action_count].
+        topology: Static player and action geometry.
+
+    Returns:
+        Every canonical action's classification and its shared rich evidence.
+
+    Raises:
+        ValueError: The legality array does not cover the complete catalogue.
+    """
+    # Owning the IDs establishes completeness; query width alone never does.
+    shape = (state.hand_card_ids.shape[0], topology.action_count)
+    if legal_mask.shape != shape:
+        raise ValueError("the profiler catalogue requires full authority legality")
+    action_ids = jnp.broadcast_to(
+        jnp.arange(topology.action_count, dtype=jnp.int32), shape
+    )
+    work = semantic_model._classify_action_matrix(
+        state, authority, action_ids, legal_mask, topology,
+        report_actions_available=True, complete_catalogue=True,
+    )
+    return profiler_evidence.ProfiledClassification(
+        work.result, profiler_evidence.profile_evidence(work)
+    )
+
+
+def lower_catalogue(
     topology: game_topology.Topology,
     state: hsm_types.HSMState,
     authority: Any,
-    action_ids: jax.Array,
     legal_mask: jax.Array,
-) -> Callable[..., profiler_evidence.ProfiledClassification]:
-    """Compile an HSM call that checks a list of actions.
+) -> jax.stages.Lowered:
+    """Prepare the profiler-owned catalogue for backend compilation.
 
-    Attach the given game layout to the shared action evaluator, including
-    its profiler facts. Compile it with the example state, action IDs, and
-    legal-action mask so later inspections can reuse the executable.
+    Keep action IDs inside the compiled operation, so its completeness is
+    explicit and later boundaries reuse the same shared classifier and evidence.
 
     Args:
         topology: Player, hand, and action counts for every game in the
             batch.
         state: Example HSM state with a leading game dimension.
         authority: Matching game-engine state with that game dimension.
-        action_ids: Example action list shaped [batch, actions].
-        legal_mask: Boolean legality array with action_ids.shape.
+        legal_mask: Complete, unfiltered authority legality [batch, actions].
 
     Returns:
-        A compiled function taking (state, authority, action_ids,
-        legal_mask) and returning ProfiledClassification. It checks actions
-        without changing the game; later inputs must keep the same shapes
-        and dtypes.
+        A lowered operation taking (state, authority, legal_mask) and returning
+        ProfiledClassification without changing the game.
     """
-    operation = functools.partial(
-        semantic_model.evaluate_actions_profiled, topology=topology
-    )
+    # Only this owned catalogue opts out of arbitrary-query alternative scanning.
+    operation = functools.partial(_profile_catalogue, topology=topology)
     return (
         jax.jit(operation)
-        .lower(state, authority, action_ids, legal_mask)
-        .compile()
+        .lower(state, authority, legal_mask)
+    )
+
+
+def compile_catalogue(topology, state, authority, legal_mask):
+    """Compile the shared canonical catalogue for standalone or lazy use.
+
+    Args:
+        topology: Static player and action geometry.
+        state: Example batched convention state.
+        authority: Matching batched game-engine state.
+        legal_mask: Complete authority legality for every canonical action.
+
+    Returns:
+        Executable returning classifications and their shared evidence.
+    """
+    # Keep one catalogue preparation contract across every compilation caller.
+    return lower_catalogue(topology, state, authority, legal_mask).compile()
+
+
+class BoundaryCompilation(NamedTuple):
+    """Keep both completed operations and their overlapping elapsed durations.
+
+    Attributes:
+        selected: Compiled selected-step operation.
+        catalogue: Compiled complete-catalogue operation.
+        selected_seconds: Selected preparation through backend completion.
+        catalogue_seconds: Catalogue preparation through backend completion.
+    """
+
+    selected: Callable
+    catalogue: Callable
+    selected_seconds: float
+    catalogue_seconds: float
+
+
+def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=None):
+    """Finish both boundary operations while overlapping backend compilation.
+
+    Args:
+        machine: HSM with the required topology.
+        state: Example batched convention state.
+        authority: Matching batched game-engine state.
+        legal_mask: Complete authority legality for the catalogue.
+        clock: Profiler clock, or its disabled measurement implementation.
+        progress: Optional caller-thread running/done callback for each operation.
+
+    Returns:
+        Both completed executables and individual overlapping durations. Their
+        sum is not the combined wall time; measure this call for that duration.
+    """
+    # Trace on the owner thread, then overlap independent native compiler work.
+    started = clock()
+    if progress:
+        progress("selected", "running")
+    selected = lower_selected_step(machine, state, authority)
+
+    def compile_selected():
+        """Return the finished selected operation and its actual completion time.
+
+        Returns:
+            Executable and completion timestamp from the supplied clock.
+        """
+        # No runtime mutation or progress callback crosses into this worker.
+        executable = selected.compile()
+        return executable, clock()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(compile_selected)
+        catalogue_started = clock()
+        if progress:
+            progress("catalogue", "running")
+        catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
+        catalogue_finished = clock()
+        selected, selected_finished = pending.result()
+    # Joining also happens on failure; readiness can never precede either result.
+    if progress:
+        progress("selected", "done")
+        progress("catalogue", "done")
+    return BoundaryCompilation(
+        selected, catalogue, selected_finished - started,
+        catalogue_finished - catalogue_started,
     )

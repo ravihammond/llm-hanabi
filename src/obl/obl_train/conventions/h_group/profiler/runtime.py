@@ -10,12 +10,14 @@ HSM calls for reuse; warmup prepares those calls ahead of time.
 
 from collections.abc import Callable
 import dataclasses
+import functools
 
 import jax
 import jax.numpy as jnp
 import jaxmarl
 
 from llm_hanabi import game_seed as seed_contract
+from obl.obl_train.hsm_profiler import performance
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group import profiler_evidence
@@ -63,14 +65,15 @@ class BoundaryRuntime:
         """
         # Topology and compiled operations belong to the runtime, across game resets.
         self._measure = measure
+        self._performance = (
+            performance.PerformanceMetrics(config.num_players) if measure else None
+        )
         started = self._clock()
         self.config = config
         self.topology = game_topology.Topology.standard(config.num_players)
         self.environment = jaxmarl.make("hanabi", num_agents=config.num_players)
         self.machine = semantic_model.HSM(self.topology)
-        self.action_ids = jnp.arange(
-            self.topology.action_count, dtype=jnp.int32
-        )[None]
+        self.action_ids = jnp.arange(self.topology.action_count, dtype=jnp.int32)[None]
         self._initialize = None
         self._selected_step: Callable[..., hsm_types.HSMUpdate] | None = None
         self._catalogue: (
@@ -111,10 +114,15 @@ class BoundaryRuntime:
         self.first_seat = int(jnp.argmax(authority.cur_player_idx))
         self.rng = seed_contract.runtime_key_from_game_seed(game_seed)
         self.played_actions: tuple[int, ...] = ()
-        self._timings = dict.fromkeys((
-            "initialization", "selected_step_compilation", "prefix_replay",
-            "catalogue_compilation",
-        ), 0.0)
+        self._timings = dict.fromkeys(
+            (
+                "initialization",
+                "selected_step_compilation",
+                "prefix_replay",
+                "catalogue_compilation",
+            ),
+            0.0,
+        )
         self._timings["initialization"] = self._clock() - started
 
     def reset(self, game_seed: int) -> None:
@@ -128,6 +136,8 @@ class BoundaryRuntime:
         """
         # Reset runtime state before publishing the new reproduction coordinates.
         self._reset_state(game_seed)
+        if self._performance is not None:
+            self._performance.reset_turns()
         self.config = dataclasses.replace(
             self.config, seed=game_seed, game_index=0, turn=0, preset_actions=()
         )
@@ -157,14 +167,16 @@ class BoundaryRuntime:
         # A real action needs this executable only once for the fixed topology.
         if self._selected_step is None:
             started = self._clock()
-            self._selected_step = compilation.compile_selected_step(
-                self.machine,
-                self.state,
-                boundary_inspection.batch(self.authority),
+            self._selected_step = self._compile(
+                "selected",
+                functools.partial(
+                    compilation.compile_selected_step,
+                    self.machine,
+                    self.state,
+                    boundary_inspection.batch(self.authority),
+                ),
             )
-            self._timings["selected_step_compilation"] += (
-                self._clock() - started
-            )
+            self._timings["selected_step_compilation"] += self._clock() - started
 
     def _prepare_catalogue(self, *, measure: bool = True) -> None:
         """Compile the complete action catalogue once for this runtime.
@@ -178,11 +190,34 @@ class BoundaryRuntime:
             _, _, legal = boundary_inspection.acting_legal(
                 self.environment, self.authority
             )
-            self._catalogue = compilation.compile_catalogue(
-                self.topology, self.state,
-                boundary_inspection.batch(self.authority), self.action_ids, legal[None],
+            self._catalogue = self._compile(
+                "catalogue",
+                functools.partial(
+                    compilation.compile_catalogue,
+                    self.topology,
+                    self.state,
+                    boundary_inspection.batch(self.authority),
+                    legal[None],
+                ),
+                measure=measure,
             )
             self._timings["catalogue_compilation"] += self._clock(measure) - started
+
+    def _compile(self, stage: str, build: Callable, *, measure: bool = True):
+        """Collect setup diagnostics around an already required compilation.
+
+        Args:
+            stage: Selected, catalogue, or combined compilation identity.
+            build: Zero-argument operation preparing the real executable.
+            measure: Whether this call permits operational measurements.
+
+        Returns:
+            The unchanged compilation result.
+        """
+        # Capture shares compilation without consulting clocks or memory analysis.
+        if measure and self._performance is not None:
+            return self._performance.compile(stage, build)
+        return build()
 
     def _prepare_authority(self) -> None:
         """Compile a reusable raw authority transition for this topology."""
@@ -197,9 +232,31 @@ class BoundaryRuntime:
             )
             self._timings["initialization"] += self._clock() - started
 
-    def warmup(
-        self, progress: Callable[[str, str], None] | None = None
-    ) -> None:
+    def _prepare_boundary(self, progress) -> None:
+        """Install both startup operations only after their compilers finish.
+
+        Args:
+            progress: Optional caller-thread compilation progress callback.
+        """
+        # The same immutable boundary determines both executable signatures.
+        _, _, legal = boundary_inspection.acting_legal(self.environment, self.authority)
+        prepared = self._compile(
+            "combined",
+            functools.partial(
+                compilation.compile_boundary,
+                self.machine,
+                self.state,
+                boundary_inspection.batch(self.authority),
+                legal[None],
+                clock=self._clock,
+                progress=progress,
+            ),
+        )
+        self._selected_step, self._catalogue = prepared.selected, prepared.catalogue
+        self._timings["selected_step_compilation"] += prepared.selected_seconds
+        self._timings["catalogue_compilation"] += prepared.catalogue_seconds
+
+    def warmup(self, progress: Callable[[str, str], None] | None = None) -> None:
         """Prepare missing operations and retain them across seed resets.
 
         Args:
@@ -207,7 +264,10 @@ class BoundaryRuntime:
                 name and its running/done status. Already prepared operations
                 emit no progress events.
         """
-        # Share preparation with ordinary advancement and read-only snapshots.
+        # A new worker overlaps its two independent backend compilations.
+        if self._selected_step is None and self._catalogue is None:
+            self._prepare_boundary(progress)
+        # Partially prepared and reset runtimes retain their existing operations.
         stages = (
             ("selected", "_selected_step", self._prepare_selected),
             ("catalogue", "_catalogue", self._prepare_catalogue),
@@ -237,17 +297,28 @@ class BoundaryRuntime:
         # Both selected and authority operations are prepared once and reused.
         self._prepare_selected()
         self._prepare_authority()
+        selected_step = self._selected_step
+        if self._performance is not None:
+            selected_step = functools.partial(self._performance.run_turn, selected_step)
         started = self._clock()
         self.authority, update, self.rng = boundary_inspection.advance_action(
-            self.environment, self._selected_step, self.authority, self.state,
-            action_id, self.rng, self._authority_step,
+            self.environment,
+            selected_step,
+            self.authority,
+            self.state,
+            action_id,
+            self.rng,
+            self._authority_step,
         )
         self.state = update.next_state
         self.played_actions += (int(action_id),)
         self._timings["prefix_replay"] += self._clock() - started
         if not self._measure:
             self._require_capacity(update.capacity_overflow)
-        return {"follows": bool(update.follows[0]), "violations": bool(update.violations[0])}
+        return {
+            "follows": bool(update.follows[0]),
+            "violations": bool(update.violations[0]),
+        }
 
     def _require_capacity(self, overflow: jax.Array) -> None:
         """Reject an operationally incomplete result before producing expectations.
@@ -274,18 +345,12 @@ class BoundaryRuntime:
         """
         # Compile only when needed, then inspect the same forward HSM as training.
         if self.terminal:
-            raise ValueError(
-                "cannot inspect a decision boundary after game-over"
-            )
-        _, _, legal = boundary_inspection.acting_legal(
-            self.environment, self.authority
-        )
+            raise ValueError("cannot inspect a decision boundary after game-over")
+        _, _, legal = boundary_inspection.acting_legal(self.environment, self.authority)
         authority = boundary_inspection.batch(self.authority)
         self._prepare_catalogue(measure=False)
         profiled = jax.block_until_ready(
-            self._catalogue(
-                self.state, authority, self.action_ids, legal[None]
-            )
+            self._catalogue(self.state, authority, legal[None])
         )
         self._require_capacity(profiled.result.capacity_overflow)
         return self._project_snapshot(profiled, legal)
@@ -348,6 +413,7 @@ class BoundaryRuntime:
             list once, including repeated calls at the same game state.
         """
         # Keep the measured terminal pathway on the same compiled classifier.
+        self._prepare_catalogue()
         seat, roster, legal = boundary_inspection.acting_legal(
             self.environment, self.authority
         )
@@ -356,7 +422,6 @@ class BoundaryRuntime:
                 self.topology,
                 self.state,
                 self.authority,
-                self.action_ids,
                 legal[None],
                 compiled=self._catalogue,
                 measure=self._measure,
@@ -380,7 +445,7 @@ class BoundaryRuntime:
             measure=self._measure,
         )
         timings = self._take_timings(compilation_seconds, duration, host_duration)
-        return boundary_inspection.boundary_report(
+        completed = boundary_inspection.boundary_report(
             config,
             self.topology,
             self.state,
@@ -389,4 +454,23 @@ class BoundaryRuntime:
             projection,
             timings,
             measure=self._measure,
+        )
+        return self._attach_performance(completed)
+
+    def _attach_performance(self, completed: report.BoundaryReport):
+        """Attach an independent operational snapshot to the completed report.
+
+        Args:
+            completed: Canonical facts and measured timings from one inspection.
+
+        Returns:
+            The report with optional retained performance diagnostics.
+        """
+        # The first complete inspection establishes readiness without extra HSM work.
+        if self._performance is None:
+            return completed
+        self._performance.ready()
+        return dataclasses.replace(
+            completed,
+            performance=self._performance.snapshot(completed.hsm_state_bytes),
         )

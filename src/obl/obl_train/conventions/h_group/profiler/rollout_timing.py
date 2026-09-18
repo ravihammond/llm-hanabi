@@ -20,6 +20,7 @@ import jaxmarl
 import numpy as np
 
 from llm_hanabi import game_seed
+from obl.obl_train.hsm_profiler.performance import PerformanceMetrics
 from obl.obl_train.conventions.h_group import batching
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
@@ -77,9 +78,7 @@ def _selected_legality(
         authority.seat_order, actor_seat[:, None], axis=1
     )[:, 0].astype(jnp.int32)
     legal_dict = jax.vmap(environment.get_legal_moves)(authority)
-    legal = jnp.stack(
-        [legal_dict[agent] for agent in environment.agents], axis=1
-    )
+    legal = jnp.stack([legal_dict[agent] for agent in environment.agents], axis=1)
     lanes = jnp.arange(selected.shape[0], dtype=jnp.int32)
     selected_legal = legal[lanes, acting_roster, selected].astype(jnp.bool_)
     return acting_roster, selected_legal
@@ -90,6 +89,7 @@ def _compile_step(
     enabled: bool,
     state: hsm_types.HSMState,
     authority: Any,
+    metrics: PerformanceMetrics,
 ) -> tuple[Callable[..., hsm_types.HSMUpdate], float]:
     """Compile the selected HSM step and measure compilation time.
 
@@ -103,16 +103,19 @@ def _compile_step(
             state.
         state: Representative batched HSM state for compilation.
         authority: Example game-engine state matching the game batch.
+        metrics: Shared owner of compiler timing, cache evidence, and buffers.
 
     Returns:
         A tuple (executable, seconds) containing the fixed-shape
         selected-step callable and its measured compilation duration.
     """
-    started = time.perf_counter()
-    compiled = compilation.compile_selected_step(
-        machine, state, authority, enabled=enabled
+    compiled = metrics.compile(
+        "selected",
+        lambda: compilation.compile_selected_step(
+            machine, state, authority, enabled=enabled
+        ),
     )
-    return compiled, time.perf_counter() - started
+    return compiled, metrics.compilations["selected"]["seconds"]
 
 
 def _game_actions(
@@ -168,12 +171,8 @@ def _validate_corpus(
     """
     if not isinstance(document, list) or not document:
         raise ValueError(f"{num_players}p profiler corpus is empty or invalid")
-    if any(
-        not isinstance(actions, list) or not actions for actions in document
-    ):
-        raise ValueError(
-            f"{num_players}p profiler corpus has an invalid history"
-        )
+    if any(not isinstance(actions, list) or not actions for actions in document):
+        raise ValueError(f"{num_players}p profiler corpus has an invalid history")
     if not 0 <= seed < len(document):
         raise ValueError(
             f"{num_players}p profiler corpus has no Game Seed {seed}; "
@@ -287,9 +286,7 @@ def _step_authority(
     _, stepped, _, done, _ = jax.vmap(environment.step_env)(
         step_keys,
         authority,
-        boundary_inspection.environment_actions(
-            environment, acting_roster, selected
-        ),
+        boundary_inspection.environment_actions(environment, acting_roster, selected),
     )
     after = batching.select_lanes(active, stepped, authority)
     return after, done["__all__"], rng
@@ -302,9 +299,7 @@ def _run_turns(
     state: hsm_types.HSMState,
     games: list[dict[str, Any]],
     rng: jax.Array,
-) -> tuple[
-    Any, hsm_types.HSMState, tuple[dict[str, Any], ...], tuple[int, int, int]
-]:
+) -> tuple[Any, hsm_types.HSMState, tuple[dict[str, Any], ...], tuple[int, int, int]]:
     """Replay the histories and time each shared HSM step.
 
     Read the active games' actions at each saved turn and reject illegal
@@ -337,13 +332,9 @@ def _run_turns(
     max_turns = max(len(game["actions"]) for game in games)
     for turn in range(max_turns):
         selected = _game_actions(games, turn, active, environment.num_moves - 1)
-        acting_roster, legal = _selected_legality(
-            environment, authority, selected
-        )
+        acting_roster, legal = _selected_legality(environment, authority, selected)
         if not bool(jnp.all(~active | legal)):
-            raise ValueError(
-                f"corpus action is illegal at synchronized turn {turn}"
-            )
+            raise ValueError(f"corpus action is illegal at synchronized turn {turn}")
         after, terminal, rng = _step_authority(
             environment, authority, acting_roster, selected, active, rng
         )
@@ -393,6 +384,9 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
         OSError: The packaged corpus resource cannot be read.
     """
     started = time.perf_counter()
+    metrics = PerformanceMetrics(
+        config.num_players, config.num_games, not config.disable_hsm
+    )
     document = corpus.load_corpus(config.num_players)
     games = _validate_corpus(
         document, config.num_players, config.num_games, config.seed
@@ -406,14 +400,15 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
     jax.block_until_ready(state)
     initialization = time.perf_counter() - started
     compiled, compilation_seconds = _compile_step(
-        machine, not config.disable_hsm, state, authority
+        machine, not config.disable_hsm, state, authority, metrics
     )
-    rng = jnp.stack(
-        [game_seed.runtime_key_from_game_seed(seed) for seed in seeds]
-    )
+    rng = jnp.stack([game_seed.runtime_key_from_game_seed(seed) for seed in seeds])
+    metrics.ready("selected step ready (before timed rollout)")
     authority, state, timed_turns, totals = _run_turns(
         environment, compiled, authority, state, games, rng
     )
+    for turn in timed_turns:
+        metrics.record_turn(turn["duration_seconds"])
     report = report_lib.RolloutReport(
         num_players=config.num_players,
         num_games=config.num_games,
@@ -428,6 +423,7 @@ def time_rollout(config: configuration.ProfilerConfig) -> dict[str, object]:
         hsm_state_bytes_per_game=boundary_inspection.state_bytes(state),
         initialization_seconds=initialization,
         compilation_seconds=compilation_seconds,
+        performance=metrics.snapshot(boundary_inspection.state_bytes(state)),
     )
     result = report_lib.structured_rollout(report)
     result["text"] = report_text.render_rollout(report)

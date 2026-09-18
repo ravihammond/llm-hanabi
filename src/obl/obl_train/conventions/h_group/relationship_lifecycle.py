@@ -15,6 +15,7 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import conditional_finesse
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import play_semantics
 from obl.obl_train.conventions.h_group import route_state
 from obl.obl_train.conventions.h_group import route_store
@@ -592,7 +593,7 @@ def _advance_variant_routes(
         finesse_answered,
     )
     unprojectable = owner_acted & ~variant_active[..., None]
-    removed_bits = jnp.bitwise_or.reduce(
+    removed_bits = mask_reductions.union(
         jnp.where(ended | unprojectable, bits[None, :, None], jnp.uint32(0)),
         axis=1,
     )

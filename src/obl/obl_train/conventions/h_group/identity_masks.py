@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import hsm_types
-
+from obl.obl_train.conventions.h_group import mask_reductions
 
 def pack_membership(membership: jax.Array) -> jax.Array:
     """Put the 25 identity flags into one integer.
@@ -27,9 +27,23 @@ def pack_membership(membership: jax.Array) -> jax.Array:
     Returns:
         Packed masks with the final identity axis removed.
     """
-    return jnp.bitwise_or.reduce(
+    # Pack each membership row through the shared associative union.
+    return mask_reductions.union(
         jnp.where(membership, hsm_types.IDENTITY_BITS, jnp.uint32(0)), axis=-1
     )
+
+
+def unpack_membership(masks: jax.Array) -> jax.Array:
+    """Restore the 25 identity flags from packed masks.
+
+    Args:
+        masks: Packed identity sets with arbitrary leading dimensions.
+
+    Returns:
+        Boolean membership with one final identity dimension.
+    """
+    # Each bit recovers exactly the flag supplied to pack_membership.
+    return (masks[..., None] & hsm_types.IDENTITY_BITS) != 0
 
 
 def clue_membership(is_color: jax.Array, value: jax.Array) -> jax.Array:

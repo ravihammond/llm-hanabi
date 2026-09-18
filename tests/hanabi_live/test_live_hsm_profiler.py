@@ -18,8 +18,13 @@ class RecordingTerminal:
     operations: list[tuple] = field(default_factory=list)
     session_directory: Path = Path("/tmp/hsm-profiler-test")
 
-    def reset_sessions(self) -> None:
-        """Record replacement of the terminal attempt."""
+    def reset_sessions(self, *, preserve_worker=False) -> None:
+        """Record replacement of the terminal attempt.
+
+        Args:
+            preserve_worker: Whether the real terminal keeps its existing worker.
+        """
+        # Boundary replacement remains one visible operation in this fixture.
         self.operations.append(("reset",))
 
     def start_session(
@@ -444,13 +449,35 @@ def test_pregame_table_is_rejected_before_control_plane_mutation() -> None:
     assert terminal.operations == []
 
 
+def _accept_profiler_reset(monkeypatch) -> None:
+    """Acknowledge the external worker reset without starting a process.
+
+    Args:
+        monkeypatch: Scoped replacement of the socket transport boundary.
+    """
+    from obl.obl_train.hsm_profiler import client as profiler_client
+
+    # Command orchestration is tested here; worker IPC has its own coverage.
+    monkeypatch.setattr(
+        profiler_client, "request_reset", lambda *args, **kwargs: {"accepted": True}
+    )
+
+
 @pytest.mark.parametrize("restart_seed", (7, 8))
 def test_successful_restart_discards_old_sessions_and_opens_new_turn_zero(
     restart_seed: int,
+    monkeypatch,
 ) -> None:
-    """Successful restart discards old sessions and opens new turn zero."""
+    """Discard old boundary sessions and open the replacement game's first turn.
+
+    Args:
+        restart_seed: Same or different public seed for the replacement.
+        monkeypatch: Scoped external worker transport replacement.
+    """
     from hanabi_live.live_hsm_profiler import profiler_control_client_factory
 
+    # Accepted authority restarts retain the worker but replace boundary terminals.
+    _accept_profiler_reset(monkeypatch)
     restarted = {"current_game_index": 1, "game_seed": 9}
 
     class ControlClient:

@@ -7,8 +7,54 @@ import os
 import socket
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.mark.parametrize("arguments", (["--num-games", "1"], ["--inspect-boundary"]))
+def test_standalone_computation_owns_cache_diagnostics(monkeypatch, arguments):
+    """Wrap each standalone calculation in the shared diagnostic scope.
+
+    Args:
+        monkeypatch: Replace external computation and diagnostic output boundaries.
+        arguments: Public rollout or inspection command arguments.
+    """
+    from obl.obl_train.hsm_profiler.command import main
+
+    # Keep this dispatch test lightweight while observing the scope around work.
+    events = []
+
+    @contextmanager
+    def diagnostics():
+        """Record entry and exit around the ordinary calculation call."""
+        events.append("enter")
+        yield
+        events.append("exit")
+
+    def run(config):
+        """Stand in for the expensive workload at its existing module boundary."""
+        events.append("run")
+        return 0
+
+    monkeypatch.delenv("HSM_PROFILER_SOCKET", raising=False)
+    monkeypatch.setenv("JAX_COMPILATION_CACHE_DIR", "/private/tmp/dispatch-unused")
+    monkeypatch.setenv("XLA_FLAGS", "")
+    monkeypatch.setitem(
+        sys.modules,
+        "obl.obl_train.hsm_profiler.cache_diagnostics",
+        SimpleNamespace(compilation_diagnostics=diagnostics),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "obl.obl_train.conventions.h_group.profiler.command",
+        SimpleNamespace(run=run),
+    )
+    assert main(arguments) == 0
+    assert events == ["enter", "run", "exit"]
 
 
 def test_worker_socket_is_hidden_until_it_can_accept_connections() -> None:
@@ -18,7 +64,7 @@ from pathlib import Path
 import socketserver
 import sys
 from time import sleep
-from llm_hanabi.hsm_profiler.command import main
+from obl.obl_train.hsm_profiler.command import main
 def wait_before_listening(server):
     'Pause at the operating-system activation boundary.'
     Path(sys.argv[2]).touch()
@@ -64,7 +110,7 @@ def test_worker_command_help_does_not_initialize_jax() -> None:
     """Users can discover worker options without loading the computation stack."""
     source = """
 import sys
-from llm_hanabi.hsm_profiler.command import main
+from obl.obl_train.hsm_profiler.command import main
 try:
     main(["--help"])
 except SystemExit as error:
@@ -96,7 +142,7 @@ class NoJax(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'jax', 'jaxlib'}:
             raise AssertionError('session client imported JAX')
 sys.meta_path.insert(0, NoJax())
-from llm_hanabi.hsm_profiler.command import main
+from obl.obl_train.hsm_profiler.command import main
 raise SystemExit(main(sys.argv[1:]))
 """
     document = {"schema": "hsm-profiler-boundary-v8", "result": {"turn": 0}}
@@ -139,7 +185,7 @@ def test_dead_worker_socket_fails_without_standalone_fallback() -> None:
     """A stopped worker produces an ordinary command error without loading JAX."""
     source = """
 import sys
-from llm_hanabi.hsm_profiler.command import main
+from obl.obl_train.hsm_profiler.command import main
 try:
     main(["--inspect-boundary"])
 except ConnectionRefusedError:

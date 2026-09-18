@@ -54,6 +54,7 @@ class BoundaryReport:
             report.
         timings: Profiling-stage durations in seconds.
         snapshot: Canonical semantic values before any presentation.
+        performance: Optional host diagnostics excluded from canonical JSON.
     """
 
     run_seed: int
@@ -82,6 +83,7 @@ class BoundaryReport:
     hsm_call_count: int
     timings: dict[str, float]
     snapshot: dict[str, Any]
+    performance: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -112,6 +114,7 @@ class RolloutReport:
         initialization_seconds: Corpus loading and authority/HSM setup
             duration.
         compilation_seconds: Selected-step compilation duration.
+        performance: Optional host diagnostics excluded from canonical JSON.
     """
 
     num_players: int
@@ -127,6 +130,7 @@ class RolloutReport:
     hsm_state_bytes_per_game: int
     initialization_seconds: float
     compilation_seconds: float
+    performance: dict[str, Any] | None = None
 
 
 def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
@@ -140,17 +144,23 @@ def structured_boundary(report: BoundaryReport) -> dict[str, Any]:
         report: Completed boundary report containing JSON-ready values.
 
     Returns:
-        A dictionary with schema hsm-profiler-boundary-v10, workload
+        A dictionary with schema hsm-profiler-boundary-v11, workload
         boundary_inspection, and a deep-copied result mapping suitable for
         JSON encoding.
     """
     # Publish a separate copy so consumers cannot mutate the inspected report.
     document = dataclasses.asdict(report)
     # Terminal rows are derived views, not a second serialized semantic format.
-    for field in ("beliefs", "actions", "authority_hands", "game_state_rows"):
+    for field in (
+        "beliefs",
+        "actions",
+        "authority_hands",
+        "game_state_rows",
+        "performance",
+    ):
         del document[field]
     return {
-        "schema": "hsm-profiler-boundary-v10",
+        "schema": "hsm-profiler-boundary-v11",
         "workload": "boundary_inspection",
         "result": document,
     }
@@ -172,8 +182,10 @@ def structured_rollout(report: RolloutReport) -> dict[str, Any]:
         for JSON encoding.
     """
     # Copy nested results so serialized timing data cannot mutate the report.
+    document = dataclasses.asdict(report)
+    del document["performance"]
     return {
         "schema": "hsm-profiler-selected-rollout-v2",
         "workload": "selected_rollout_timing",
-        "result": dataclasses.asdict(report),
+        "result": document,
     }

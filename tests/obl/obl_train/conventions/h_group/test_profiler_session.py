@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-from llm_hanabi.hsm_profiler import configuration
+from obl.obl_train.hsm_profiler import configuration
 from obl.obl_train.conventions.h_group.profiler import boundary_inspection
 from obl.obl_train.conventions.h_group.profiler import runtime as runtime_lib
 
@@ -112,8 +112,8 @@ def _assert_idempotent_warmup(runtime) -> None:
     runtime.warmup(progress=record_progress)
     assert progress == [
         ("selected", "running"),
-        ("selected", "done"),
         ("catalogue", "running"),
+        ("selected", "done"),
         ("catalogue", "done"),
         ("authority", "running"),
         ("authority", "done"),
@@ -129,7 +129,7 @@ def test_incremental_reports_match_the_standalone_reproduction() -> None:
 
     Warm one runtime, inspect its opening boundary, and advance actions 28, 7,
     and 9. Check reused compilation, the first clue's following plays, and
-    equality with a standalone report after removing timings.
+    equality with a standalone report after separating operational measurements.
     """
 
     runtime = runtime_lib.BoundaryRuntime(_config())
@@ -164,6 +164,11 @@ def test_incremental_reports_match_the_standalone_reproduction() -> None:
     )
     actual.pop("timings")
     expected.pop("timings")
+    # Separate clocks and compilation paths may differ; game facts must agree.
+    actual_performance = actual.pop("performance")
+    expected_performance = expected.pop("performance")
+    assert actual_performance["buffers"] == expected_performance["buffers"]
+    assert actual_performance["turn_count"] == expected_performance["turn_count"] == 3
     assert actual == expected
 
 

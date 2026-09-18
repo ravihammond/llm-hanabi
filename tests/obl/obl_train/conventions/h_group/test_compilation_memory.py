@@ -15,16 +15,57 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from llm_hanabi.hsm_profiler import configuration
+from obl.obl_train.hsm_profiler import configuration
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import authority as authority_lib
 from obl.obl_train.conventions.h_group import game_topology
 from obl.obl_train.conventions.h_group import hsm_types
 from obl.obl_train.conventions.h_group.profiler import boundary_inspection
+from obl.obl_train.conventions.h_group.profiler import compilation
 from obl.obl_train.conventions.h_group.profiler import runtime as runtime_lib
 
-_COMPACT_STATE_BYTE_CEILING = 5_400
-_EXPECTED_STATE_BYTES = {2: 5_356, 3: 5_361, 4: 4_978, 5: 4_982}
+# Each of the 64 bounded Route rows now retains one byte for its clue group.
+_COMPACT_STATE_BYTE_CEILING = 5_400 + 64
+_EXPECTED_STATE_BYTES = {2: 5_420, 3: 5_425, 4: 5_042, 5: 5_046}
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("catalogue", [False, True], ids=["selected", "catalogue"])
+def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> None:
+    """Keep one game's compiled temporary storage below 800 decimal kilobytes.
+
+    Compile the production HSM operation and inspect the compiler's
+    argument, output, and temporary buffers separately from executable code.
+
+    Args:
+        catalogue: Whether to inspect the full profiled action catalogue.
+    """
+    # Measure the real HSM interfaces with the five-player hand geometry.
+    environment, authority = _reset_batch(5, 1)
+    machine = h_group.HSM(game_topology.Topology.standard(5))
+    state = machine.initialize(authority)
+    if catalogue:
+        raw = jax.tree.map(lambda value: value[0], authority)
+        _, _, legal = boundary_inspection.acting_legal(environment, raw)
+        compiled = compilation.compile_catalogue(
+            machine.topology, state, authority, legal[None]
+        )
+    else:
+        compiled = compilation.compile_selected_step(machine, state, authority)
+    memory = compiled.memory_analysis()
+
+    # The strict KB gate applies to runtime arrays, not Python or machine code.
+    assert memory is not None
+    sizes = {
+        "arguments": memory.argument_size_in_bytes,
+        "outputs": memory.output_size_in_bytes,
+        "temporaries": memory.temp_size_in_bytes,
+        "aliases": memory.alias_size_in_bytes,
+        "generated_code": memory.generated_code_size_in_bytes,
+    }
+    assert sizes["arguments"] < 1_000_000 and sizes["outputs"] < 1_000_000, sizes
+    assert memory.temp_size_in_bytes < 800_000, sizes
+    assert _bytes_per_game(state) < 6_000
 
 
 def _reset_batch(num_players: int, batch_size: int) -> tuple[object, object]:

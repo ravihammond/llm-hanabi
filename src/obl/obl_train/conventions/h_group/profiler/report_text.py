@@ -42,7 +42,8 @@ def _fact_text(fact: dict[str, object]) -> str:
 
     Args:
         fact: A mapping with label and optionally established. The latter is
-            a Boolean or None for an unspecified status.
+            a Boolean or None for an unspecified status. Optional detail comes
+            from the canonical identity sets and accompanies positive facts.
 
     Returns:
         The label alone when no status is present, otherwise the label with
@@ -54,7 +55,10 @@ def _fact_text(fact: dict[str, object]) -> str:
     established = fact["established"]
     if established is None:
         return f"{fact['label']} —"
-    return f"{fact['label']} {'✓' if established else '✗'}"
+    # Only a positive meaning carries identities; crosses stay compact.
+    detail = fact.get("detail") if established else None
+    suffix = f" ({detail})" if detail else ""
+    return f"{fact['label']} {'✓' if established else '✗'}{suffix}"
 
 
 def _identity_label(report: report_lib.BoundaryReport, seat: int) -> str:
@@ -141,12 +145,8 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
         including card slots, physical identities, and current notes.
     """
     # Start with the observer's knowledge, then explain hands in turn order.
-    lines = [
-        f"Perspective: {report.player_names_by_seat[report.observer_seat]}"
-    ]
-    for seat in hanabi_render.iter_seats(
-        report.num_players, report.acting_seat
-    ):
+    lines = [f"Perspective: {report.player_names_by_seat[report.observer_seat]}"]
+    for seat in hanabi_render.iter_seats(report.num_players, report.acting_seat):
         player_name = report.player_names_by_seat[seat]
         marker = " <- current player" if seat == report.acting_seat else ""
         lines.extend(("", f"Hand: {player_name}{marker}", ""))
@@ -214,9 +214,7 @@ def _action_lines(report: report_lib.BoundaryReport) -> list[str]:
             suffix = "  ✓ FOLLOWS"
         elif action["violations"]:
             suffix = "  ✗ VIOLATES"
-        actions.append(
-            f"{action['description']} ({action['action_id']}){suffix}"
-        )
+        actions.append(f"{action['description']} ({action['action_id']}){suffix}")
         actions.extend(
             "  "
             + explanation["heading"]
@@ -305,6 +303,28 @@ def _appendix_lines(report: report_lib.BoundaryReport) -> tuple[str, ...]:
     )
 
 
+def _performance_lines(report, *, include_mean: bool = True) -> tuple[str, ...]:
+    """Append operational measurements when the producing workload collected them.
+
+    Args:
+        report: Boundary or rollout report with optional display-only metrics.
+        include_mean: Whether the existing report lacks a mean turn time.
+
+    Returns:
+        Additional appendix rows, or no rows for an unmeasured report.
+    """
+    from obl.obl_train.hsm_profiler.performance import render_performance
+
+    # Canonical capture and synthetic report objects do not fabricate measurements.
+    if report.performance is None:
+        return ()
+    return (
+        render_performance(
+            report.performance, include_mean=include_mean, include_state=False
+        ),
+    )
+
+
 def render_boundary(report: report_lib.BoundaryReport) -> str:
     """Format the complete game inspection report.
 
@@ -337,6 +357,7 @@ def render_boundary(report: report_lib.BoundaryReport) -> str:
             *_action_lines(report),
             "",
             *_appendix_lines(report),
+            *_performance_lines(report),
         )
     )
 
@@ -393,6 +414,6 @@ def render_rollout(report: report_lib.RolloutReport) -> str:
             f"HSM state bytes per game: {report.hsm_state_bytes_per_game}",
             f"Initialization time: {_milliseconds(report.initialization_seconds)}",
             f"Compilation time: {_milliseconds(report.compilation_seconds)}",
-            "",
+            *_performance_lines(report, include_mean=False),
         )
     )

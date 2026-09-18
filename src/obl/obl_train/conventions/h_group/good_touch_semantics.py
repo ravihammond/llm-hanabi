@@ -21,8 +21,10 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import identity_masks
 from obl.obl_train.conventions.h_group import route_state
+from obl.obl_train.conventions.h_group import semantic_queries
 from obl.obl_train.conventions.h_group import trash_semantics
 
 
@@ -120,6 +122,7 @@ class GoodTouchContext:
         receiver_useful_masks: Useful support compatible with recipient
             visibility, shaped [T, P, H], unioned over compatible observer
             alternatives.
+        capacity_overflow: Incomplete necessary-identity proofs, shaped [T].
         variant_count: Static grouping width V for contiguous flattened rows;
             excluded from the pytree leaves and defaulting to one.
     """
@@ -129,6 +132,7 @@ class GoodTouchContext:
     actor_required_identity_mask: jax.Array
     existing_gotten_counts: jax.Array
     receiver_useful_masks: jax.Array
+    capacity_overflow: jax.Array
     variant_count: int = struct.field(pytree_node=False, default=1)
 
 
@@ -358,17 +362,10 @@ def _existing_gotten_counts(
     cards = grounding.card_ids
     hand_size = cards.shape[-1]
     actor_domains = grounding.identity_domains[..., :hand_size]
-    hidden_support = (
-        (actor_domains[..., None] & hsm_types.IDENTITY_BITS) != 0
-    ) & grounding.feasible[:, None, None]
+    hidden_support = jnp.where(grounding.feasible[:, None], actor_domains, 0)
     batch = jnp.arange(view.early_game.shape[0], dtype=jnp.int32)[:, None]
     hidden_by_card = jnp.zeros(
-        (
-            view.early_game.shape[0],
-            hsm_types.MAX_CARDS,
-            hsm_types.NUM_IDENTITIES,
-        ),
-        dtype=jnp.bool_,
+        (view.early_game.shape[0], hsm_types.MAX_CARDS), dtype=jnp.uint32
     )
     hidden_by_card = hidden_by_card.at[
         batch, jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
@@ -385,17 +382,14 @@ def _existing_gotten_counts(
     visible_other = (
         (card_owner >= 0) & (card_owner != actor[:, None]) & exact_visible
     )
-    visible_support = visible_other[:, :, None] & (
-        view.subject_identity_masks[:, :, None]
-        == hsm_types.IDENTITY_BITS[None, None, :]
+    visible_support = jnp.where(visible_other, view.subject_identity_masks, 0)
+    support = jnp.where(view.gotten, hidden_by_card | visible_support, 0)
+    # Count one identity at a time, retaining only the compact final counts.
+    counts = jax.lax.map(
+        lambda bit: jnp.sum((support & bit) != 0, axis=1, dtype=jnp.int8),
+        hsm_types.IDENTITY_BITS,
     )
-    support = hidden_by_card | visible_support
-    counts = jnp.sum(
-        view.gotten[:, :, None] & support,
-        axis=1,
-        dtype=jnp.int8,
-    )
-    return counts
+    return counts.T
 
 
 def _duplicate_membership(
@@ -435,26 +429,17 @@ def _duplicate_membership(
     return support & (other_count >= 1)
 
 
-def _required_actor_identities(
-    grounding: _ActorGrounding,
-    actor_gotten: jax.Array,
-) -> jax.Array:
-    """Find identities that must occur among the actor's clued cards.
-
-    Take distinct identities from the current assignment to clued actor cards.
-    For each identity, remove it from every clued actor card and try to repair
-    the assignment under the same copy limits. Keep identities whose removal
-    makes a previously feasible assignment impossible.
+def _identity_exclusion_queries(grounding, actor_gotten):
+    """Build one exclusion query for each distinct assigned gotten identity.
 
     Args:
-        grounding: Feasible actor-first joint witness with masks [T, 2H].
-        actor_gotten: Gotten flags for actor-hand positions shaped [T, H].
+        grounding: Original actor-first joint matching witness.
+        actor_gotten: Gotten flags on actor-hand positions [N, H].
 
     Returns:
-        Packed required identity masks shaped [T]. An identity is included when
-        removing it from every gotten actor card makes the joint frame
-        infeasible; invalid base frames contribute no required identities.
+        Restricted domains [N, H, C], identity bits and query validity [N, H].
     """
+    # Every necessary identity appears in this complete saved assignment.
     hand_size = actor_gotten.shape[-1]
     matching = grounding.matching[..., :hand_size]
     assigned = jnp.where(actor_gotten, matching, jnp.int8(-1))
@@ -479,6 +464,38 @@ def _required_actor_identities(
         remove, ~query_bits[..., None], jnp.bitwise_not(jnp.uint32(0))
     )
     query_domains = query_domains.at[..., :hand_size].set(actor_domains)
+
+    return query_domains, query_bits, query_valid
+
+
+def _required_actor_identities(
+    grounding: _ActorGrounding,
+    actor_gotten: jax.Array,
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+) -> tuple[jax.Array, jax.Array]:
+    """Find identities that must occur among the actor's clued cards.
+
+    Take distinct identities from the current assignment to clued actor cards.
+    For each identity, remove it from every clued actor card and try to repair
+    the assignment under the same copy limits. Keep identities whose removal
+    makes a previously feasible assignment impossible.
+
+    Args:
+        grounding: Feasible actor-first joint witness with masks [T, 2H].
+        actor_gotten: Gotten flags for actor-hand positions shaped [T, H].
+        view: Original canonical witnesses and shared query program.
+        pre: Acting and outer-observer coordinates for the same rows.
+
+    Returns:
+        Required identity masks and query-overflow flags, each [T]. An identity
+        is included only after a complete proof, when
+        removing it from every gotten actor card makes the joint frame
+        infeasible; invalid base frames contribute no required identities.
+    """
+    query_domains, query_bits, query_valid = _identity_exclusion_queries(
+        grounding, actor_gotten
+    )
 
     def expand(value: jax.Array) -> jax.Array:
         """Repeat a saved assignment array for each identity-removal check.
@@ -508,10 +525,17 @@ def _required_actor_identities(
         promise_capacities=expand(grounding.promise_capacities),
         promise_minimums=expand(grounding.promise_minimums),
     )
-    proven = query_valid & grounding.feasible[:, None] & ~repaired.feasible
-    return jnp.bitwise_or.reduce(
+    enabled = query_valid & grounding.feasible[:, None]
+    feasible, overflow = semantic_queries.actor_exclusions(
+        view.grounding, pre.actor, view.outer_observer,
+        query_domains, enabled, repaired,
+    )
+    # An incomplete search can never prove that an identity must be present.
+    proven = enabled & ~feasible & ~overflow
+    required = mask_reductions.union(
         jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1
     )
+    return required, jnp.any(overflow, axis=-1)
 
 
 def _observer_variant_overlap(
@@ -587,6 +611,7 @@ def _reduce_observer_variants(
     same_outer = outer[:, :, None] == outer[:, None, :]
     members = active[:, :, None] & active[:, None, :] & same_outer
     overlap = _observer_variant_overlap(view, variant_count)
+
     visible = own_receiver[:, :, None] | overlap.reshape(
         overlap.shape + trailing
     )
@@ -630,19 +655,21 @@ def good_touch_context(
         _gather_stable_masks(view.gotten, grounding.card_ids)
         & grounding.card_valid[..., :hand_size]
     )
+    required, overflow = _required_actor_identities(
+        grounding, actor_gotten, view, pre
+    )
     return GoodTouchContext(
         actor_identity_domains=grounding.identity_domains[..., :hand_size],
         base_feasible=grounding.feasible,
-        actor_required_identity_mask=_required_actor_identities(
-            grounding, actor_gotten
-        ),
+        actor_required_identity_mask=required,
+        capacity_overflow=overflow,
         existing_gotten_counts=_existing_gotten_counts(view, pre, grounding),
         receiver_useful_masks=_reduce_observer_variants(
             view,
             view.semantic_identity_masks
             & ~view.card_notes.masks[..., int(hsm_types.CardNoteKind.TRASH)],
             variant_count,
-            jnp.bitwise_or.reduce,
+            mask_reductions.union,
             0,
             recipients=jnp.arange(view.hand_card_ids.shape[1])[None, :, None],
         ),
@@ -730,7 +757,7 @@ def _redundant_clue_sides(
         view.hand_card_ids, context.receiver_useful_masks, geometry.card_ids
     )
     focus_useful = (
-        jnp.bitwise_or.reduce(
+        mask_reductions.union(
             jnp.where(focus, useful_union, jnp.uint32(0)), axis=-1
         )
         & geometry.clue_identity_mask

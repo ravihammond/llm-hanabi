@@ -19,6 +19,7 @@ import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import copy_grounding
 from obl.obl_train.conventions.h_group import hsm_types
+from obl.obl_train.conventions.h_group import mask_reductions
 from obl.obl_train.conventions.h_group import promise_frames
 from obl.obl_train.conventions.h_group import promise_preparation
 
@@ -81,11 +82,11 @@ def _target_support(
         promise_minimums=minimums,
         project_duplicate_trash=True,
     )
-    ordinary = jnp.bitwise_or.reduce(
+    ordinary = mask_reductions.union(
         jnp.where(target, result.identity_masks, jnp.uint32(0)), axis=-1
     )
     useful = (
-        jnp.bitwise_or.reduce(
+        mask_reductions.union(
             jnp.where(
                 target,
                 result.identity_masks & ~result.duplicate_identity_masks,
@@ -170,7 +171,7 @@ def _prepare_omitted_owner(
     )
 
 
-def project_redundancy(
+def prepare_redundancy_baseline(
     state: hsm_types.HSMState,
     grid: promise_frames.AssignmentFrames,
     literal: copy_grounding.GroundedDomains,
@@ -178,8 +179,8 @@ def project_redundancy(
     unreachable: jax.Array,
     *,
     prepared_promises: promise_preparation.PreparedPromises | None = None,
-) -> tuple[jax.Array, jax.Array]:
-    """Compare possible and useful identities for every current card.
+) -> jax.Array:
+    """Prepare inexpensive possible/useful comparisons before grouped repair.
 
     Visit each hand slot and leave out the card's own promises for each owner.
     Compare the identities that remain possible with those that could supply
@@ -198,9 +199,9 @@ def project_redundancy(
             have changed.
 
     Returns:
-        A tuple (ordinary, useful) of uint32 masks shaped [B, V, P, H]. Their
-        difference identifies Convention Trash possibilities. These comparisons
-        do not change persistent state, actual support, or variant survival.
+        Ordinary and useful uint32 masks [B, V, P, H, 2]. Conditional observers
+        require complete-group repair before these baselines can establish
+        Convention Trash. Comparisons never change actual observer support.
     """
     # Share the original witnesses while omitting each target's own promises.
     batch_size, variants, owners, hand_size = grid.owner_cards.shape
@@ -216,7 +217,7 @@ def project_redundancy(
         unreachable,
     )
 
-    def compare_slot(slot: int, masks: jax.Array) -> jax.Array:
+    def compare_slot(slot, masks):
         """Fill in the identity comparisons for one hand slot.
 
         Get the promises with this slot's card left out for each owner. Run the
@@ -225,11 +226,10 @@ def project_redundancy(
 
         Args:
             slot: Scalar hand-slot index visited by the fixed-bound loop.
-            masks: Accumulated ordinary/useful masks shaped [B, V, P, H, 2].
+            masks: Accumulated ordinary/useful baseline masks.
 
         Returns:
-            A new mask buffer with this slot's ordinary/useful comparisons
-            filled in.
+            Updated baseline masks with this slot's comparisons filled in.
         """
         # Compare every owner's card with the same slot's own meaning removed.
         raw = promise_preparation.omitted_slot_promises(
@@ -242,5 +242,4 @@ def project_redundancy(
         compared = _target_support(*arguments)
         return masks.at[..., slot, :].set(compared)
 
-    compared = jax.lax.fori_loop(0, hand_size, compare_slot, empty)
-    return compared[..., 0], compared[..., 1]
+    return jax.lax.fori_loop(0, hand_size, compare_slot, empty)

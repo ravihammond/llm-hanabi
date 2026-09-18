@@ -1,8 +1,9 @@
 """Compare complete H-Group JSON values without changing their interpretation."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
+import re
 
 MISSING = object()
 
@@ -20,6 +21,24 @@ class Mismatch:
     path: str
     expected: object
     actual: object
+    coordinates: tuple[str | int, ...] = field(default=(), compare=False)
+
+    @property
+    def category(self) -> str:
+        """Describe the exact difference without accepting additions or omissions."""
+        if self.expected is MISSING:
+            return "ADDED"
+        if self.actual is MISSING:
+            return "REMOVED"
+        return "TYPE" if type(self.expected) is not type(self.actual) else "CHANGED"
+
+    @property
+    def pointer(self) -> str:
+        """Return an RFC 6901 pointer with literal keys and array indexes."""
+        return "".join(
+            "/" + str(part).replace("~", "~0").replace("/", "~1")
+            for part in self.coordinates
+        )
 
 
 def is_scalar_list(value: object) -> bool:
@@ -53,19 +72,43 @@ def compare_value(
         Every differing field. Primitive lists are one field; lists containing
         records retain index paths so individual semantic changes remain clear.
     """
+    coordinates = tuple(
+        int(index) if index else key
+        for key, index in re.findall(r"([^.\[\]]+)|\[(\d+)\]", path)
+    )
+    yield from _compare(expected, actual, path, coordinates)
+
+
+def _compare(expected, actual, path, coordinates) -> Iterator[Mismatch]:
+    """Carry literal key coordinates alongside the established display path.
+
+    Args:
+        expected: Unmodified approved value.
+        actual: Freshly generated value.
+        path: Human-readable field path.
+        coordinates: Literal keys and integer array positions for JSON navigation.
+
+    Yields:
+        Every exact typed difference, in deterministic key and array order.
+    """
     # Booleans and numbers are different kinds of facts despite Python equality.
     if type(expected) is not type(actual):
-        yield Mismatch(path, expected, actual)
+        yield Mismatch(path, expected, actual, coordinates)
         return
 
     # Compare the full key union, retaining absence rather than filling defaults.
     if isinstance(expected, dict):
         for key in sorted(expected.keys() | actual.keys()):
-            child_path = f"{path}.{key}" if path else str(key)
-            yield from compare_value(
+            child_path = (
+                (f"{path}.{key}" if path else str(key))
+                if re.fullmatch(r"[A-Za-z_]\w*", key)
+                else f"{path}[{json.dumps(key, ensure_ascii=False)}]"
+            )
+            yield from _compare(
                 expected.get(key, MISSING),
                 actual.get(key, MISSING),
                 child_path,
+                (*coordinates, key),
             )
         return
 
@@ -77,19 +120,20 @@ def compare_value(
                 for left, right in zip(expected, actual)
             )
             if different:
-                yield Mismatch(path, expected, actual)
+                yield Mismatch(path, expected, actual, coordinates)
             return
 
         # Structured records keep their meaningful order and missing-item details.
         for index in range(max(len(expected), len(actual))):
-            yield from compare_value(
+            yield from _compare(
                 expected[index] if index < len(expected) else MISSING,
                 actual[index] if index < len(actual) else MISSING,
                 f"{path}[{index}]",
+                (*coordinates, index),
             )
         return
     if expected != actual:
-        yield Mismatch(path, expected, actual)
+        yield Mismatch(path, expected, actual, coordinates)
 
 
 def format_value(value: object) -> str:
@@ -102,8 +146,4 @@ def format_value(value: object) -> str:
         Compact readable JSON, or an explicit marker for an absent value.
     """
     # Missing is different from JSON null and must remain visible in diagnostics.
-    return (
-        "<missing>"
-        if value is MISSING
-        else json.dumps(value, ensure_ascii=False)
-    )
+    return "<missing>" if value is MISSING else json.dumps(value, ensure_ascii=False)
