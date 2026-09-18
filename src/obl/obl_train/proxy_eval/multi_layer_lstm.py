@@ -1,3 +1,5 @@
+"""Proxy LSTM cells with the established reset and carry conventions."""
+
 import jax
 import flax.linen as nn
 import jax.numpy as jnp
@@ -12,6 +14,16 @@ class LstmCellWithHiddenStateReset(nn.OptimizedLSTMCell):
     """
 
     def __call__(self, carry, x):
+        """Apply the recurrent network while preserving its parameter scopes.
+
+        Args:
+            carry: Cell and hidden arrays for this recurrent layer.
+            x: Batched features, optionally paired with per-lane reset flags.
+
+        Returns:
+            Updated recurrent carry and network outputs.
+        """
+
         # NOTE: We handle two cases here:
         #  - When resets is passed alongside inputs, we reset the carry if needed.
         #  - When x contains just inputs, we simply call the LSTMCell.
@@ -37,6 +49,12 @@ class MultiLayerLstm(nn.Module):
     activation_fn_name: str
 
     def setup(self):
+        """Register the scanned recurrent cell and configured activation.
+
+        Returns:
+            None.
+        """
+
         self.lstm = nn.scan(
             LstmCellWithHiddenStateReset,
             variable_broadcast="params",
@@ -53,7 +71,18 @@ class MultiLayerLstm(nn.Module):
 
     @nn.compact
     def __call__(self, carry, x, training: bool):
-        # Preprocess features:
+        """Apply the recurrent network while preserving its parameter scopes.
+
+        Args:
+            carry: LSTM cell and hidden states in layer order.
+            x: Feature array with batch, time, and feature axes.
+            training: Whether dropout is enabled for training.
+
+        Returns:
+            Updated recurrent carry and network outputs.
+        """
+
+        # Project input features before scanning the recurrent layers.
         for feature_size in self.preprocessing_features:
             x = nn.Dense(feature_size)(x)
             x = nn.LayerNorm()(x)
@@ -83,6 +112,15 @@ class MultiLayerLstm(nn.Module):
 
     @nn.nowrap
     def initialize_carry(self, batch_size):
+        """Initialize recurrent cell and hidden states for the requested batch.
+
+        Args:
+            batch_size: Number of recurrent state lanes.
+
+        Returns:
+            Stacked cell and hidden states in layer order.
+        """
+
         carry_hs = []
         carry_cs = []
 

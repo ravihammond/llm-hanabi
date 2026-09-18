@@ -20,14 +20,31 @@ BOTS = ["bc1", "bc2", "vae1", "vae2", "vae3", "willflame_l1"]
 
 
 def parse_score(text: str):
+    """Read the first reported cross-play score from a log.
+
+    Args:
+        text: Log contents to search for a cross-play score.
+
+    Returns:
+        The parsed score, or None when no score is reported.
+    """
     m = re.search(r"Cross-play result[^:]*:\s*([\d.]+)", text)
     return float(m.group(1)) if m else None
 
 
 def build_matrix(log_dir: Path):
+    """Load each ordered bot pair into the cross-play matrix.
+
+    Args:
+        log_dir: Directory containing the ordered bot-pair log files.
+
+    Returns:
+        A score matrix with NaN entries for missing or unparseable logs.
+    """
     n = len(BOTS)
     matrix = np.full((n, n), np.nan)
 
+    # Keep ordered seat pairings and retain NaN when a log cannot supply a score.
     for i, b1 in enumerate(BOTS):
         for j, b2 in enumerate(BOTS):
             log_file = log_dir / f"{b1}_{b2}.log"
@@ -44,15 +61,31 @@ def build_matrix(log_dir: Path):
 
 
 def row_means(matrix: np.ndarray) -> np.ndarray:
-    """Mean of each row, ignoring NaNs."""
+    """Compute the mean of each row, ignoring NaNs.
+
+    Args:
+        matrix: Cross-play scores in BOTS row and column order.
+
+    Returns:
+        Row means in the same bot order as the input.
+    """
     return np.nanmean(matrix, axis=1)
 
 
 def save_matrix(matrix: np.ndarray, out_dir: Path):
+    """Save rounded JSON and CSV cross-play scores and row means.
+
+    Args:
+        matrix: Cross-play scores in BOTS row and column order.
+        out_dir: Destination directory for matrix artifacts.
+
+    Returns:
+        None.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     means = row_means(matrix)
 
-    # JSON
+    # Serialize missing values as JSON null while preserving bot order.
     data = {
         "bots": BOTS,
         "matrix": [
@@ -67,7 +100,7 @@ def save_matrix(matrix: np.ndarray, out_dir: Path):
         json.dump(data, f, indent=2)
     print(f"Saved {json_path}")
 
-    # CSV
+    # Export the same matrix to CSV, leaving missing score cells empty.
     csv_path = out_dir / "bot_xp_matrix.csv"
     with open(csv_path, "w") as f:
         f.write("," + ",".join(BOTS) + ",avg\n")
@@ -79,6 +112,15 @@ def save_matrix(matrix: np.ndarray, out_dir: Path):
 
 
 def plot_matrix(matrix: np.ndarray, out_dir: Path):
+    """Save the bot cross-play heatmap with its average column.
+
+    Args:
+        matrix: Cross-play scores in BOTS row and column order.
+        out_dir: Destination directory for matrix artifacts.
+
+    Returns:
+        None.
+    """
     n = len(BOTS)
     means = row_means(matrix)
 
@@ -113,6 +155,11 @@ def plot_matrix(matrix: np.ndarray, out_dir: Path):
 
 
 def main():
+    """Run the plotting command with command-line options.
+
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log-dir", default="results/bot_sp",
                         help="Directory containing {bot1}_{bot2}.log files")

@@ -327,3 +327,15 @@ Required shared consumers identified before deletion:
   the final contraction instead of restoring a compatibility package.
 - `proxy_eval/multi_layer_lstm.py` already has an independent owner and is the
   implementation required by the retained proxy workflow.
+
+## Ticket 5 proxy and pipeline preparation
+
+Proxy policy construction, checkpoint/config parsing, recurrent actors, rollout
+scoring, batched pipeline evaluation, configuration loading, and plotting now
+have shared owners under the existing proxy_eval package. Public entry points
+retain forwarding imports until Ticket 10 activates the coordinated namespace.
+No tests were deleted or split. The proxy boundary test now uses package imports
+without sys.path injection; all 44 existing top-level definitions across the four
+relevant test files retain their executable assertions and decorators. All 80
+proxy/pipeline resources, including five safetensors checkpoints and three NumPy
+latents, remain byte-identical to the fixed baseline. No excluded trainer ran.

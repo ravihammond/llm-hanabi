@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–4 are complete; Ticket 5 is next.
+Work proceeds strictly in ticket order. Tickets 1–4 are complete; Ticket 5 is in progress.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticketN_*` agents for each ticket; never reuse agents across tickets.
 Keep pytest processes serialized and the required benchmark uncontended; root
@@ -16,8 +16,8 @@ the full visible checklist. Reprint it on resuming after a context handoff.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–4 are complete.
-Tickets 5–15 have not begun; Ticket 5 is next.
+Requirements are listed within each applicable ticket. Tickets 1–5 are complete.
+Ticket 6 is next; Tickets 6–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -53,14 +53,14 @@ Tickets 5–15 have not begun; Ticket 5 is next.
 
 ### 5. Prepare proxy evaluation and pipeline execution
 
-- [ ] Existing proxy fixtures produce the same actions and scores.
-- [ ] Configuration selection, subprocess failures, output locations, and frozen pipeline configuration behavior are preserved.
-- [ ] Bare `multi_layer_lstm` imports resolve to the existing proxy implementation.
-- [ ] Committed proxy model assets remain byte-identical.
-- [ ] All changed or relocated proxy/pipeline modules, extracted helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Proxy policy construction and rollout extraction preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats; introduce no algorithmic optimizations.
-- [ ] Preserve existing proxy/pipeline test assertions and expected scores; retained JSON configuration resources and binary model assets remain byte-identical.
-- [ ] After proxy/pipeline preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Existing proxy fixtures produce the same actions and scores.
+- [x] Configuration selection, subprocess failures, output locations, and frozen pipeline configuration behavior are preserved.
+- [x] Bare `multi_layer_lstm` imports resolve to the existing proxy implementation.
+- [x] Committed proxy model assets remain byte-identical.
+- [x] All changed or relocated proxy/pipeline modules, extracted helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Proxy policy construction and rollout extraction preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats; introduce no algorithmic optimizations.
+- [x] Preserve existing proxy/pipeline test assertions and expected scores; retained JSON configuration resources and binary model assets remain byte-identical.
+- [x] After proxy/pipeline preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 6. Prepare imitation learning and dataset workflows
 
@@ -522,3 +522,114 @@ reference hashes remain unchanged. Full evaluation and checkpoint comparisons
 also pass. Evidence: `/private/tmp/ticket4-numerical-static-review.md` and external
 `ticket4-final-supported-training-comparison.log`, candidate `candidate-qxmuxzfr`.
 All seven Ticket 4 criteria are now verified individually; Ticket 5 may begin.
+
+## Ticket 5 progress — original references and parallel preparation
+
+Ticket 4 was committed as `d428f76` before Ticket 5 began. Fresh agents
+`ticket5_proxy`, `ticket5_pipeline`, and `ticket5_plots` own independent source
+areas; no agent from Ticket 4 is reused. Root owns baseline evidence, tests,
+integration, and acceptance reporting.
+
+- Original public proxy inference/scoring captures cover all five committed
+  BC/VAE checkpoints in three pairings: BC1/BC2 greedy, VAE1/VAE2 sampled, and
+  VAE3/BC1 greedy. Each covers direct actions, recurrent carry/reset behavior,
+  two-game scoring, and batched joint-policy scoring. No trainer was run.
+- Original public pipeline captures cover OBL, IPPO maxent grid, and OBL/BC
+  pipeline configurations, frozen YAML bytes, step selection, success/failure/
+  dry-run command arguments, and output. Subprocess execution was mocked; no
+  legacy trainer or remote command ran. References are external immutable
+  pickle files with `ticket5-references.sha256.tsv`.
+- Source preparation is in progress; all eight Ticket 5 criteria remain open.
+
+### Ticket 5 criterion 4 verified
+
+Root byte comparisons against `df844b2` confirm all five committed proxy
+safetensors checkpoints and three latent NPY arrays remain unchanged. An
+independent audit also confirms all 72 proxy/pipeline YAML resources unchanged,
+with no resource additions/deletions. Per-file hashes are recorded externally
+in `/tmp/ticket5-resource-audit.json`; source preparation did not rewrite assets.
+
+### Ticket 5 criterion 1 verified
+
+Current public proxy inference and scoring match all three original checkpoint
+pairings exactly: BC1/BC2 greedy, VAE1/VAE2 sampled, VAE3/BC1 greedy. Each comparison
+covers 23 leaves, including actions, recurrent carries through reset, ordinary
+two-game scores, and batched joint-policy scores. All five committed checkpoints
+are exercised; tree structure, shapes, dtypes, and values match. Evidence:
+`ticket5-proxy-reference.pkl`, `ticket5-proxy-current.pkl`, and
+`/tmp/ticket5-proxy-current.log`. No cloning or other excluded trainer was executed.
+
+### Ticket 5 criterion 2 verified
+
+Root independently compared all 1,843 nested pipeline reference values. The only
+normalization covers 18 representations of the identical virtualenv interpreter
+path; all 17 frozen configuration steps and saved YAML byte strings match.
+Mocked subprocess success/failure statuses, command arguments, GPU selection,
+dry-run output, configuration labels, and numeric coercion match the original.
+The three selected HSM-free subprocess/import tests and the Willflame relative
+checkpoint-path test passed. Source review confirms saved-config preference,
+caller-relative paths, package resource paths, and result destinations remain
+unchanged. No excluded trainer executed. Evidence: /tmp/ticket5-final-pipeline-review.md,
+/tmp/ticket5-hsm-free-tests.log, /tmp/ticket5-checkpoint-path-test.log, and the
+immutable ticket5-pipeline reference/current captures in the baseline evidence directory.
+
+### Ticket 5 criterion 6 verified
+
+Root reviewed the structural audit of all extracted proxy policy/rollout phases:
+55 executable-AST comparisons preserve the original expressions and ordering,
+including Flax classes, checkpoint readers, constructor branches, transformed
+rollout closures, carry layout, and manual/CLI orchestration. This corroborates
+the exact 23-leaf comparisons for each of the three proxy fixture pairings,
+covering all five committed checkpoints, reset carries, actions, ordinary scores,
+and batched scores. No algorithmic optimization was introduced. Evidence:
+/tmp/ticket5-final-numerical-review.md, /tmp/ticket5_review.py,
+/tmp/ticket5-review-results.txt, and the proxy reference/current pickle captures.
+
+### Ticket 5 criterion 5 verified
+
+Root verified all 16 audited files and 185 function docstrings against the style
+agent's pre-audit snapshot: executable ASTs remain identical after documentation
+and comment cleanup. The reviewed files have at most 504 code lines and their
+functions at most 42, within the 800/50 limits. Google-style parameter/return
+coverage, phase comments, and spacing were reviewed. The complete changed-tree
+size check against df844b204234bc02e397ced47a661640967f821c passes for 86 final-tree
+files; git diff --check also passes. Evidence: /tmp/ticket5_style_before.pkl and
+/tmp/ticket5_style_size_check.txt, corroborated by root's independent checks.
+
+### Ticket 5 criterion 8 verified
+
+The exact uncontended five-player seed-9 benchmark exited 0, completing all 54
+actions with score 20 and terminal state. Its 54 timed HSM calls have arithmetic
+mean 21.982 ms; persistent state is 5,046 bytes. Separately, the existing selected
+and catalogue memory-test cases both pass with temporary buffers of 677,048 and
+520,040 bytes respectively. The rollout executable uses 650,952 temporary bytes.
+Benchmark and memory pytest ran sequentially with no competing heavy workload.
+Only the single parametrized memory-test node was selected. Root reviewed the
+logs and external measurement-only pytest plugin; no assertions or repository
+files were changed. Evidence: /tmp/ticket5-final-performance-review.md,
+/tmp/ticket5-final-benchmark.log, /tmp/ticket5-final-memory.log.
+
+### Ticket 5 criterion 3 verified
+
+Fresh-process imports from the repository root select the original proxy LSTM
+class by identity in actor_policy and sample_crossplay, and manual_game selects
+the same ActorLstm. An unrelated bare multi_layer_lstm module was deliberately
+present in sys.modules; qualified proxy imports still resolved to the original
+proxy_eval/multi_layer_lstm.py without touching that unrelated module. The
+public boundary test also imports the package without proxy sys.path injection.
+Existing Flax cell executable ASTs match the fixed baseline.
+
+### Ticket 5 criterion 7 verified
+
+Root independently compared all 80 proxy/pipeline configuration and binary
+resources byte-for-byte against the fixed baseline, and compared executable ASTs
+for all 44 existing top-level tests across the four relevant test files. Test
+statements, assertions, signatures, and decorators are unchanged apart from
+docstrings; the one changed test module removes obsolete import path injection.
+Six focused existing workflow cases passed, covering the raw-authority boundary,
+training-triggered proxy subprocesses, evaluation fallback/import isolation,
+relative checkpoint paths, and repository convention configuration. Existing
+proxy expected scores are corroborated by the exact baseline fixture comparisons.
+Evidence: /tmp/ticket5-resource-audit.json, /tmp/ticket5-test-inventory.json,
+/tmp/ticket5-boundary-test.log, /tmp/ticket5-hsm-free-tests.log,
+/tmp/ticket5-checkpoint-path-test.log, /tmp/ticket5-configuration-routes-test.log.
