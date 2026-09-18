@@ -79,6 +79,7 @@ ARTIFACT_SUFFIXES = {
     ".zip",
 }
 KNOWN_NAMES = {
+    ".mutagenignore",
     "Dockerfile",
     "LICENSE",
     "Makefile",

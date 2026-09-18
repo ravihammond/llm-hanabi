@@ -3,6 +3,8 @@
 LLM coordination and constrained reinforcement learning for reproducible
 Hanabi research.
 
+[RL commands, configuration, and existing checkpoint locations](docs/agents/rl-operations.md).
+
 ## H-Group
 
 The production H-Group Semantic Model is a bounded forward classifier shared

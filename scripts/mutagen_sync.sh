@@ -62,13 +62,14 @@ remote_rm_path() {
 }
 
 # --- Session A – code (one-way, uv.lock ignored) -----------------------------
+# Retain exclusions for existing artifacts as well as resources under the new code root.
 terminate_session "$CODE_SESSION"
 mutagen sync create \
   --name="$CODE_SESSION" \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,.sandcastle/logs,.sandcastle/worktrees,.sandcastle/artifacts,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/willflame/data,src/obl/obl_train/pretrained,!/third_party/willflame-bot/.env" \
+  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,.sandcastle/logs,.sandcastle/worktrees,.sandcastle/artifacts,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/willflame/data,src/obl/obl_train/pretrained,src/rl/proxy_eval/p,src/rl/willflame/data,src/rl/pretrained,!/third_party/willflame-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

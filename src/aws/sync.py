@@ -7,10 +7,15 @@ import datetime
 s3 = boto3.client("s3")
 
 def sync_to_s3(local_dir, bucket, s3_prefix=""):
+    """Upload local files whose size or modification time differs on S3.
+
+    Args:
+        local_dir: Existing local directory to compare and upload.
+        bucket: Established S3 bucket name.
+        s3_prefix: Remote key prefix corresponding to the local directory.
     """
-    Sync a local directory to an S3 prefix.
-    Only uploads files that are new or have changed.
-    """
+
+    # Compare existing object metadata before uploading each changed local file.
     local_dir = os.path.abspath(local_dir)
 
     for root, dirs, files in os.walk(local_dir):
@@ -40,6 +45,7 @@ def sync_to_s3(local_dir, bucket, s3_prefix=""):
             print(f"Uploading {relative_path} → s3://{bucket}/{s3_key}")
             s3.upload_file(local_path, bucket, s3_key)
 
+# Storage paths deliberately retain existing artifacts; they are not code imports.
 if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"

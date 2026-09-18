@@ -57,7 +57,7 @@ Deterministic checks explicitly required by a currently unchecked acceptance cri
 
 `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 
-Then run only those explicitly relevant nodes, with no more than one H-Group pytest process at a time. Do not broaden H-Group coverage merely because many H-Group modules changed. Do not run performance benchmarks, training jobs, or W&B-backed commands.
+Then run only those explicitly relevant nodes, with only one pytest process at a time. Do not broaden H-Group coverage merely because many H-Group modules changed. Do not run performance benchmarks, training jobs, or W&B-backed commands.
 
 Never run long-running or expensive JAX tests in Sandcastle. Run only explicitly required individual JAX nodes known to be short. A long-running, unavailable, or additional validation that Review would prefer is not by itself a finding; use permitted final-code evidence or existing applicable evidence instead.
 
@@ -90,3 +90,10 @@ Otherwise output exactly one non-empty block:
 Write each numbered finding as one compact paragraph, normally 3–6 sentences. List all blocking Acceptance findings first, followed by any advisory Standards findings. Include enough concrete evidence for the next agent to implement the missing requirement without rediscovering it. For a compound criterion, identify each explicit materially incomplete clause. Do not include optional improvements, alternative designs, broader interpretations, regressions to checked criteria, overscope, or defects outside the currently unchecked criteria.
 
 Every acceptance criterion that began this Review as `[ ]` and remains `[ ]` appears exactly once. No acceptance criterion that began as `[x]` appears in the findings. Standards findings are optional and advisory, and may appear only when at least one blocking Acceptance finding exists. Review never changes `[x]` to `[ ]`, never adds a checklist item, never outputs both outcomes, and adds no surrounding prose. When every existing acceptance criterion is `[x]`, output only `<promise>COMPLETE</promise>`, even if advisory Standards findings were identified. A missing checklist or failure to update or re-fetch it prevents `COMPLETE`. There is no `BLOCKED` outcome.
+
+Resource guardrail: HSM, profiler, and verifier validation selects only one
+explicit test file or nodes from that file per pytest process. Run only one
+pytest process at a time. This applies to both old and new paths listed in
+`AGENTS.md`; never collect these groups through a directory, glob, file loop,
+or broad suite. Source scans enumerate `src/rl`, `src/hanabi_live`,
+`src/willflame_interface`, and tests instead of retired source roots.

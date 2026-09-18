@@ -3,7 +3,7 @@
 Plot rollout statistics for the willflame bot dataset across different min_score filters.
 
 Usage:
-    python willflame/plot_dataset_stats.py \
+    uv run python -m rl.willflame.plot_dataset_stats \
         --data /path/to/bot_games.safetensors \
         [--out  willflame_stats.png] \
         [--filters 0 15 18 20 22 24]

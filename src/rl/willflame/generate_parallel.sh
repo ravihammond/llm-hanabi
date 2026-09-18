@@ -2,7 +2,7 @@
 # Parallel will-hanabi-bot generation + conversion.
 #
 # Usage:
-#   bash willflame/generate_parallel.sh \
+#   bash src/rl/willflame/generate_parallel.sh \
 #       --bot-dir /path/to/willflame-bot \
 #       --output  /path/to/bot_games.safetensors \
 #       [--total-games 5000]   # total games across all workers (default: 5000)
@@ -37,8 +37,8 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAMES_PER_WORKER=$(( (TOTAL_GAMES + WORKERS - 1) / WORKERS ))  # ceiling division
 
-# All JSON replays go here (persisted, not in a temp dir)
-ALL_JSON="$SCRIPT_DIR/data/json"
+# Preserve the existing replay storage location independently of the moved code.
+ALL_JSON="$(cd "$SCRIPT_DIR/../../.." && pwd)/src/obl/obl_train/willflame/data/json"
 mkdir -p "$ALL_JSON"
 
 echo "=== Generating $TOTAL_GAMES games across $WORKERS workers ($GAMES_PER_WORKER games each) ==="
@@ -84,7 +84,7 @@ fi
 
 echo ""
 echo "=== Converting to safetensors ==="
-uv run python "$SCRIPT_DIR/convert_bot_games.py" \
+uv run --project "$SCRIPT_DIR/../../.." python -m rl.willflame.convert_bot_games \
   --input-dir "$ALL_JSON" \
   --output    "$OUTPUT" \
   --min-score "$MIN_SCORE" \

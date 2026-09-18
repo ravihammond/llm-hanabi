@@ -2,7 +2,7 @@
 # Generate will-hanabi-bot SP games and convert to JAXmarl .safetensors format.
 #
 # Usage:
-#   bash willflame/generate_and_convert.sh \
+#   bash src/rl/willflame/generate_and_convert.sh \
 #       --bot-dir   /path/to/willflame-bot \
 #       --output    /path/to/bot_games.safetensors \
 #       [--games    1000]          # games per seed (default: 1000)
@@ -57,7 +57,7 @@ echo "  Total replay files collected: $TOTAL"
 
 echo ""
 echo "=== Converting to safetensors ==="
-uv run python "$SCRIPT_DIR/convert_bot_games.py" \
+uv run --project "$SCRIPT_DIR/../../.." python -m rl.willflame.convert_bot_games \
   --input-dir "$ALL_JSON" \
   --output    "$OUTPUT" \
   --min-score "$MIN_SCORE"

@@ -527,13 +527,14 @@ def _prepare_run_config(cfg):
     Returns:
         Absolute directory containing the experiment configurations.
     """
-    # Absolute path to script dir — used to resolve relative models_root and config/
+    # Find package-owned configurations without changing the existing model store.
     script_dir = os.path.dirname(os.path.abspath(__file__))
     config_dir = os.path.join(script_dir, "config")
 
-    # Resolve models_root relative to script dir if not absolute
+    # Relative model roots keep their established location across the package move.
+    storage_dir = os.path.join(os.path.dirname(script_dir), "obl", "obl_train")
     if not os.path.isabs(cfg["models_root"]):
-        cfg["models_root"] = os.path.join(script_dir, cfg["models_root"])
+        cfg["models_root"] = os.path.join(storage_dir, cfg["models_root"])
 
     # Group all steps under a named run directory
     run_name = cfg.get("run_name", "pipeline")

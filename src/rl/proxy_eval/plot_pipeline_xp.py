@@ -13,7 +13,7 @@ Use --groups to add a second bracket on the left that groups algos by convention
     --groups play:IPPO_MAXENT,PLAY,PLAY_L1RS
 
 Usage:
-    python plot_pipeline_xp.py path/to/results path/to/results ... \\
+    uv run python -m rl.proxy_eval.plot_pipeline_xp path/to/results path/to/results ... \\
         [--labels OBL IPPO_MAXENT PLAY PLAY_L1RS] \\
         [--groups play:IPPO_MAXENT,PLAY,PLAY_L1RS] \\
         [--out heatmap.png] \\

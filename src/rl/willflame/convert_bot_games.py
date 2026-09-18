@@ -4,7 +4,7 @@ Convert will-hanabi-bot self-play JSON replays to the .safetensors format
 expected by HanabiLiveGamesDataset.
 
 Usage:
-    python willflame/convert_bot_games.py \
+    uv run python -m rl.willflame.convert_bot_games \
         --input-dir  /path/to/seeds/ \
         --output     /path/to/bot_games.safetensors \
         [--min-score 0] [--max-games 10000]

@@ -6,16 +6,16 @@ Supports the same per-player YAML schema as `sample_crossplay.py`:
 - rl_conv: ActorCritic checkpoints (ippo / obl / obl_conv style)
 
 Example (2P: you vs BC):
-python manual_game.py \
+uv run python -m rl.proxy_eval.manual_game \
   --num_players 2 --seed 0 --use_jit 0 --eval_mode greedy \
   --player0 human \
-  --player1_cfg eval_configs/bc1.yaml
+  --player1_cfg src/rl/proxy_eval/eval_configs/bc1.yaml
 
 Example (2P: you vs OBL-CONV, and show convention rates):
-python manual_game.py \
+uv run python -m rl.proxy_eval.manual_game \
   --num_players 2 --seed 0 --use_jit 0 --eval_mode greedy \
   --player0 human \
-  --player1_cfg eval_configs/oblconv_full.yaml \
+  --player1_cfg src/rl/proxy_eval/eval_configs/oblconv_full.yaml \
   --convention_metrics
 
 Compatibility: you can also pass `--pol1_cfg/--pol2_cfg` (like `sample_crossplay.py`),

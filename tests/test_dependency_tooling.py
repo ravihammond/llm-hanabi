@@ -15,14 +15,36 @@ HISTORICAL_DOC_DIRS = {
 
 
 def _is_historical_doc(path: Path) -> bool:
+    """Identify documentation exempt from active dependency naming rules.
+
+    Args:
+        path: Repository file being classified.
+
+    Returns:
+        Whether the path lies under a historical documentation directory.
+    """
+
+    # Keep historical dependency descriptions outside the active-tooling scan.
     return any(path.is_relative_to(doc_dir) for doc_dir in HISTORICAL_DOC_DIRS)
 
 
 def _tracked_files() -> list[Path]:
+    """List tracked files within the supported operational roots.
+
+    Returns:
+        Absolute paths of supported tracked files in Git listing order.
+    """
+
+    # Enumerate active roots and root metadata without traversing retired source trees.
     return [
         REPO_ROOT / path
         for path in subprocess.check_output(
-            ["git", "ls-files"],
+            [
+                "git", "ls-files", "--", ":(top,glob)*",
+                "src/rl", "src/hanabi_live", "src/willflame_interface",
+                "src/aws", "src/rejax", "tests", "scripts", "configs", "docs",
+                ".agents", ".codex", ".sandcastle",
+            ],
             cwd=REPO_ROOT,
             text=True,
         ).splitlines()
@@ -30,6 +52,9 @@ def _tracked_files() -> list[Path]:
 
 
 def test_active_tooling_has_no_legacy_dependency_manager_references() -> None:
+    """Check active files for retired dependency tooling."""
+
+    # Skip historical or absent files before reading active text resources.
     offenders: list[str] = []
 
     for path in _tracked_files():
@@ -56,6 +81,9 @@ def test_active_tooling_has_no_legacy_dependency_manager_references() -> None:
 
 
 def test_project_metadata_uses_one_uv_dependency_model() -> None:
+    """Check the declared dependency model and pinned JAXMARL source."""
+
+    # Inspect project metadata without importing or installing its dependencies.
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
     jaxmarl_dependencies = [
         dependency
@@ -72,6 +100,9 @@ def test_project_metadata_uses_one_uv_dependency_model() -> None:
 
 
 def test_project_uv_python_policy_avoids_active_conda_interpreters() -> None:
+    """Check the managed Python selection policy."""
+
+    # Read both interpreter declarations before checking their combined policy.
     uv_config = tomllib.loads((REPO_ROOT / "uv.toml").read_text())
     python_pin = (REPO_ROOT / ".python-version").read_text().strip()
 
@@ -80,6 +111,9 @@ def test_project_uv_python_policy_avoids_active_conda_interpreters() -> None:
 
 
 def test_project_metadata_exposes_gpu_extra_without_cuda_in_default_deps() -> None:
+    """Check that CUDA dependencies remain an explicit optional extra."""
+
+    # Separate optional GPU dependencies from the default installation requirements.
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
     dependencies = pyproject["project"]["dependencies"]
     optional_dependencies = pyproject["project"]["optional-dependencies"]
@@ -98,6 +132,9 @@ def test_project_metadata_exposes_gpu_extra_without_cuda_in_default_deps() -> No
 
 
 def test_jaxmarl_lock_uses_explicit_commit_not_mutable_branch() -> None:
+    """Check the locked JAXMARL revision."""
+
+    # Verify the recorded commit without resolving the upstream repository.
     lock_text = (REPO_ROOT / "uv.lock").read_text()
 
     assert "rev=hanabi-seat-order#" not in lock_text
@@ -110,6 +147,9 @@ def test_jaxmarl_lock_uses_explicit_commit_not_mutable_branch() -> None:
 
 
 def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
+    """Check locked CPU and optional CUDA JAX dependencies."""
+
+    # Index the lock entries before checking the project extra and exact versions.
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
     packages_by_name = {package["name"]: package for package in lock["package"]}
     root_package = packages_by_name["llm-hanabi"]
@@ -144,6 +184,9 @@ def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
 
 
 def test_training_dockerfile_installs_with_uv() -> None:
+    """Check the training image installation toolchain."""
+
+    # Inspect the image recipe without building or running Docker.
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
 
     assert "FROM ghcr.io/astral-sh/uv:python3.11-bookworm" in dockerfile
@@ -154,6 +197,9 @@ def test_training_dockerfile_installs_with_uv() -> None:
 
 
 def test_training_dockerfile_selects_gpu_extra_with_use_cuda_build_arg() -> None:
+    """Check the training image GPU build switch."""
+
+    # Verify both dependency installation stages retain the optional GPU branch.
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
 
     assert "ARG USE_CUDA=1" in dockerfile
@@ -164,6 +210,9 @@ def test_training_dockerfile_selects_gpu_extra_with_use_cuda_build_arg() -> None
 
 
 def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
+    """Check shared image ownership and matching service versions."""
+
+    # Derive service versions from the Live image before checking the common base.
     dockerfile_path = REPO_ROOT / "docker" / "test-base.Dockerfile"
     hanabi_live_dockerfile = (
         REPO_ROOT / "docker" / "hanabi-live.Dockerfile"
@@ -206,6 +255,9 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
 
 
 def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
+    """Check the single agent image and native launcher wiring."""
+
+    # Check required agent setup and reject duplicated base-image installations.
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
     duplicated_toolchain_fragments = [
         "ghcr.io/astral-sh/uv",
@@ -243,6 +295,9 @@ def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
 
 
 def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
+    """Check that the image leaves project environment creation to runtime."""
+
+    # Inspect the image for the previously removed project installation steps.
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
 
     assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" not in dockerfile
@@ -253,6 +308,9 @@ def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
 
 
 def test_single_sandcastle_image_installs_only_docker_client_tooling() -> None:
+    """Check the agent image Docker client boundary."""
+
+    # Check client packages while excluding daemon and service dependency installs.
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
     service_dependency_fragments = [
         "postgresql-",
@@ -276,6 +334,9 @@ def test_single_sandcastle_image_installs_only_docker_client_tooling() -> None:
 
 
 def test_sandcastle_has_no_derived_docker_capable_dockerfile() -> None:
+    """Check removal of the duplicate Docker-capable agent recipe."""
+
+    # Inspect both the obsolete recipe location and the retained image source.
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
 
     assert not (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").exists()
@@ -283,6 +344,9 @@ def test_sandcastle_has_no_derived_docker_capable_dockerfile() -> None:
 
 
 def test_sandcastle_scripts_keep_single_public_run_command() -> None:
+    """Check the public Sandcastle script names."""
+
+    # Read the package commands before comparing their established launch strings.
     package_json = json.loads((REPO_ROOT / "package.json").read_text())
     scripts = package_json["scripts"]
 
@@ -299,6 +363,9 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
 
 
 def test_docker_capable_sandcastle_docs_cover_socket_shim_and_reset() -> None:
+    """Check documented Docker socket behavior and reset guidance."""
+
+    # Check operational guidance separately from the recorded architectural rationale.
     text = (REPO_ROOT / "docs" / "sandcastle.md").read_text()
     adr = (
         REPO_ROOT
@@ -345,6 +412,9 @@ def test_docker_capable_sandcastle_docs_cover_socket_shim_and_reset() -> None:
 
 
 def test_sandcastle_dindtest_configures_provider_owned_submodules() -> None:
+    """Check that the sandbox provider owns submodule preparation."""
+
+    # Verify the provider options and reject obsolete custom submodule hooks.
     dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
 
     assert "--config <path-to-yaml>" in dindtest
@@ -378,6 +448,9 @@ def test_sandcastle_dindtest_configures_provider_owned_submodules() -> None:
 
 
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:
+    """Check generated files stay outside Docker build contexts."""
+
+    # Compare complete ignore lines so required directory patterns remain explicit.
     dockerignore = (REPO_ROOT / ".dockerignore").read_text().splitlines()
 
     assert ".cache/" in dockerignore
@@ -391,6 +464,9 @@ def test_dockerignore_excludes_generated_local_build_contexts() -> None:
 
 
 def test_sandcastle_reports_reused_local_worktree_clearly() -> None:
+    """Check the installed runtime explains reused worktrees."""
+
+    # Inspect the installed runtime message without invoking a sandbox.
     runtime = (
         REPO_ROOT
         / "node_modules"
@@ -408,6 +484,9 @@ def test_sandcastle_reports_reused_local_worktree_clearly() -> None:
 
 
 def test_make_lock_target_uses_uv_lock() -> None:
+    """Check the Make lock target uses the current dependency manager."""
+
+    # Check the exact recipe as well as removal of legacy lock commands.
     makefile = (REPO_ROOT / "Makefile").read_text()
 
     assert re.search(r"(?m)^lock:\n\tuv lock$", makefile)
@@ -416,6 +495,9 @@ def test_make_lock_target_uses_uv_lock() -> None:
 
 
 def test_make_build_defaults_to_gpu_and_exposes_runtime_gpu_assertion() -> None:
+    """Check the Make GPU default and runtime verification launcher."""
+
+    # Inspect both the launcher and its assertion script without probing a GPU.
     makefile = (REPO_ROOT / "Makefile").read_text()
     assertion_script = (REPO_ROOT / "scripts" / "assert_gpu_jax.py").read_text()
 
@@ -430,6 +512,9 @@ def test_make_build_defaults_to_gpu_and_exposes_runtime_gpu_assertion() -> None:
 
 
 def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
+    """Check bidirectional synchronization of the current lockfile."""
+
+    # Inspect lockfile inclusion rules without starting a synchronization session.
     sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
 
     assert "--ignore=\"$IGNORES,uv.lock," in sync_script
@@ -438,6 +523,9 @@ def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
 
 
 def test_mutagen_sync_ignores_sandcastle_runtime_dirs() -> None:
+    """Check transient Sandcastle directories are excluded from synchronization."""
+
+    # Inspect the sync recipe for each independently generated runtime directory.
     sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
 
     assert ".sandcastle/logs" in sync_script
@@ -446,12 +534,15 @@ def test_mutagen_sync_ignores_sandcastle_runtime_dirs() -> None:
 
 
 def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
+    """Check Make and shell Python invocations use the repository environment."""
+
+    # Enumerate launcher files before checking each Python invocation in context.
     checked_paths = [
         REPO_ROOT / "Makefile",
         *sorted((REPO_ROOT / "scripts").glob("run_*.sh")),
         REPO_ROOT / "scripts" / "test.sh",
         REPO_ROOT / "scripts" / "test_ah2ac2.sh",
-        *sorted((REPO_ROOT / "src" / "obl" / "obl_train" / "willflame").glob("*.sh")),
+        *sorted((REPO_ROOT / "src" / "rl" / "willflame").glob("*.sh")),
     ]
     python_call = re.compile(r"\bpython(?:3)?\b")
     offenders = []

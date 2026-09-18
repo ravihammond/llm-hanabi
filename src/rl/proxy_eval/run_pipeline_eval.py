@@ -8,8 +8,8 @@ runs rl.proxy_eval.sample_crossplay against every bot config and writes results 
     <results_root>/<pipeline_folder_name>/<MODEL_NAME>/<bot_name>.txt
     <results_root>/<pipeline_folder_name>/<MODEL_NAME>/summary.json
 
-Usage (from proxy_eval/):
-    python run_pipeline_eval.py /path/to/pipeline_models/my_run \
+Usage (from the repository root):
+    uv run python -m rl.proxy_eval.run_pipeline_eval /path/to/pipeline_models/my_run \
         [--results-root results/gru] [--num-rollouts 4096] [--gpu 0] [--dry-run]
 """
 

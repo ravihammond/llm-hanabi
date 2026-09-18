@@ -575,3 +575,50 @@ source-producer coordinates, the repaired workflow link, and preservation of
 all previously configured protection entries. It distinguishes configured
 read protection from actual sandbox enforcement, which this static audit does
 not claim. Rerun with `uv run python /tmp/ticket12_inventory_audit.py`.
+
+## Ticket 13 supported operational ownership and residue
+
+Supported executable operations use the installed `rl` modules and their new
+package resources. The corpus validator imports `rl.game_seed` and
+`rl.hsm_profiler.corpus`; its replay calculations, saved score expectations,
+random-key progression, and output formatting are unchanged. The six proxy
+and Willflame usage examples now show `uv run python -m rl...` commands, with
+repository-relative paths for bundled policy configurations and unchanged
+caller-selected checkpoint, dataset, and result paths.
+
+All four retained Willflame shell launchers execute modules through an explicit
+repository project selector. This also selects the repository environment when
+the generator has changed its working directory to the external bot checkout.
+Arguments, workload settings, and caller-relative output semantics stay intact.
+Their default replay/dataset artifacts remain under the established
+`src/obl/obl_train/willflame/data` storage directory. AWS checkpoint scripts also
+retain their existing local destinations, remote commands, buckets, and key
+prefixes; these storage paths are not legacy Python imports. Checkpoint fetching
+recognizes outputs beneath either source layout or the repository root while
+keeping its original checkpoint destination. Mutagen exclusions cover existing
+artifact paths and the migrated resource paths.
+
+A static audit of 235 supported Python files and 13 shell files finds no legacy
+Python imports. The remaining old-namespace text in this executable scope
+identifies intentional artifact storage or matching exclusions. Legacy-only
+LLM/AH2AC2 launchers, their support commands, and the two obsolete corpus-authoring
+scripts remain deferred to Ticket 14; they are not ported into the current HSM.
+Historical prototype deletions remain untouched.
+
+No tests or resource files change in this operational work. A supplemental audit
+compares 141 tracked JSON/YAML and binary/image/PDF resources byte-for-byte with
+Ticket 12 and finds no changes or unexpected binary differences. The operational
+source proof compares executable ASTs and shell commands with both Ticket 12
+and the fixed starting revision, allowing only the documented module/resource
+locations and the checked checkout-root locator. All 17 affected operational
+Python callables meet the style limits; shell syntax checks pass. The six usage
+example edits change only module docstrings, with complete executable ASTs
+unchanged from Ticket 12.
+
+External evidence: `/tmp/ticket13-operational-proof.json`,
+`/tmp/ticket13-operational-fixed-proof.json`,
+`/tmp/ticket13-operational-residue-audit.json`, and
+`/tmp/ticket13-operational-source-docs-proof.json`. Runtime results and the
+complete changed-tree style check remain separately recorded in the master
+checklist evidence; these static audits do not execute training, remote commands,
+or capture.

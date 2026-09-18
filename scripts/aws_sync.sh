@@ -13,6 +13,7 @@ export AWS_SHARED_CREDENTIALS_FILE="$PWD/.aws/credentials"
 MODE="${1:-both}"
 
 sync_dir() {
+    # Keep existing local checkpoint artifacts in their established storage directory.
     local local_dir="src/obl/obl_train/models/${1}/"
     local s3_path="s3://llm-hanabi-s3/${1}/"
     aws s3 sync "$local_dir" "$s3_path"
@@ -20,6 +21,7 @@ sync_dir() {
 }
 
 sync_models() {
+    # Preserve the existing disabled models-sync behavior.
     echo "models/ sync disabled."
 }
 

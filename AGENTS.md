@@ -98,7 +98,7 @@ Triage uses the default mattpocock/skills label vocabulary in GitHub. See `docs/
 
 ### Domain docs
 
-Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/obl/obl_train` as the project source root. See `docs/agents/domain.md`.
+Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/rl` as the project source root. See `docs/agents/domain.md`.
 
 ### Convention test scope
 

@@ -63,7 +63,7 @@ working on the issue.
    user approval. Do not improvise new test seams merely to make testing easier.
 4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest
    meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q
-   src tests` as the type/syntax check. Run every permitted validation explicitly
+   src/rl src/hanabi_live src/willflame_interface tests` as the type/syntax check. Run every permitted validation explicitly
    required by the completion ledger, issue, and linked PRD. A failed, skipped,
    timed-out, or unexecuted required check is not passing evidence; fix every
    failure before completion. Do not run full training, W&B-backed commands, or
@@ -94,12 +94,16 @@ working on the issue.
 
 ## Test Scope Guardrail
 
-Aggregate HSM test runs are prohibited until the performance and memory work
+Aggregate HSM, profiler, and verifier test runs are prohibited until the performance and memory work
 removes this temporary resource guardrail. This applies to
-`tests/obl/obl_train/conventions/h_group/**`, even when an issue explicitly
+`tests/obl/obl_train/conventions/h_group/**`,
+`tests/obl/obl_train/hsm_profiler/**`, `tests/obl/obl_train/hgroup_verifier/**`,
+`tests/rl/conventions/h_group/**`, `tests/rl/hsm_profiler/**`,
+`tests/rl/hgroup_verifier/**`, and legacy profiler/capture files under
+`tests/llm_hanabi/`, even when an issue explicitly
 names that path:
 
-- Run at most one explicitly relevant HSM test file, or selected test nodes
+- Run at most one explicitly relevant HSM, profiler, or verifier test file, or selected test nodes
   from that file, per pytest process; run only one pytest process at a time.
 - Do not run the whole directory, a glob selecting all of its tests, a loop over
   every test file, or a broader suite that collects that path.
@@ -111,8 +115,7 @@ JAX test nodes, first run:
 
 `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 
-Then run only those explicitly relevant nodes, with no more than one H-Group
-pytest process at a time. Do not broaden H-Group coverage merely because many
+Then run only those explicitly relevant nodes, with only one pytest process at a time. Do not broaden H-Group coverage merely because many
 H-Group modules changed. Do not run performance benchmarks, training jobs, or
 W&B-backed commands.
 

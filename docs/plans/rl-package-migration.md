@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–12 are complete; Ticket 13 is next.
+Work proceeds strictly in ticket order. Tickets 1–13 are complete; Ticket 14 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–12 are complete.
-Tickets 13–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–13 are complete.
+Tickets 14–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -157,17 +157,17 @@ Tickets 13–15 have not begun.
 
 ### 13. Update supported operations and repository-wide references
 
-- [ ] No supported executable depends on `obl.obl_train` or `llm_hanabi`.
-- [ ] Configuration, model, output, and resource paths resolve correctly.
-- [ ] Existing local outputs and remote storage are not silently moved or rewritten.
-- [ ] Repository/distribution names, Docker image names, S3 buckets, and genuine algorithm identifiers remain unchanged.
-- [ ] All supported test launchers respect the relocated resource guardrail.
-- [ ] All changed or relocated operational scripts, launchers, support code, and tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Operational updates change launch/import/resource locations without altering training, inference, or HSM algorithms, numerical settings, RNG behavior, or checkpoint formats; introduce no algorithmic optimizations.
-- [ ] Preserve operational test assertions and expected behavior; retained JSON resources, corpora, approved games, and binary checkpoints remain byte-identical, and scripts must not regenerate approvals or invoke capture.
-- [ ] Test launchers and instructions require one explicitly selected HSM, profiler, or verifier test file (or selected nodes from it) per pytest process and only one pytest process at a time; retain this restriction for both old and new paths throughout migration.
-- [ ] Verifier launchers preserve both modes' diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; update only genuinely relocated source-reference metadata.
-- [ ] After operational updates, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] No supported executable depends on `obl.obl_train` or `llm_hanabi`.
+- [x] Configuration, model, output, and resource paths resolve correctly.
+- [x] Existing local outputs and remote storage are not silently moved or rewritten.
+- [x] Repository/distribution names, Docker image names, S3 buckets, and genuine algorithm identifiers remain unchanged.
+- [x] All supported test launchers respect the relocated resource guardrail.
+- [x] All changed or relocated operational scripts, launchers, support code, and tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Operational updates change launch/import/resource locations without altering training, inference, or HSM algorithms, numerical settings, RNG behavior, or checkpoint formats; introduce no algorithmic optimizations.
+- [x] Preserve operational test assertions and expected behavior; retained JSON resources, corpora, approved games, and binary checkpoints remain byte-identical, and scripts must not regenerate approvals or invoke capture.
+- [x] Test launchers and instructions require one explicitly selected HSM, profiler, or verifier test file (or selected nodes from it) per pytest process and only one pytest process at a time; retain this restriction for both old and new paths throughout migration.
+- [x] Verifier launchers preserve both modes' diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; update only genuinely relocated source-reference metadata.
+- [x] After operational updates, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 14. Retire obsolete code and enforce final package isolation
 
@@ -546,3 +546,100 @@ original cases separately from rollout: selected 677,048 B and catalogue
 Ticket 12 complete: all ten criteria verified; 27 targeted test cases passed.
 All 1,271 tests, 5,148 assertions, and 135 retained resource hashes are preserved.
 Both fresh Ticket 12 agents and same-ticket follow-ups are complete.
+
+## Ticket 13 operational migration
+
+Ticket 12 committed as 3924a84 before this ticket began. Fresh agents
+ticket13_launchers and ticket13_operational_scripts own independent launcher
+and script work. Root owns documentation, domain instructions, Live examples,
+source-scanning/test infrastructure references, and serialized validation.
+Historical prototypes and legacy-only launchers remain classified for Ticket 14;
+no earlier-ticket agent is reused.
+
+Ticket 13 criterion 5: all three broad Make test targets exclude the seven old
+and new HSM/profiler/verifier locations. Secret-free make dry runs verify each
+expanded target, and launcher instructions require one explicit expensive file
+or its nodes per process and only one pytest process at a time. Evidence:
+/tmp/ticket13-launchers-proof.json and /tmp/ticket13-make-dry-runs.json.
+
+Ticket 13 criterion 9: root AGENTS, all four Sandcastle workflow prompts, Make
+launchers, and the new operational guide require one explicit HSM/profiler/verifier
+file or its nodes per process and one pytest process at a time. Both old/new
+paths remain protected by the resource guardrail. Syntax scans name active
+source roots instead of traversing retired source.
+
+Ticket 13 criterion 4: independently reconstructed Make and operational-script
+proofs preserve every Docker image, S3 bucket/key expression, and genuine
+algorithm/checkpoint identifier. Repository and distribution metadata are
+unchanged. Remaining OBL strings identify algorithms or established artifacts.
+Root reran the final operational and residue audits successfully.
+
+Ticket 13 criterion 1: the final supported-root audit checks 235 Python modules
+and 13 shell files with no legacy imports. Retained Willflame launchers now
+select installed modules through the repository uv environment. Remaining
+legacy executable launchers are precisely the previously classified LLM/AH2AC2
+and obsolete corpus-authoring tools scheduled for Ticket 14 retirement. Source
+scanners enumerate active roots and omit historical prototypes/retired source.
+Evidence: /tmp/ticket13-operational-residue-audit.json.
+
+Ticket 13 criterion 3: all six recorded generated output/snapshot files retain
+their original hashes. AWS destinations, Make artifact working directories, and
+caller output arguments are unchanged. Relative pipeline model roots and
+Willflame data defaults explicitly retain their pre-migration storage locations;
+eight pipeline preparation comparisons preserve exact config state and messages.
+No remote transfer, storage write, or artifact relocation was performed.
+Evidence: /tmp/ticket13_pipeline_location_proof.py and operational/launcher proofs.
+
+Ticket 13 criterion 2: 37 Make targets dry-parse, all 12 retained module targets
+and 13 existing package configs resolve, and fetch/proxy-evaluation help works.
+The corpus validator passes its two existing cases, including all 40 saved games.
+Two Live example/configuration cases pass with existing checkpoint references.
+Eight isolated pipeline preparation cases preserve output roots and select the
+new package config directory. Two excluded OBL config paths were already absent
+in the fixed baseline; no substitute config or trainer repair was introduced.
+Evidence: /tmp/ticket13-{corpus,live-example}-tests.log and launcher proof.
+
+Ticket 13 criterion 8: the only changed test file preserves all 23 existing
+cases and 146 assertions, with only documentation and authorized active-root
+scanner locators changed. All 141 audited retained resources remain byte-identical;
+no approval generation/capture occurs. Tooling runtime: 20 passed and three
+pre-existing Sandcastle failures, proven against both baselines (stale reset
+expectation; absent docs/sandcastle.md and .sandcastle/dindtest.mts). These failures
+remain reported, not weakened. Three directly affected tooling cases pass after
+final launcher edits. Evidence: /tmp/ticket13-existing-tooling-failures-proof.json,
+/tmp/ticket13-dependency-tests.log, /tmp/ticket13-affected-tooling-tests.log,
+and final operational resource/test proofs.
+
+Ticket 13 criterion 10: verifier implementation, profiler integration, verifier
+tests/approved data, and installed entry-point metadata are byte-identical to
+Ticket 12. Its exact two-mode comparisons therefore apply to this final code;
+no diagnostic/source location or launcher expression changed in Ticket 13.
+The operational guide uses the same installed verify-hgroup entry point and
+records the existing 32-difference, exit-1 baseline without changing expectations.
+
+Ticket 13 criterion 7: full operational AST/shell reconstructions match both
+baselines after enumerated launch/import/locator changes and documentation.
+Pipeline preparation preserves every mutation and default while restoring the
+original model storage base. Six source usage-doc updates preserve executable
+AST exactly. Training/inference/HSM arithmetic, settings, RNG and checkpoint
+formats are unchanged; no optimization or excluded-trainer execution occurred.
+Evidence: operational fixed proof, pipeline location proof, and source-docs proof.
+
+Ticket 13 criterion 6: complete changed-size check passes for 458 final-tree
+files against the fixed revision. Documentation audit covers 326 Python files
+and 3,302 callables with no Args/Returns/Yields, own-scope-comment, or docstring
+gaps; maximum file/function code counts remain 785/50. Make line wrapping
+preserves commands; the size checker recognizes .mutagenignore as an explicit
+known text filename while existing unknown/disguised-code rejection tests pass.
+Shell syntax and final scoped whitespace checks pass.
+
+Ticket 13 criterion 11: exact uncontended benchmark completed 54 turns, score 20,
+terminal, with arithmetic mean 19.075 ms and persistent state 5,046 B. Rollout
+selected temporaries were 650,952 B. Subsequent sole memory pytest passed both
+original cases: selected 677,048 B, catalogue 520,040 B, persistent 5,046 B
+each. Catalogue was measured separately; both commands exited zero. Evidence:
+/tmp/ticket13-final-{benchmark,memory}.log and final-measurements.json.
+
+Ticket 13 complete: all eleven criteria verified. The three documented original
+Sandcastle tooling failures remain unchanged; required affected checks passed.
+All Ticket 13 agents and same-ticket follow-ups finished before Ticket 14.

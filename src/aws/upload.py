@@ -5,9 +5,14 @@ s3 = boto3.client("s3")
 bucket = "llm-hanabi-s3"
 
 def upload_directory(local_dir, s3_prefix=""):
+    """Upload a local directory while preserving its directory structure.
+
+    Args:
+        local_dir: Existing local directory containing files to upload.
+        s3_prefix: Destination key prefix within the established bucket.
     """
-    Upload an entire directory to S3, preserving the structure.
-    """
+
+    # Preserve each relative local path when constructing its destination object key.
     for root, dirs, files in os.walk(local_dir):
         for filename in files:
             local_path = os.path.join(root, filename)
@@ -17,9 +22,9 @@ def upload_directory(local_dir, s3_prefix=""):
             print(f"Uploading {local_path} → s3://{bucket}/{s3_key}")
             s3.upload_file(local_path, bucket, s3_key)
 
+# Storage paths deliberately retain existing artifacts; they are not code imports.
 if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "../../.aws/credentials"
     upload_directory("../obl/obl_train/models", "models")
-

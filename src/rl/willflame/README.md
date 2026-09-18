@@ -2,7 +2,7 @@
 
 Converts self-play games from the
 [will-hanabi-bot](https://github.com/WillFlame14/hanabi-bot) (H-Group JS bot)
-into the `.safetensors` schema consumed by `obl.obl_train.datasets.dataset` and
+into the `.safetensors` schema consumed by `rl.datasets.dataset` and
 the existing BC training pipeline.
 
 ---
@@ -59,7 +59,7 @@ Rough timings: ~50–200 ms/game → 1 000 games ≈ 1–3 min.
 ### Option A — shell wrapper (generates + converts in one shot)
 
 ```bash
-bash src/obl/obl_train/willflame/generate_and_convert.sh \
+bash src/rl/willflame/generate_and_convert.sh \
   --bot-dir  /path/to/willflame-bot \
   --output   /path/to/bot_games.safetensors \
   --games    1000 \
@@ -70,8 +70,8 @@ bash src/obl/obl_train/willflame/generate_and_convert.sh \
 ### Option B — convert existing replays
 
 ```bash
-# From src/obl/obl_train/
-uv run python willflame/convert_bot_games.py \
+# From the repository root
+uv run python -m rl.willflame.convert_bot_games \
   --input-dir  /path/to/seeds/ \
   --output     /path/to/bot_games.safetensors \
   --min-score  0          # drop games below this score (optional)
@@ -86,8 +86,8 @@ seed directories you copy there).
 ## 4. Validate
 
 ```bash
-# From src/obl/obl_train/
-uv run python willflame/validate_dataset.py \
+# From the repository root
+uv run python -m rl.willflame.validate_dataset \
   --dataset /path/to/bot_games.safetensors \
   --n       50          # number of games to replay in JAXmarl
 ```
@@ -104,7 +104,7 @@ the dataset.
 The shared loader and dataloader live outside the retired AH2AC2 trainer tree:
 
 ```python
-from obl.obl_train.datasets.dataset import HanabiLiveGamesDataset
+from rl.datasets.dataset import HanabiLiveGamesDataset
 from obl.obl_train.datasets.dataloader import HanabiLiveGamesDataloader
 ```
 
@@ -123,7 +123,7 @@ the current dependencies. AH2AC2 trainer commands are retired.
 
 ## 6. Output schema
 
-Matches `_Games` in `obl.obl_train.datasets.dataset`:
+Matches `_Games` in `rl.datasets.dataset`:
 
 | Key | dtype | Shape | Notes |
 |---|---|---|---|

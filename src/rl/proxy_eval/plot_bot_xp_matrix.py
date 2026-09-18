@@ -4,7 +4,7 @@ Parse bot SP/XP log files produced by `make proxy-eval-bot-sp-xp` and
 save + plot the full cross-play matrix.
 
 Usage:
-    python plot_bot_xp_matrix.py [--log-dir RESULTS/bot_sp] [--out-dir RESULTS/bot_sp]
+    uv run python -m rl.proxy_eval.plot_bot_xp_matrix [--log-dir RESULTS/bot_sp] [--out-dir RESULTS/bot_sp]
 """
 
 import argparse

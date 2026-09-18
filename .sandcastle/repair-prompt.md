@@ -32,7 +32,7 @@ Inspect changed entries by Git object mode, not by a hard-coded path. For every 
 1. **Explore** — read the issue, every required <todo-list> item, and every linked PRD or issue needed to understand the specification. Read `AGENTS.md`, `CONTEXT.md` when present, relevant ADRs, the relevant source files and tests, the existing branch history, and the current diff from `{{BASE_BRANCH}}`.
 2. **Plan** — determine the smallest coherent causal changes needed to close every ledger entry for this ticket. Order dependent work, preserve behavior that is already correct, and avoid unrelated cleanup, mass-generated rewrites, or broad architectural replacement unless a criterion requires them.
 3. **Execute** — for each behavioral ledger entry, use the `$tdd` skill through an existing approved public or integration seam: reproduce the exact failure, reuse an existing test when possible, confirm RED for the intended reason, implement the behavior, and confirm GREEN. Treat the issue, linked PRD, and existing tests as the approved behavior list; do not stop for user approval. Do not add test-only production seams or use symbol, name, count, or report-shape assertions to prove semantic behavior. For a standards-only entry, make the required cleanup and run the nearest deterministic check.
-4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q src tests` as the syntax check. Run every permitted validation required by the completion ledger, issue, and linked PRD. Every required check must pass; a failed, skipped, timed-out, or unexecuted check is not passing evidence. Fix every failure before completion. Rerun each exact reproduction, the nearest affected regression tests, and inspect the final diff for regressions and unrelated scope.
+4. **Verify** — follow the repo's `AGENTS.md` test workflow. Prefer the smallest meaningful `uv run pytest ...` scope first. Run `uv run python -m compileall -q src/rl src/hanabi_live src/willflame_interface tests` as the syntax check. Run every permitted validation required by the completion ledger, issue, and linked PRD. Every required check must pass; a failed, skipped, timed-out, or unexecuted check is not passing evidence. Fix every failure before completion. Rerun each exact reproduction, the nearest affected regression tests, and inspect the final diff for regressions and unrelated scope.
 5. **Commit** — commit every implementation change locally, including tests and nested repository changes. Messages **must**:
      - Include the issue number and any PRD reference.
      - Identify the ledger items completed and the validation evidence for them.
@@ -50,12 +50,16 @@ Inspect changed entries by Git object mode, not by a hard-coded path. For every 
 
 ## Test Scope Guardrail
 
-Aggregate HSM test runs are prohibited until the performance and memory work
+Aggregate HSM, profiler, and verifier test runs are prohibited until the performance and memory work
 removes this temporary resource guardrail. This applies to
-`tests/obl/obl_train/conventions/h_group/**`, even when a finding or issue
+`tests/obl/obl_train/conventions/h_group/**`,
+`tests/obl/obl_train/hsm_profiler/**`, `tests/obl/obl_train/hgroup_verifier/**`,
+`tests/rl/conventions/h_group/**`, `tests/rl/hsm_profiler/**`,
+`tests/rl/hgroup_verifier/**`, and legacy profiler/capture files under
+`tests/llm_hanabi/`, even when a finding or issue
 explicitly names that path:
 
-- Run at most one explicitly relevant HSM test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time.
+- Run at most one explicitly relevant HSM, profiler, or verifier test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time.
 - Do not run the whole directory, a glob selecting all of its tests, a loop over every test file, or a broader suite that collects that path.
 - Do not broaden HSM coverage solely because many HSM modules changed.
 
@@ -65,8 +69,7 @@ JAX test nodes, first run:
 
 `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 
-Then run only those explicitly relevant nodes, with no more than one H-Group
-pytest process at a time. Do not broaden H-Group coverage merely because many
+Then run only those explicitly relevant nodes, with only one pytest process at a time. Do not broaden H-Group coverage merely because many
 H-Group modules changed. Do not run performance benchmarks, training jobs, or
 W&B-backed commands.
 

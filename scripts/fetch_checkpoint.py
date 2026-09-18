@@ -26,7 +26,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 SEARCH_ROOT = "/homes/80/shashank"
-OBL_SUFFIX = "src/obl/obl_train"  # relative to project root
+# Checkpoint storage stays in its established location independently of code imports.
+CHECKPOINT_STORAGE_SUFFIX = "src/obl/obl_train"
 DEFAULT_NODES = [
     # "f1",
     # "f2",
@@ -46,7 +47,16 @@ SSH_CONNECT_TIMEOUT = int(os.environ.get("SSH_CONNECT_TIMEOUT", "3"))
 
 
 def ssh_find(node, src_dir):
-    """Return list of matching directories on node, or None on SSH failure."""
+    """Return matching directories on one node, or None on SSH failure.
+
+    Args:
+        node: SSH host alias to search.
+        src_dir: Substring to match within remote output directories.
+
+    Returns:
+        Node and matching paths, or the node and None when SSH fails.
+    """
+    # Search the existing output tree without changing its contents.
     cmd = [
         "ssh",
         "-o", "BatchMode=yes",
@@ -67,7 +77,16 @@ def ssh_find(node, src_dir):
 
 
 def search_all_nodes(src_dir, nodes):
-    """Search all nodes in parallel. Returns list of (node, path) for first match per node."""
+    """Search all nodes in parallel and keep the first match per node.
+
+    Args:
+        src_dir: Substring identifying the requested output directory.
+        nodes: SSH aliases to inspect concurrently.
+
+    Returns:
+        Matching node/path pairs and the nodes whose SSH searches failed.
+    """
+    # Keep completion order and failed-node reporting consistent with the search.
     results = []
     errors = []
 
@@ -83,11 +102,36 @@ def search_all_nodes(src_dir, nodes):
     return results, errors
 
 
+def _project_root(src_path):
+    """Locate the checkout containing an existing or newly generated output.
+
+    Args:
+        src_path: Matched output directory on the remote node.
+
+    Returns:
+        Checkout path before a recognized source or output directory.
+    """
+    # Recognize both code layouts and outputs written from the repository root.
+    for relative_root in (CHECKPOINT_STORAGE_SUFFIX, "src/rl", "outputs"):
+        marker = f"/{relative_root}/"
+        if marker in src_path:
+            return src_path.split(marker)[0]
+    return src_path
+
+
 def run_remote(node, src_path, out_dir, store, dry_run):
-    """SSH into node, sync, then copy src_path → <store>/out_dir."""
-    # Derive project root from the found path: everything before /src/obl/obl_train
-    project_root = src_path.split(f"/{OBL_SUFFIX}/")[0]
-    dest_root = f"{project_root}/{OBL_SUFFIX}/{store}"
+    """SSH into a node, sync, then copy the output into checkpoint storage.
+
+    Args:
+        node: SSH alias containing the selected output.
+        src_path: Existing remote output directory to copy.
+        out_dir: Destination relative to the checkpoint store.
+        store: Established models or pipeline_models storage directory.
+        dry_run: Whether to print the command without executing it.
+    """
+    # Find the active checkout while retaining the established checkpoint destination.
+    project_root = _project_root(src_path)
+    dest_root = f"{project_root}/{CHECKPOINT_STORAGE_SUFFIX}/{store}"
     full_out = f"{dest_root}/{out_dir}"
     sync_mode = "pipeline" if store == "pipeline_models" else "models"
     remote_cmd = " && ".join([
@@ -122,6 +166,12 @@ def run_remote(node, src_path, out_dir, store, dry_run):
 
 
 def parse_args():
+    """Parse the checkpoint search and destination arguments.
+
+    Returns:
+        Parsed command-line arguments.
+    """
+    # Preserve the positional interface and explicit dry-run option.
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("src_dir", help="Substring to search for in outputs/ (e.g. 2026-02-23/10-16-15)")
     parser.add_argument("out_dir", help="Destination subdir, e.g. bc/run1")
@@ -132,6 +182,8 @@ def parse_args():
 
 
 def main():
+    """Find an output directory and copy the selected checkpoint on its node."""
+    # Search configured nodes, report failures, and preserve first-match selection.
     args = parse_args()
     nodes = os.environ.get("NODES", "").split() or DEFAULT_NODES
 

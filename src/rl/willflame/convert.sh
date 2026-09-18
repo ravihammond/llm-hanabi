@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Convert existing will-hanabi-bot JSON replays to .safetensors and validate.
 #
-# Usage (from repo root or willflame/):
-#   bash willflame/convert.sh [options]
+# Usage (from repository root):
+#   bash src/rl/willflame/convert.sh [options]
 #
 # Options:
-#   --input-dir   DIR   Root JSON directory (default: willflame/data/json)
-#   --output      FILE  Output safetensors path (default: willflame/data/bot_games.safetensors)
+#   --input-dir   DIR   Root JSON directory (default: src/obl/obl_train/willflame/data/json)
+#   --output      FILE  Output safetensors path (default: src/obl/obl_train/willflame/data/bot_games.safetensors)
 #   --min-score   N     Drop games with score < N (default: 0)
 #   --max-games   N     Cap number of converted games (default: unlimited)
 #   --validate-n  N     Number of games to replay-validate (default: 200; 0 = skip)
@@ -15,8 +15,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-INPUT_DIR="$SCRIPT_DIR/data/json"
-OUTPUT="$SCRIPT_DIR/data/bot_games.safetensors"
+# Keep existing dataset storage separate from the migrated executable location.
+DATA_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)/src/obl/obl_train/willflame/data"
+
+INPUT_DIR="$DATA_DIR/json"
+OUTPUT="$DATA_DIR/bot_games.safetensors"
 MIN_SCORE=0
 MAX_GAMES=""
 VALIDATE_N=200
@@ -47,7 +50,7 @@ CONVERT_ARGS=(
 )
 [[ -n "$MAX_GAMES" ]] && CONVERT_ARGS+=(--max-games "$MAX_GAMES")
 
-uv run python "$SCRIPT_DIR/convert_bot_games.py" "${CONVERT_ARGS[@]}"
+uv run --project "$SCRIPT_DIR/../../.." python -m rl.willflame.convert_bot_games "${CONVERT_ARGS[@]}"
 
 # ---------------------------------------------------------------------------
 if [[ "$VALIDATE_N" -eq 0 ]]; then
@@ -58,6 +61,6 @@ fi
 
 echo ""
 echo "=== Validating $VALIDATE_N games in JAXmarl ==="
-uv run python "$SCRIPT_DIR/validate_dataset.py" \
+uv run --project "$SCRIPT_DIR/../../.." python -m rl.willflame.validate_dataset \
   --dataset "$OUTPUT" \
   --n       "$VALIDATE_N"

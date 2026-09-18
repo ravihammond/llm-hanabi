@@ -2,10 +2,15 @@ import os
 import boto3
 
 def download_s3_dir(bucket, prefix, local_dir):
+    """Download an S3 prefix while preserving its directory structure.
+
+    Args:
+        bucket: Existing S3 bucket name.
+        prefix: S3 key prefix to download.
+        local_dir: Established local destination directory.
     """
-    Download all objects under an S3 prefix into a local directory,
-    preserving the directory structure.
-    """
+
+    # Walk remote objects and recreate their relative paths under the local directory.
     s3 = boto3.client("s3")
     os.makedirs(local_dir, exist_ok=True)
 
@@ -32,6 +37,7 @@ def download_s3_dir(bucket, prefix, local_dir):
             print(f"Downloading {key} → {local_path}")
             s3.download_file(bucket, key, local_path)
 
+# Storage paths deliberately retain existing artifacts; they are not code imports.
 if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"

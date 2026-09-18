@@ -6,7 +6,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 This is a single-context repo.
 
-For code-oriented domain work, treat `src/obl/obl_train/` as the project source root. Ignore other folders and files under `src/` unless the user explicitly asks you to inspect them.
+For code-oriented domain work, treat `src/rl/` as the project source root. Ignore other folders and files under `src/` unless the user explicitly asks you to inspect them.
 
 ## Before exploring, read these
 
@@ -26,8 +26,7 @@ Expected single-context layout:
 │   ├── 0001-example-decision.md
 │   └── 0002-example-decision.md
 └── src/
-    └── obl/
-        └── obl_train/
+    └── rl/
 ```
 
 ## Use the glossary's vocabulary
