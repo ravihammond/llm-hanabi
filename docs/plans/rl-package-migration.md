@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–11 are complete; Ticket 12 is next.
+Work proceeds strictly in ticket order. Tickets 1–12 are complete; Ticket 13 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–11 are complete.
-Tickets 12–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–12 are complete.
+Tickets 13–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -144,16 +144,16 @@ Tickets 12–15 have not begun.
 
 ### 12. Consolidate the verifier, tests, and approved games
 
-- [ ] Approved filenames, file counts, hashes, formatting, and JSON line numbers remain identical.
-- [ ] Exactly one authoritative approval directory remains.
-- [ ] Both verifier modes preserve the exact baseline diagnostic sequence and failure status.
-- [ ] The established `run_suite(...)` and `compare_value(...)` seams remain available through their new imports.
-- [ ] Directory protection covers implementation, tests, support, and approvals.
-- [ ] All changed or relocated verifier modules, support code, tests, and affected destination-validation code meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Move approved files exactly once, directly from their original directory to tests/rl/hgroup_verifier/approved/games/; do not regenerate approvals, invoke capture, or rewrite retained JSON/binary resources.
-- [ ] In both modes, preserve diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; source-location assertion updates must describe real relocated producers.
-- [ ] Preserve verifier/support test assertions and expected behavior apart from authorized source-location metadata updates; introduce no comparison, replay, or HSM algorithmic optimizations.
-- [ ] After verifier consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Approved filenames, file counts, hashes, formatting, and JSON line numbers remain identical.
+- [x] Exactly one authoritative approval directory remains.
+- [x] Both verifier modes preserve the exact baseline diagnostic sequence and failure status.
+- [x] The established `run_suite(...)` and `compare_value(...)` seams remain available through their new imports.
+- [x] Directory protection covers implementation, tests, support, and approvals.
+- [x] All changed or relocated verifier modules, support code, tests, and affected destination-validation code meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Move approved files exactly once, directly from their original directory to tests/rl/hgroup_verifier/approved/games/; do not regenerate approvals, invoke capture, or rewrite retained JSON/binary resources.
+- [x] In both modes, preserve diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; source-location assertion updates must describe real relocated producers.
+- [x] Preserve verifier/support test assertions and expected behavior apart from authorized source-location metadata updates; introduce no comparison, replay, or HSM algorithmic optimizations.
+- [x] After verifier consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 13. Update supported operations and repository-wide references
 
@@ -468,3 +468,81 @@ each. Catalogue was measured separately. Both commands exited zero. Evidence:
 
 Ticket 11 complete: all eleven criteria verified, 55 targeted cases passed.
 Both fresh agents and their same-ticket follow-ups are finished.
+
+## Ticket 12 verifier consolidation
+
+Ticket 11 committed as 61d5903. Fresh ticket12 agents own verifier source and
+test relocation; root owns the single direct approved-game move, directory
+protections, workflow/size-exemption references, and serialized validation.
+Directory protection entries were added before relocating protected files.
+The current session is unrestricted; configured coverage is not claimed as
+runtime sandbox enforcement, which remains a Ticket 14 gate.
+
+Ticket 12 criterion 7: the sole approved JSON moved by one direct rename from
+its original directory to tests/rl/hgroup_verifier/approved/games. Filename,
+bytes, inode, and SHA-256 were checked before and after; the original games
+directory is absent (its parent retains only ignored Python cache files).
+No intermediate approval location, regeneration, or capture was used. Evidence:
+/tmp/ticket12-approved-direct-move.json.
+
+Ticket 12 criterion 1: the approved inventory still contains exactly one file,
+0-5-28-7-9.json, with 518,189 bytes and 19,039 physical lines. Its SHA-256
+remains 346f1f421dd694b01eac3db7b3955164675837c752f452a0b5b67ad5b122db2c.
+Byte identity preserves formatting and every JSON source line.
+
+Ticket 12 criterion 2: the lightweight verifier package owns the sole approval
+root. Both verifier discovery and profiler destination validation use that exact
+constant; only the final games directory contains approved JSON. Fresh imports
+of the package, verifier seams, and profiler output remain JAX-free.
+
+Ticket 12 criterion 5: configured read-only directory coverage encompasses all
+verifier implementation, tests, support, and approvals. Old/intermediate entries
+remain. Root and approved-directory instructions preserve capture/regeneration
+prohibitions. The approval workflow now links to a real final instruction file.
+This verifies configuration coverage; actual sandbox enforcement remains the
+separate Ticket 14 requirement because this session is unrestricted.
+
+Ticket 12 criterion 4: both public seams import from their canonical command
+and comparison modules. Eleven comparison cases and six verifier error/replay
+cases pass through those existing seams, preserving missing/type/order/error
+behavior. Evidence: /tmp/ticket12-{comparison,error}-tests.log.
+
+Ticket 12 criterion 9: root reran the independent complete source and test
+proofs. All five moved test/support files match after exact import substitution:
+24 named tests, 171 assertions, 48 callables; fixtures, marks, parameters, and
+bindings are preserved. No assertion required source-coordinate changes. All
+five source modules and profiler destination validation preserve executable AST
+after import/root mapping only. Comparator and JSON indexing are byte-identical.
+Size-checker source and tests differ only in the approved-location constant.
+
+Ticket 12 criterion 6: complete changed-size check passes for 438 final-tree
+files against the fixed revision. Complete Google documentation and own-scope
+comment audit covers 320 Python files and 3,260 callables with no gaps; maximum
+file/callable code counts remain 785/50. Six approval size-exemption cases pass
+at the new location; the existing destination guard case also passes without
+running capture. Evidence: /tmp/ticket12-complete-tree-doc-audit.json and
+/tmp/ticket12-{size-exemption,destination}-tests.log.
+
+Ticket 12 criterion 3: installed normal and verbose verifier modes both exit 1
+with the preserved 32 differences (21 ADDED, 11 CHANGED) and zero replay errors.
+Normal output is byte-identical to Ticket 11. Verbose output is byte-identical
+after replacing only the moved approved JSON source filename prefix. Evidence:
+/tmp/ticket12-verifier-{normal,verbose}.log and verbose.diff.
+
+Ticket 12 criterion 8: full output comparison retains every diagnostic value,
+category, order, action context, missing/type representation, and replay status.
+All 32 relocated approved-file references retain their original line/column
+coordinates and identical source lines; profiler producer references are unchanged.
+The existing absent/minified-source test passes through the moved verifier.
+Evidence: /tmp/ticket12-source-location-tests.log and full verifier comparison.
+
+Ticket 12 criterion 10: exact uncontended benchmark completed 54 turns, score 20,
+terminal, with arithmetic mean 18.985 ms and persistent state 5,046 B. Rollout
+selected temporaries were 650,952 B. Subsequent sole memory pytest passed both
+original cases separately from rollout: selected 677,048 B and catalogue
+520,040 B, persistent 5,046 B each. Both commands exited zero. Evidence:
+/tmp/ticket12-final-{benchmark,memory}.log and final-measurements.json.
+
+Ticket 12 complete: all ten criteria verified; 27 targeted test cases passed.
+All 1,271 tests, 5,148 assertions, and 135 retained resource hashes are preserved.
+Both fresh Ticket 12 agents and same-ticket follow-ups are complete.

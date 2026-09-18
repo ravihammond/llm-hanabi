@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from tests.rl.conventions.h_group import (
+from tests.rl.hgroup_verifier import (
     approved_verifier_test_support as cases,
 )
 
@@ -34,7 +34,7 @@ def test_replay_failure_preserves_earlier_mismatches_and_continues(
         tmp_path: Temporary documents standing in for reviewed games.
         monkeypatch: Replace only the shared runtime generation dependency.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # The first boundary differs before a later action makes this game unreplayable.
     calls = cases.install_fake_replay(monkeypatch)
@@ -70,7 +70,7 @@ def test_invalid_expectations_fail_without_skipping_the_next_game(
         monkeypatch: Replace the shared replay dependency only.
         problem: Whether the first file is invalid JSON or lacks its boundary.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # Keep a valid following game so continuation is observable in either case.
     cases.install_fake_replay(monkeypatch)
@@ -103,7 +103,7 @@ def test_verbose_replay_error_explains_failure_and_continues(
         tmp_path: Temporary game files for an operational-error scenario.
         monkeypatch: Replace only the replay generation dependency.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # A valid opening is followed by a deliberate error at the runtime boundary.
     cases.install_fake_replay(monkeypatch)
@@ -130,7 +130,7 @@ def test_trajectories_share_a_runtime_without_creating_or_changing_files(
         tmp_path: Temporary directory holding two independent approved branches.
         monkeypatch: Observe construction through the replay dependency seam.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # Divergent legal histories keep their own expectations and canonical names.
     calls = cases.install_fake_replay(monkeypatch)
@@ -157,7 +157,7 @@ def test_semantic_mismatches_continue_through_later_boundaries_and_games(
         tmp_path: Temporary approved-document directory.
         monkeypatch: Replace only the shared generation dependency.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # The first mismatch must not stop replay before the last approved boundary.
     cases.install_fake_replay(monkeypatch)

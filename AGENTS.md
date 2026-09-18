@@ -44,17 +44,18 @@
 
 The explicitly authorized RL namespace migration may relocate verifier source
 and tests and update their imports and resource locators without changing
-comparison or replay behavior. Intermediate protected locations are
-`src/rl/verify_hgroup.py`, `src/rl/hgroup_{comparison,report,source,verbose}.py`,
-and the `test_approved_*.py` and `approved_verifier_test_support.py` files under
-`tests/rl/conventions/h_group/`. Protections apply at both old and new locations.
-Approved games remain untouched at their original location until their single
-explicitly authorized direct move in Ticket 12. No capture or regeneration is
-permitted. Run `uv run verify-hgroup` after changes under either the old or new
+comparison or replay behavior. The final protected directories are
+`src/rl/hgroup_verifier/` and `tests/rl/hgroup_verifier/`, including support and
+approved games. Protections also remain on old and intermediate locations until
+final isolation. Ticket 12 moves approved games directly to their final location
+once without changing bytes. No capture or regeneration is permitted. Read the
+[approved-game instructions](tests/rl/hgroup_verifier/approved/AGENTS.md).
+Run `uv run verify-hgroup` after changes under either the old or new
 `conventions/h_group/` source root.
 
 - Never create, modify, delete, rename, or regenerate anything under `tests/obl/obl_train/conventions/h_group/approved/`.
 - Never create, modify, delete, rename, or regenerate anything in src/obl/obl_train/verify_hgroup.py or src/obl/obl_train/hgroup_comparison.py.
+- Never create, modify, delete, rename, or regenerate anything under `tests/rl/hgroup_verifier/approved/`.
 - Never run `hsm-profiler --capture-game`. The user captures games manually.
 - Never modify or bypass the protected verifier, comparator, or protections.
 - After any changes to anything inside of src/obl/obl_train/conventions/h_group directory, run `uv run verify-hgroup` and report the result.

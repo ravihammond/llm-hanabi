@@ -4,7 +4,7 @@ from collections import OrderedDict
 import os
 import re
 
-from rl.hgroup_comparison import MISSING, format_value
+from rl.hgroup_verifier.comparison import MISSING, format_value
 
 SEPARATOR = "─" * 72
 CATEGORY_COLORS = {"ADDED": "33", "REMOVED": "31", "CHANGED": "36", "TYPE": "35"}

@@ -4,12 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .terminal import present
+from rl.hgroup_verifier import APPROVED_DIRECTORY
 
-APPROVED_DIRECTORY = (
-    Path(__file__).resolve().parents[3]
-    / "tests/obl/obl_train/conventions/h_group/approved"
-)
+from .terminal import present
 
 
 def validate_capture_destination(destination: str | Path) -> Path:

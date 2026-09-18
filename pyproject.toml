@@ -60,7 +60,7 @@ packages = ["src/rl", "src/hanabi_live", "src/llm_hanabi", "src/rejax", "src/obl
 [project.scripts]
 hanabi-live = "hanabi_live.entrypoint:main"
 hsm-profiler = "rl.hsm_profiler.command:main"
-verify-hgroup = "rl.verify_hgroup:main"
+verify-hgroup = "rl.hgroup_verifier.command:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true

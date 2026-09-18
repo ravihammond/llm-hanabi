@@ -9,7 +9,7 @@ def test_differences_expose_categories_and_unambiguous_json_pointers():
     """Navigate unusual keys without confusing array positions with action IDs."""
 
     # Compare unusual object keys and inspect category labels and escaped JSON pointers.
-    from rl.hgroup_comparison import compare_value
+    from rl.hgroup_verifier.comparison import compare_value
 
     expected = {"a.b/~": [{"null": None, "old": [], "typed": False}]}
     actual = {"a.b/~": [{"null": False, "new": [], "typed": 0}]}
@@ -27,7 +27,7 @@ def test_differences_expose_categories_and_unambiguous_json_pointers():
 
 def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> None:
     """Keep false distinct from zero and count one changed meaning as one field."""
-    from rl.hgroup_comparison import (
+    from rl.hgroup_verifier.comparison import (
         Mismatch,
         compare_value,
     )
@@ -48,7 +48,7 @@ def test_comparison_distinguishes_boolean_facts_and_whole_identity_sets() -> Non
 
 def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
     """Report every missing field or record without supplying semantic defaults."""
-    from rl.hgroup_comparison import (
+    from rl.hgroup_verifier.comparison import (
         MISSING,
         Mismatch,
         compare_value,
@@ -69,7 +69,7 @@ def test_comparison_preserves_missing_extra_and_absent_record_details() -> None:
 
 def test_comparison_preserves_record_order_and_nested_field_paths() -> None:
     """Identify fields in reordered boundaries instead of comparing them as sets."""
-    from rl.hgroup_comparison import (
+    from rl.hgroup_verifier.comparison import (
         Mismatch,
         compare_value,
     )
@@ -107,7 +107,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
         expected: Approved scalar or list whose exact kind and order matter.
         actual: Changed value that must not be coerced or partially accepted.
     """
-    from rl.hgroup_comparison import compare_value
+    from rl.hgroup_verifier.comparison import compare_value
 
     # Preserve the original values in the diagnostic instead of normalizing them.
     differences = list(compare_value(expected, actual, "field"))
@@ -119,7 +119,7 @@ def test_comparison_keeps_types_and_order_in_scalar_fields(expected, actual) -> 
 
 def test_comparison_leaves_equal_values_unchanged_and_formats_absence() -> None:
     """Ignore dictionary insertion order while keeping input values intact."""
-    from rl.hgroup_comparison import (
+    from rl.hgroup_verifier.comparison import (
         MISSING,
         compare_value,
         format_value,

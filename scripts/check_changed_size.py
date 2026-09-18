@@ -20,7 +20,7 @@ from pathlib import Path
 FILE_LINE_LIMIT = 1000
 CODE_FILE_LINE_LIMIT = 800
 APPROVED_GAMES_DIRECTORY = Path(
-    "tests/obl/obl_train/conventions/h_group/approved/games"
+    "tests/rl/hgroup_verifier/approved/games"
 )
 CALLABLE_LINE_LIMIT = 50
 EXECUTABLE_LINE_LIMIT = 500

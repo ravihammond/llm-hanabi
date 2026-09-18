@@ -10,20 +10,17 @@ from pathlib import Path
 import sys
 import traceback
 from typing import Any, TextIO
-from rl import hgroup_report
-from rl.hgroup_source import JsonSource
-from rl.hgroup_verbose import print_verbose
+from rl.hgroup_verifier import APPROVED_DIRECTORY, report as hgroup_report
+from rl.hgroup_verifier.source import JsonSource
+from rl.hgroup_verifier.verbose import print_verbose
 
-from rl.hgroup_comparison import (
+from rl.hgroup_verifier.comparison import (
     MISSING,
     Mismatch,
     compare_value,
 )
 
-GAMES_DIRECTORY = (
-    Path(__file__).resolve().parents[2]
-    / "tests/obl/obl_train/conventions/h_group/approved/games"
-)
+GAMES_DIRECTORY = APPROVED_DIRECTORY / "games"
 
 
 @dataclass
@@ -341,7 +338,7 @@ def _print_error(result: GameResult, verbose: bool, stream: TextIO) -> None:
         if result.completed is not None and not any(
             item.boundary == result.completed for item in result.differences
         ):
-            from rl.hgroup_verbose import history, reproduction
+            from rl.hgroup_verifier.verbose import history, reproduction
 
             history(result, result.completed, stream)
             reproduction(result, result.completed, stream)

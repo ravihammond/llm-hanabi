@@ -246,7 +246,7 @@ def install_fake_replay(monkeypatch) -> list[tuple[int, int]]:
     Returns:
         Recorded runtime constructions for checking reuse across trajectories.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # Only generation is controlled; discovery, comparison and reporting remain real.
     calls = []

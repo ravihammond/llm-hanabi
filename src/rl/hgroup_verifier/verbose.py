@@ -4,8 +4,8 @@ import inspect
 import json
 from pathlib import Path
 
-from rl.hgroup_comparison import MISSING, is_scalar_list
-from rl import hgroup_report as report
+from rl.hgroup_verifier.comparison import MISSING, is_scalar_list
+from rl.hgroup_verifier import report
 
 
 def heading(title: str, stream) -> None:

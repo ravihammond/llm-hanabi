@@ -68,7 +68,7 @@ def approved_example():
 
     # Load the committed approval through the verifier’s locator without writing to its
     # directory.
-    from rl.verify_hgroup import GAMES_DIRECTORY
+    from rl.hgroup_verifier.command import GAMES_DIRECTORY
 
     return json.loads((GAMES_DIRECTORY / "0-5-28-7-9.json").read_text())
 
@@ -83,7 +83,7 @@ def test_default_report_names_actions_and_preserves_every_difference(capsys):
 
     # Run the real comparison and inspect its complete counts, action context, and
     # plain-text details.
-    from rl.verify_hgroup import GAMES_DIRECTORY, run_suite
+    from rl.hgroup_verifier.command import GAMES_DIRECTORY, run_suite
 
     output = io.StringIO()
     assert run_suite(GAMES_DIRECTORY, stream=output) == 1
@@ -124,7 +124,7 @@ def test_verbose_report_links_literal_assertions_to_profiler_context():
 
     # Render the real verbose comparison and check literal source coordinates beside
     # replay context.
-    from rl.verify_hgroup import GAMES_DIRECTORY, run_suite
+    from rl.hgroup_verifier.command import GAMES_DIRECTORY, run_suite
 
     output = io.StringIO()
     assert run_suite(GAMES_DIRECTORY, verbose=True, stream=output) == 1
@@ -170,7 +170,7 @@ def test_selected_step_uses_approved_catalogue_location(tmp_path, monkeypatch):
 
     # Change one in-memory catalogue verdict, then check the selected step points back
     # to that source entry.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     document = approved_example()
     document["actions"] = [28]
@@ -205,7 +205,7 @@ def test_selected_action_id_is_distinct_from_its_reordered_approved_index(
 
     # Reorder the in-memory catalogue and confirm action identity remains separate from
     # array position.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     document = approved_example()
     document["actions"] = [28]
@@ -241,7 +241,7 @@ def test_play_candidate_identifies_its_owner_slot_and_stable_card(
 
     # Change the candidate’s in-memory value and inspect its owner, current slot, and
     # stable card references.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     document = approved_example()
     document["actions"] = []
@@ -270,7 +270,7 @@ def test_beliefs_and_ordered_decks_keep_literal_values_and_source_coordinates(
 
     # Alter the in-memory belief and deck values, then require their literal values and
     # coordinates in the report.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     document = approved_example()
     document["actions"] = []
@@ -316,7 +316,7 @@ def test_normal_output_preserves_the_end_of_a_changed_deck(tmp_path, monkeypatch
         tmp_path: Isolated approved-data stand-in.
         monkeypatch: Supply the read-only corpus at the filesystem boundary.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # A long deck mismatch must not hide the last reviewed identity behind ellipses.
     document = approved_example()
@@ -342,7 +342,7 @@ def test_replay_error_preserves_mismatches_and_continues_to_a_passing_game(
         tmp_path: Isolated fixture corpus with a failing and a healthy game.
         monkeypatch: Supply the read-only corpus at the filesystem boundary.
     """
-    from rl import verify_hgroup as verify
+    from rl.hgroup_verifier import command as verify
 
     # Keep a visible belief difference before a later illegal recorded move.
     document = approved_example()
@@ -398,7 +398,7 @@ def test_terminal_categories_and_no_color_keep_the_same_differences(
 
     # Render through the terminal and no-color paths while retaining the same
     # categorized differences.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     document = approved_example()
     document["actions"] = []
@@ -448,7 +448,7 @@ def test_absent_records_and_minified_sources_have_honest_small_locations(
 
     # Compare virtual missing and compact records, then check that reported locations
     # stay within their real source.
-    from rl.verify_hgroup import run_suite
+    from rl.hgroup_verifier.command import run_suite
 
     parent_line = _supply_absent_and_minified_records(tmp_path, monkeypatch)
     output = io.StringIO()

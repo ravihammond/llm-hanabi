@@ -530,7 +530,7 @@ def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(
         repository,
-        "tests/obl/obl_train/conventions/h_group/approved/games/0-2.json",
+        "tests/rl/hgroup_verifier/approved/games/0-2.json",
         "[\n" + "  0,\n" * 1000 + "  0\n]\n",
     )
 
@@ -544,9 +544,9 @@ def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -
     "relative",
     [
         "data/0-2.json",
-        "tests/obl/obl_train/conventions/h_group/approved/0-2.json",
-        "tests/obl/obl_train/conventions/h_group/approved/games/nested/0-2.json",
-        "tests/obl/obl_train/conventions/h_group/approved/games/helper.py",
+        "tests/rl/hgroup_verifier/approved/0-2.json",
+        "tests/rl/hgroup_verifier/approved/games/nested/0-2.json",
+        "tests/rl/hgroup_verifier/approved/games/helper.py",
     ],
 )
 def test_approved_data_exemption_does_not_extend_to_other_files(
@@ -584,7 +584,7 @@ def test_approved_game_json_still_rejects_disguised_executable_content(
     """
     # A game-data suffix cannot hide executable syntax behind the size exemption.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
-    relative = "tests/obl/obl_train/conventions/h_group/approved/games/0-2.json"
+    relative = "tests/rl/hgroup_verifier/approved/games/0-2.json"
     _write(
         repository,
         relative,

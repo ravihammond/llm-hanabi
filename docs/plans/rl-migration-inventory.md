@@ -531,3 +531,47 @@ The external move manifest is `/tmp/ticket11-test-move-manifest.json`;
 and `/tmp/ticket11_test_bindings.py` checks for newly unresolved global names.
 The resulting proof is `/tmp/ticket11-test-preservation-proof.json`. Runtime
 validation remains separately recorded in the master checklist evidence.
+
+## Ticket 12 verifier test consolidation
+
+The four verifier test modules and `approved_verifier_test_support.py` move
+from `tests/rl/conventions/h_group` directly into `tests/rl/hgroup_verifier`.
+Their 24 named tests (30 cases after existing parametrization), 171 assertions,
+and 48 callables remain intact. The source imports now resolve to
+`rl.hgroup_verifier.command` and `rl.hgroup_verifier.comparison`; shared test
+support imports resolve within the protected verifier test directory.
+
+Every moved file is byte-identical to Ticket 11 after those explicit import
+substitutions. Full-module AST comparison preserves all fixtures, decorators,
+parameter values, signatures, executable bodies, literal expected values, and
+assertions. Static global-binding inspection finds no unresolved names before
+or after the move. No source-location assertion needs adjustment: the existing
+`profiler/snapshot.py:` suffix still describes the actual producer moved in
+Ticket 11, and approved JSON filename and line-number assertions stay exact.
+
+The files contain at most 325 code lines; their callables contain at most 41.
+Every callable retains its Google-style documentation, applicable argument and
+return sections, and a narrative comment in its own scope. No approved files
+are created or modified by this test relocation; the separately authorized
+single direct approval move is coordinated by the root agent.
+
+External evidence: `/tmp/ticket12-verifier-test-moves.json`,
+`/tmp/ticket12-verifier-test-replacements.json`, and
+`/tmp/ticket12-verifier-test-proof.json`. The read-only static verification
+command is `uv run python /tmp/ticket12_verify_test_moves.py`. Runtime results
+are recorded separately in the master checklist evidence.
+
+The final independent Ticket 12 audit also accounts for all 206 test/support
+files: 1,271 named tests, 5,148 assertions, and 1,824 top-level definitions are
+unchanged from Ticket 11 after authorized import and size-check locator changes.
+All 135 retained resources remain byte-identical to both Ticket 11 and Ticket
+1's fixed baseline. Exactly one authoritative approved JSON remains at its final
+path, with its original 518,189 bytes, 19,039 lines, and SHA-256 unchanged.
+The direct-move journal records preservation of its inode during the rename;
+the old games directory is absent.
+
+`/tmp/ticket12-independent-inventory-proof.json` records these comparisons,
+source-producer coordinates, the repaired workflow link, and preservation of
+all previously configured protection entries. It distinguishes configured
+read protection from actual sandbox enforcement, which this static audit does
+not claim. Rerun with `uv run python /tmp/ticket12_inventory_audit.py`.

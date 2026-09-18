@@ -25,3 +25,7 @@
 "tests/rl/conventions/h_group/test_approved_verifier_errors.py" = "read"
 "tests/rl/conventions/h_group/test_approved_verifier_output.py" = "read"
 "tests/rl/conventions/h_group/approved_verifier_test_support.py" = "read"
+
+# Protect the final verifier implementation and all tests, support, and approvals.
+"src/rl/hgroup_verifier" = "read"
+"tests/rl/hgroup_verifier" = "read"
