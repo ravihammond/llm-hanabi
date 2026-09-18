@@ -19,16 +19,11 @@ import os
 import re
 import time
 from rl.networks import ActorCritic
-from rl.utils import (
-    batchify,
-    unbatchify,
-    save_model_checkpoint,
-    get_cross_play_scores,
-    plot_xp_matrix,
-    generate_action_plots,
-    log_convention_metrics,
-    log_global_metrics,
-)
+from rl.rollout import batchify, unbatchify
+from rl.checkpoint_storage import save_model_checkpoint
+from rl.cross_play import get_cross_play_scores
+from rl.evaluation_plots import plot_xp_matrix, generate_action_plots
+from rl.training_metrics import log_convention_metrics, log_global_metrics
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from rl.conventions.base import BaseConventionRewardWrapper

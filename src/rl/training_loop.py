@@ -19,7 +19,7 @@ from .training_evaluation import (
 )
 from .training_types import TrainingContext
 from .training_update import update_agents
-from .utils import save_model_checkpoint
+from rl.checkpoint_storage import save_model_checkpoint
 
 
 def _save_checkpoints(

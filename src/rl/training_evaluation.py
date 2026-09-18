@@ -10,12 +10,9 @@ import jax
 import wandb
 
 from .training_types import TrainingContext
-from .utils import (
-    evaluate_belief_models,
-    generate_action_plots,
-    get_cross_play_scores,
-    plot_xp_matrix,
-)
+from rl.belief_evaluation import evaluate_belief_models
+from rl.evaluation_plots import generate_action_plots, plot_xp_matrix
+from rl.cross_play import get_cross_play_scores
 
 
 class DeviceProjection(NamedTuple):

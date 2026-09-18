@@ -5,7 +5,7 @@ import numpy as np
 
 from rl import eval_folder
 from rl import hanabi_render
-from rl import utils as eval_utils
+from rl import game_render as eval_utils
 
 
 from .evaluation_test_support import (

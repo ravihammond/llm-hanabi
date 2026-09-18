@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–13 are complete; Ticket 14 is next.
+Work proceeds strictly in ticket order. Tickets 1–14 are complete; Ticket 15 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–13 are complete.
-Tickets 14–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–14 are complete.
+Ticket 15 has not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -171,18 +171,18 @@ Tickets 14–15 have not begun.
 
 ### 14. Retire obsolete code and enforce final package isolation
 
-- [ ] The entire original `ah2ac2/` source tree and its exclusively owned tests are removed; no replacement `rl.ah2ac2` package or compatibility shim exists.
-- [ ] Fresh normal installations cannot import the retired namespaces.
-- [ ] Wheel and source-distribution contents exclude legacy source.
-- [ ] `uv sync` succeeds; any required lock refresh uses `uv lock`, never manual editing.
-- [ ] Existing capture-command prohibitions remain.
-- [ ] The actual sandbox profile enforces legacy read denial and verifier/test/data write protection.
-- [ ] Packaging exclusion is not mistaken for a security boundary; filesystem denial supplies that protection.
-- [ ] All changed or relocated retained code and tests after deletion and compatibility cleanup meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Deletion and compatibility cleanup preserve retained algorithms, numerical expressions, RNG order, JAX transformations, shapes, dtypes, recurrent state, Flax names, and checkpoint formats; introduce no algorithmic optimizations.
-- [ ] Only explicitly retired tests disappear; preserve retained assertions, expected behavior, and selected-action/catalogue memory cases. Retained JSON, corpora, approved games, and binary assets remain byte-identical in the installed resources; do not move approvals again or regenerate them.
-- [ ] The installed verifier entry point preserves both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may differ.
-- [ ] After packaging and isolation changes, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] The entire original `ah2ac2/` source tree and its exclusively owned tests are removed; no replacement `rl.ah2ac2` package or compatibility shim exists.
+- [x] Fresh normal installations cannot import the retired namespaces.
+- [x] Wheel and source-distribution contents exclude legacy source.
+- [x] `uv sync` succeeds; any required lock refresh uses `uv lock`, never manual editing.
+- [x] Existing capture-command prohibitions remain.
+- [x] The actual sandbox profile enforces legacy read denial and verifier/test/data write protection.
+- [x] Packaging exclusion is not mistaken for a security boundary; filesystem denial supplies that protection.
+- [x] All changed or relocated retained code and tests after deletion and compatibility cleanup meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Deletion and compatibility cleanup preserve retained algorithms, numerical expressions, RNG order, JAX transformations, shapes, dtypes, recurrent state, Flax names, and checkpoint formats; introduce no algorithmic optimizations.
+- [x] Only explicitly retired tests disappear; preserve retained assertions, expected behavior, and selected-action/catalogue memory cases. Retained JSON, corpora, approved games, and binary assets remain byte-identical in the installed resources; do not move approvals again or regenerate them.
+- [x] The installed verifier entry point preserves both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may differ.
+- [x] After packaging and isolation changes, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 15. Validate the complete installed refactor
 
@@ -643,3 +643,78 @@ each. Catalogue was measured separately; both commands exited zero. Evidence:
 Ticket 13 complete: all eleven criteria verified. The three documented original
 Sandcastle tooling failures remain unchanged; required affected checks passed.
 All Ticket 13 agents and same-ticket follow-ups finished before Ticket 14.
+
+## Ticket 14 retirement and isolation
+
+Ticket 13 committed as 03b36b1. Fresh ticket14_retire_obsolete and
+ticket14_packaging agents own explicit retirement and packaging scope. Root
+owns remaining compatibility/bootstrap cleanup, actual protection verification,
+resource/test inventory integration, and serialized runtime checks.
+
+## Ticket 14 evidence
+
+Fresh ticket14_packaging and ticket14_retire_obsolete agents completed their
+independent scopes. The retirement manifest records 201 removed tracked files
+and 255 obsolete bytecode files. It removes 193 explicitly retired tests and
+640 assertions, preserving 1,078 tests and 4,508 assertions. All nine existing
+storage artifacts remain untouched. The frozen LLM directory was snapshotted
+before read denial; it is retained without modification. The 414 separately
+confirmed user deletions remain outside the ticket's staged changes.
+
+The temporary rl.utils forwarder is removed. Eight retained source modules now
+import their existing canonical owners; independent AST comparison preserves
+all executable bodies. Another 218 supported modules remain byte-identical.
+Render/cross-play test aliases and tracking mocks name their actual owners;
+all 111 affected assertions remain. Bootstrap changes only remove legacy LLM
+source-path injection. Twenty-three focused tests and the existing HSM-free
+consumer-import test pass. Capture rules, safeguards, and memory tests remain
+byte-identical. Evidence: /tmp/ticket14-independent-cleanup-proof.json,
+/tmp/ticket14-retirement-proof.json, /tmp/ticket14-utils-cleanup-proof.json,
+/tmp/ticket14-focused-tests.log, /tmp/ticket14-import-boundary-test.log.
+
+Exact editable mappings expose only rl, hanabi_live, and willflame_interface.
+Hatch's editable loader needs editables; declaring its existing backend
+requirement explicitly makes uv's locked environment install it reliably.
+uv lock and uv sync succeed. All existing package versions remain unchanged;
+uv also normalizes redundant dependency markers when refreshing its lock.
+Fresh wheel and editable environments installed the locked runtime dependencies
+and passed discovery checks outside the checkout, without path injection.
+Neither exposes obl, llm_hanabi, rejax, or ah2ac2. Evidence:
+/tmp/ticket14-{wheel,editable}-discovery.json and install logs.
+
+The actual local Codex standard profile denied all 16 attempted protected
+operations, including frozen-source reads and write-open attempts for verifier
+implementation, tests, support, and approved JSON. No protected contents were
+written. Both distributions then built inside that profile with legacy reads
+denied. The wheel contains 105 retained resources and the sdist contains 122;
+all baseline bytes match, with 13 explicitly retired resources excluded.
+All 339 installed package files match the wheel. Packaging controls discovery;
+filesystem denial supplies access protection. The outer refactoring session
+remains unrestricted. Evidence: /tmp/ticket14-sandbox-probe.log,
+/tmp/ticket14-build.log, /tmp/ticket14-{wheel,sdist}-check.json, and
+/tmp/ticket14-installed-resource-proof.json.
+
+Both installed verifier modes return baseline exit 1 with 32 differences
+(21 added, 11 changed) and zero replay errors. Outputs are byte-identical to
+Ticket 12, which already verified the permitted source-location changes
+against the fixed original baseline. Approved JSON retains SHA256
+346f1f421dd694b01eac3db7b3955164675837c752f452a0b5b67ad5b122db2c.
+Evidence: /tmp/ticket14-verifier-{normal,verbose}.log.
+
+The exact uncontended seed-9 benchmark completed all 54 turns with arithmetic
+mean 18.841 ms, score 20, and terminal state. Persistent state is 5,046 bytes.
+The existing selected-action and catalogue memory cases both pass separately
+from rollout timing: 677,048 and 520,040 temporary bytes respectively.
+Evidence: /tmp/ticket14-final-{benchmark,memory}.log and
+/tmp/ticket14-final-measurements.json. No concurrent pytest or heavy validation
+ran during these measurements.
+
+The user explicitly approved the root generated uv.lock file-line exception.
+The checker applies it only to that exact non-executable path; all other limits
+remain unchanged. A public CLI regression adds five cases: root lock accepted,
+nested lock, another lock, ordinary text, and executable root lock rejected.
+The root-lock case failed before implementation; all 29 checker cases now pass.
+The complete changed-tree check passes for 460 files against the fixed starting
+revision. The code audit covers 327 Python files and 3,303 callables, with maxima
+785 and 50 code lines and no Google-docstring or own-scope-comment gaps.
+Evidence: /tmp/ticket14-lock-exception-{red,green}.log and the final style audit.

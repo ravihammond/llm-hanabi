@@ -79,7 +79,8 @@ Run `uv run verify-hgroup` after changes under either the old or new
 - Every added, modified, or renamed code file must contain at most 800 code
   lines, and every Python callable in those files at most 50 code lines.
   Blank lines, comments, and docstrings do not count. Other text files retain
-  the 1,000-physical-line limit. Approved game JSON is exempt from line limits.
+  the 1,000-physical-line limit. Approved game JSON and the root generated
+  `uv.lock` are exempt from file-line limits; refresh the lock only through uv.
 
 ## Scope of this file
 

@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 import distrax
-from rl.utils import log_convention_metrics, log_global_metrics
+from rl.training_metrics import log_convention_metrics, log_global_metrics
 from rl.constraints.adaptive import (
     compute_training_cost_advantages,
     normalize_and_combine_actor_advantages,

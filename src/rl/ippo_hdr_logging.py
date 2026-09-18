@@ -4,12 +4,9 @@ import jax
 import jax.numpy as jnp
 import wandb
 import time
-from rl.utils import (
-    save_model_checkpoint,
-    get_cross_play_scores,
-    plot_xp_matrix,
-    generate_action_plots,
-)
+from rl.checkpoint_storage import save_model_checkpoint
+from rl.cross_play import get_cross_play_scores
+from rl.evaluation_plots import plot_xp_matrix, generate_action_plots
 
 
 def build_evaluation_logger(actor_critic_params, config, dict_to_log, update_steps):

@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 import distrax
-from rl.utils import batchify, unbatchify
+from rl.rollout import batchify, unbatchify
 from rl.constraints.adaptive import controller_rollout_lambda
 from functools import partial
 

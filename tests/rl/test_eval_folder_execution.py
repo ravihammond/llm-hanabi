@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from rl import eval_folder
-from rl import utils as eval_utils
+from rl import cross_play as eval_utils
 
 
 from .evaluation_test_support import (

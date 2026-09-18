@@ -520,6 +520,43 @@ def test_check_requires_a_revision_and_includes_untracked_final_tree_files(
     assert "notes/untracked.txt: file has 1001 lines (limit 1000)" in completed.stderr
 
 
+@pytest.mark.parametrize(
+    "relative, executable, expected_status",
+    [
+        ("uv.lock", False, 0),
+        ("nested/uv.lock", False, 1),
+        ("other.lock", False, 1),
+        ("notes.txt", False, 1),
+        ("uv.lock", True, 1),
+    ],
+)
+def test_generated_lock_exception_is_limited_to_root_data(
+    tmp_path: Path, relative: str, executable: bool, expected_status: int
+) -> None:
+    """Exempt the generated root lock while retaining other file-size gates.
+
+    Args:
+        tmp_path: Isolated temporary directory for the checker repository.
+        relative: File location exercising the exception's exact scope.
+        executable: Whether the file contains an executable shell script.
+        expected_status: Required exit status from the public checker command.
+    """
+    # A generated lock may grow, but similar names and executable files may not.
+    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
+    source = (
+        "#!/bin/sh\n" + "echo value\n" * 1001
+        if executable
+        else '[[package]]\nname = "fixture"\n' * 501
+    )
+    _write(repository, relative, source)
+
+    # Observe the same command used to enforce the complete changed tree.
+    completed = _run_check(repository, base)
+    assert completed.returncode == expected_status, completed.stderr
+    if expected_status:
+        assert f"{relative}: file has " in completed.stderr
+
+
 def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -> None:
     """Allow readable approved game data to exceed the code-file size limit.
 

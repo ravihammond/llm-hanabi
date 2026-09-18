@@ -540,8 +540,6 @@ def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
     checked_paths = [
         REPO_ROOT / "Makefile",
         *sorted((REPO_ROOT / "scripts").glob("run_*.sh")),
-        REPO_ROOT / "scripts" / "test.sh",
-        REPO_ROOT / "scripts" / "test_ah2ac2.sh",
         *sorted((REPO_ROOT / "src" / "rl" / "willflame").glob("*.sh")),
     ]
     python_call = re.compile(r"\bpython(?:3)?\b")

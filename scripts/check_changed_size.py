@@ -593,8 +593,9 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
         approved_game_data = (
             path.parent == APPROVED_GAMES_DIRECTORY and path.suffix == ".json"
         )
-        # Reviewed JSON is data; its exemption changes only the file-line gate.
-        if lines > limit and not approved_game_data:
+        # Generated lock data and reviewed JSON are exempt only from file length.
+        generated_lock_data = path == Path("uv.lock") and not executable
+        if lines > limit and not (approved_game_data or generated_lock_data):
             failures.append(f"{entry.path}: file has {lines} {unit} (limit {limit})")
         classification_failure = _classification_failure(entry)
         if classification_failure:

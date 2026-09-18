@@ -20,7 +20,7 @@ from .networks import sample_hand_from_belief_learned
 from .production_step import ProductionStepControl
 from .rollout import batchify, unbatchify
 from .training_types import CollectedTrajectory, TrainingContext, TrainingTrajectory
-from .utils import log_convention_metrics, log_global_metrics
+from rl.training_metrics import log_convention_metrics, log_global_metrics
 
 
 def _env_step(

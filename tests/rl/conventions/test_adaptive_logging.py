@@ -4,7 +4,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 
-from rl.utils import log_convention_metrics, log_global_metrics
+from rl.training_metrics import log_convention_metrics, log_global_metrics
 
 
 def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
@@ -15,7 +15,7 @@ def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.utils.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("rl.training_metrics.wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(1.0),
@@ -55,7 +55,7 @@ def test_global_metrics_logs_pid_controller_internals(monkeypatch) -> None:
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.utils.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("rl.training_metrics.wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(1.0),
@@ -97,7 +97,7 @@ def test_global_metrics_logs_clear_resolved_convention_rates(monkeypatch) -> Non
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.utils.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("rl.training_metrics.wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(1.0),
@@ -132,7 +132,7 @@ def test_global_metrics_prefers_explicit_episode_return_metrics(monkeypatch) -> 
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.utils.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("rl.training_metrics.wandb.log", logged_payloads.append)
 
     metric = {
         "returned_episode_returns": jnp.asarray(0.0),
@@ -163,7 +163,7 @@ def test_convention_metrics_use_names_and_state_rates(monkeypatch) -> None:
 
     # Record the logging payload, submit the fixed metrics, and check the emitted names and values.
     logged_payloads = []
-    monkeypatch.setattr("rl.utils.wandb.log", logged_payloads.append)
+    monkeypatch.setattr("rl.training_metrics.wandb.log", logged_payloads.append)
 
     info = {
         "convention_applies": jnp.array([[True, False], [True, False]]),

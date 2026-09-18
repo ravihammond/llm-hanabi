@@ -7,6 +7,8 @@ license = {file = "LICENSE"}
 authors = [{name = "Ravi Hammond", email = "ravihammond@gmail.com"}]
 requires-python = ">=3.10"
 dependencies = [
+    # Exact editable imports need this in uv's locked runtime environment.
+    "editables~=0.3",
     "jax==0.4.33",
     "jaxlib==0.4.33",
     "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@hanabi-seat-order-v1",
@@ -54,8 +56,15 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+dev-mode-exact = true
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/rl", "src/hanabi_live", "src/llm_hanabi", "src/rejax", "src/obl", "src/willflame_interface"]
+packages = ["src/rl", "src/hanabi_live", "src/willflame_interface"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/src/llm_hanabi", "/src/obl", "/src/rejax"]
+skip-excluded-dirs = true
 
 [project.scripts]
 hanabi-live = "hanabi_live.entrypoint:main"

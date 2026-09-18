@@ -60,3 +60,18 @@ uv run python -m compileall -q src/rl src/hanabi_live src/willflame_interface te
 Approved games remain immutable during validation. Do not regenerate approvals
 or invoke capture. Verifier failures are reported as observed; the existing
 migration baseline contains 32 differences and exit status 1 in both modes.
+
+## Package isolation and filesystem protection
+
+Normal and exact editable installations expose only `rl`, `hanabi_live`, and
+`willflame_interface`. Frozen `src/llm_hanabi` remains in the checkout but is
+excluded from distributions. Package exclusion controls imports; it does not
+prevent filesystem access.
+
+The `standard` Codex permission profile denies reads of frozen LLM source and
+protects the complete verifier source and test directories from writes, including
+support code and approved data. Select that profile when running sandboxed work.
+Ticket 14 verified these rules in an actual `codex sandbox -P standard` child
+process using read and write-open probes that never wrote protected contents.
+The outer refactoring session has unrestricted filesystem access; this check
+does not claim that changing repository configuration retroactively restricts it.

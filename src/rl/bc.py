@@ -23,7 +23,7 @@ from rl.networks import ActorCritic
 from rl.datasets.dataset import HanabiLiveGamesDataset
 from rl.datasets.dataloader import HanabiLiveGamesDataloader
 from rl.datasets.trajectory import make_trajectory_batcher, transform_trajectory_batch
-from rl.utils import get_cross_play_scores
+from rl.cross_play import get_cross_play_scores
 
 
 # ---------------------------------------------------------------------------
