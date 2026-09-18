@@ -339,3 +339,20 @@ without sys.path injection; all 44 existing top-level definitions across the fou
 relevant test files retain their executable assertions and decorators. All 80
 proxy/pipeline resources, including five safetensors checkpoints and three NumPy
 latents, remain byte-identical to the fixed baseline. No excluded trainer ran.
+
+## Ticket 6 dataset and conversion preparation
+
+Moved the retained dataset and dataloader from ah2ac2/datasets to canonical
+obl.obl_train.datasets owners. Extracted only the six required trajectory
+definitions from the retired trainer into datasets/trajectory.py; retained
+bc.py now imports these modules explicitly. The original dataset paths are
+absent and no compatibility shim exists. Whole-tree AH2AC2 retirement remains
+Ticket 14; its trainer implementations were not repaired or executed.
+
+No existing direct dataset, shared-trajectory, cloning, conversion, or plotting
+tests were found at the fixed baseline or Ticket 5. No tests were deleted,
+relocated, or rewritten in Ticket 6. All 188 tracked Python test/support files
+remain byte-identical to Ticket 5, including the existing indirect shell-launcher
+test, which passed. All 121 retained JSON/YAML/binary resources beneath RL source
+and tests remain byte-identical to the fixed baseline. External synthetic data
+and original/current reference captures provide dataset and command evidence.

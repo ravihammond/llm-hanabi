@@ -1,10 +1,13 @@
-import jax
-import jax.numpy as jnp
-import chex
+"""Iterate over recorded games with the existing batch and shuffle ordering."""
 
 from collections.abc import Iterator
 from typing import Optional
-from ah2ac2.datasets.dataset import HanabiLiveGamesDataset, _Games
+
+import chex
+import jax
+import jax.numpy as jnp
+
+from obl.obl_train.datasets.dataset import HanabiLiveGamesDataset, _Games
 
 
 class HanabiLiveGamesDataloader:
@@ -25,8 +28,11 @@ class HanabiLiveGamesDataloader:
 
         Args:
             dataset (HanabiLiveGamesDataset): The dataset to load data from.
-            batch_size (Optional[int]): The number of games per batch. If None, the entire dataset is treated as one batch.
-            shuffle_key (Optional[chex.PRNGKey]): Key used for shuffling the dataset during iteration. If not provided, the dataset is not shuffled.
+            batch_size: Games per batch; None yields the entire dataset at once.
+            shuffle_key: Optional key for shuffling indices on each iteration.
+
+        Returns:
+            None.
         """
         self.dataset = dataset
         self.batch_size = batch_size if batch_size is not None else len(dataset)
@@ -39,6 +45,7 @@ class HanabiLiveGamesDataloader:
         Returns:
             _BatchIter: An iterator that yields batches of game data.
         """
+        # Advance the epoch key before the iterator derives its permutation.
         if self.shuffle_key is not None:
             self.shuffle_key, _ = jax.random.split(self.shuffle_key)
         return _BatchIter(self)
@@ -67,6 +74,9 @@ class _BatchIter(Iterator):
 
         Args:
             loader (HanabiLiveGamesDataloader): The data loader to iterate over.
+
+        Returns:
+            None.
         """
         self._loader: HanabiLiveGamesDataloader = loader
         self._dataset: HanabiLiveGamesDataset = loader.dataset
@@ -100,6 +110,7 @@ class _BatchIter(Iterator):
         if self._current >= len(self._iter_indices):
             raise StopIteration
 
+        # Keep the final partial batch instead of dropping remaining games.
         if self._current + self._batch_size > len(self._iter_indices):
             batch_indices = self._iter_indices[self._current :]
         else:

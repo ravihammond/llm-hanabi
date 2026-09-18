@@ -2,7 +2,7 @@
 
 Converts self-play games from the
 [will-hanabi-bot](https://github.com/WillFlame14/hanabi-bot) (H-Group JS bot)
-into the `.safetensors` schema consumed by `ah2ac2/datasets/dataset.py` and
+into the `.safetensors` schema consumed by `obl.obl_train.datasets.dataset` and
 the existing BC training pipeline.
 
 ---
@@ -26,8 +26,8 @@ willflame/
 node --version   # ≥ 18 recommended
 npm --version
 
-# Python packages (already in the project env)
-pip install safetensors jax jaxlib
+# From the repository root, synchronize the project environment.
+uv sync
 ```
 
 ---
@@ -71,7 +71,7 @@ bash src/obl/obl_train/willflame/generate_and_convert.sh \
 
 ```bash
 # From src/obl/obl_train/
-python willflame/convert_bot_games.py \
+uv run python willflame/convert_bot_games.py \
   --input-dir  /path/to/seeds/ \
   --output     /path/to/bot_games.safetensors \
   --min-score  0          # drop games below this score (optional)
@@ -87,39 +87,43 @@ seed directories you copy there).
 
 ```bash
 # From src/obl/obl_train/
-python willflame/validate_dataset.py \
+uv run python willflame/validate_dataset.py \
   --dataset /path/to/bot_games.safetensors \
   --n       50          # number of games to replay in JAXmarl
 ```
 
 Each game is replayed step-by-step in the JAXmarl environment.  The script
 compares the stored score against the replayed score and exits with code 1 if
-any mismatch is found.  Run this before launching a full BC training run.
+any mismatch is found. Use it to check converted replay scores before consuming
+the dataset.
 
 ---
 
-## 5. Train BC
+## 5. Dataset consumers
 
-No changes needed to the existing training code.  Update the dataset paths in
-`src/obl/obl_train/config/bc.yaml`:
+The shared loader and dataloader live outside the retired AH2AC2 trainer tree:
+
+```python
+from obl.obl_train.datasets.dataset import HanabiLiveGamesDataset
+from obl.obl_train.datasets.dataloader import HanabiLiveGamesDataloader
+```
+
+The retained `bc.py` workflow consumes these shared dataset owners. Its existing
+configuration includes the training and validation dataset paths:
 
 ```yaml
 DATASET_PATH_TRAIN: "/path/to/bot_games_train.safetensors"
 DATASET_PATH_VAL:   "/path/to/bot_games_val.safetensors"
 ```
 
-Then run the existing trainer:
-
-```bash
-cd src/obl/obl_train
-python ah2ac2/training/bc.py
-```
+Dataset preparation does not establish that legacy cloning training runs with
+the current dependencies. AH2AC2 trainer commands are retired.
 
 ---
 
 ## 6. Output schema
 
-Matches `_Games` in `ah2ac2/datasets/dataset.py`:
+Matches `_Games` in `obl.obl_train.datasets.dataset`:
 
 | Key | dtype | Shape | Notes |
 |---|---|---|---|

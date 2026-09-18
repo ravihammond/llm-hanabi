@@ -3,21 +3,27 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–4 are complete; Ticket 5 is in progress.
+Work proceeds strictly in ticket order. Tickets 1–6 are complete; Ticket 7 is next.
 Use subagents for independent work within the active ticket as much as practical.
-Create fresh `ticketN_*` agents for each ticket; never reuse agents across tickets.
-Keep pytest processes serialized and the required benchmark uncontended; root
+Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
+nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
+for a later ticket. Same-ticket follow-up work may reuse that ticket's agents.
+Finish all subagent work for the current ticket before creating the next set.
+Keep pytest processes serialized and required benchmarks uncontended; root
 verifies and reports each acceptance criterion individually.
 
-Print the entire master checklist directly in a user-visible assistant message
-after each individually verified acceptance criterion, before continuing work.
-Tool output, file updates, links, and partial summaries do not substitute for
-the full visible checklist. Reprint it on resuming after a context handoff.
+Maintain two checklist views. Print every ticket and criterion before initial
+implementation, immediately after each completed ticket, and after all tickets
+are complete in the final response. After each other individually verified
+criterion, mark it complete and print only the current ticket's complete
+checklist. Do not batch updates. Print the required view directly in a visible
+assistant message; tool output, file updates, links, and summaries do not
+substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–5 are complete.
-Ticket 6 is next; Tickets 6–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–6 are complete.
+Ticket 7 is next; Tickets 7–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -64,14 +70,14 @@ Ticket 6 is next; Tickets 6–15 have not begun.
 
 ### 6. Prepare imitation learning and dataset workflows
 
-- [ ] Dataset fields, ordering, splits, masks, dropout RNG use, and checkpoint names remain unchanged.
-- [ ] Conversion and validation preserve existing command behavior.
-- [ ] Required dataset and cloning-code relocation is complete without requiring cloning training to run or repairing pre-existing failures.
-- [ ] Only genuinely identical shared behavior is centralized.
-- [ ] All changed or relocated dataset, conversion, retained cloning, and shared-helper modules and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Dataset and cloning-code extraction preserves existing numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats by structural review; do not introduce algorithmic optimizations or expand trainer execution beyond the three supported workflows.
-- [ ] Preserve retained dataset/conversion/cloning test assertions and expectations, including shared-helper tests moved out of AH2AC2; retained JSON datasets, fixtures, and binary resources remain byte-identical.
-- [ ] After dataset/shared-helper preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Dataset fields, ordering, splits, masks, dropout RNG use, and checkpoint names remain unchanged.
+- [x] Conversion and validation preserve existing command behavior.
+- [x] Required dataset and cloning-code relocation is complete without requiring cloning training to run or repairing pre-existing failures.
+- [x] Only genuinely identical shared behavior is centralized.
+- [x] All changed or relocated dataset, conversion, retained cloning, and shared-helper modules and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Dataset and cloning-code extraction preserves existing numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats by structural review; do not introduce algorithmic optimizations or expand trainer execution beyond the three supported workflows.
+- [x] Preserve retained dataset/conversion/cloning test assertions and expectations, including shared-helper tests moved out of AH2AC2; retained JSON datasets, fixtures, and binary resources remain byte-identical.
+- [x] After dataset/shared-helper preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 7. Prepare feedforward training and best-response workflows
 
@@ -633,3 +639,121 @@ proxy expected scores are corroborated by the exact baseline fixture comparisons
 Evidence: /tmp/ticket5-resource-audit.json, /tmp/ticket5-test-inventory.json,
 /tmp/ticket5-boundary-test.log, /tmp/ticket5-hsm-free-tests.log,
 /tmp/ticket5-checkpoint-path-test.log, /tmp/ticket5-configuration-routes-test.log.
+
+### Ticket 6 preparation in progress
+
+Fresh ticket6_datasets, ticket6_cloning, and ticket6_conversion agents prepared
+dataset/trajectory extraction, retained bc.py structural phases, and conversion/
+validation/plotting respectively. No excluded trainer has been imported or run.
+Root captured original and current dataset behavior in 16 scenarios (two- and
+five-player datasets, filtering/index selection/subsampling, color augmentation,
+loader ordering across epochs, RNG progression, and invalid configurations).
+All 877 nested values, including 636 arrays, match exactly in structure, shape,
+dtype, and value. Five original/current converter CLI scenarios also match in
+stdout, return values, output presence, and saved tensor contents. External
+pickle evidence and comparison logs are in the baseline evidence directory;
+original reference hashes are in ticket6-references.sha256.tsv.
+
+At this preparation checkpoint, Ticket 6 acceptance remained open pending root
+review of the structural proofs,
+validation-command coverage, final retained-resource/test inventory and style
+audit, and the Ticket 6 uncontended benchmark plus separate memory cases.
+No Ticket 7 work has begun.
+
+### Ticket 6 criterion 1 verified
+
+Root independently reran structural comparisons for dataset initialization,
+dataloader methods, the six trajectory definitions, and retained bc.py phases.
+They preserve original executable statements after inlining only the extracted
+helpers. Split selection, augmentation and loader key progression, masks,
+training/validation dropout draws, and checkpoint-name expressions retain their
+original order. The 16-scenario dataset comparison independently matches all
+877 nested values, including 636 arrays, with exact structure/shapes/dtypes/values.
+No cloning training was imported or executed. Evidence: /tmp/check_ticket6_bc.py,
+/tmp/ticket6_verify_datasets.py, /tmp/ticket6-bc-structural-review.log, and
+ticket6-dataset-comparison.log in the baseline evidence directory.
+
+### Ticket 6 criterion 2 verified
+
+Five original/current converter CLI scenarios preserve exact stdout, return
+values, destination presence, and all 18 saved arrays. Three actual validator
+CLI scenarios preserve exact stdout and status: matching data returns normally,
+mismatched and verbose data exit 1 with unchanged score/bomb diagnostics and
+detailed replays. A controlled reporting clock removes elapsed-time variability
+without changing replay computation. Root reran the full-module structural
+comparison: all 27 original conversion/validation/plot functions match after
+inlining 16 extracted phases. The existing shell-launcher test also passes.
+Only ownership documentation in converter help changes to name the canonical
+dataset module. Evidence: ticket6-conversion-comparison.log and
+ticket6-validation-comparison.log in the baseline evidence directory,
+/tmp/check_ticket6_conversion_ast.py, /tmp/ticket6-launcher-test.log.
+
+### Ticket 6 criterion 3 verified
+
+The retained dataset and dataloader now live under obl.obl_train.datasets;
+their original AH2AC2 paths are absent, with no shim. The canonical trajectory
+module contains only the six required shared definitions and dependencies.
+Retained bc.py imports these owners explicitly and its oversized phases are
+prepared for Ticket 10's coordinated rl namespace move. Retired AH2AC2 trainers
+and the excluded standalone cloning trainer were not refactored, imported,
+executed, or repaired. Root confirmed the consumer imports, relocated files,
+and exact structural proofs; no cloned training implementation was introduced.
+
+### Ticket 6 criterion 4 verified
+
+Root reviewed the only merged train/eval behavior: _prepare_batch restores the
+original transform, squeeze, transpose, and recurrent-carry expressions exactly
+for both callers after renaming their preexisting local variables. Training and
+validation loops remain separate with their different RNG/dropout behavior.
+Dataset validation/selection and command/plot phase helpers are extractions,
+not replacements with generalized behavior. The six trajectory definitions are
+unchanged shared dependencies now owned outside the retired trainer tree.
+Evidence: /tmp/check_ticket6_bc.py and /tmp/ticket6_verify_datasets.py.
+
+### Ticket 6 criterion 5 verified
+
+Root reviewed the independent style audit and reran executable-AST equality
+after documentation/comment cleanup. All eight affected Python modules and
+83 named callables meet the documentation, narrative-comment, spacing, and size
+requirements: largest file 352 code lines; largest callable 42. The complete
+changed-tree checker against df844b204234bc02e397ced47a661640967f821c passes for
+95 final-tree files, and git diff --check passes. No runtime behavior changed
+during style cleanup. Evidence: /tmp/ticket6-style-review.md and
+/tmp/ticket6_style_audit.py.
+
+### Ticket 6 criterion 6 verified
+
+Root's structural review covers every original dataset/dataloader class, all six
+trajectory definitions, all retained cloning functions/classes, and all original
+converter/validator/plotting functions. AST comparisons preserve arithmetic,
+RNG draw sequence, jit/vmap/scan boundaries and axes, array shape/dtype expressions,
+carry/record fields, Flax construction, and checkpoint calls. Extracted helpers
+inline to the original statements; the only shared train/eval block differs
+solely in original local variable names. Runtime dataset and command references
+corroborate their public behavior. No algorithmic optimization or excluded
+trainer execution occurred. Evidence: /tmp/ticket6_verify_datasets.py,
+/tmp/check_ticket6_bc.py, /tmp/check_ticket6_conversion_ast.py.
+
+### Ticket 6 criterion 7 verified
+
+Root independently compared all 188 tracked Python test/support files with
+Ticket 5: byte-identical, preserving assertions, fixtures, markers, and expected
+values. The audit found no preexisting direct dataset/shared-trajectory/cloning/
+conversion test cases to relocate; this absence is recorded explicitly. The
+existing indirect launcher test passes. All 121 retained JSON/YAML/binary
+resources beneath RL source and tests are byte-identical to the fixed baseline.
+No committed dataset resource was rewritten; synthetic command inputs and
+reference captures remain external. Evidence: /tmp/ticket6-resource-test-review.md,
+/tmp/ticket6-resource-hashes.json, /tmp/ticket6-launcher-test.log.
+
+### Ticket 6 criterion 8 verified
+
+The exact uncontended five-player seed-9 benchmark exits 0: all 54 actions
+complete, score 20, terminal state, 54 timed HSM calls, arithmetic mean 19.943 ms,
+persistent state 5,046 bytes. Its selected rollout temporary buffer is 650,952
+bytes. The separate single parametrized compilation-memory node exits 0 with
+both original cases passing: selected temporaries 677,048 bytes; catalogue
+520,040 bytes; persistent state 5,046 bytes each. Root reviewed the command
+logs and process coordination; benchmark and pytest ran sequentially without
+competing heavy validation. Evidence: /tmp/ticket6-final-performance-review.md,
+/tmp/ticket6-final-benchmark.log, /tmp/ticket6-final-memory.log.

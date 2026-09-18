@@ -12,7 +12,7 @@ Usage:
 The input directory should contain JSON replay files produced by:
     npm run self-play -- players=2 games=N seed=S convention=HGroup level=1
 
-Output schema (matches _Games in ah2ac2/datasets/dataset.py):
+Output schema (matches _Games in obl.obl_train.datasets.dataset):
     game_ids    int32  (N,)
     scores      int32  (N,)
     decks       int32  (N, 50, 2)   — (color, rank) 0-indexed
@@ -40,21 +40,64 @@ from safetensors.numpy import save_file
 
 NUM_COLORS = 5
 NUM_RANKS = 5
-HAND_SIZE = 5        # 2-player always uses hand_size 5
-MAX_GAME_LEN = 89    # matches existing datasets
+HAND_SIZE = 5  # 2-player always uses hand_size 5
+MAX_GAME_LEN = 89  # matches existing datasets
 NOOP_ACTION = 20
 NUM_PLAYERS = 2
 
 
-def _discard(pos):  return pos
-def _play(pos):     return HAND_SIZE + pos
-def _color(suit):   return 2 * HAND_SIZE + suit
-def _rank(rank_1):  return 2 * HAND_SIZE + NUM_COLORS + (rank_1 - 1)  # bot rank is 1-indexed
+def _discard(pos):
+    """Encode a discard at the given hand position.
+
+    Args:
+        pos: Zero-indexed hand position.
+
+    Returns:
+        The discard action index.
+    """
+    return pos
+
+
+def _play(pos):
+    """Encode a play at the given hand position.
+
+    Args:
+        pos: Zero-indexed hand position.
+
+    Returns:
+        The play action index.
+    """
+    return HAND_SIZE + pos
+
+
+def _color(suit):
+    """Encode a color hint.
+
+    Args:
+        suit: Zero-indexed color index.
+
+    Returns:
+        The color-hint action index.
+    """
+    return 2 * HAND_SIZE + suit
+
+
+def _rank(rank_1):
+    """Encode a rank hint from the bot's one-indexed rank.
+
+    Args:
+        rank_1: One-indexed rank in the bot replay.
+
+    Returns:
+        The rank-hint action index.
+    """
+    return 2 * HAND_SIZE + NUM_COLORS + (rank_1 - 1)  # Bot ranks are one-indexed.
 
 
 # ---------------------------------------------------------------------------
 # Hand tracker
 # ---------------------------------------------------------------------------
+
 
 class HandTracker:
     """
@@ -71,15 +114,31 @@ class HandTracker:
     """
 
     def __init__(self, deck: list):
+        """Initialize hands using the replay's sequential dealing order.
+
+        Args:
+            deck: Cards in their original replay deck order.
+
+        Returns:
+            None.
+        """
         # Card "order" is its index in the deck array.
         self.hands = [
-            [p * HAND_SIZE + i for i in range(HAND_SIZE)]
-            for p in range(NUM_PLAYERS)
+            [p * HAND_SIZE + i for i in range(HAND_SIZE)] for p in range(NUM_PLAYERS)
         ]
         self.next_draw = NUM_PLAYERS * HAND_SIZE
         self._deck = deck
 
     def find_pos(self, player: int, card_order: int) -> int:
+        """Find the current hand position of a replay card.
+
+        Args:
+            player: Player whose hand contains the card.
+            card_order: Global replay deck index of the card.
+
+        Returns:
+            The card's zero-indexed position in that hand.
+        """
         try:
             return self.hands[player].index(card_order)
         except ValueError:
@@ -88,6 +147,15 @@ class HandTracker:
             )
 
     def remove_and_draw(self, player: int, pos: int):
+        """Shift the selected hand slot and append its next draw.
+
+        Args:
+            player: Player whose hand changes.
+            pos: Zero-indexed hand slot being removed.
+
+        Returns:
+            None.
+        """
         # JAXmarl shifts left and appends new card at the end of the hand.
         del self.hands[player][pos]
         if self.next_draw < len(self._deck):
@@ -98,19 +166,28 @@ class HandTracker:
 
 
 # Bot action type constants (from hanabi-bot/src/constants.js)
-ACTION_PLAY    = 0
+ACTION_PLAY = 0
 ACTION_DISCARD = 1
-ACTION_COLOUR  = 2
-ACTION_RANK    = 3
-ACTION_END     = 4
+ACTION_COLOUR = 2
+ACTION_RANK = 3
+ACTION_END = 4
 
 
 # ---------------------------------------------------------------------------
 # Score from replay
 # ---------------------------------------------------------------------------
 
+
 def _score_from_replay(deck_raw: list, actions_raw: list) -> int:
-    """Compute final score by simulating play_stacks from play events."""
+    """Compute the final score from replayed plays and strikes.
+
+    Args:
+        deck_raw: Replay cards in deck order.
+        actions_raw: Replay events in their original order.
+
+    Returns:
+        The final fireworks sum, or zero after three strikes.
+    """
     stacks = [0] * NUM_COLORS
     strikes = 0
     for ev in actions_raw:
@@ -133,7 +210,16 @@ def _score_from_replay(deck_raw: list, actions_raw: list) -> int:
 # Parse one replay file
 # ---------------------------------------------------------------------------
 
+
 def parse_replay(path: Path) -> dict | None:
+    """Parse one replay into the retained dataset field values.
+
+    Args:
+        path: JSON replay path.
+
+    Returns:
+        Deck, actions, turn count, and score, or None for a skipped replay.
+    """
     try:
         with open(path) as f:
             replay = json.load(f)
@@ -154,6 +240,69 @@ def parse_replay(path: Path) -> dict | None:
         dtype=np.int32,
     )
 
+    # Convert only player turns, stopping at the existing end marker or limit.
+    actions_out, turn = _convert_actions(deck_raw, actions_raw)
+
+    if turn == 0:
+        print(f"  SKIP {path.name}: no player actions found")
+        return None
+
+    return {
+        "deck_pairs": deck_pairs,
+        "actions": actions_out,
+        "num_actions": turn,
+        "score": _score_from_replay(deck_raw, actions_raw),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main():
+    """Convert the selected replay files into a safetensors dataset.
+
+    Returns:
+        None.
+    """
+    args = _parse_args()
+
+    input_dir = Path(args.input_dir)
+    glob_pattern = "**/*.json" if args.recursive else "*.json"
+    json_files = sorted(input_dir.glob(glob_pattern))
+    if not json_files:
+        print(f"No JSON files found in {input_dir}")
+        return
+
+    total = len(json_files)
+    print(f"Found {total} replay files")
+
+    # Keep source-file indices and progress reporting in sorted replay order.
+    game_ids, scores, decks, actions, num_actions, skipped = _convert_replays(
+        json_files, args, total
+    )
+
+    n = len(game_ids)
+    print(f"\nTotal: converted {n} games, skipped {skipped}")
+    if n == 0:
+        print("Nothing to save.")
+        return
+
+    # Write only after at least one replay has passed the score filter.
+    _save_dataset(scores, n, args, game_ids, decks, actions, num_actions)
+
+
+def _convert_actions(deck_raw, actions_raw):
+    """Map replay events to padded per-player actions.
+
+    Args:
+        deck_raw: Replay cards in their original deck order.
+        actions_raw: Replay events in their original order.
+
+    Returns:
+        The padded per-player action array and recorded turn count.
+    """
     tracker = HandTracker(deck_raw)
     actions_out = np.full((MAX_GAME_LEN, NUM_PLAYERS), NOOP_ACTION, dtype=np.int32)
     turn = 0
@@ -191,47 +340,53 @@ def parse_replay(path: Path) -> dict | None:
             actions_out[turn, current_player] = _rank(int(ev["value"]))
             turn += 1
 
-    if turn == 0:
-        print(f"  SKIP {path.name}: no player actions found")
-        return None
-
-    return {
-        "deck_pairs": deck_pairs,
-        "actions": actions_out,
-        "num_actions": turn,
-        "score": _score_from_replay(deck_raw, actions_raw),
-    }
+    return actions_out, turn
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+def _parse_args():
+    """Parse the replay conversion command.
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--input-dir",  required=True,
-                        help="Directory containing JSON replay files")
-    parser.add_argument("--output",     required=True,
-                        help="Output .safetensors file path")
-    parser.add_argument("--min-score",  type=int, default=0,
-                        help="Drop games with score below this (default: 0)")
-    parser.add_argument("--max-games",  type=int, default=None,
-                        help="Cap number of converted games")
-    parser.add_argument("--recursive",  action="store_true",
-                        help="Search subdirectories recursively for JSON files")
+    Returns:
+        Parsed conversion options with the established defaults.
+    """
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--input-dir", required=True, help="Directory containing JSON replay files"
+    )
+    parser.add_argument("--output", required=True, help="Output .safetensors file path")
+    parser.add_argument(
+        "--min-score",
+        type=int,
+        default=0,
+        help="Drop games with score below this (default: 0)",
+    )
+    parser.add_argument(
+        "--max-games", type=int, default=None, help="Cap number of converted games"
+    )
+    parser.add_argument(
+        "--recursive",
+        action="store_true",
+        help="Search subdirectories recursively for JSON files",
+    )
     args = parser.parse_args()
 
-    input_dir = Path(args.input_dir)
-    glob_pattern = "**/*.json" if args.recursive else "*.json"
-    json_files = sorted(input_dir.glob(glob_pattern))
-    if not json_files:
-        print(f"No JSON files found in {input_dir}")
-        return
+    return args
 
-    total = len(json_files)
-    print(f"Found {total} replay files")
 
+def _convert_replays(json_files, args, total):
+    """Collect accepted replays and print conversion progress.
+
+    Args:
+        json_files: Sorted replay paths to convert.
+        args: Parsed command-line options.
+        total: Number of discovered replay files.
+
+    Returns:
+        Accepted source indices, scores, decks, actions, turn counts, and the
+        number of skipped replays.
+    """
     game_ids, scores, decks, actions, num_actions = [], [], [], [], []
     skipped = 0
     log_interval = max(1, total // 20)  # print progress ~20 times
@@ -253,31 +408,48 @@ def main():
             converted = len(game_ids)
             pct = 100.0 * (i + 1) / total
             avg = (sum(scores) / converted) if converted else 0.0
-            print(f"  [{i+1:>6}/{total}  {pct:5.1f}%]  converted={converted}  skipped={skipped}  score_avg={avg:.2f}",
-                  flush=True)
+            print(
+                f"  [{i+1:>6}/{total}  {pct:5.1f}%]  converted={converted}  skipped={skipped}  score_avg={avg:.2f}",
+                flush=True,
+            )
 
-    n = len(game_ids)
-    print(f"\nTotal: converted {n} games, skipped {skipped}")
-    if n == 0:
-        print("Nothing to save.")
-        return
+    return game_ids, scores, decks, actions, num_actions, skipped
 
+
+def _save_dataset(scores, n, args, game_ids, decks, actions, num_actions):
+    """Report scores and save the established tensor schema.
+
+    Args:
+        scores: Accepted game scores.
+        n: Number of accepted games.
+        args: Parsed command-line options.
+        game_ids: Source-file indices of accepted games.
+        decks: Accepted zero-indexed deck arrays.
+        actions: Padded action arrays for accepted games.
+        num_actions: Recorded action counts per game.
+
+    Returns:
+        None.
+    """
+    # Summarize accepted scores before writing the existing tensor fields.
     score_arr = np.array(scores, dtype=np.int32)
     score_counts = np.bincount(score_arr, minlength=26)
     print(f"Score distribution:")
     for s, cnt in enumerate(score_counts):
         if cnt > 0:
             print(f"  {s:2d}: {cnt:6d}  ({100*cnt/n:.1f}%)")
-    print(f"Score: min={score_arr.min()}  max={score_arr.max()}  mean={score_arr.mean():.2f}  median={int(np.median(score_arr))}")
+    print(
+        f"Score: min={score_arr.min()}  max={score_arr.max()}  mean={score_arr.mean():.2f}  median={int(np.median(score_arr))}"
+    )
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     save_file(
         {
-            "game_ids":    np.array(game_ids, dtype=np.int32),
-            "scores":      score_arr,
-            "decks":       np.stack(decks).astype(np.int32),
-            "actions":     np.stack(actions).astype(np.int32),
+            "game_ids": np.array(game_ids, dtype=np.int32),
+            "scores": score_arr,
+            "decks": np.stack(decks).astype(np.int32),
+            "actions": np.stack(actions).astype(np.int32),
             "num_actions": np.array(num_actions, dtype=np.int32),
             "num_players": np.array(NUM_PLAYERS, dtype=np.int32),
         },
