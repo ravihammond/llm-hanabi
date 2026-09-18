@@ -21,9 +21,9 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import compilation
-from rl.conventions.h_group.profiler import configuration
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import compilation
+from rl.hsm_profiler import configuration
 from tests.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )

@@ -23,11 +23,11 @@ from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import report as report_lib
-from rl.conventions.h_group.profiler import report_text
-from rl.conventions.h_group.profiler import runtime as runtime_lib
-from tests.rl.conventions.h_group import (
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import report as report_lib
+from rl.hsm_profiler import report_text
+from rl.hsm_profiler import runtime as runtime_lib
+from tests.rl.hsm_profiler import (
     profiler_test_support as profiler_cases,
 )
 from tests.rl.conventions.h_group import (

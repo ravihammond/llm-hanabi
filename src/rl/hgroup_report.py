@@ -38,7 +38,7 @@ def player_names(players: int) -> tuple[str, ...]:
     """
 
     # Slice the existing profiler names in their starting turn order.
-    from rl.conventions.h_group.profiler.boundary_inspection import (
+    from rl.hsm_profiler.boundary_inspection import (
         _PLAYER_NAMES,
     )
 
@@ -59,7 +59,7 @@ def action_label(action_id: int, seat: int, players: int) -> str:
 
     # Validate the canonical ID before asking the profiler for its action description.
     from rl.conventions.h_group.game_topology import Topology
-    from rl.conventions.h_group.profiler.action_report import (
+    from rl.hsm_profiler.action_report import (
         _action_description,
     )
 

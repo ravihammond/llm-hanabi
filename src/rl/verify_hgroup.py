@@ -115,7 +115,7 @@ def _new_runtime(num_players: int, game_seed: int) -> Any:
     # and stderr warnings remain available through the normal error reporting.
     with redirect_stdout(io.StringIO()):
         from rl.hsm_profiler.configuration import parse_args
-        from rl.conventions.h_group.profiler.runtime import BoundaryRuntime
+        from rl.hsm_profiler.runtime import BoundaryRuntime
 
     # Load the semantic engine only after discovering a valid approved game.
     config = parse_args(
@@ -219,7 +219,7 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         runtime: Freshly reset shared runtime for this game's topology.
         result: Accumulated diagnostics that must survive later replay errors.
     """
-    from rl.conventions.h_group.profiler.capture import (
+    from rl.hsm_profiler.capture import (
         game_identity,
         replay_boundaries,
     )

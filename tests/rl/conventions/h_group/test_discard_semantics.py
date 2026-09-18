@@ -19,7 +19,7 @@ from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import compilation
+from rl.hsm_profiler import compilation
 from tests.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )

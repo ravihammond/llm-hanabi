@@ -265,7 +265,7 @@ def install_fake_replay(monkeypatch) -> list[tuple[int, int]]:
         calls.append((num_players, game_seed))
         return FakeRuntime(num_players, game_seed)
 
-    capture = ModuleType("rl.conventions.h_group.profiler.capture")
+    capture = ModuleType("rl.hsm_profiler.capture")
     capture.game_identity = game_identity
     capture.replay_boundaries = replay_boundaries
     monkeypatch.setitem(sys.modules, capture.__name__, capture)

@@ -20,9 +20,9 @@ from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import report_text
-from tests.rl.conventions.h_group import (
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import report_text
+from tests.rl.hsm_profiler import (
     profiler_test_support as profiler_cases,
 )
 from tests.rl.conventions.h_group import (

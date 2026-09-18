@@ -30,7 +30,7 @@ def run_capture(config: ProfilerConfig) -> int:
 
     # Calculation finishes before saving to approved storage or an export path.
     with compilation_diagnostics():
-        from rl.conventions.h_group.profiler.capture import capture_game
+        from rl.hsm_profiler.capture import capture_game
 
         return write_capture(capture_game(config), config.json_output)
 
@@ -68,8 +68,6 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
 
         # Observe real cache events only in the process performing calculation.
         with compilation_diagnostics():
-            from rl.conventions.h_group.profiler.command import run
-
             status = run(config)
 
     # Print outside the finished panels so the same game can be copied directly.
@@ -80,3 +78,40 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
             f"--num-players {config.num_players} --preset-actions '{actions}'"
         )
     return status
+
+
+def run(config: ProfilerConfig) -> int:
+    """Run the requested profiler task and publish its report.
+
+    Use the same capture dispatcher for direct callers and the installed CLI.
+    For inspection, build and format a boundary report; otherwise time the
+    saved games and publish their report.
+
+    Args:
+        config: Workload selection, player count, action prefix or corpus
+            batch width, and optional JSON output path.
+
+    Returns:
+        The output publisher's integer process exit status.
+
+    Raises:
+        ValueError: The topology, action prefix, or corpus cannot be used
+            for the requested workload.
+        OSError: A corpus resource or configured output file cannot be
+            accessed.
+    """
+    # Direct callers share the CLI's capture path and its output protections.
+    if config.capture_game:
+        return run_capture(config)
+    # Load calculation modules only when this process runs the workload.
+    from . import boundary_inspection, presentation, rollout_timing
+
+    if config.inspect_boundary:
+        return publish(
+            presentation.boundary_result(boundary_inspection.inspect_boundary(config)),
+            config.json_output,
+        )
+    result = rollout_timing.time_rollout(config)
+    return publish(
+        {"text": result["text"], "document": result}, config.json_output
+    )

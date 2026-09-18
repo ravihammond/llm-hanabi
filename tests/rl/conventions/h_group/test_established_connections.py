@@ -20,10 +20,10 @@ from rl.conventions import h_group
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import configuration
-from rl.conventions.h_group.profiler import report as report_lib
-from rl.conventions.h_group.profiler import runtime as runtime_lib
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import configuration
+from rl.hsm_profiler import report as report_lib
+from rl.hsm_profiler import runtime as runtime_lib
 from tests.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )

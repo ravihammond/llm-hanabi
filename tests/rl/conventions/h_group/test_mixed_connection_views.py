@@ -7,9 +7,9 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import configuration
-from rl.conventions.h_group.profiler import runtime as runtime_lib
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import configuration
+from rl.hsm_profiler import runtime as runtime_lib
 from tests.rl.conventions.h_group import semantic_test_fixtures
 
 

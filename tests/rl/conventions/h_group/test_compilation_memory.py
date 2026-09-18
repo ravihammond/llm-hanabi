@@ -20,9 +20,9 @@ from rl.conventions import h_group
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import compilation
-from rl.conventions.h_group.profiler import runtime as runtime_lib
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import compilation
+from rl.hsm_profiler import runtime as runtime_lib
 
 # Each of the 64 bounded Route rows now retains one byte for its clue group.
 _COMPACT_STATE_BYTE_CEILING = 5_400 + 64

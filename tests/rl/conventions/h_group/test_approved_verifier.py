@@ -31,11 +31,11 @@ def _generated_trajectories() -> list[dict]:
     Returns:
         Complete semantic documents for divergent seed-zero two-player games.
     """
-    from rl.conventions.h_group.profiler import capture
-    from rl.conventions.h_group.profiler.configuration import (
+    from rl.hsm_profiler import capture
+    from rl.hsm_profiler.configuration import (
         parse_args,
     )
-    from rl.conventions.h_group.profiler.runtime import (
+    from rl.hsm_profiler.runtime import (
         BoundaryRuntime,
     )
 

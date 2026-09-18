@@ -5,10 +5,10 @@
 
 import pytest
 
-from rl.conventions.h_group.profiler import configuration
-from rl.conventions.h_group.profiler import report as report_lib
-from rl.conventions.h_group.profiler import report_text
-from rl.conventions.h_group.profiler import runtime as runtime_lib
+from rl.hsm_profiler import configuration
+from rl.hsm_profiler import report as report_lib
+from rl.hsm_profiler import report_text
+from rl.hsm_profiler import runtime as runtime_lib
 
 
 def _assert_discard_facts(action, canonical, chop, early_game, actions_available):
@@ -166,5 +166,3 @@ def test_reported_discard_boundaries_are_consistent(
         tempo_clue = next(row for row in actions if row["action_id"] == 11)
         assert tempo_clue["follows"] is True
         assert tempo_clue["minimum_value"] is False
-
-

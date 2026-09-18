@@ -22,6 +22,9 @@ def _hands_from_state(state) -> list[list[tuple[int, int]]]:
 
     Args:
         state: Unbatched Hanabi authority state.
+
+    Returns:
+        Card color and rank pairs in physical seat and hand-slot order.
     """
 
     # Read physical card identities in their existing seat and hand order.

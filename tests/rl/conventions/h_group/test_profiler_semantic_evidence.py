@@ -12,11 +12,13 @@ from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import snapshot
+from rl.hsm_profiler import snapshot
 from tests.rl.conventions.h_group import test_discard_semantics
 from tests.rl.conventions.h_group import test_finesse_responses
-from tests.rl.conventions.h_group import test_profiler_finesse
-from tests.rl.conventions.h_group import test_profiler_focus
+from tests.rl.conventions.h_group import (
+    finesse_boundary_test_support as test_profiler_finesse,
+)
+from tests.rl.conventions.h_group import focus_test_support as test_profiler_focus
 from tests.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )

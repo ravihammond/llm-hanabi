@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import pytest
 
-from rl.conventions.h_group.profiler import report as report_lib
-from tests.rl.conventions.h_group import (
+from rl.hsm_profiler import report as report_lib
+from tests.rl.hsm_profiler import (
     profiler_test_support as profiler_cases,
 )
 

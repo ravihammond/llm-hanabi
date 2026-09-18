@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–10 are complete; Ticket 11 is next.
+Work proceeds strictly in ticket order. Tickets 1–11 are complete; Ticket 12 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–10 are complete.
-Tickets 11–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–11 are complete.
+Tickets 12–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -130,17 +130,17 @@ Tickets 11–15 have not begun.
 
 ### 11. Consolidate the profiler and its test ownership
 
-- [ ] Help and worker-client startup remain JAX-free.
-- [ ] Inspection, timing, cache diagnostics, worker protocol, and Live reporting retain their behavior.
-- [ ] `profiler_evidence.py` remains with the HSM.
-- [ ] Corpus hashes and all retained test cases remain unchanged.
-- [ ] Training has no dependency on profiler presentation or the verifier.
-- [ ] All changed or relocated consolidated profiler modules, shared test builders, and relocated tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Profiler consolidation preserves workload arithmetic, RNG progression, JAX transformations, input/output shapes and dtypes, HSM state handling, and timing boundaries; introduce no algorithmic optimizations or extra catalogue work in rollout timing.
-- [ ] Preserve all moved runtime, rendering, snapshot, worker, and semantic test assertions and expectations; retained corpus JSON and binary resources remain byte-identical, without regeneration.
-- [ ] Preserve the existing selected-action and catalogue memory-test cases. Keep approval discovery and capture-destination safeguards intact; do not move approved games, regenerate approvals, or invoke capture.
-- [ ] Where verifier producer references or profiler integration change, preserve both verifier modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may change.
-- [ ] After profiler consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Help and worker-client startup remain JAX-free.
+- [x] Inspection, timing, cache diagnostics, worker protocol, and Live reporting retain their behavior.
+- [x] `profiler_evidence.py` remains with the HSM.
+- [x] Corpus hashes and all retained test cases remain unchanged.
+- [x] Training has no dependency on profiler presentation or the verifier.
+- [x] All changed or relocated consolidated profiler modules, shared test builders, and relocated tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Profiler consolidation preserves workload arithmetic, RNG progression, JAX transformations, input/output shapes and dtypes, HSM state handling, and timing boundaries; introduce no algorithmic optimizations or extra catalogue work in rollout timing.
+- [x] Preserve all moved runtime, rendering, snapshot, worker, and semantic test assertions and expectations; retained corpus JSON and binary resources remain byte-identical, without regeneration.
+- [x] Preserve the existing selected-action and catalogue memory-test cases. Keep approval discovery and capture-destination safeguards intact; do not move approved games, regenerate approvals, or invoke capture.
+- [x] Where verifier producer references or profiler integration change, preserve both verifier modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may change.
+- [x] After profiler consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 12. Consolidate the verifier, tests, and approved games
 
@@ -388,3 +388,83 @@ Both processes exited zero and final process scan was clear. Evidence:
 
 Ticket 10 complete: all eleven criteria independently verified. Both fresh
 Ticket 10 agents finished their work before any Ticket 11 delegation.
+
+## Ticket 11 profiler consolidation
+
+Ticket 10 committed as c91aea3 before this ticket began. Fresh agents
+ticket11_profiler_source and ticket11_profiler_tests own profiler source and
+test consolidation. Root owns protected verifier references, remaining
+consumers, independent source/resource review, and serialized validation.
+No Ticket 10 agent is reused.
+
+Ticket 11 criterion 3: profiler_evidence.py remains with the HSM and is
+byte-identical to c91aea3. Root reran the independent source proof successfully.
+
+Ticket 11 criterion 7: all twelve calculation modules retain identical executable
+ASTs after namespace substitution. Startup and worker preserve local import scopes;
+merged dispatch preserves branches and diagnostic contexts. Engine imports are
+lazy after the capture guard. No arithmetic, RNG, JAX, state, or clock expression
+changed, and rollout timing adds no catalogue work. Evidence: the root-rerun
+/tmp/ticket11_verify_profiler_source.py and source review.
+
+Ticket 11 criterion 1: seven existing public CLI cases pass, including fresh-process
+help without JAX, a worker-client report with a JAX import blocker, stale-socket
+failure without fallback, listener readiness, and diagnostic dispatch context.
+Evidence: /tmp/ticket11-cli-tests.log.
+
+Ticket 11 criterion 4: root reran source and full test preservation proofs.
+All four corpus hashes match c91aea3 and the fixed original revision. The test
+inventory preserves 1,271 named cases, 5,148 assertions, and 1,824 top-level
+definitions; only explicit namespace and three command monkeypatch-owner
+substitutions are normalized. No test was retired.
+
+Ticket 11 criterion 8: full definition/assertion/fixture comparison passes for
+all retained tests, including mixed semantic/reporting splits and shared builders.
+The independent binding audit passes. All 135 retained resources match the prior
+validated hash inventory byte-for-byte; only the four corpus locations changed.
+Evidence: /tmp/ticket11-resource-proof.json and profiler test review.
+
+Ticket 11 criterion 5: root reran the independent transitive import audit.
+The train, production_step, and HSM training roots reach 95, 3, and 57 local
+modules respectively, with no profiler or verifier dependency and no dynamic
+load/execution or loader references. All 56 remaining HSM files are byte-identical
+to c91aea3. Evidence: /tmp/ticket11-training-dependency-audit.json.
+
+Ticket 11 criterion 10: both verifier modes exited 1 with the same 32 differences
+(21 ADDED, 11 CHANGED), zero replay errors. Normal output is byte-identical to
+Ticket 10 and thus the fixed baseline. Verbose output differs only in the two
+actual relocated producer paths repeated four times; AST checks confirm unchanged
+producer line numbers 393 and 334. All protected source changes are import-only.
+Evidence: /tmp/ticket11-verifier-{normal,verbose}.log and verbose.diff.
+
+Ticket 11 criterion 9: original memory cases retain their full executable AST,
+parameterization, dimensions, and thresholds after import substitution only.
+Capture output/protection source is byte-identical. Verifier discovery remains at
+the original approved-game directory and both modes found the same sole game.
+Its original hash remains unchanged. No approval move, regeneration, or capture
+command was performed.
+
+Ticket 11 criterion 2: focused tests passed: CLI 7, compiler dispatch 4,
+worker reset/protocol 12, cache diagnostics 7, shared-builder snapshot 1, Live
+reporting 22. Both verifier replays preserve inspection results and the complete
+rollout benchmark finishes 54 turns, score 20, terminal. Full moved-module AST
+proof preserves rendering/runtime behavior beyond the selected runtime checks.
+The external corpus-validation operational script remains assigned to Ticket 13;
+its relocated test is retained without pretending that launcher is migrated yet.
+
+Ticket 11 criterion 6: full changed-size check passes for 434 final-tree files
+against the fixed revision. Root reran the complete documentation audit: 319
+Python files, 3,260 callables, maximum 785 file code lines and 50 callable code
+lines, with no missing Args/Returns/Yields, docstrings, or own-scope comments.
+One inherited missing Returns section in the seed test helper was completed
+without executable changes. Scoped whitespace check passes.
+
+Ticket 11 criterion 11: exact uncontended benchmark completed 54 turns, score 20,
+terminal, with arithmetic mean 19.141 ms, persistent state 5,046 B, rollout
+selected temporaries 650,952 B. Subsequent sole memory pytest passed both
+original cases: selected 677,048 B and catalogue 520,040 B, persistent 5,046 B
+each. Catalogue was measured separately. Both commands exited zero. Evidence:
+/tmp/ticket11-final-{benchmark,memory}.log and final-measurements.json.
+
+Ticket 11 complete: all eleven criteria verified, 55 targeted cases passed.
+Both fresh agents and their same-ticket follow-ups are finished.

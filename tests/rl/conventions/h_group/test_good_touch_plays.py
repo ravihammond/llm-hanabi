@@ -21,8 +21,8 @@ from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import semantic_model
-from rl.conventions.h_group.profiler import boundary_inspection
-from rl.conventions.h_group.profiler import configuration
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import configuration
 
 _TOPOLOGY = game_topology.Topology.standard(2)
 _MACHINE = h_group.HSM(_TOPOLOGY)

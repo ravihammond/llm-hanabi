@@ -485,3 +485,49 @@ Static evidence is recorded in `/tmp/ticket10-inventory-verification.json`,
 It accepts only the three individually proven metadata/split deltas and
 reports no unresolved test or resource difference. Runtime validation and
 baseline failures are recorded separately in the master checklist evidence.
+
+## Ticket 11 profiler test consolidation
+
+The profiler now owns 27 test modules containing 109 named tests, plus
+`profiler_test_support.py` and `finesse_report_test_support.py`, under
+`tests/rl/hsm_profiler`. Ten modules move from `tests/llm_hanabi`; twelve whole
+test modules and the common profiler support module move from H-Group. Five
+mixed modules split by their existing assertions:
+
+| Mixed module | HSM cases retained | Profiler cases moved |
+| --- | ---: | ---: |
+| `test_profiler_integration.py` | 5 | 13 |
+| `test_profiler_focus.py` | 1 | 1 |
+| `test_profiler_clue_identities.py` | 1 | 2 |
+| `test_profiler_finesse.py` | 2 | 4 |
+| `test_profiler_beliefs.py` | 5 | 2 |
+
+Semantic evidence, Save focus, discard boundaries, and compilation-memory tests
+remain with H-Group. In particular, the selected-action/catalogue memory test
+retains its complete parametrization and thresholds. Approval tests and data
+remain in their current locations until Ticket 12; this ticket changes only
+profiler import paths in two verifier test/support modules.
+
+Four HSM support modules own the original shared semantic builders:
+`focus_test_support.py`, `established_play_test_support.py`,
+`finesse_connection_test_support.py`, and `finesse_boundary_test_support.py`.
+Moved profiler tests import these support modules instead of semantic test
+modules. The three-player recipient runtime fixture stays module-scoped and
+shared by its original two reporting cases; the opening runtime fixture and
+compiler configuration autouse fixture retain their existing scope and bodies.
+The conditional-report helpers have one profiler support owner shared by
+semantic evidence and rendering tests.
+
+The static reconstruction audit preserves all 1,271 named test bodies, 5,148
+assertions, and 1,824 top-level function/class definitions from Ticket 10.
+Signatures, decorators, parametrized inputs, fixture bodies, and all module
+assignments are preserved. The explicitly normalized changes are profiler
+import/module paths, three monkeypatch targets following the merged command's
+actual `run` binding, and the corpus test's repository-root depth after moving.
+No assertions or test cases are added, deleted, weakened, or duplicated.
+
+The external move manifest is `/tmp/ticket11-test-move-manifest.json`;
+`/tmp/ticket11_verify_tests.py` reconstructs executable bodies and checks style,
+and `/tmp/ticket11_test_bindings.py` checks for newly unresolved global names.
+The resulting proof is `/tmp/ticket11-test-preservation-proof.json`. Runtime
+validation remains separately recorded in the master checklist evidence.

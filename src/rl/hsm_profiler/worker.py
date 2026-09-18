@@ -210,7 +210,7 @@ class _History:
         with self.condition:
             config, attempt, generation = self.config, self.attempt_id, self.generation
         runtime, opening = self.startup.initialize(config)
-        from rl.conventions.h_group.profiler.presentation import (
+        from rl.hsm_profiler.presentation import (
             boundary_result,
         )
 

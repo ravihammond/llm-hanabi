@@ -61,10 +61,10 @@ class WorkerStartup:
                 with redirect_stdout(self._imports):
                     # Capture JAX's import notices before observing compilation.
                     contexts.enter_context(compilation_diagnostics())
-                    from rl.conventions.h_group.profiler.presentation import (
+                    from rl.hsm_profiler.presentation import (
                         boundary_result,
                     )
-                    from rl.conventions.h_group.profiler.runtime import (
+                    from rl.hsm_profiler.runtime import (
                         BoundaryRuntime,
                     )
                 self._reporter.update("load", "done")

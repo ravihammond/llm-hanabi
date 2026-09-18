@@ -49,7 +49,7 @@ def field_title(path: str) -> str:
     }
     for section, title in (("meanings", "Meaning"), ("ready", "Ready")):
         if f".{section}." in path:
-            from rl.conventions.h_group.profiler.snapshot import (
+            from rl.hsm_profiler.snapshot import (
                 MEANINGS,
                 NOTE_LABELS,
             )
@@ -233,8 +233,8 @@ def code_references(stream) -> None:
     """
 
     # Resolve actual producer locations so links follow the implementation.
-    from rl.conventions.h_group.profiler.action_report import action_rows
-    from rl.conventions.h_group.profiler.snapshot import project_snapshot
+    from rl.hsm_profiler.action_report import action_rows
+    from rl.hsm_profiler.snapshot import project_snapshot
 
     heading("Investigation starting points (cause undetermined)", stream)
     for label, producer in (
@@ -380,8 +380,8 @@ def action_context(result, snapshot, action, label: str, stream) -> None:
 
     # Reuse the profiler renderer for recorded facts and report unavailable fields explicitly.
     from rl.conventions.h_group.game_topology import Topology
-    from rl.conventions.h_group.profiler.action_report import action_rows
-    from rl.conventions.h_group.profiler.report_text import _fact_text
+    from rl.hsm_profiler.action_report import action_rows
+    from rl.hsm_profiler.report_text import _fact_text
 
     heading(f"Profiler context — {label}", stream)
     print(f"Classification: {report.classification(action)}", file=stream)
@@ -441,7 +441,7 @@ def card_action_context(snapshot, action, players, stream) -> None:
     """
 
     # Decode only play and discard IDs before resolving the corresponding hand slot.
-    from rl.conventions.h_group.profiler.action_report import _hand_card
+    from rl.hsm_profiler.action_report import _hand_card
 
     hand_size = 5 if players <= 3 else 4
     action_id = action.get("action_id")
