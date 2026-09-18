@@ -11,7 +11,21 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_CHECKPOINT_DIR = ROOT / "tests" / "fixtures" / "rcpo_eval_checkpoint"
 
 
+from .manual_game_test_support import (
+    StopAfterFirstAction,
+    _mock_manual_routing,
+    _record_recurrent_inference,
+)
+
+
 def _hands_from_state(state) -> list[list[tuple[int, int]]]:
+    """Decode physical hands into color and rank pairs.
+
+    Args:
+        state: Pre-action Hanabi state.
+    """
+
+    # Visit cards in environment order and decode each one-hot identity without reordering slots.
     hands = []
     for hand in np.asarray(state.player_hands):
         cards = []
@@ -25,6 +39,14 @@ def _hands_from_state(state) -> list[list[tuple[int, int]]]:
 def test_default_manual_vs_ai_loads_player1_seed_zero_model(
     monkeypatch, tmp_path: Path
 ) -> None:
+    """Check default manual vs ai loads player1 seed zero model.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Record the model loader and inspect the default manual-versus-AI roster.
     checkpoint_dir = tmp_path / "rcpo-checkpoint"
     checkpoint_dir.mkdir()
     config_path = checkpoint_dir / "config.yaml"
@@ -38,6 +60,13 @@ def test_default_manual_vs_ai_loads_player1_seed_zero_model(
 
     class FakeInference:
         def initial_hidden_state(self, *, batch_size: int = 1):
+            """Return the test policy’s explicit recurrent-state marker.
+
+            Args:
+                batch_size: Number of policy states to initialize.
+            """
+
+            # Include the batch size so callers can be checked without a neural-network computation.
             return ("hidden", batch_size)
 
     def fake_load_eval_inference_policy(
@@ -46,6 +75,15 @@ def test_default_manual_vs_ai_loads_player1_seed_zero_model(
         config_path=None,
         checkpoint_path=None,
     ):
+        """Capture policy loading arguments and return the test policy.
+
+        Args:
+            checkpoint_dir_arg: Checkpoint directory passed to the policy loader.
+            config_path: Optional sidecar configuration file.
+            checkpoint_path: Selected checkpoint file.
+        """
+
+        # Normalize the received paths before exposing them to the checkpoint-selection assertions.
         captured["checkpoint_dir"] = Path(checkpoint_dir_arg)
         captured["config_path"] = Path(config_path) if config_path is not None else None
         captured["checkpoint_path"] = (
@@ -75,6 +113,14 @@ def test_default_manual_vs_ai_loads_player1_seed_zero_model(
 
 
 def test_player0_ai_can_load_explicit_model_seed(monkeypatch, tmp_path: Path) -> None:
+    """Check player0 ai can load explicit model seed.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Supply the explicit player-zero model seed and inspect the selected checkpoint.
     checkpoint_dir = tmp_path / "rcpo-checkpoint"
     checkpoint_dir.mkdir()
     (checkpoint_dir / "config.yaml").write_text("{}\n", encoding="utf-8")
@@ -87,6 +133,13 @@ def test_player0_ai_can_load_explicit_model_seed(monkeypatch, tmp_path: Path) ->
 
     class FakeInference:
         def initial_hidden_state(self, *, batch_size: int = 1):
+            """Return the test policy’s explicit recurrent-state marker.
+
+            Args:
+                batch_size: Number of policy states to initialize.
+            """
+
+            # Include the batch size so callers can be checked without a neural-network computation.
             return ("hidden", batch_size)
 
     def fake_load_eval_inference_policy(
@@ -95,6 +148,15 @@ def test_player0_ai_can_load_explicit_model_seed(monkeypatch, tmp_path: Path) ->
         config_path=None,
         checkpoint_path=None,
     ):
+        """Capture policy loading arguments and return the test policy.
+
+        Args:
+            checkpoint_dir_arg: Checkpoint directory passed to the policy loader.
+            config_path: Optional sidecar configuration file.
+            checkpoint_path: Selected checkpoint file.
+        """
+
+        # Normalize the received paths before exposing them to the checkpoint-selection assertions.
         captured["checkpoint_dir"] = Path(checkpoint_dir_arg)
         captured["checkpoint_path"] = (
             Path(checkpoint_path) if checkpoint_path is not None else None
@@ -130,6 +192,9 @@ def test_player0_ai_can_load_explicit_model_seed(monkeypatch, tmp_path: Path) ->
 
 
 def test_ai_player_requires_matching_model_argument() -> None:
+    """Check ai player requires matching model argument."""
+
+    # Parse the incomplete AI arguments and require the existing model-argument error.
     from obl.obl_train import manual_game
 
     args = manual_game.parse_args(["--player0", "ai", "--player1", "manual"])
@@ -139,6 +204,13 @@ def test_ai_player_requires_matching_model_argument() -> None:
 
 
 def test_requested_model_seed_must_exist(tmp_path: Path) -> None:
+    """Check requested model seed must exist.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Create only the available seed files and require an error for the missing seed.
     checkpoint_dir = tmp_path / "rcpo-checkpoint"
     checkpoint_dir.mkdir()
     (checkpoint_dir / "IPPO_2P_seed_0.safetensors").write_bytes(b"")
@@ -152,6 +224,9 @@ def test_requested_model_seed_must_exist(tmp_path: Path) -> None:
 
 
 def test_real_fixture_model_agent_returns_legal_action() -> None:
+    """Check real fixture model agent returns legal action."""
+
+    # Load the committed policy and check its action against the environment’s legal mask.
     from obl.obl_train import manual_game
 
     env = jaxmarl_make("hanabi")
@@ -179,32 +254,18 @@ def test_model_agent_advances_hidden_state_when_not_acting(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
+    """Check model agent advances hidden state when not acting.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Call the non-acting model agent and check that inference still advances its hidden state.
     import obl.obl_train.eval_inference as eval_inference
     from obl.obl_train import manual_game
 
-    checkpoint_dir = tmp_path / "rcpo-checkpoint"
-    checkpoint_dir.mkdir()
-    (checkpoint_dir / "config.yaml").write_text("{}\n", encoding="utf-8")
-    (checkpoint_dir / "IPPO_2P_seed_0.safetensors").write_bytes(b"")
-    calls = []
-
-    class FakeInference:
-        def initial_hidden_state(self, *, batch_size: int = 1):
-            return ("hidden", batch_size, 0)
-
-        def greedy_action(self, **kwargs):
-            calls.append(kwargs)
-            return eval_inference.GreedyAction(
-                action_index=20,
-                action_label="N",
-                hidden_state=("hidden", 1, len(calls)),
-            )
-
-    monkeypatch.setattr(
-        eval_inference,
-        "load_eval_inference_policy",
-        lambda *_args, **_kwargs: FakeInference(),
-    )
+    checkpoint_dir, calls = _record_recurrent_inference(monkeypatch, tmp_path)
 
     env = jaxmarl_make("hanabi")
     obs, state = env.reset(jax.random.PRNGKey(0))
@@ -237,69 +298,16 @@ def test_model_agent_advances_hidden_state_when_not_acting(
 
 @pytest.mark.jax
 def test_manual_game_routes_current_seat_to_roster_player(monkeypatch) -> None:
+    """Check manual game routes current seat to roster player.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+    """
+
+    # Stop after the first action and check that physical seating maps to the correct roster player.
     from obl.obl_train import manual_game
 
-    class StopAfterFirstAction(RuntimeError):
-        pass
-
-    class CapturingEnv:
-        def __init__(self, env):
-            self._env = env
-
-        def __getattr__(self, name):
-            return getattr(self._env, name)
-
-        def render(self, _state):
-            return None
-
-        def step(self, _rng, state, actions):
-            captured["seat_order"] = np.asarray(state.seat_order).tolist()
-            captured["actions"] = {
-                agent: int(np.asarray(action)) for agent, action in actions.items()
-            }
-            raise StopAfterFirstAction()
-
-    class FakeAgent:
-        def __init__(self, *, roster_index: int, env):
-            self.roster_index = roster_index
-            self.env = env
-            self.calls: list[int] = []
-
-        def act(self, obs, legal_moves, curr_player, *, done=False, rng=None):
-            del obs, done, rng
-            self.calls.append(curr_player)
-            actions = manual_game._first_legal_actions(self.env, legal_moves)
-            if curr_player != self.roster_index:
-                return actions
-            agent_id = self.env.agents[self.roster_index]
-            legal = np.where(np.asarray(legal_moves[agent_id]) == 1)[0]
-            real_actions = [int(action) for action in legal if int(action) != 20]
-            if not real_actions:
-                raise AssertionError(
-                    f"roster {self.roster_index} has no real action on this turn"
-                )
-            actions[self.roster_index] = real_actions[0]
-            return actions
-
-    captured: dict[str, object] = {}
-    fake_agents: list[FakeAgent] = []
-
-    def fake_make(env_name: str):
-        assert env_name == "hanabi"
-        return CapturingEnv(jaxmarl_make(env_name))
-
-    def fake_get_agents(_args, env=None):
-        assert env is not None
-        fake_agents.extend(
-            [
-                FakeAgent(roster_index=0, env=env),
-                FakeAgent(roster_index=1, env=env),
-            ]
-        )
-        return fake_agents
-
-    monkeypatch.setattr(manual_game, "make", fake_make)
-    monkeypatch.setattr(manual_game, "get_agents", fake_get_agents)
+    captured, fake_agents = _mock_manual_routing(monkeypatch)
     args = manual_game.parse_args(
         [
             "--player0",
@@ -325,6 +333,13 @@ def test_manual_game_routes_current_seat_to_roster_player(monkeypatch) -> None:
 
 @pytest.mark.jax
 def test_manual_game_seed_matches_hanabi_live_seeded_layout(monkeypatch) -> None:
+    """Check manual game seed matches hanabi live seeded layout.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+    """
+
+    # Capture the initial hands and compare them with the shared seeded Live layout.
     from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
     from obl.obl_train import manual_game
 
@@ -333,18 +348,46 @@ def test_manual_game_seed_matches_hanabi_live_seeded_layout(monkeypatch) -> None
 
     class CapturingEnv:
         def __init__(self, env):
+            """Keep the environment or roster identity used by this test double.
+
+            Args:
+                env: Hanabi environment used by the test.
+            """
+
+            # Store the supplied dependencies for the later rendering and action calls.
             self._env = env
 
         def __getattr__(self, name):
+            """Delegate unmodified behavior to the real environment.
+
+            Args:
+                name: Attribute delegated to the wrapped environment.
+            """
+
+            # Forward attributes so the fixture changes only the behavior exercised by the test.
             return getattr(self._env, name)
 
         def render(self, state):
+            """Intercept rendering at the test’s observation boundary.
+
+            Args:
+                state: Pre-action Hanabi state.
+            """
+
+            # Keep the rendering hook local so the test can inspect the initial game or skip terminal output.
             captured["state"] = state
             raise CapturedInitialState()
 
     captured = {}
 
     def fake_make(env_name: str):
+        """Wrap the requested Hanabi environment for observation.
+
+        Args:
+            env_name: Environment name requested by the caller.
+        """
+
+        # Require the original environment name before installing the capture wrapper.
         assert env_name == "hanabi"
         return CapturingEnv(jaxmarl_make(env_name))
 

@@ -26,6 +26,29 @@ There were no fixtures or parametrized cases in this original file. The external
 `ticket3-resolved-test-moves.tsv` records every test's current location. All five
 files passed together as 63 ordinary convention cases; no HSM tests were collected.
 
+## Ticket 4 test ownership
+
+The original 32 `test_eval_folder.py` definitions now live in four files under
+`tests/obl/obl_train/`, pending the Ticket 10 namespace move:
+
+| Current file | Preserved test definitions |
+| --- | ---: |
+| `test_eval_folder.py` | 11 |
+| `test_eval_folder_remote.py` | 6 |
+| `test_eval_folder_execution.py` | 7 |
+| `test_game_render.py` | 8 |
+
+`evaluation_test_support.py` owns the original render builders, command recorder,
+and extracted folder setup. The original function-scoped autouse color fixture
+is explicitly imported only by these four modules; its scope and body are
+unchanged. Remote subprocess calls remain mocked.
+
+The 11 `test_eval_inference.py` definitions (12 parametrized cases) and eight
+`test_manual_game.py` definitions stay in their original modules. Two oversized
+manual-play setups now use `manual_game_test_support.py`. An AST audit preserves
+all 51 definitions' signatures, decorators, top-level assertions, and the complete
+multiset of nested assertions. No cases are retired or added by this split.
+
 ## Tests and support
 
 All files below are accounted for. `move` preserves the cases and fixtures;

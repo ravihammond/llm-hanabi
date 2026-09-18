@@ -3,7 +3,11 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–3 are complete; Ticket 4 is next.
+Work proceeds strictly in ticket order. Tickets 1–4 are complete; Ticket 5 is next.
+Use subagents for independent work within the active ticket as much as practical.
+Create fresh `ticketN_*` agents for each ticket; never reuse agents across tickets.
+Keep pytest processes serialized and the required benchmark uncontended; root
+verifies and reports each acceptance criterion individually.
 
 Print the entire master checklist directly in a user-visible assistant message
 after each individually verified acceptance criterion, before continuing work.
@@ -12,16 +16,8 @@ the full visible checklist. Reprint it on resuming after a context handoff.
 
 ## Master checklist
 
-Shared requirements apply independently to every implementation ticket:
-
-- [ ] Every changed or relocated code file meets the **800-code-line limit**; every function meets the **50-code-line limit**, excluding blank lines, comments, and docstrings. Functions have Google-style docstrings and understandable narrative comments.
-- [ ] Preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, checkpoint formats, and existing test assertions.
-- [ ] Retained JSON and binary resources remain byte-identical. Approved files move **once**, directly to their final destination.
-- [ ] Preserve exact verifier diagnostics: ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change.
-- [ ] Run the complete seed-9 benchmark without concurrent heavy workloads. Require arithmetic mean **<50 ms**, persistent state **<6,000 bytes**, and temporary buffers **<700,000 bytes**.
-- [ ] Preserve the existing selected-action and catalogue memory-test cases. Measure catalogue memory separately; do not add catalogue work to the mandatory rollout benchmark.
-- [ ] Run only one explicitly selected HSM, profiler, or verifier test file—or selected nodes from that file—per pytest process, with only one pytest process running at a time.
-- [ ] Do not regenerate approvals, invoke capture, change expectations, or introduce algorithmic optimizations.
+Requirements are listed within each applicable ticket. Tickets 1–4 are complete.
+Tickets 5–15 have not begun; Ticket 5 is next.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -47,10 +43,13 @@ Shared requirements apply independently to every implementation ticket:
 
 ### 4. Prepare checkpoint evaluation and manual play
 
-- [ ] Existing checkpoints produce identical inference actions and recurrent carries.
-- [ ] Parameter names, serialization, seed selection, and evaluation outputs remain unchanged.
-- [ ] `utils.py`, `eval_folder.py`, and their affected tests meet the limits.
-- [ ] Shared evaluation functionality has one owner; consumers do not receive separate replacement implementations.
+- [x] Existing checkpoints produce identical inference actions and recurrent carries.
+- [x] Parameter names, serialization, seed selection, and evaluation outputs remain unchanged.
+- [x] Shared evaluation functionality has one owner; consumers do not receive separate replacement implementations.
+- [x] All changed or relocated evaluation, checkpoint, and manual-play modules and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Evaluation and checkpoint extraction preserves numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats; introduce no algorithmic optimizations.
+- [x] Preserve existing evaluation/manual-play test assertions and expected outputs, and keep retained JSON fixtures and binary checkpoints byte-identical.
+- [x] After evaluation extraction, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 5. Prepare proxy evaluation and pipeline execution
 
@@ -58,6 +57,10 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Configuration selection, subprocess failures, output locations, and frozen pipeline configuration behavior are preserved.
 - [ ] Bare `multi_layer_lstm` imports resolve to the existing proxy implementation.
 - [ ] Committed proxy model assets remain byte-identical.
+- [ ] All changed or relocated proxy/pipeline modules, extracted helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Proxy policy construction and rollout extraction preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats; introduce no algorithmic optimizations.
+- [ ] Preserve existing proxy/pipeline test assertions and expected scores; retained JSON configuration resources and binary model assets remain byte-identical.
+- [ ] After proxy/pipeline preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 6. Prepare imitation learning and dataset workflows
 
@@ -65,6 +68,10 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Conversion and validation preserve existing command behavior.
 - [ ] Required dataset and cloning-code relocation is complete without requiring cloning training to run or repairing pre-existing failures.
 - [ ] Only genuinely identical shared behavior is centralized.
+- [ ] All changed or relocated dataset, conversion, retained cloning, and shared-helper modules and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Dataset and cloning-code extraction preserves existing numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats by structural review; do not introduce algorithmic optimizations or expand trainer execution beyond the three supported workflows.
+- [ ] Preserve retained dataset/conversion/cloning test assertions and expectations, including shared-helper tests moved out of AH2AC2; retained JSON datasets, fixtures, and binary resources remain byte-identical.
+- [ ] After dataset/shared-helper preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 7. Prepare feedforward training and best-response workflows
 
@@ -72,6 +79,10 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] RNG order, optimizer updates, advantage arithmetic, and JAX transformations remain unchanged.
 - [ ] Retained examples satisfy the style requirements; they are not silently retired.
 - [ ] No generalized training framework is introduced.
+- [ ] All changed or relocated retained feedforward/HDR modules, shared helpers, examples, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Feedforward/HDR extraction preserves shapes, dtypes, recurrent state where used, Flax parameter names, and checkpoint formats alongside the existing arithmetic and RNG requirements; verify structurally without executing excluded trainers or introducing algorithmic optimizations.
+- [ ] Preserve retained trainer/example test assertions and expectations, and keep retained JSON fixtures and binary model resources byte-identical.
+- [ ] After feedforward structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 8. Prepare recurrent training workflows
 
@@ -79,6 +90,10 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Recurrent carries, reset timing, scan axes, masks, schedules, and RNG progression are preserved.
 - [ ] Required recurrent-helper migration is complete without requiring HDR training to run or repairing pre-existing failures.
 - [ ] Existing arithmetic remains in the same order.
+- [ ] All changed or relocated retained recurrent/HDR modules, shared helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Recurrent extraction preserves JAX transformation boundaries, shapes, dtypes, Flax parameter paths, and checkpoint formats alongside the existing carry, mask, arithmetic, and RNG requirements; verify structurally without executing HDR or introducing algorithmic optimizations.
+- [ ] Preserve retained recurrent-workflow and shared-helper test assertions and expectations, and keep retained JSON fixtures and binary checkpoints byte-identical.
+- [ ] After recurrent structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 9. Prepare Hanabi Live and Willflame consumers
 
@@ -87,6 +102,11 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Willflame evaluation retains its action traces, aggregation, and results.
 - [ ] Live integration tests stay under `tests/hanabi_live`; interface tests stay under `tests/willflame_interface`.
 - [ ] Algorithm-specific class and checkpoint names containing `OBL` remain unchanged.
+- [ ] All changed or relocated affected Live/Willflame modules, extracted helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Live and Willflame inference preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats wherever those paths are affected; introduce no algorithmic optimizations.
+- [ ] Preserve adapter/protocol/evaluation test assertions and expectations; retained replay JSON and committed binary checkpoints remain byte-identical.
+- [ ] Any profiler integration checks preserve approval/capture safeguards and never invoke the game-capture command or regenerate approved games.
+- [ ] After consumer preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 10. Flatten active RL source and tests into the new namespace
 
@@ -95,6 +115,12 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] HSM source remains functionally identical.
 - [ ] Generated outputs and saved source snapshots are excluded from automatic code rewriting.
 - [ ] No approved file moves as an incidental consequence of moving a parent directory.
+- [ ] All changed or relocated RL/HSM modules and tests, including import-only changes meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Namespace and helper-import changes preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats across retained code; introduce no algorithmic optimizations.
+- [ ] All retained JSON and binary resources remain byte-identical; approved files stay at their original location, untouched, until their single direct move in Ticket 12. Do not regenerate approvals or invoke capture.
+- [ ] Intermediate verifier import/locator changes preserve both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; do not adjust expected behavior to hide differences.
+- [ ] Preserve assertions and expectations in relocated HSM, profiler, and verifier tests, including every existing selected-action and catalogue memory-test case.
+- [ ] After namespace migration, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 11. Consolidate the profiler and its test ownership
 
@@ -103,6 +129,12 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] `profiler_evidence.py` remains with the HSM.
 - [ ] Corpus hashes and all retained test cases remain unchanged.
 - [ ] Training has no dependency on profiler presentation or the verifier.
+- [ ] All changed or relocated consolidated profiler modules, shared test builders, and relocated tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Profiler consolidation preserves workload arithmetic, RNG progression, JAX transformations, input/output shapes and dtypes, HSM state handling, and timing boundaries; introduce no algorithmic optimizations or extra catalogue work in rollout timing.
+- [ ] Preserve all moved runtime, rendering, snapshot, worker, and semantic test assertions and expectations; retained corpus JSON and binary resources remain byte-identical, without regeneration.
+- [ ] Preserve the existing selected-action and catalogue memory-test cases. Keep approval discovery and capture-destination safeguards intact; do not move approved games, regenerate approvals, or invoke capture.
+- [ ] Where verifier producer references or profiler integration change, preserve both verifier modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may change.
+- [ ] After profiler consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 12. Consolidate the verifier, tests, and approved games
 
@@ -111,6 +143,11 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Both verifier modes preserve the exact baseline diagnostic sequence and failure status.
 - [ ] The established `run_suite(...)` and `compare_value(...)` seams remain available through their new imports.
 - [ ] Directory protection covers implementation, tests, support, and approvals.
+- [ ] All changed or relocated verifier modules, support code, tests, and affected destination-validation code meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Move approved files exactly once, directly from their original directory to tests/rl/hgroup_verifier/approved/games/; do not regenerate approvals, invoke capture, or rewrite retained JSON/binary resources.
+- [ ] In both modes, preserve diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; source-location assertion updates must describe real relocated producers.
+- [ ] Preserve verifier/support test assertions and expected behavior apart from authorized source-location metadata updates; introduce no comparison, replay, or HSM algorithmic optimizations.
+- [ ] After verifier consolidation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 13. Update supported operations and repository-wide references
 
@@ -119,6 +156,12 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Existing local outputs and remote storage are not silently moved or rewritten.
 - [ ] Repository/distribution names, Docker image names, S3 buckets, and genuine algorithm identifiers remain unchanged.
 - [ ] All supported test launchers respect the relocated resource guardrail.
+- [ ] All changed or relocated operational scripts, launchers, support code, and tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Operational updates change launch/import/resource locations without altering training, inference, or HSM algorithms, numerical settings, RNG behavior, or checkpoint formats; introduce no algorithmic optimizations.
+- [ ] Preserve operational test assertions and expected behavior; retained JSON resources, corpora, approved games, and binary checkpoints remain byte-identical, and scripts must not regenerate approvals or invoke capture.
+- [ ] Test launchers and instructions require one explicitly selected HSM, profiler, or verifier test file (or selected nodes from it) per pytest process and only one pytest process at a time; retain this restriction for both old and new paths throughout migration.
+- [ ] Verifier launchers preserve both modes' diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; update only genuinely relocated source-reference metadata.
+- [ ] After operational updates, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 14. Retire obsolete code and enforce final package isolation
 
@@ -129,18 +172,27 @@ Shared requirements apply independently to every implementation ticket:
 - [ ] Existing capture-command prohibitions remain.
 - [ ] The actual sandbox profile enforces legacy read denial and verifier/test/data write protection.
 - [ ] Packaging exclusion is not mistaken for a security boundary; filesystem denial supplies that protection.
+- [ ] All changed or relocated retained code and tests after deletion and compatibility cleanup meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [ ] Deletion and compatibility cleanup preserve retained algorithms, numerical expressions, RNG order, JAX transformations, shapes, dtypes, recurrent state, Flax names, and checkpoint formats; introduce no algorithmic optimizations.
+- [ ] Only explicitly retired tests disappear; preserve retained assertions, expected behavior, and selected-action/catalogue memory cases. Retained JSON, corpora, approved games, and binary assets remain byte-identical in the installed resources; do not move approvals again or regenerate them.
+- [ ] The installed verifier entry point preserves both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may differ.
+- [ ] After packaging and isolation changes, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 15. Validate the complete installed refactor
 
-- [ ] The complete-game arithmetic mean is strictly below 50 ms.
-- [ ] Persistent state and existing selected/catalogue temporary-buffer cases satisfy the memory limits.
-- [ ] Exact verifier differences and exit status match the starting baseline.
+- [ ] The complete five-player seed-9 benchmark runs without concurrent heavy workloads and has an arithmetic mean strictly below 50 ms across all HSM turns.
+- [ ] Persistent state is <6,000 bytes, and the existing selected-action and catalogue temporary-buffer cases are each <700,000 bytes. Measure catalogue memory separately; do not add catalogue work to the mandatory rollout benchmark.
+- [ ] Both verifier modes match the starting baseline exactly in diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status; only genuinely relocated source-reference metadata may differ.
 - [ ] Approved JSON, retained corpora, and committed binary assets remain byte-identical.
 - [ ] Every retained test case is accounted for; only explicitly retired tests disappear, including the tests exclusively owned by the removed AH2AC2 implementation.
 - [ ] The original AH2AC2 source/test trees are absent, retained consumers resolve shared helpers outside that package, and the installed distribution contains no `rl.ah2ac2` package.
 - [ ] IPPO, high-entropy IPPO, and RCPO with HSM rewards run successfully; their fixed-seed updates and checkpoint inference match the baseline. Other trainers' runtime correctness is not an acceptance gate.
-- [ ] Final changed-tree style checks pass against the fixed starting revision.
+- [ ] Final changed-tree style checks pass against the fixed starting revision: every changed or relocated code file has at most 800 code lines and every function at most 50, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate.
 - [ ] Installed-resource loading and actual sandbox restrictions are demonstrated, or explicitly reported as unresolved.
+- [ ] Preserve all existing retained assertions and expectations during final validation; do not regenerate approvals, invoke capture, or introduce algorithmic optimizations to make acceptance pass.
+- [ ] Final numerical comparisons for the three supported trainers cover policy outputs, reward/cost feedback, optimizer/controller state, recurrent carries, and final RNG state, with shapes, dtypes, JAX transformations, Flax parameter names, and checkpoint formats preserved.
+- [ ] Confirm that approved games moved only once, directly to their final directory, and that retained test inventory includes the original selected-action and catalogue memory-test cases.
+- [ ] Run only one explicitly selected HSM, profiler, or verifier test file (or selected nodes from that file) per pytest process, with only one pytest process running at a time; broad test commands must exclude those groups.
 
 ## Baseline evidence
 
@@ -301,3 +353,172 @@ Ticket 4 has not started.
 
 Ticket 3 is complete. All code and test changes are in the integration branch's
 repository working tree; temporary comparison artifacts remain outside it.
+
+## Ticket 4 progress — utility owners
+
+Ticket 3 was committed as `ce54a4b` before Ticket 4 began. All Ticket 4 acceptance
+boxes remain open while command, inference, manual-play, and test preparation
+continues; Ticket 5 has not started.
+
+- `utils.py` now forwards existing imports to checkpoint storage, cross-play,
+  rendered games, plots, belief evaluation, and metric logging. The new modules
+  contain the canonical implementations; shared raw/legacy evaluation environment
+  construction has one owner in `evaluation_environment.py`.
+- Checkpoint storage preserves comma-flattened parameter paths, checkpoint and
+  config filenames, and the historical `utils.py` source-artifact name. That
+  artifact now snapshots its canonical checkpoint writer. An original/current
+  comparison produced byte-identical safetensors and YAML output.
+- Existing checkpoint/manual inference checks passed before extraction (three
+  selected cases). The original committed checkpoint produced fixed-seed
+  evaluation references for legacy and raw HSM routes, each with two models,
+  four joint policies, and two games per policy. The harness uses the existing
+  folder-config normalization; its initial direct use of the raw fixture config
+  hit the original unsupported boolean mask setting, without any production fix.
+- Module moves, compiled-rollout extraction, and host batching/aggregation each
+  match all original evaluation output arrays and committed-checkpoint inference
+  values exactly. Evidence: `evaluation_reference.pkl`,
+  `ticket4-evaluation-moved.pkl`, `ticket4-evaluation-rollout.pkl`, and
+  `ticket4-evaluation-host.pkl` in the external evidence directory.
+- The compiled cross-play loop preserves its 23-field carry and original
+  nested vmap/JIT axes. Original SP/XP knowledge-result ordering is explicit,
+  including their existing differing convention-slot field order.
+- Render extraction matches all 335 output lines and final scores on each of
+  the two existing routes. Eight selected formatting/board tests and all five
+  adaptive logging tests pass. The shared environment extraction is an exact
+  lift after those comparisons and awaits the ticket's final validation.
+- Belief evaluation is prepared structurally, retaining its expressions and
+  scan/vmap boundaries. It has not been executed or repaired.
+- Current utility changes pass the changed-tree size check (57 files) and
+  whitespace check. One existing rollout-setup test must update its monkeypatch
+  targets to the canonical evaluation environment and cross-play owners during
+  the owned test preparation. No test assertions are authorized to change.
+- Manual play now uses `rl.game_seed` and the existing inference checkpoint
+  matcher, with its original diagnostic handling retained. Turn display and
+  optional JIT step construction have smaller owners. All eight existing
+  manual-game cases pass, including recurrent-state advancement and seat order.
+- Inference now loads comma-flattened checkpoint parameters through the
+  canonical storage helper; all twelve inference cases pass. Its other edits
+  are documentation-only and preserve the executable AST.
+- `eval.py` separates environment-derived configuration, actor loading,
+  initialization, and existing metric reporting. Belief-state setup moves to
+  `belief_evaluation.py` structurally. An AST audit confirms every original
+  belief-evaluation JAX/array/sampling call expression and transform axis is
+  unchanged, without executing that excluded workflow.
+- The latest changed-tree size check passes for 60 files. Remaining Ticket 4
+  implementation: prepare `eval_folder.py`, split/shorten its owned tests and
+  the two oversized manual-game tests, complete test documentation, update the
+  one moved monkeypatch boundary, then run final focused workflow/numerical
+  validation and shared resource gates. No Ticket 4 criterion is complete yet.
+
+## Revised objective — ticket-specific requirements
+
+The user-provided `/private/tmp/goal-objective.md` replaces the prior objective.
+The active goal’s referenced objective file contains this revised text verbatim.
+The former shared checklist is removed; its applicable requirements are explicit
+acceptance criteria within Tickets 4–15. Completed Tickets 1–3 are unchanged.
+Ticket 4 remains active; no criteria were marked complete by this administrative update.
+
+## Ticket 4 progress — command and test preparation
+
+- `eval_folder.py` now separates argument groups, checkpoint selection, execution,
+  summary construction, and remote-command construction. `evaluation_report.py`
+  owns formatting and summary records, with temporary forwards for old callers.
+  Remote behavior was checked only through mocked subprocess tests.
+- The original 32 folder tests are split by configuration/reporting, command
+  construction, evaluation execution, and game rendering. Inference and manual
+  test ownership is preserved. Shared setup shortens oversized cases without
+  changing assertions, signatures, markers, parametrization, or fixture lifetime.
+- All 52 focused evaluation/manual-play cases pass in one pytest process. The
+  static audit accounts for 51 definitions, including the parametrized inference
+  case, and every original assertion. All affected test/support functions now
+  have docstrings and explanatory comments. Test imports were subsequently
+  cleaned; the same static assertion/fixture audit still passes.
+- Final cross-play output was captured after the environment, loading, and command
+  extraction; its comparison remains pending. Additional recurrent inference
+  evidence uses serialized original LSTM parameter leaves from the three supported
+  training references, with eight two-player turns and an explicit carry reset.
+  These artifacts remain outside the repository; no trainer was rerun to build them.
+- The revised objective embeds requirements within the applicable tickets. Seven
+  Ticket 4 criteria remain open while final evidence and checks are completed.
+
+### Ticket 4 criterion 1 verified
+
+Committed feedforward-checkpoint actions, labels, and carries match the original
+checkout exactly after all source extractions. Three saved LSTM checkpoint
+fixtures derived from the immutable IPPO, high-entropy IPPO, and HSM RCPO
+references each match 16 inference decisions over eight two-player turns,
+including an explicit carry reset. Tree structures, shapes, dtypes, every carry
+value, actions, labels, rewards, and RNG values match exactly. Evidence:
+`ticket4-recurrent-original.pkl`, `ticket4-recurrent-current.pkl`, and
+`ticket4-evaluation-final.pkl` in the external evidence directory.
+
+### Ticket 4 criterion 6 verified
+
+The final focused test run passes all 52 cases after test import cleanup. An
+independent subagent audit preserves all 51 original definitions, signatures,
+return annotations, decorators/parametrization, and 177 assertion ASTs. The
+function-scoped autouse color fixture is unchanged and imported only into the
+four original-folder test descendants. All 19 retained resource inventory files
+and the approved-game hash are byte-identical; the 76 missing resource entries
+are exclusively user-confirmed prototype deletions. HSM, protected verifier,
+comparator, and approvals remain unchanged. Test log:
+`/tmp/ticket4-final-focused-tests.log`.
+
+### Ticket 4 criterion 3 verified
+
+Independent ownership review and root inspection confirm one implementation for
+checkpoint storage/loading, cross-play execution, rendering, plots, reporting,
+metric logging, and belief evaluation. `utils.py` contains zero replacement
+definitions and directly forwards its original 34 definitions. Original public
+definitions in eval, eval_folder, eval_inference, and manual_game remain bound.
+Evaluation environment construction is shared by cross-play and rendering; all
+affected checkpoint consumers use the canonical comma-key loader. Intentionally
+different configuration flags, seed matchers, and wrapper choices remain distinct.
+
+### Ticket 4 criterion 4 verified
+
+Independent style review and root static verification cover 22 Ticket 4 files and
+309 named functions. Every function has its parameter documentation and narrative
+comment; 58 public return descriptions and clearer phase spacing were added
+without executable-AST changes. Maximum sizes are 660 code lines per file and
+49 per callable. Complete changed-tree size validation passes all 70 final-tree
+files against `df844b204234bc02e397ced47a661640967f821c`; whitespace check passes.
+
+### Ticket 4 criterion 7 verified
+
+The exact uncontended seed-9 benchmark completed successfully: 54 timed HSM turns,
+terminal game, score 20, arithmetic mean 19.628 ms, persistent state 5,046 bytes,
+and selected temporary buffers 650,952 bytes. Root independently checked all
+turn indices and the arithmetic mean from the log. The existing selected and
+catalogue memory cases passed separately in one pytest process (two cases),
+each enforcing temporary buffers below 700,000 bytes and state below 6,000.
+Logs: `/private/tmp/ticket4-final-benchmark-20260918-performance.log` and
+`/private/tmp/ticket4-final-memory-20260918-performance.log`. No concurrent heavy
+workload was running; the slot was released before numerical comparisons resumed.
+
+### Ticket 4 criterion 2 verified
+
+Final full evaluation references match both legacy and raw HSM routes exactly:
+30 leaves per route, preserving tree structure, leaf paths, shapes, dtypes, and
+values. Both rendered games match all 335 original output lines and score 0.0.
+Original/current checkpoint writers produce identical safetensors and YAML bytes,
+filenames, and stdout using the same temporary SAVE_PATH. The `utils.py` sidecar
+exactly snapshots the canonical writer source. Existing seed-selection and
+folder-report expectations pass in the final focused tests. Evidence logs:
+`ticket4-final-evaluation-and-checkpoint-comparison.log` and
+`ticket4-final-render-comparison.log` in the external evidence directory.
+
+### Ticket 4 criterion 5 verified — ticket complete
+
+Independent structural review found unchanged JAX transforms/axes, RNG split
+order, the original 23-field cross-play carry, shapes/dtypes, arithmetic/reduction
+order, Flax paths, and checkpoint format. Mechanically checked calculations
+match their original ASTs after helper inlining, including all 35 belief JAX/array/
+sampling call expressions; excluded belief training/evaluation was not executed.
+Final supported-training comparisons match IPPO (7 records, 623 leaves), high-entropy
+IPPO (12 records, 638 leaves), and HSM RCPO (5 records, 747 leaves) exactly, including
+configs, stable tree structures, paths, dtypes, shapes, and values. Immutable
+reference hashes remain unchanged. Full evaluation and checkpoint comparisons
+also pass. Evidence: `/private/tmp/ticket4-numerical-static-review.md` and external
+`ticket4-final-supported-training-comparison.log`, candidate `candidate-qxmuxzfr`.
+All seven Ticket 4 criteria are now verified individually; Ticket 5 may begin.

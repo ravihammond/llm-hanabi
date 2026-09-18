@@ -20,6 +20,13 @@ FIXTURE_CHECKPOINT_DIR = ROOT / "tests" / "fixtures" / "rcpo_eval_checkpoint"
 def test_rcpo_checkpoint_folder_runs_headless_greedy_inference(
     tmp_path: Path,
 ) -> None:
+    """Check rcpo checkpoint folder runs headless greedy inference.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Write the original checkpoint fixture, load it, and check a legal greedy decision.
     checkpoint_dir = _write_rcpo_checkpoint_folder(tmp_path)
 
     from obl.obl_train.eval_inference import load_eval_inference_policy
@@ -43,6 +50,9 @@ def test_rcpo_checkpoint_folder_runs_headless_greedy_inference(
 
 
 def test_live_obl_adapter_matches_eval_action_with_committed_fixture() -> None:
+    """Check live obl adapter matches eval action with committed fixture."""
+
+    # Compare the adapter action against direct greedy inference from the committed checkpoint.
     from hanabi_live.adapters.obl_model import load_model_adapter
     from obl.obl_train.eval_inference import load_eval_inference_policy
 
@@ -77,6 +87,14 @@ def test_live_obl_adapter_matches_eval_action_with_committed_fixture() -> None:
 def test_model_folder_defaults_to_seed_zero_checkpoint(
     monkeypatch, tmp_path: Path
 ) -> None:
+    """Check model folder defaults to seed zero checkpoint.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched objects and environment variables.
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Record policy loading and check that the default folder selection chooses seed zero.
     checkpoint_dir = tmp_path / "rcpo-checkpoint"
     checkpoint_dir.mkdir()
     config_path = checkpoint_dir / "config.yaml"
@@ -94,6 +112,15 @@ def test_model_folder_defaults_to_seed_zero_checkpoint(
         config_path=None,
         checkpoint_path=None,
     ):
+        """Capture policy loading arguments and return the test policy.
+
+        Args:
+            checkpoint_dir_arg: Checkpoint directory passed to the policy loader.
+            config_path: Optional sidecar configuration file.
+            checkpoint_path: Selected checkpoint file.
+        """
+
+        # Normalize the received paths before exposing them to the checkpoint-selection assertions.
         captured["checkpoint_dir"] = Path(checkpoint_dir_arg)
         captured["config_path"] = Path(config_path) if config_path is not None else None
         captured["checkpoint_path"] = (
@@ -120,8 +147,13 @@ def test_model_folder_defaults_to_seed_zero_checkpoint(
 
 
 def test_checkpoint_resolution_selects_requested_model_seed(tmp_path: Path) -> None:
-    """Model Seed selects one exact checkpoint from the saved-eval folder."""
+    """Model Seed selects one exact checkpoint from the saved-eval folder.
 
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Create the original checkpoint names and check the requested training-seed selection.
     from obl.obl_train.eval_inference import resolve_checkpoint_path
 
     seed_zero = tmp_path / "IPPO_2P_seed_0.safetensors"
@@ -133,6 +165,9 @@ def test_checkpoint_resolution_selects_requested_model_seed(tmp_path: Path) -> N
 
 
 def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
+    """Check live obl adapter translates eval slot to hanabi live action."""
+
+    # Return a fixed policy slot and check its translation to the Hanabi.live card position.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
     from obl.obl_train.eval_inference import GreedyAction
 
@@ -140,6 +175,13 @@ def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
 
     class FakeInference:
         def greedy_action(self, **_kwargs):
+            """Return the test policy’s predetermined action and carry.
+
+            Args:
+                **_kwargs: Unused keyword arguments accepted by the test double.
+            """
+
+            # Use the case’s fixed response so the adapter’s translation or carry handling can be checked.
             return GreedyAction(
                 action_index=6,
                 action_label="P1",
@@ -147,6 +189,13 @@ def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
             )
 
         def canonical_action_label(self, action_index: int) -> str:
+            """Translate the test action into its canonical Live label.
+
+            Args:
+                action_index: Environment action ID to translate.
+            """
+
+            # Return the case’s protocol label independently of the adapter under test.
             assert action_index == 6
             return "play_slot_1"
 
@@ -173,6 +222,9 @@ def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
 
 
 def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
+    """Check live obl adapter uses cached policy observation for action."""
+
+    # Supply a cached policy observation and check that inference receives that exact observation.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
     from obl.obl_train.eval_inference import GreedyAction
 
@@ -181,6 +233,13 @@ def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
 
     class FakeInference:
         def greedy_action(self, **kwargs):
+            """Return the test policy’s predetermined action and carry.
+
+            Args:
+                **kwargs: Keyword arguments recorded or accepted by the test double.
+            """
+
+            # Use the case’s fixed response so the adapter’s translation or carry handling can be checked.
             calls.append(kwargs)
             return GreedyAction(
                 action_index=6,
@@ -189,6 +248,13 @@ def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
             )
 
         def canonical_action_label(self, action_index: int) -> str:
+            """Translate the test action into its canonical Live label.
+
+            Args:
+                action_index: Environment action ID to translate.
+            """
+
+            # Return the case’s protocol label independently of the adapter under test.
             assert action_index == 6
             return "play_slot_1"
 
@@ -219,6 +285,9 @@ def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
 
 
 def test_live_obl_adapter_translates_eval_rank_clue_to_hanabi_live_value() -> None:
+    """Check live obl adapter translates eval rank clue to hanabi live value."""
+
+    # Return a fixed rank-clue action and check the Hanabi.live clue value.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
     from obl.obl_train.eval_inference import GreedyAction
 
@@ -226,6 +295,13 @@ def test_live_obl_adapter_translates_eval_rank_clue_to_hanabi_live_value() -> No
 
     class FakeInference:
         def greedy_action(self, **_kwargs):
+            """Return the test policy’s predetermined action and carry.
+
+            Args:
+                **_kwargs: Unused keyword arguments accepted by the test double.
+            """
+
+            # Use the case’s fixed response so the adapter’s translation or carry handling can be checked.
             return GreedyAction(
                 action_index=19,
                 action_label="H5 to P1 relative",
@@ -233,6 +309,13 @@ def test_live_obl_adapter_translates_eval_rank_clue_to_hanabi_live_value() -> No
             )
 
         def canonical_action_label(self, action_index: int) -> str:
+            """Translate the test action into its canonical Live label.
+
+            Args:
+                action_index: Environment action ID to translate.
+            """
+
+            # Return the case’s protocol label independently of the adapter under test.
             assert action_index == 19
             return "clue_rank_4"
 
@@ -278,6 +361,15 @@ def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
     legal_actions: list[str],
     expected_action: str,
 ) -> None:
+    """Check live obl adapter translates eval color clue to hanabi live suit.
+
+    Args:
+        canonical_action: Canonical Live action label expected for the fixture.
+        legal_actions: Live action labels supplied to the adapter.
+        expected_action: Expected protocol action for this parameterized case.
+    """
+
+    # Return a fixed color-clue action and check the corresponding Hanabi.live suit.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
     from obl.obl_train.eval_inference import GreedyAction
 
@@ -285,6 +377,13 @@ def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
 
     class FakeInference:
         def greedy_action(self, **_kwargs):
+            """Return the test policy’s predetermined action and carry.
+
+            Args:
+                **_kwargs: Unused keyword arguments accepted by the test double.
+            """
+
+            # Use the case’s fixed response so the adapter’s translation or carry handling can be checked.
             return GreedyAction(
                 action_index=18,
                 action_label=canonical_action,
@@ -292,6 +391,13 @@ def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
             )
 
         def canonical_action_label(self, action_index: int) -> str:
+            """Translate the test action into its canonical Live label.
+
+            Args:
+                action_index: Environment action ID to translate.
+            """
+
+            # Return the case’s protocol label independently of the adapter under test.
             assert action_index == 18
             return canonical_action
 
@@ -315,6 +421,13 @@ def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
 
 
 def test_live_obl_adapter_reuses_eval_inference_seam(tmp_path: Path) -> None:
+    """Check live obl adapter reuses eval inference seam.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Load the fixture through the adapter and inspect its shared evaluation-inference policy.
     checkpoint_dir = _write_rcpo_checkpoint_folder(tmp_path)
 
     from hanabi_live.adapters.obl_model import load_model_adapter
@@ -352,6 +465,13 @@ def test_live_obl_adapter_reuses_eval_inference_seam(tmp_path: Path) -> None:
 
 
 def test_live_obl_adapter_returns_canonical_live_action_label(tmp_path: Path) -> None:
+    """Check live obl adapter returns canonical live action label.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Compare the adapter label with the policy action translated to canonical Live notation.
     checkpoint_dir = _write_rcpo_checkpoint_folder(tmp_path)
 
     from hanabi_live.adapters.obl_model import load_model_adapter
@@ -388,6 +508,13 @@ def test_live_obl_adapter_returns_canonical_live_action_label(tmp_path: Path) ->
 def test_live_obl_adapter_loads_file_model_path_with_sidecar_config(
     tmp_path: Path,
 ) -> None:
+    """Check live obl adapter loads file model path with sidecar config.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+    """
+
+    # Resolve a direct checkpoint file using the configuration saved beside it.
     checkpoint_dir = _write_rcpo_checkpoint_folder(
         tmp_path,
         config_filename="seed0.yaml",
@@ -402,6 +529,9 @@ def test_live_obl_adapter_loads_file_model_path_with_sidecar_config(
 
 
 def _start_game_payload() -> dict:
+    """Return the original Live game-start message."""
+
+    # Supply fixed seed, seating, and roster fields for adapter initialization.
     return {
         "game_seed": 400,
         "game_index": 0,
@@ -414,6 +544,14 @@ def _start_game_payload() -> dict:
 
 
 def _canonical_action_label(inference, action_index: int) -> str:
+    """Describe an environment action using the Live protocol vocabulary.
+
+    Args:
+        inference: Loaded policy and environment used for the check.
+        action_index: Environment action ID to translate.
+    """
+
+    # Separate noop, card slots, and clues using the environment’s existing action ranges.
     hand_size = inference.env.hand_size
     if action_index == inference.env.action_space(inference.env.agents[0]).n - 1:
         return "noop"
@@ -429,6 +567,14 @@ def _canonical_action_label(inference, action_index: int) -> str:
 
 
 def _agent_with_live_legal_actions(inference, legal_moves) -> str:
+    """Find a player with a legal action other than noop.
+
+    Args:
+        inference: Loaded policy and environment used for the check.
+        legal_moves: Per-player legal-action masks.
+    """
+
+    # Inspect each legal mask in roster order and fail if the fixture has no acting player.
     noop_index = inference.env.action_space(inference.env.agents[0]).n - 1
     for agent_id in inference.env.agents:
         legal_indices = np.where(np.asarray(legal_moves[agent_id]) == 1)[0]
@@ -442,6 +588,14 @@ def _write_rcpo_checkpoint_folder(
     *,
     config_filename: str = "config.yaml",
 ) -> Path:
+    """Write the original small RCPO policy fixture to disk.
+
+    Args:
+        tmp_path: Isolated directory supplied by pytest.
+        config_filename: Sidecar filename to create beside the checkpoint.
+    """
+
+    # Initialize the policy from the fixed key before saving comma-flattened parameter names.
     if str(OBL_TRAIN_DIR) not in sys.path:
         sys.path.insert(0, str(OBL_TRAIN_DIR))
 
@@ -484,6 +638,13 @@ def _write_rcpo_checkpoint_folder(
 
 
 def _minimal_rcpo_config(checkpoint_dir: Path) -> dict:
+    """Return the bounded feedforward configuration used by inference tests.
+
+    Args:
+        checkpoint_dir: Directory containing the checkpoint fixture.
+    """
+
+    # Disable unrelated training features while retaining the original RCPO and convention settings.
     return {
         "ENV_NAME": "hanabi",
         "ENV_KWARGS": {"num_agents": 2},

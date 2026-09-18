@@ -12,13 +12,23 @@ from jax import numpy as jnp
 from jaxmarl import make
 import numpy as np
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from rl.game_seed import key_from_game_seed, runtime_key_from_game_seed
 from obl.obl_train import eval_inference
+from obl.obl_train.eval_inference import _checkpoint_matches_model_seed
 
 
 def batchify(env, values: dict[str, Any]) -> jax.Array:
-    """Stack per-agent values in environment agent order."""
+    """Stack per-agent values in environment agent order.
 
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        values: Per-agent values to stack in environment agent order.
+
+    Returns:
+        Array whose leading axis follows the environment agent order.
+    """
+
+    # Read agents in their established order before stacking the values.
     return jnp.stack([values[agent] for agent in env.agents])
 
 
@@ -26,6 +36,14 @@ class ManualPlayer:
     """Interactive controller for one manual roster player."""
 
     def __init__(self, player_idx: int, env: Any | None = None) -> None:
+        """Initialize the configured manual-game controller.
+
+        Args:
+            player_idx: Stable roster index owned by this controller.
+            env: Existing Hanabi environment used by the manual session.
+        """
+
+        # Resolve the controller identity and dependencies before its first turn.
         self._player_idx = player_idx
         self.env = env
 
@@ -38,6 +56,20 @@ class ManualPlayer:
         done: bool = False,
         rng: jax.Array | None = None,
     ) -> np.ndarray:
+        """Return this controller’s actions through its existing manual-game interface.
+
+        Args:
+            obs: Current observations indexed by environment agent name.
+            legal_moves: Current legal-action masks indexed by environment agent name.
+            curr_player: Stable roster index that acts on this turn.
+            done: Whether this observation starts after a completed episode.
+            rng: Runtime key supplied to the policy or environment step.
+
+        Returns:
+            Per-agent legal actions with this controller’s selected action inserted.
+        """
+
+        # Prepare legal fallback actions before selecting the controller’s action.
         del obs, done, rng
         if self.env is None:
             raise ValueError("ManualPlayer requires an environment before acting.")
@@ -82,6 +114,16 @@ class ManualGameModelAgent:
         player_idx: int,
         env: Any | None = None,
     ) -> None:
+        """Initialize the configured manual-game controller.
+
+        Args:
+            model_dir: Model folder containing the selected policy and its configuration.
+            model_seed: Model Seed used to select a checkpoint filename.
+            player_idx: Stable roster index owned by this controller.
+            env: Existing Hanabi environment used by the manual session.
+        """
+
+        # Resolve the controller identity and dependencies before its first turn.
         self.player_id = player_idx
         self.model_dir = _resolve_model_dir(model_dir)
         self.checkpoint_path = resolve_model_seed_checkpoint(
@@ -106,6 +148,20 @@ class ManualGameModelAgent:
         done: bool = False,
         rng: jax.Array | None = None,
     ) -> np.ndarray:
+        """Return this controller’s actions through its existing manual-game interface.
+
+        Args:
+            obs: Current observations indexed by environment agent name.
+            legal_moves: Current legal-action masks indexed by environment agent name.
+            curr_player: Stable roster index that acts on this turn.
+            done: Whether this observation starts after a completed episode.
+            rng: Runtime key supplied to the policy or environment step.
+
+        Returns:
+            Per-agent legal actions with this controller’s selected action inserted.
+        """
+
+        # Prepare legal fallback actions before selecting the controller’s action.
         if self.env is None:
             raise ValueError(
                 "ManualGameModelAgent requires an environment before acting."
@@ -126,8 +182,17 @@ class ManualGameModelAgent:
 
 
 def resolve_model_seed_checkpoint(model_dir: str | Path, model_seed: int) -> Path:
-    """Resolve the checkpoint file for a model folder and model seed."""
+    """Resolve the checkpoint file for a model folder and model seed.
 
+    Args:
+        model_dir: Model folder containing the selected policy and its configuration.
+        model_seed: Model Seed used to select a checkpoint filename.
+
+    Returns:
+        Unique checkpoint matching the requested Model Seed.
+    """
+
+    # Validate the model folder before checking the requested seed and ambiguity cases.
     resolved_model_dir = _resolve_model_dir(model_dir)
     checkpoints = sorted(resolved_model_dir.glob("*.safetensors"))
     if not checkpoints:
@@ -155,8 +220,17 @@ def resolve_model_seed_checkpoint(model_dir: str | Path, model_seed: int) -> Pat
 
 
 def get_agents(args: argparse.Namespace, env: Any | None = None) -> list[Any]:
-    """Build the two manual-game controllers from parsed CLI args."""
+    """Build the two manual-game controllers from parsed CLI args.
 
+    Args:
+        args: Parsed manual-game command arguments.
+        env: Existing Hanabi environment used by the manual session.
+
+    Returns:
+        Two manual or trained-model controllers in stable roster order.
+    """
+
+    # Visit roster slots in order and require a model path only for an AI controller.
     agents: list[Any] = []
     for player_idx in range(2):
         player_type = getattr(args, f"player{player_idx}")
@@ -183,9 +257,78 @@ def get_agents(args: argparse.Namespace, env: Any | None = None) -> list[Any]:
     return agents
 
 
-def play_game(args: argparse.Namespace) -> None:
-    """Run one interactive two-player Hanabi game."""
+def _make_step_env(env, use_jit):
+    """Build the existing optionally compiled authority step.
 
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        use_jit: Whether to compile the existing environment step function.
+    """
+
+    # Keep the environment closure intact and apply JIT only when requested.
+    def _step_env(rng, env_state, actions):
+        """Advance the authority and refresh legal actions with the existing RNG split.
+
+        Args:
+            rng: Runtime key supplied to the policy or environment step.
+            env_state: Physical Hanabi state before the current turn.
+            actions: Canonical actions indexed by environment agent name.
+        """
+
+        # Split one step key before stepping the environment and reading its new legal moves.
+        rng, step_rng = jax.random.split(rng)
+        new_obs, new_env_state, reward, dones, infos = env.step(
+            step_rng,
+            env_state,
+            actions,
+        )
+        new_legal_moves = env.get_legal_moves(new_env_state)
+        return rng, new_env_state, new_obs, reward, dones, new_legal_moves, infos
+
+    if use_jit:
+        _step_env = jax.jit(_step_env)
+
+    return _step_env
+
+
+def _show_turn(env, env_state, legal_moves):
+    """Display the current manual-game board and legal acting actions.
+
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        env_state: Physical Hanabi state before the current turn.
+        legal_moves: Current legal-action masks indexed by environment agent name.
+    """
+
+    # Resolve physical seat to roster identity before printing the acting player’s legal choices.
+    env.render(env_state)
+    current_seat = _current_seat_index(env_state)
+    acting_roster_index = _acting_roster_index(
+        env_state,
+        current_seat=current_seat,
+    )
+
+    valid_actions = _legal_action_indices(
+        env,
+        legal_moves,
+        acting_roster_index,
+    )
+    print(
+        "valid actions (legal, acting roster player):",
+        [(int(a), env.action_encoding[int(a)]) for a in valid_actions],
+    )
+
+    return acting_roster_index
+
+
+def play_game(args: argparse.Namespace) -> None:
+    """Run one interactive two-player Hanabi game.
+
+    Args:
+        args: Parsed manual-game command arguments.
+    """
+
+    # Resolve the Game Seed before advancing displayed turns with the existing controller and RNG order.
     seed = args.seed if args.seed is not None else random.randint(0, 10000)
     print(f"{'-' * 10}\nStarting new game with random seed: {seed}\n")
 
@@ -198,18 +341,7 @@ def play_game(args: argparse.Namespace) -> None:
         obs, env_state = env.reset(key_from_game_seed(seed))
         legal_moves = env.get_legal_moves(env_state)
 
-        def _step_env(rng, env_state, actions):
-            rng, step_rng = jax.random.split(rng)
-            new_obs, new_env_state, reward, dones, infos = env.step(
-                step_rng,
-                env_state,
-                actions,
-            )
-            new_legal_moves = env.get_legal_moves(new_env_state)
-            return rng, new_env_state, new_obs, reward, dones, new_legal_moves, infos
-
-        if use_jit:
-            _step_env = jax.jit(_step_env)
+        _step_env = _make_step_env(env, use_jit)
 
         done = False
         cum_rew = 0
@@ -218,25 +350,7 @@ def play_game(args: argparse.Namespace) -> None:
         print("\n" + "=" * 40 + "\n")
 
         while not done:
-            env.render(env_state)
-            current_seat = _current_seat_index(env_state)
-            acting_roster_index = _acting_roster_index(
-                env_state,
-                current_seat=current_seat,
-            )
-
-            valid_actions = _legal_action_indices(
-                env,
-                legal_moves,
-                acting_roster_index,
-            )
-            print(
-                "valid actions (legal, acting roster player):",
-                [
-                    (int(a), env.action_encoding[int(a)])
-                    for a in valid_actions
-                ],
-            )
+            acting_roster_index = _show_turn(env, env_state, legal_moves)
 
             rng, actions = _collect_turn_actions(
                 env,
@@ -270,8 +384,13 @@ def play_game(args: argparse.Namespace) -> None:
 
 
 def main(args: argparse.Namespace) -> None:
-    """Print action encodings and run the configured manual game."""
+    """Print action encodings and run the configured manual game.
 
+    Args:
+        args: Parsed manual-game command arguments.
+    """
+
+    # Show the environment’s established encoding before starting the configured session.
     env = make("hanabi")
     print("Starting Hanabi. Remember, actions encoding is:")
     pprint.pprint(env.action_encoding)
@@ -279,8 +398,16 @@ def main(args: argparse.Namespace) -> None:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse manual-game CLI arguments."""
+    """Parse manual-game CLI arguments.
 
+    Args:
+        argv: Explicit command arguments, or None to read the process arguments.
+
+    Returns:
+        Parsed player types, model selections, and game options.
+    """
+
+    # Register player, checkpoint, seed, and JIT options before reading and printing the arguments.
     parser = argparse.ArgumentParser()
     parser.add_argument("--player0", choices=["manual", "ai"], default="manual")
     parser.add_argument("--player1", choices=["manual", "ai"], default="ai")
@@ -300,6 +427,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def _resolve_model_dir(model_dir: str | Path) -> Path:
+    """Validate the supplied manual-game model directory.
+
+    Args:
+        model_dir: Model folder containing the selected policy and its configuration.
+    """
+
+    # Expand the path before preserving the existing missing-folder and wrong-type errors.
     path = Path(model_dir).expanduser()
     if not path.exists():
         raise ValueError(f"Model folder does not exist: {path}")
@@ -309,6 +443,13 @@ def _resolve_model_dir(model_dir: str | Path) -> Path:
 
 
 def _resolve_config_path(model_dir: Path) -> Path | None:
+    """Select the first existing conventional configuration sidecar.
+
+    Args:
+        model_dir: Model folder containing the selected policy and its configuration.
+    """
+
+    # Try the saved training config before the saved pipeline config.
     for filename in ("config.yaml", "pipeline_config.yaml"):
         candidate = model_dir / filename
         if candidate.exists():
@@ -316,18 +457,15 @@ def _resolve_config_path(model_dir: Path) -> Path | None:
     return None
 
 
-def _checkpoint_matches_model_seed(checkpoint: Path, model_seed: int) -> bool:
-    stem = checkpoint.stem.lower()
-    seed = str(model_seed)
-    return (
-        stem == f"seed_{seed}"
-        or stem == f"seed{seed}"
-        or stem.endswith(f"_seed_{seed}")
-        or stem.endswith(f"_seed{seed}")
-    )
-
-
 def _first_legal_actions(env, legal_moves: dict[str, Any]) -> np.ndarray:
+    """Choose one legal fallback action for each environment agent.
+
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        legal_moves: Current legal-action masks indexed by environment agent name.
+    """
+
+    # Visit agents in environment order before collecting their first legal action.
     actions = []
     for agent in env.agents:
         legal_indices = np.where(np.asarray(legal_moves[agent]) == 1)[0]
@@ -345,8 +483,19 @@ def _collect_turn_actions(
     done: bool,
     rng: jax.Array,
 ) -> tuple[jax.Array, np.ndarray]:
-    """Advance every controller once and return one action per roster player."""
+    """Advance every controller once and return one action per roster player.
 
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        agents: Configured controllers in stable roster order.
+        obs: Current observations indexed by environment agent name.
+        legal_moves: Current legal-action masks indexed by environment agent name.
+        acting_roster_index: Stable roster index that acts on this turn.
+        done: Whether this observation starts after a completed episode.
+        rng: Runtime key supplied to the policy or environment step.
+    """
+
+    # Split controller keys in roster order so non-acting models still advance their recurrent state.
     actions = _first_legal_actions(env, legal_moves)
     for roster_index, agent in enumerate(agents):
         rng, action_rng = jax.random.split(rng)
@@ -362,10 +511,25 @@ def _collect_turn_actions(
 
 
 def _current_seat_index(env_state: Any) -> int:
+    """Read the acting physical seat from authority.
+
+    Args:
+        env_state: Physical Hanabi state before the current turn.
+    """
+
+    # Decode the one-hot acting-seat field before converting it to a host index.
     return int(np.argmax(np.asarray(env_state.cur_player_idx)))
 
 
 def _acting_roster_index(env_state: Any, *, current_seat: int) -> int:
+    """Translate the acting seat through the existing seat-order mapping.
+
+    Args:
+        env_state: Physical Hanabi state before the current turn.
+        current_seat: Physical seat currently marked as acting.
+    """
+
+    # Use authority seat order when available and preserve the legacy identity fallback.
     seat_order = getattr(env_state, "seat_order", None)
     if seat_order is None:
         return current_seat
@@ -377,6 +541,15 @@ def _legal_action_indices(
     legal_moves: dict[str, Any],
     roster_index: int,
 ) -> np.ndarray:
+    """Read legal action IDs for the acting roster player.
+
+    Args:
+        env: Existing Hanabi environment used by the manual session.
+        legal_moves: Current legal-action masks indexed by environment agent name.
+        roster_index: Stable roster player whose legal-action mask is inspected.
+    """
+
+    # Select that player’s environment mask before finding its enabled action indices.
     agent_id = env.agents[roster_index]
     return np.where(np.asarray(legal_moves[agent_id]) == 1)[0]
 

@@ -21,12 +21,11 @@ from typing import Any, Sequence
 import jax
 import numpy as np
 import yaml
-from flax.traverse_util import unflatten_dict
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
-from safetensors.flax import load_file
+from obl.obl_train.checkpoint_storage import load_model_parameters
 
-from llm_hanabi.game_seed import (
+from rl.game_seed import (
     game_seed_from_run_coordinates,
     validate_game_seed_range,
 )
@@ -37,10 +36,33 @@ if str(OBL_TRAIN_DIR) not in sys.path:
 
 from conventions.utils import get_verifier  # noqa: E402
 from eval_inference import _apply_eval_derived_flags, load_saved_config  # noqa: E402
-from utils import (  # noqa: E402
-    format_render_action,
-    get_cross_play_scores,
-    render_self_play_game,
+from obl.obl_train.cross_play import get_cross_play_scores
+from obl.obl_train.game_render import format_render_action, render_self_play_game
+from obl.obl_train.evaluation_report import (
+    _EvalTheme,
+    EvalSummary,
+    print_summary,
+    print_eval_setup,
+    print_jax_backend_summary,
+    _jax_backend_summary,
+    _eval_color_enabled,
+    _eval_theme,
+    _format_eval_status,
+    _to_float_list,
+    _extract_score_raws,
+    _score_sems_from_raws,
+    _summary_sems,
+    _sem,
+    _eval_num_agents,
+    _model_selection_label,
+    _checkpoint_display_label,
+    _checkpoint_labels,
+    _xp_policy_labels,
+    _format_score,
+    _format_score_with_sem,
+    _format_score_list_with_sems,
+    _is_all_model_seed,
+    _checkpoint_model_seed,
 )
 
 REPO_ROOT = OBL_TRAIN_DIR.parents[2]
@@ -51,102 +73,14 @@ REMOTE_JAX_COMPILATION_CACHE_DIR = "$HOME/.cache/jax/llm-hanabi"
 REMOTE_JAX_COMPILATION_CACHE_MKDIR = "mkdir -p $HOME/.cache/jax/llm-hanabi"
 
 
-class _EvalTheme:
-    codes = {
-        "reset": "\033[0m",
-        "bold": "\033[1m",
-        "dim": "\033[2m",
-        "blue": "\033[34m",
-        "green": "\033[32m",
-    }
+def _add_checkpoint_arguments(parser):
+    """Register the existing checkpoint-selection options.
 
-    def __init__(self, *, enabled: bool) -> None:
-        self.enabled = enabled
-
-    def style(self, text: Any, *styles: str) -> str:
-        text = str(text)
-        if not self.enabled or not styles:
-            return text
-        prefix = "".join(self.codes[style] for style in styles if style in self.codes)
-        return f"{prefix}{text}{self.codes['reset']}" if prefix else text
-
-    def section(self, text: Any) -> str:
-        return self.style(text, "bold", "blue")
-
-    def label(self, text: Any) -> str:
-        return self.style(text, "dim")
-
-    def score(self, text: Any) -> str:
-        return self.style(text, "bold", "green")
-
-    def success(self, text: Any) -> str:
-        return self.style(text, "bold", "green")
-
-
-@dataclass(frozen=True)
-class EvalSummary:
-    """Scores for one folder-level self-play and cross-play evaluation pass.
-
-    Attributes:
-        label: Human-readable checkpoint selection label.
-        sp_scores: Mean self-play score for each evaluated policy.
-        xp_scores: Mean score for each ordered cross-play policy tuple.
-        sp_score_sems: Optional per-policy self-play standard errors.
-        xp_score_sems: Optional per-tuple cross-play standard errors.
+    Args:
+        parser: Existing argument parser receiving the options in their original order.
     """
 
-    label: str
-    sp_scores: list[float]
-    xp_scores: list[float]
-    sp_score_sems: list[float] | None = None
-    xp_score_sems: list[float] | None = None
-
-    @property
-    def average_sp(self) -> float:
-        """Return the mean self-play score across loaded checkpoints."""
-
-        return float(np.mean(self.sp_scores))
-
-    @property
-    def average_xp(self) -> float:
-        """Return the mean cross-play score across ordered checkpoint pairs."""
-
-        return float(np.mean(self.xp_scores)) if self.xp_scores else float("nan")
-
-    @property
-    def average_sp_sem(self) -> float:
-        """Return the standard error across self-play joint-policy means."""
-
-        return _sem(self.sp_scores)
-
-    @property
-    def average_xp_sem(self) -> float:
-        """Return the standard error across cross-play joint-policy means."""
-
-        return _sem(self.xp_scores)
-
-    @property
-    def min_sp(self) -> float:
-        """Return the lowest self-play score across loaded checkpoints."""
-
-        return float(np.min(self.sp_scores))
-
-    @property
-    def max_sp(self) -> float:
-        """Return the highest self-play score across loaded checkpoints."""
-
-        return float(np.max(self.sp_scores))
-
-
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse command-line arguments for checkpoint-folder evaluation."""
-
-    parser = argparse.ArgumentParser(
-        description=(
-            "Evaluate all ActorCritic checkpoints in a folder in self-play and "
-            "cross-play using the same get_cross_play_scores path as eval.py."
-        )
-    )
+    # Add folder, config, Model Seed, and all-model selection in their established order.
     parser.add_argument(
         "checkpoint_folder",
         help="Folder containing config.yaml and one or more .safetensors files.",
@@ -173,6 +107,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Evaluate all checkpoints in self-play and ordered cross-play.",
     )
+
+
+def _add_game_arguments(parser):
+    """Register the existing game and rendering options.
+
+    Args:
+        parser: Existing argument parser receiving the options in their original order.
+    """
+
+    # Add game coordinates and workload sizes before the single-game render flag.
     parser.add_argument(
         "--game-seed",
         type=int,
@@ -211,6 +155,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "seed before printing the normal SP summary."
         ),
     )
+
+
+def _add_remote_arguments(parser):
+    """Register the existing remote-execution options.
+
+    Args:
+        parser: Existing argument parser receiving the options in their original order.
+    """
+
+    # Keep the host, device, repository-root, and code-sync options in their established order.
     parser.add_argument(
         "--remote",
         choices=sorted(REMOTE_ROOTS),
@@ -239,6 +193,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip the default scripts/mutagen_sync.sh code sync before remote eval.",
     )
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse command-line arguments for checkpoint-folder evaluation.
+
+    Args:
+        argv: Explicit command arguments, or None to use the process arguments.
+
+    Returns:
+        Parsed checkpoint selection, game, reporting, and remote options.
+    """
+
+    # Build the same parser before registering checkpoint, game, and remote options.
+    parser = argparse.ArgumentParser(
+        description=(
+            "Evaluate all ActorCritic checkpoints in a folder in self-play and "
+            "cross-play using the same get_cross_play_scores path as eval.py."
+        )
+    )
+    _add_checkpoint_arguments(parser)
+    _add_game_arguments(parser)
+    _add_remote_arguments(parser)
     return parser.parse_args(argv)
 
 
@@ -257,6 +233,7 @@ def load_eval_config(
         A mutable config dictionary ready for the legacy eval helpers.
     """
 
+    # Read the selected config before setting evaluation flags and normalizing legacy masks.
     if config_path is None:
         config = load_saved_config(checkpoint_folder)
     else:
@@ -271,8 +248,16 @@ def load_eval_config(
 
 
 def discover_checkpoint_paths(checkpoint_folder: Path) -> list[Path]:
-    """Return sorted safetensors checkpoints from a folder."""
+    """Return sorted safetensors checkpoints from a folder.
 
+    Args:
+        checkpoint_folder: Folder containing the saved checkpoint files and configuration.
+
+    Returns:
+        Checkpoint paths in the established sorted filename order.
+    """
+
+    # Resolve folder validity before collecting its safetensors paths.
     checkpoints = sorted(checkpoint_folder.glob("*.safetensors"))
     if not checkpoints:
         raise FileNotFoundError(
@@ -300,6 +285,7 @@ def select_checkpoint_paths(
         ValueError: If the model seed is invalid or ambiguous.
     """
 
+    # Keep the all-model selector and existing missing or ambiguous seed diagnostics.
     if _is_all_model_seed(model_seed):
         return list(checkpoint_paths)
 
@@ -323,9 +309,191 @@ def select_checkpoint_paths(
 
 
 def load_actor_critic_params(checkpoint_paths: Sequence[Path]) -> list[Any]:
-    """Load ActorCritic params from safetensors checkpoint files."""
+    """Load ActorCritic params from safetensors checkpoint files.
 
-    return [unflatten_dict(load_file(str(path)), sep=",") for path in checkpoint_paths]
+    Args:
+        checkpoint_paths: Selected checkpoints in their existing sorted order.
+
+    Returns:
+        Restored parameter pytrees in the same order as the checkpoint paths.
+    """
+
+    # Visit selected paths in order and restore their comma-separated parameter keys.
+    return [load_model_parameters(path) for path in checkpoint_paths]
+
+
+def _selected_folder_checkpoints(folder, model_seed, all_models, render):
+    """Select checkpoints and enforce the existing single-render requirement.
+
+    Args:
+        folder: Resolved local checkpoint folder.
+        model_seed: Model Seed selector, or the existing all-models spelling.
+        all_models: Whether every checkpoint should participate in self-play and cross-play.
+        render: Whether to render one selected checkpoint and one resolved game.
+    """
+
+    # Apply model selection before checking that rendering has exactly one checkpoint.
+    checkpoint_paths = select_checkpoint_paths(
+        discover_checkpoint_paths(folder),
+        "all" if all_models else model_seed,
+    )
+    if render and len(checkpoint_paths) != 1:
+        raise ValueError(
+            "--render requires exactly one selected checkpoint; "
+            f"{len(checkpoint_paths)} checkpoints were selected. "
+            "Pass a single --model-seed instead of --all."
+        )
+    return checkpoint_paths
+
+
+def _evaluate_selected_checkpoints(
+    config,
+    checkpoint_paths,
+    actor_critic_params,
+    model_seed,
+    joint_policy_batch_size,
+    render,
+    theme,
+):
+    """Execute the selected rendered game or batched evaluation.
+
+    Args:
+        config: Normalized evaluation configuration for the selected checkpoint folder.
+        checkpoint_paths: Selected checkpoints in their existing sorted order.
+        actor_critic_params: Loaded checkpoint parameter trees in selected-file order.
+        model_seed: Model Seed selector, or the existing all-models spelling.
+        joint_policy_batch_size: Number of joint policies evaluated in each compiled batch.
+        render: Whether to render one selected checkpoint and one resolved game.
+        theme: Existing terminal styles for evaluation output.
+    """
+
+    # Keep the existing render branch and raw-score extraction for compiled evaluation.
+    if render:
+        print(f"\n{_format_eval_status('Render', theme=theme)}", flush=True)
+        score = render_self_play_game(
+            actor_critic_params[0],
+            config,
+            checkpoint_path=checkpoint_paths[0],
+            model_seed=model_seed,
+        )
+        sp_scores = [score]
+        xp_scores = []
+        sp_scores_raw = np.array([[score]], dtype=float)
+        xp_scores_raw = None
+    else:
+        print(f"\n{_format_eval_status('Evaluation', theme=theme)}", flush=True)
+        eval_result = get_cross_play_scores(
+            None,
+            actor_critic_params,
+            -1,
+            config,
+            joint_policy_batch_size=int(joint_policy_batch_size),
+        )
+        sp_scores, xp_scores = eval_result[:2]
+        sp_scores_raw, xp_scores_raw = _extract_score_raws(eval_result)
+    return sp_scores, xp_scores, sp_scores_raw, xp_scores_raw
+
+
+def _make_folder_summary(label, score_result):
+    """Build the existing score summary from the evaluation result.
+
+    Args:
+        label: Existing human-readable checkpoint-selection label.
+        score_result: Self-play scores, cross-play scores, and their optional per-game raw arrays.
+    """
+
+    # Convert score arrays before deriving the corresponding standard errors.
+    sp_scores, xp_scores, sp_scores_raw, xp_scores_raw = score_result
+    sp_score_list = _to_float_list(sp_scores)
+    xp_score_list = _to_float_list(xp_scores)
+    summary = EvalSummary(
+        label=label,
+        sp_scores=sp_score_list,
+        xp_scores=xp_score_list,
+        sp_score_sems=_score_sems_from_raws(sp_scores_raw, len(sp_score_list)),
+        xp_score_sems=_score_sems_from_raws(xp_scores_raw, len(xp_score_list)),
+    )
+    return summary
+
+
+def _print_completed_evaluation(summary, checkpoint_paths, config, theme, before):
+    """Print elapsed time and the existing completed score report.
+
+    Args:
+        summary: Existing aggregate and per-policy evaluation summary.
+        checkpoint_paths: Selected checkpoints in their existing sorted order.
+        config: Normalized evaluation configuration for the selected checkpoint folder.
+        theme: Existing terminal styles for evaluation output.
+        before: Wall-clock timestamp recorded before evaluation began.
+    """
+
+    # Report completion before printing the summary with checkpoint and player labels.
+    done_line = _format_eval_status(
+        f"Done in {time.time() - before:.2f}s",
+        theme=theme,
+        success=True,
+    )
+    print(f"\n{done_line}", flush=True)
+    print_summary(
+        summary,
+        checkpoint_paths=checkpoint_paths,
+        num_agents=_eval_num_agents(config),
+    )
+
+
+def _run_loaded_folder_eval(
+    folder,
+    checkpoint_paths,
+    config,
+    actor_critic_params,
+    model_seed,
+    all_models,
+    joint_policy_batch_size,
+    render,
+):
+    """Evaluate loaded checkpoints and publish their existing report.
+
+    Args:
+        folder: Resolved local checkpoint folder.
+        checkpoint_paths: Selected checkpoints in their existing sorted order.
+        config: Normalized evaluation configuration for the selected checkpoint folder.
+        actor_critic_params: Loaded checkpoint parameter trees in selected-file order.
+        model_seed: Model Seed selector, or the existing all-models spelling.
+        all_models: Whether every checkpoint should participate in self-play and cross-play.
+        joint_policy_batch_size: Number of joint policies evaluated in each compiled batch.
+        render: Whether to render one selected checkpoint and one resolved game.
+    """
+
+    # Print setup before starting the timer, then evaluate and summarize the selected policies.
+    print_eval_setup(
+        folder,
+        checkpoint_paths,
+        config,
+        model_seed=model_seed,
+        all_models=all_models,
+        render=render,
+    )
+
+    theme = _eval_theme()
+    before = time.time()
+    score_result = _evaluate_selected_checkpoints(
+        config,
+        checkpoint_paths,
+        actor_critic_params,
+        model_seed,
+        joint_policy_batch_size,
+        render,
+        theme,
+    )
+    label = _summary_label(
+        "all" if all_models else model_seed,
+        checkpoint_paths,
+        render=render,
+    )
+    summary = _make_folder_summary(label, score_result)
+    _print_completed_evaluation(summary, checkpoint_paths, config, theme, before)
+
+    return [summary]
 
 
 def run_folder_eval(
@@ -360,6 +528,7 @@ def run_folder_eval(
         A one-item list containing the aggregate SP/XP summary.
     """
 
+    # Validate game coordinates before loading configuration, selecting checkpoints, and evaluating them.
     first_game_seed = game_seed_from_run_coordinates(game_seed, game_index)
     validate_game_seed_range(first_game_seed, num_games)
 
@@ -371,16 +540,9 @@ def run_folder_eval(
     config["EVAL_JOINT_POLICY_BATCH_SIZE"] = int(joint_policy_batch_size)
     config["EVAL_RETURN_SCORE_RAWS"] = True
 
-    checkpoint_paths = select_checkpoint_paths(
-        discover_checkpoint_paths(folder),
-        "all" if all_models else model_seed,
+    checkpoint_paths = _selected_folder_checkpoints(
+        folder, model_seed, all_models, render
     )
-    if render and len(checkpoint_paths) != 1:
-        raise ValueError(
-            "--render requires exactly one selected checkpoint; "
-            f"{len(checkpoint_paths)} checkpoints were selected. "
-            "Pass a single --model-seed instead of --all."
-        )
     actor_critic_params = load_actor_critic_params(checkpoint_paths)
     if config.get("VERIFIER_TYPE") == "h-group":
         config["CONVENTIONS_STR"] = ["HSM"]
@@ -388,252 +550,27 @@ def run_folder_eval(
         _, convention_labels = get_verifier(config)
         config["CONVENTIONS_STR"] = convention_labels
 
-    print_eval_setup(
+    return _run_loaded_folder_eval(
         folder,
         checkpoint_paths,
         config,
-        model_seed=model_seed,
-        all_models=all_models,
-        render=render,
-    )
-
-    theme = _eval_theme()
-    before = time.time()
-    if render:
-        print(f"\n{_format_eval_status('Render', theme=theme)}", flush=True)
-        score = render_self_play_game(
-            actor_critic_params[0],
-            config,
-            checkpoint_path=checkpoint_paths[0],
-            model_seed=model_seed,
-        )
-        sp_scores = [score]
-        xp_scores = []
-        sp_scores_raw = np.array([[score]], dtype=float)
-        xp_scores_raw = None
-    else:
-        print(f"\n{_format_eval_status('Evaluation', theme=theme)}", flush=True)
-        eval_result = get_cross_play_scores(
-            None,
-            actor_critic_params,
-            -1,
-            config,
-            joint_policy_batch_size=int(joint_policy_batch_size),
-        )
-        sp_scores, xp_scores = eval_result[:2]
-        sp_scores_raw, xp_scores_raw = _extract_score_raws(eval_result)
-    label = _summary_label(
-        "all" if all_models else model_seed,
-        checkpoint_paths,
-        render=render,
-    )
-    sp_score_list = _to_float_list(sp_scores)
-    xp_score_list = _to_float_list(xp_scores)
-    summary = EvalSummary(
-        label=label,
-        sp_scores=sp_score_list,
-        xp_scores=xp_score_list,
-        sp_score_sems=_score_sems_from_raws(sp_scores_raw, len(sp_score_list)),
-        xp_score_sems=_score_sems_from_raws(xp_scores_raw, len(xp_score_list)),
-    )
-    done_line = _format_eval_status(
-        f"Done in {time.time() - before:.2f}s",
-        theme=theme,
-        success=True,
-    )
-    print(f"\n{done_line}", flush=True)
-    print_summary(
-        summary,
-        checkpoint_paths=checkpoint_paths,
-        num_agents=_eval_num_agents(config),
-    )
-
-    return [summary]
-
-
-def print_summary(
-    summary: EvalSummary,
-    *,
-    checkpoint_paths: Sequence[Path] | None = None,
-    num_agents: int = 2,
-    theme: _EvalTheme | None = None,
-) -> None:
-    """Print aggregate and per-policy eval scores."""
-
-    theme = _eval_theme() if theme is None else theme
-    checkpoint_labels = _checkpoint_labels(checkpoint_paths)
-    print(f"\n{theme.section(f'Results ({summary.label})')}")
-    print(
-        f"  {theme.label('SP:')} avg "
-        f"{theme.score(_format_score_with_sem(summary.average_sp, summary.average_sp_sem))} | "
-        f"min {theme.score(_format_score(summary.min_sp))} | "
-        f"max {theme.score(_format_score(summary.max_sp))}"
-    )
-    sp_sems = _summary_sems(summary.sp_scores, summary.sp_score_sems)
-    if len(checkpoint_labels) == len(summary.sp_scores):
-        for label, score, sem in zip(checkpoint_labels, summary.sp_scores, sp_sems):
-            print(
-                f"    {theme.label(f'{label:<7}')} "
-                f"{theme.score(_format_score_with_sem(score, sem))}"
-            )
-    else:
-        print(
-            f"    {theme.label('scores:')} "
-            f"{theme.score(_format_score_list_with_sems(summary.sp_scores, sp_sems))}"
-        )
-
-    if summary.xp_scores:
-        print(
-            f"  {theme.label('XP:')} avg "
-            f"{theme.score(_format_score_with_sem(summary.average_xp, summary.average_xp_sem))}"
-        )
-        xp_labels = _xp_policy_labels(checkpoint_labels, num_agents)
-        xp_sems = _summary_sems(summary.xp_scores, summary.xp_score_sems)
-        if len(xp_labels) == len(summary.xp_scores):
-            for label, score, sem in zip(xp_labels, summary.xp_scores, xp_sems):
-                print(
-                    f"    {theme.label(f'{label:<17}')} "
-                    f"{theme.score(_format_score_with_sem(score, sem))}"
-                )
-        else:
-            print(
-                f"    {theme.label('scores:')} "
-                f"{theme.score(_format_score_list_with_sems(summary.xp_scores, xp_sems))}"
-            )
-
-
-def print_eval_setup(
-    folder: Path,
-    checkpoint_paths: Sequence[Path],
-    config: dict[str, Any],
-    *,
-    model_seed: str | int | None,
-    all_models: bool,
-    render: bool,
-) -> None:
-    """Print the eval setup as a compact report."""
-
-    theme = _eval_theme()
-    backend, devices, visible_devices = _jax_backend_summary()
-    num_checkpoints = len(checkpoint_paths)
-    num_agents = _eval_num_agents(config)
-    sp_count = num_checkpoints
-    xp_count = len(list(itertools.permutations(range(num_checkpoints), num_agents)))
-    first_seed = int(config["EVAL_GAME_SEED"]) + int(config["EVAL_GAME_INDEX"])
-    num_games = int(config["EVAL_NUM_GAMES"])
-    last_seed = first_seed + max(num_games - 1, 0)
-    conventions = ", ".join(config.get("CONVENTIONS_STR", [])) or "<none>"
-
-    print(theme.section("[eval-folder] Setup"), flush=True)
-    print(f"  {theme.label('Folder:')} {folder}", flush=True)
-    print(
-        f"  {theme.label('Backend:')} {backend} | "
-        f"{theme.label('devices:')} {devices} | "
-        f"{theme.label('CUDA_VISIBLE_DEVICES=')}{visible_devices}",
-        flush=True,
-    )
-    print(
-        f"  {theme.label('Mode:')} {_model_selection_label(model_seed, all_models)}",
-        flush=True,
-    )
-    print(f"  {theme.label(f'Checkpoints ({num_checkpoints}):')}", flush=True)
-    for path in checkpoint_paths:
-        print(
-            f"    {theme.label(f'{_checkpoint_display_label(path):<7}')} "
-            f"{path.name}",
-            flush=True,
-        )
-    if render:
-        print(
-            f"  {theme.label('Game seed:')} {first_seed} "
-            f"(base {config['EVAL_GAME_SEED']}, index {config['EVAL_GAME_INDEX']})",
-            flush=True,
-        )
-    else:
-        print(
-            f"  {theme.label('Game seeds:')} {first_seed}..{last_seed} "
-            f"(base {config['EVAL_GAME_SEED']}, index {config['EVAL_GAME_INDEX']}, "
-            f"games {num_games})",
-            flush=True,
-        )
-    print(
-        f"  {theme.label('Policies:')} {sp_count + xp_count} total "
-        f"(SP {sp_count}, XP {xp_count})",
-        flush=True,
-    )
-    print(
-        f"  {theme.label('Policy batch size:')} "
-        f"{int(config.get('EVAL_JOINT_POLICY_BATCH_SIZE', 1))}",
-        flush=True,
-    )
-    print(
-        f"  {theme.label('Verifier:')} {config.get('VERIFIER_TYPE', '<unset>')} | "
-        f"{theme.label('Conventions:')} {conventions}",
-        flush=True,
+        actor_critic_params,
+        model_seed,
+        all_models,
+        joint_policy_batch_size,
+        render,
     )
 
 
-def print_jax_backend_summary() -> None:
-    """Print the active JAX backend and visible devices for eval output."""
-
-    theme = _eval_theme()
-    backend, devices, visible_devices = _jax_backend_summary()
-    print(f"{theme.label('JAX backend:')} {backend}", flush=True)
-    print(f"{theme.label('JAX devices:')} {devices}", flush=True)
-    print(f"{theme.label('CUDA_VISIBLE_DEVICES:')} {visible_devices}", flush=True)
-
-
-def _jax_backend_summary() -> tuple[str, str, str]:
-    """Return the active JAX backend, devices, and CUDA visibility."""
-
-    visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "<unset>")
-    try:
-        backend = jax.default_backend()
-        devices = ", ".join(str(device) for device in jax.devices())
-    except Exception as exc:  # pragma: no cover - defensive runtime diagnostic
-        return f"unavailable ({exc})", "<unavailable>", visible_devices
-
-    return backend, devices, visible_devices
-
-
-def _eval_color_enabled() -> bool:
-    if os.environ.get("NO_COLOR"):
-        return False
-    if os.environ.get("FORCE_COLOR"):
-        return True
-    return sys.stdout.isatty()
-
-
-def _eval_theme() -> _EvalTheme:
-    return _EvalTheme(enabled=_eval_color_enabled())
-
-
-def _format_eval_status(
-    message: str,
-    *,
-    theme: _EvalTheme | None = None,
-    success: bool = False,
-) -> str:
-    theme = _eval_theme() if theme is None else theme
-    message_text = theme.success(message) if success else message
-    return f"{theme.section('[eval-folder]')} {message_text}"
-
-
-def run_remote_folder_eval(
-    args: argparse.Namespace,
-    *,
-    repo_root: Path = REPO_ROOT,
-) -> int:
-    """Sync code/checkpoints, then run this eval CLI on a remote GPU host.
+def _remote_evaluation_inputs(args, repo_root):
+    """Resolve the existing local and remote evaluation inputs.
 
     Args:
-        args: Parsed CLI arguments from :func:`parse_args`.
-        repo_root: Local repository root. Tests pass a temporary root.
-
-    Returns:
-        The subprocess exit code from sync, copy, or remote execution.
+        args: Parsed evaluation command arguments.
+        repo_root: Local repository root used to resolve command working directories.
     """
 
+    # Select local checkpoints and configuration before deriving their repository-relative destinations.
     remote = str(args.remote)
     remote_root = _remote_root(remote, args.remote_root)
     checkpoint_folder = Path(args.checkpoint_folder).expanduser().resolve()
@@ -651,15 +588,36 @@ def run_remote_folder_eval(
         _relative_to_repo(config_path, repo_root),
     )
 
-    if not args.no_code_sync:
-        print(_format_eval_status(f"syncing code to {remote}"), flush=True)
-        return_code = _run_streaming(
-            ["bash", "scripts/mutagen_sync.sh", remote],
-            repo_root=repo_root,
-        )
-        if return_code != 0:
-            return return_code
+    return (
+        remote,
+        remote_root,
+        selected_checkpoints,
+        config_path,
+        remote_checkpoint_folder,
+        remote_config_path,
+    )
 
+
+def _copy_remote_evaluation_inputs(
+    remote,
+    selected_checkpoints,
+    config_path,
+    remote_checkpoint_folder,
+    remote_config_path,
+    repo_root,
+):
+    """Run the existing directory and file-copy commands.
+
+    Args:
+        remote: Configured remote host name.
+        selected_checkpoints: Checkpoint files selected for the existing copy commands.
+        config_path: Optional explicit configuration path.
+        remote_checkpoint_folder: Resolved checkpoint directory on the configured host.
+        remote_config_path: Resolved configuration-file path on the configured host.
+        repo_root: Local repository root used to resolve command working directories.
+    """
+
+    # Create destination directories before copying checkpoints and config, returning the first failure.
     print(
         _format_eval_status(f"preparing remote checkpoint folder on {remote}"),
         flush=True,
@@ -703,6 +661,54 @@ def run_remote_folder_eval(
     if return_code != 0:
         return return_code
 
+    return 0
+
+
+def run_remote_folder_eval(
+    args: argparse.Namespace,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Sync code/checkpoints, then run this eval CLI on a remote GPU host.
+
+    Args:
+        args: Parsed CLI arguments from :func:`parse_args`.
+        repo_root: Local repository root. Tests pass a temporary root.
+
+    Returns:
+        The subprocess exit code from sync, copy, or remote execution.
+    """
+
+    # Resolve inputs before optional code sync, then copy selected files and launch the existing command.
+    (
+        remote,
+        remote_root,
+        selected_checkpoints,
+        config_path,
+        remote_checkpoint_folder,
+        remote_config_path,
+    ) = _remote_evaluation_inputs(args, repo_root)
+
+    if not args.no_code_sync:
+        print(_format_eval_status(f"syncing code to {remote}"), flush=True)
+        return_code = _run_streaming(
+            ["bash", "scripts/mutagen_sync.sh", remote],
+            repo_root=repo_root,
+        )
+        if return_code != 0:
+            return return_code
+
+    return_code = _copy_remote_evaluation_inputs(
+        remote,
+        selected_checkpoints,
+        config_path,
+        remote_checkpoint_folder,
+        remote_config_path,
+        repo_root,
+    )
+    if return_code != 0:
+        return return_code
+
     print(_format_eval_status(f"launching remote eval on {remote}"), flush=True)
     return _run_streaming(
         build_remote_eval_command(
@@ -721,8 +727,17 @@ def resolve_required_config_path(
     checkpoint_folder: Path,
     config_path: str | Path | None,
 ) -> Path:
-    """Resolve the small YAML config that must be present for remote eval."""
+    """Resolve the small YAML config that must be present for remote eval.
 
+    Args:
+        checkpoint_folder: Folder containing the saved checkpoint files and configuration.
+        config_path: Optional explicit configuration path.
+
+    Returns:
+        Existing explicit or sidecar YAML path for the checkpoint folder.
+    """
+
+    # Prefer an explicit file before trying the standard saved sidecar names.
     if config_path is not None:
         path = Path(config_path).expanduser().resolve()
         if not path.exists():
@@ -743,8 +758,17 @@ def build_remote_mkdir_command(
     remote: str,
     remote_directories: Sequence[str],
 ) -> list[str]:
-    """Build the SSH command that creates remote eval directories."""
+    """Build the SSH command that creates remote eval directories.
 
+    Args:
+        remote: Configured remote host name.
+        remote_directories: Remote directories passed to the existing mkdir command builder.
+
+    Returns:
+        SSH argument list that creates the requested remote directories.
+    """
+
+    # Sort and deduplicate destinations before preserving the established shell quoting.
     quoted_directories = " ".join(
         _quote_remote_path(path) for path in sorted(set(remote_directories))
     )
@@ -758,8 +782,18 @@ def build_rsync_command(
     remote: str,
     remote_directory: str,
 ) -> list[str]:
-    """Build an rsync command for copying selected eval files to a remote dir."""
+    """Build an rsync command for copying selected eval files to a remote dir.
 
+    Args:
+        source_paths: Local files passed to the existing rsync command builder.
+        remote: Configured remote host name.
+        remote_directory: Destination directory used by the existing rsync command.
+
+    Returns:
+        Rsync argument list that copies the supplied files to the destination.
+    """
+
+    # Keep the argument terminator and supplied file order before appending the remote destination.
     return [
         "rsync",
         "-av",
@@ -769,17 +803,19 @@ def build_rsync_command(
     ]
 
 
-def build_remote_eval_command(
-    args: argparse.Namespace,
-    *,
-    remote: str,
-    remote_root: str,
-    remote_checkpoint_folder: str,
-    remote_config_path: str,
-    explicit_config: bool,
-) -> list[str]:
-    """Build the SSH command that runs eval_folder.py on the remote host."""
+def _remote_eval_arguments(
+    args, remote_checkpoint_folder, remote_config_path, explicit_config
+):
+    """Construct the existing remote evaluator arguments.
 
+    Args:
+        args: Parsed evaluation command arguments.
+        remote_checkpoint_folder: Resolved checkpoint directory on the configured host.
+        remote_config_path: Resolved configuration-file path on the configured host.
+        explicit_config: Whether the caller supplied an explicit configuration path.
+    """
+
+    # Add game controls before model selection, optional config, and rendering flags.
     eval_args = [
         remote_checkpoint_folder,
         "--game-seed",
@@ -799,6 +835,36 @@ def build_remote_eval_command(
         eval_args.extend(["--config", remote_config_path])
     if args.render:
         eval_args.append("--render")
+    return eval_args
+
+
+def build_remote_eval_command(
+    args: argparse.Namespace,
+    *,
+    remote: str,
+    remote_root: str,
+    remote_checkpoint_folder: str,
+    remote_config_path: str,
+    explicit_config: bool,
+) -> list[str]:
+    """Build the SSH command that runs eval_folder.py on the remote host.
+
+    Args:
+        args: Parsed evaluation command arguments.
+        remote: Configured remote host name.
+        remote_root: Configured repository path on the remote host.
+        remote_checkpoint_folder: Resolved checkpoint directory on the configured host.
+        remote_config_path: Resolved configuration-file path on the configured host.
+        explicit_config: Whether the caller supplied an explicit configuration path.
+
+    Returns:
+        SSH argument list that runs evaluation with the selected options.
+    """
+
+    # Keep evaluator arguments, cache settings, color policy, and device selection in their existing order.
+    eval_args = _remote_eval_arguments(
+        args, remote_checkpoint_folder, remote_config_path, explicit_config
+    )
     remote_command = [
         "uv",
         "run",
@@ -828,8 +894,13 @@ def build_remote_eval_command(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Run the folder evaluator from the command line."""
+    """Run the folder evaluator from the command line.
 
+    Args:
+        argv: Explicit command arguments, or None to use the process arguments.
+    """
+
+    # Use the remote branch only when selected; otherwise forward the same local options.
     args = parse_args(argv)
     if args.remote is not None:
         raise SystemExit(run_remote_folder_eval(args))
@@ -848,6 +919,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def _load_config_file(path: Path) -> dict[str, Any]:
+    """Load the existing YAML or Hydra-composed evaluation mapping.
+
+    Args:
+        path: Path inspected or rendered by this helper.
+    """
+
+    # Read YAML first and compose defaults only when the selected file declares them.
     data = yaml.safe_load(path.read_text())
     if not isinstance(data, dict):
         raise ValueError(f"Config YAML must parse to a mapping: {path}")
@@ -861,6 +939,13 @@ def _load_config_file(path: Path) -> dict[str, Any]:
 
 
 def _normalize_eval_config(config: dict[str, Any]) -> None:
+    """Normalize the existing legacy convention-mask spellings.
+
+    Args:
+        config: Normalized evaluation configuration for the selected checkpoint folder.
+    """
+
+    # Retain empty conventions and expand only the established disabled or singleton mask forms.
     num_conventions = len(config.get("CONVENTIONS", []))
     if num_conventions == 0:
         return
@@ -873,113 +958,26 @@ def _normalize_eval_config(config: dict[str, Any]) -> None:
             config[key] = value * num_conventions
 
 
-def _to_float_list(values: Any) -> list[float]:
-    return [float(value) for value in np.asarray(jax.device_get(values)).reshape(-1)]
+def _model_seed_selector(args: argparse.Namespace) -> str | int | None:
+    """Return the existing all-model or Model Seed selector.
 
-
-def _extract_score_raws(result: Sequence[Any]) -> tuple[Any | None, Any | None]:
-    """Extract optional raw self-play and cross-play scores from eval output.
-
-    Legacy evaluation tuples contain eight aggregate fields followed by raw
-    self-play scores and, when cross-play is present, raw cross-play scores.
+    Args:
+        args: Parsed evaluation command arguments.
     """
 
-    if len(result) >= 10:
-        return result[-2], result[-1]
-    if len(result) >= 9:
-        return result[-1], None
-    return None, None
-
-
-def _score_sems_from_raws(
-    raw_scores: Any | None, expected_count: int
-) -> list[float] | None:
-    if raw_scores is None:
-        return None
-    scores = np.asarray(jax.device_get(raw_scores), dtype=float)
-    if expected_count == 0:
-        return []
-    if scores.ndim == 1:
-        scores = scores.reshape(expected_count, -1)
-    if scores.shape[0] != expected_count:
-        return None
-    return [_sem(row) for row in scores]
-
-
-def _summary_sems(scores: Sequence[float], sems: Sequence[float] | None) -> list[float]:
-    if sems is None or len(sems) != len(scores):
-        return [0.0 for _score in scores]
-    return [float(sem) for sem in sems]
-
-
-def _sem(values: Sequence[float]) -> float:
-    values_array = np.asarray(values, dtype=float).reshape(-1)
-    if values_array.size <= 1:
-        return 0.0
-    return float(np.std(values_array, ddof=1) / np.sqrt(values_array.size))
-
-
-def _eval_num_agents(config: dict[str, Any]) -> int:
-    env_kwargs = config.get("ENV_KWARGS", {})
-    if isinstance(env_kwargs, dict):
-        return int(env_kwargs.get("num_agents", 2))
-    return 2
-
-
-def _model_selection_label(model_seed: str | int | None, all_models: bool) -> str:
-    if all_models or _is_all_model_seed(model_seed):
-        return "all checkpoints"
-    return f"seed {model_seed}"
-
-
-def _checkpoint_display_label(path: Path) -> str:
-    seed = _checkpoint_model_seed(path)
-    return f"seed {seed}" if seed is not None else path.stem
-
-
-def _checkpoint_labels(checkpoint_paths: Sequence[Path] | None) -> list[str]:
-    if checkpoint_paths is None:
-        return []
-    return [_checkpoint_display_label(path) for path in checkpoint_paths]
-
-
-def _xp_policy_labels(checkpoint_labels: Sequence[str], num_agents: int) -> list[str]:
-    return [
-        " -> ".join(policy_labels)
-        for policy_labels in itertools.permutations(checkpoint_labels, num_agents)
-    ]
-
-
-def _format_score(value: float) -> str:
-    return f"{float(value):.4f}"
-
-
-def _format_score_with_sem(mean: float, sem: float) -> str:
-    return f"{_format_score(mean)} ± {_format_score(sem)}"
-
-
-def _format_score_list_with_sems(
-    values: Sequence[float],
-    sems: Sequence[float],
-) -> str:
-    return (
-        "["
-        + ", ".join(
-            _format_score_with_sem(value, sem) for value, sem in zip(values, sems)
-        )
-        + "]"
-    )
-
-
-def _is_all_model_seed(model_seed: str | int | None) -> bool:
-    return model_seed is None or str(model_seed).strip().lower() == "all"
-
-
-def _model_seed_selector(args: argparse.Namespace) -> str | int | None:
+    # Give the explicit all-model flag precedence over the requested seed.
     return "all" if args.all else args.model_seed
 
 
 def _checkpoint_matches_model_seed(path: Path, seed: int) -> bool:
+    """Apply the folder evaluator’s existing bounded seed-token matcher.
+
+    Args:
+        path: Path inspected or rendered by this helper.
+        seed: Model Seed matched by the folder evaluator’s existing filename rule.
+    """
+
+    # Keep this broader token rule distinct from inference’s suffix-only filename rule.
     return (
         re.search(
             rf"(?i)(?:^|[^a-z0-9])seed_?{seed}(?=$|[^a-z0-9])",
@@ -995,6 +993,15 @@ def _summary_label(
     *,
     render: bool,
 ) -> str:
+    """Select the existing rendered or aggregate checkpoint label.
+
+    Args:
+        model_seed: Model Seed selector, or the existing all-models spelling.
+        checkpoint_paths: Selected checkpoints in their existing sorted order.
+        render: Whether to render one selected checkpoint and one resolved game.
+    """
+
+    # Preserve all-model labels and derive a filename seed only for an unspecified rendered selection.
     if not render:
         return "All" if _is_all_model_seed(model_seed) else f"Seed {int(model_seed)}"
     if not _is_all_model_seed(model_seed):
@@ -1003,18 +1010,29 @@ def _summary_label(
     return f"Seed {seed}" if seed is not None else checkpoint_paths[0].stem
 
 
-def _checkpoint_model_seed(path: Path) -> int | None:
-    match = re.search(r"(?i)(?:^|[^a-z0-9])seed_?(\d+)(?=$|[^a-z0-9])", path.stem)
-    return int(match.group(1)) if match else None
-
-
 def _remote_root(remote: str, remote_root: str | None) -> str:
+    """Resolve the existing explicit or configured remote repository root.
+
+    Args:
+        remote: Configured remote host name.
+        remote_root: Configured repository path on the remote host.
+    """
+
+    # Prefer the caller’s root before reading the selected host’s configured default.
     if remote_root is not None:
         return remote_root.rstrip("/")
     return REMOTE_ROOTS[remote].rstrip("/")
 
 
 def _relative_to_repo(path: Path, repo_root: Path) -> PurePosixPath:
+    """Resolve a path within the existing local repository boundary.
+
+    Args:
+        path: Path inspected or rendered by this helper.
+        repo_root: Local repository root used to resolve command working directories.
+    """
+
+    # Normalize both paths before requiring the input to remain repository-relative.
     resolved_repo_root = repo_root.expanduser().resolve()
     try:
         relative_path = path.resolve().relative_to(resolved_repo_root)
@@ -1027,10 +1045,25 @@ def _relative_to_repo(path: Path, repo_root: Path) -> PurePosixPath:
 
 
 def _remote_repo_path(remote_root: str, relative_path: PurePosixPath) -> str:
+    """Append a repository-relative path to the existing remote root.
+
+    Args:
+        remote_root: Configured repository path on the remote host.
+        relative_path: Repository-relative path to append to the remote root.
+    """
+
+    # Join the established POSIX components without expanding the remote home marker.
     return f"{remote_root.rstrip('/')}/{relative_path.as_posix()}"
 
 
 def _quote_remote_path(path: str) -> str:
+    """Preserve the existing remote-home-aware shell quoting.
+
+    Args:
+        path: Path inspected or rendered by this helper.
+    """
+
+    # Keep home expansion usable while quoting the remaining path text.
     if path == "~":
         return "$HOME"
     if path.startswith("~/"):
@@ -1039,6 +1072,14 @@ def _quote_remote_path(path: str) -> str:
 
 
 def _run_streaming(command: Sequence[str], *, repo_root: Path) -> int:
+    """Run an existing command with its repository working directory.
+
+    Args:
+        command: Already constructed subprocess argument sequence.
+        repo_root: Local repository root used to resolve command working directories.
+    """
+
+    # Preserve streamed output and return the subprocess status unchanged.
     completed = subprocess.run(list(command), cwd=repo_root)
     return int(completed.returncode)
 
