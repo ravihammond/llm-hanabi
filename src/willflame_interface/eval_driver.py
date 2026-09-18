@@ -38,7 +38,6 @@ from willflame_interface.client import WillFlameAdapterError, WillFlameClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
-PROXY_EVAL_DIR = ROOT / "src" / "obl" / "obl_train" / "proxy_eval"
 DEFAULT_RESULTS_DIR = Path("willflame-results")
 
 
@@ -175,8 +174,7 @@ def _resolve_policy_config(
     if checkpoint_dir is None:
         raise ValueError("Provide either policy_config or checkpoint_dir.")
 
-    _ensure_proxy_eval_on_path()
-    from obl.obl_train.proxy_eval.run_pipeline_eval import make_model_cfg
+    from rl.proxy_eval.run_pipeline_eval import make_model_cfg
 
     resolved_checkpoint_dir = Path(checkpoint_dir).resolve()
     resolved_seed_file = Path(seed_file).resolve() if seed_file is not None else None
@@ -204,8 +202,7 @@ def _build_policy(policy_config: Path, *, env: HanabiEnv, action_selection: str)
         First policy constructed by the existing cross-play factory.
     """
 
-    _ensure_proxy_eval_on_path()
-    from obl.obl_train.proxy_eval.sample_crossplay import get_agents
+    from rl.proxy_eval.sample_crossplay import get_agents
 
     # Reuse sample_crossplay's policy factory without refactoring it into a
     # library API in this slice; the namespace mirrors its CLI defaults.
@@ -913,19 +910,6 @@ def _bot_seat_requested_games(policy_seat_schedule: list[int]) -> dict[int, int]
         seat: sum(scheduled_seat == seat for scheduled_seat in bot_seat_schedule)
         for seat in sorted(set(bot_seat_schedule))
     }
-
-
-def _ensure_proxy_eval_on_path() -> None:
-    # Qualified proxy modules still depend on some legacy sibling imports.
-    # Keep their lookup paths until the namespace activation ticket removes them.
-    """Retain legacy sibling-import lookup until namespace activation.
-
-    """
-
-    for path in (PROXY_EVAL_DIR, PROXY_EVAL_DIR.parent):
-        path_str = str(path)
-        if path_str not in sys.path:
-            sys.path.insert(0, path_str)
 
 
 def _normalize_action_selection(action_selection: str) -> str:

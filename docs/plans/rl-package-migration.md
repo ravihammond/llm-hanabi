@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–9 are complete; Ticket 10 is next.
+Work proceeds strictly in ticket order. Tickets 1–10 are complete; Ticket 11 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–9 are complete.
-Tickets 10–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–10 are complete.
+Tickets 11–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -116,17 +116,17 @@ Tickets 10–15 have not begun.
 
 ### 10. Flatten active RL source and tests into the new namespace
 
-- [ ] Active training and evaluation import through `rl`.
-- [ ] Ordinary test cases retain their assertions, markers, fixture scope, and package-qualified imports.
-- [ ] HSM source remains functionally identical.
-- [ ] Generated outputs and saved source snapshots are excluded from automatic code rewriting.
-- [ ] No approved file moves as an incidental consequence of moving a parent directory.
-- [ ] All changed or relocated RL/HSM modules and tests, including import-only changes meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Namespace and helper-import changes preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats across retained code; introduce no algorithmic optimizations.
-- [ ] All retained JSON and binary resources remain byte-identical; approved files stay at their original location, untouched, until their single direct move in Ticket 12. Do not regenerate approvals or invoke capture.
-- [ ] Intermediate verifier import/locator changes preserve both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; do not adjust expected behavior to hide differences.
-- [ ] Preserve assertions and expectations in relocated HSM, profiler, and verifier tests, including every existing selected-action and catalogue memory-test case.
-- [ ] After namespace migration, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Active training and evaluation import through `rl`.
+- [x] Ordinary test cases retain their assertions, markers, fixture scope, and package-qualified imports.
+- [x] HSM source remains functionally identical.
+- [x] Generated outputs and saved source snapshots are excluded from automatic code rewriting.
+- [x] No approved file moves as an incidental consequence of moving a parent directory.
+- [x] All changed or relocated RL/HSM modules and tests, including import-only changes meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Namespace and helper-import changes preserve numerical expressions, RNG splitting order, JAX transformations, shapes, dtypes, recurrent state, Flax parameter names, and checkpoint formats across retained code; introduce no algorithmic optimizations.
+- [x] All retained JSON and binary resources remain byte-identical; approved files stay at their original location, untouched, until their single direct move in Ticket 12. Do not regenerate approvals or invoke capture.
+- [x] Intermediate verifier import/locator changes preserve both modes' exact diagnostic ordering, categories, paths, missing values, typed expected/current values, action context, replay errors, and exit status. Only genuinely relocated source-reference metadata may change; do not adjust expected behavior to hide differences.
+- [x] Preserve assertions and expectations in relocated HSM, profiler, and verifier tests, including every existing selected-action and catalogue memory-test case.
+- [x] After namespace migration, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 11. Consolidate the profiler and its test ownership
 
@@ -297,3 +297,94 @@ separate from rollout timing. Both processes exited zero; all Ticket 9 agents
 are complete. Report: /tmp/ticket9-final-performance-review.md.
 
 Ticket 9 complete: all ten criteria verified; 105 focused runtime cases passed.
+
+## Ticket 10 namespace migration
+
+Ticket 9 committed as d8865a8 before this ticket began. Fresh agents
+ticket10_namespace_audit and ticket10_resource_audit own independent source,
+test, and preservation work; no earlier-ticket agent is reused. A third fresh
+agent was unavailable under the thread limit, so root owns protected source,
+consumer wiring, runtime validation, and independent proof review.
+
+An explicit 374-file tracked-file manifest moves retained source and tests to
+src/rl and tests/rl. The 183 excluded files remain in place, including AH2AC2,
+slow HSM, approved data, and recorded manual games. Generated outputs and saved
+source snapshots are excluded because the move enumerates tracked files only.
+Existing read protections were extended to every intermediate verifier source
+and test location before moving those files. Entry points now select rl; uv sync
+succeeded without changing the lockfile.
+
+Criteria 4 and 5: all six generated output/snapshot files retain their original
+hashes, and the sole approved game remains byte-identical at its original path.
+No parent directory was moved; only enumerated files were moved individually.
+Criterion 8: all 135 retained resource hashes remain unchanged; the audit also
+confirms every excluded original remains present and unchanged. Evidence:
+/tmp/ticket10-move-manifest.json, /tmp/ticket10-inventory-baseline.json, and
+/tmp/ticket10-current-inventory-review.json. Test metadata deltas are separately
+reviewed and are not treated as resource changes.
+
+Criterion 9: normal verifier output equals the original output byte-for-byte.
+Verbose output equals the original after replacing only the actual relocated
+snapshot.py and action_report.py source-reference paths; their line numbers
+still identify real producer definitions. Both modes exited 1, preserving 32
+differences (21 ADDED, 11 CHANGED) and zero replay errors. Evidence:
+/tmp/ticket10-verifier-normal.log, /tmp/ticket10-verifier-verbose.log, and
+/tmp/ticket10-verifier-verbose.diff. Approved JSON source paths and lines remain
+unchanged. No capture or regeneration command ran.
+
+Criteria 1, 3, and 7 were checked separately: all three supported production
+training configurations completed bounded updates through installed rl imports.
+Exact references match IPPO (7 records, 623 leaves), high-entropy IPPO (12 records,
+638 leaves), and HSM RCPO (5 records, 747 leaves), including full array values,
+dtypes, pytree paths, and stable structures. Only process addresses and the
+authorized module prefix are normalized in structure descriptions. The twelve
+checkpoint/Live adapter cases and twenty-two focused Willflame cases passed.
+
+Root reran the source proofs: 102 ordinary modules match Ticket 9 after explicit
+namespace/bootstrap/module-launch normalization. The protected-source proof
+compares 89 files to both Ticket 9 and the fixed revision, validating every
+extracted argument, return binding, and contiguous original block. HSM
+calculation statements are unchanged. Reports: /tmp/ticket10-ordinary-proof.json,
+/tmp/ticket10-protected-review.md, /tmp/ticket10-protected-proof.json, and
+/tmp/ticket10-training-comparison.log.
+
+Criterion 2: full reconstructed ordinary test ASTs preserve every scenario,
+marker, fixture scope, and assertion. The ordinary RL suite passed 246 cases.
+All seven named workflow scenarios passed through a plain Python driver, which
+ran their nine existing pytest nodes serially without a parent pytest process.
+Other focused results: 12 checkpoint/Live adapter cases, 22 Willflame cases,
+22 Live profiler cases, and the single extracted verifier-output case passed.
+
+The HSM-isolation file passed 23 cases and retained one pre-existing failure:
+test_hsm_production_graph_and_physical_sizes_conform reports the package's own
+submodule imports as a self-cycle. The original committed Ticket 9 test and HSM
+source reproduce the identical failure. The entire original and current graph
+match after namespace mapping. No assertion was weakened and the failure is
+not reported as a pass. Proof: /tmp/ticket10-baseline-graph-proof.json.
+
+Criterion 10: the complete test inventory preserves 1,271 named tests and 5,148
+assertions across 196 files; no test retires in this ticket. All 60 relocated
+HSM/profiler/verifier modules match by full executable AST after the reviewed
+namespace changes and the single exact verifier fixture extraction. Both
+original selected/catalogue memory cases retain dimensions, markers, IDs, and
+thresholds. The global audit exits zero with no unexplained differences.
+Report: /tmp/ticket10-resource-test-review.md.
+
+Criterion 6: complete changed-size check against the fixed revision passed for
+428 final-tree files. The complete documentation audit covers 309 Python files
+and 3,223 callables with no missing docstrings, Args, value-return descriptions,
+or own-scope narrative comments. Previously incomplete checker documentation
+was completed without changing executable AST, tests, or fixture source.
+Evidence: /tmp/ticket10-complete-tree-doc-audit.json and
+/tmp/ticket10-size-checker-doc-proof.json. Scoped diff whitespace check passes.
+
+Criterion 11: exact uncontended benchmark completed 54 turns, score 20 terminal,
+with arithmetic mean 20.093 ms, persistent state 5,046 B, and rollout selected
+temporaries 650,952 B. The subsequent sole explicit memory test passed both
+original cases: selected temporaries 677,048 B; catalogue 520,040 B; persistent
+state 5,046 B each. Catalogue measurement remained separate from rollout timing.
+Both processes exited zero and final process scan was clear. Evidence:
+/tmp/ticket10-final-performance-review.md and associated benchmark/memory logs.
+
+Ticket 10 complete: all eleven criteria independently verified. Both fresh
+Ticket 10 agents finished their work before any Ticket 11 delegation.

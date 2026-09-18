@@ -8,6 +8,9 @@ def parse_action_prefix(value: str) -> tuple[int, ...]:
 
     Args:
         value: Comma-separated canonical action IDs, or an empty history.
+
+    Returns:
+        Tuple of Canonical Action IDs, empty when no prefix was supplied.
     """
 
     # An empty history is valid; otherwise every comma-separated item is an integer.

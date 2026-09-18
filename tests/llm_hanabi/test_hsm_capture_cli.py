@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from obl.obl_train.hsm_profiler import command, output
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler import command, output
+from rl.hsm_profiler.configuration import parse_args
 
 
 def test_capture_mode_accepts_one_exact_requested_prefix(tmp_path) -> None:
@@ -107,12 +107,12 @@ def test_capture_bypasses_worker_and_writes_only_the_requested_json(
 
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.capture",
+        "rl.conventions.h_group.profiler.capture",
         SimpleNamespace(capture_game=capture_game),
     )
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.command",
+        "rl.conventions.h_group.profiler.command",
         SimpleNamespace(run=_unexpected_workload),
     )
     monkeypatch.setenv("HSM_PROFILER_SOCKET", str(tmp_path / "missing.sock"))
@@ -205,7 +205,7 @@ def test_failed_capture_creates_no_approved_files(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(output, "APPROVED_DIRECTORY", tmp_path / "approved")
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.capture",
+        "rl.conventions.h_group.profiler.capture",
         SimpleNamespace(capture_game=_unexpected_workload),
     )
     with pytest.raises(AssertionError, match="unrelated workload"):

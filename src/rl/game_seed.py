@@ -19,6 +19,9 @@ def key_from_game_seed(seed: int) -> jax.Array:
 
     Args:
         seed: Public unsigned 32-bit Game Seed.
+
+    Returns:
+        The JAXMARL reset key for a public Game Seed.
     """
 
     # Validate the public seed before constructing its dedicated reset key.
@@ -33,6 +36,9 @@ def game_seed_from_run_coordinates(run_seed: int, game_index: int) -> int:
     Args:
         run_seed: First public Game Seed in the run.
         game_index: Non-negative offset from the first game.
+
+    Returns:
+        The public Game Seed at a non-negative offset in a run.
     """
 
     # Reject invalid offsets before deriving the next public seed.
@@ -51,6 +57,9 @@ def runtime_key_from_game_seed(seed: int) -> jax.Array:
 
     Args:
         seed: Public unsigned 32-bit Game Seed.
+
+    Returns:
+        A deterministic non-reset RNG stream for a Game Seed.
     """
 
     # Start runtime randomness in a stream separate from environment reset.
@@ -63,6 +72,9 @@ def runtime_key_from_game_seed_key(game_seed_key: jax.Array) -> jax.Array:
 
     Args:
         game_seed_key: Typed key used at the canonical environment reset boundary.
+
+    Returns:
+        A deterministic non-reset RNG stream for a Game Seed key.
     """
 
     # Fold a fixed tag into the reset key without consuming that key.
@@ -76,6 +88,9 @@ def keys_from_game_seed_range(first_seed: int, count: int) -> jax.Array:
     Args:
         first_seed: First public Game Seed in the requested interval.
         count: Number of consecutive game keys to construct.
+
+    Returns:
+        Game Seed keys for consecutive public Game Seeds.
     """
 
     # Validate the whole interval before constructing consecutive typed keys.
@@ -121,6 +136,9 @@ def _validate_game_seed(seed: int) -> int:
 
     Args:
         seed: Public unsigned 32-bit Game Seed.
+
+    Returns:
+        Validated integer Game Seed.
     """
 
     # Reject booleans and aliases before normalizing the public integer.

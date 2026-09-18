@@ -427,3 +427,61 @@ resources audited across Live, WillFlame, RL, tests, and configs remain
 byte-identical to Ticket 8 and the fixed starting revision. Static evidence is
 recorded in `/tmp/ticket9-resource-test-review.md`, with file hashes in
 `/tmp/ticket9-test-hashes.json` and `/tmp/ticket9-resource-hashes.json`.
+
+## Ticket 10 namespace migration and preservation audit
+
+The explicit migration manifest moves 374 tracked files into `src/rl` and
+`tests/rl`. Its 183 excluded originals remain byte-identical in their original
+locations. These exclusions include the retired AH2AC2 and `h_group_slow`
+implementations, standalone AH2AC2 cloning source/configuration, saved manual
+traces, and the approved game. No tests are retired in this ticket. The 19
+`h_group_slow` test/support files retain 131 named tests and 565 assertions; the
+two legacy-only LLM utility test files retain 62 tests and 75 assertions pending
+Ticket 14. The ten profiler test files under `tests/llm_hanabi` retain their 55
+tests and 202 assertions pending Ticket 11. There is no exclusively owned
+AH2AC2 test tree to migrate.
+
+All 1,271 named tests and 5,148 explicit assertions remain across 196 Python
+test/support files, up from 194 after splitting the existing HSM-free workflow
+module. Its subprocess programs and parametrized case lists now live in
+`tests/hsm_workflow_cases.py`; graph traversal, import blocking, and shared
+setup live in `tests/hsm_workflow_test_support.py`. The eleven original tests
+remain in `tests/test_hsm_free_workflows.py`. Full reconstruction preserves
+function bodies, helper bindings, signatures, decorators, parameter values,
+fixture scope, and embedded Python after explicit namespace, module-launch,
+source-owner, and selected-test-location changes. Existing belief callback
+mocks follow `BeliefModel` and `TrainState` to `rl.belief_evaluation`.
+
+The ordinary migrated tests preserve 183 named tests and 710 assertions across
+24 owned modules, with the real adaptive-wrapper environment setup extracted
+into one helper. The only changed assertion metadata is the controller's new
+`rl.constraints.adaptive` module name and the remote `-m rl.eval_folder` launch.
+Caller-selected checkpoint output paths remain caller-selected paths.
+
+The 60 migrated HSM/profiler/verifier test modules preserve all 340 named tests
+and 1,745 assertions. Their complete executable ASTs match Ticket 9 after
+qualified namespace/helper imports, two repository-root depth changes, the
+relocated production-config locator, and one exact in-memory verifier-fixture
+setup extraction. All pytest marks, parametrization, fixture lifetimes, and
+expected semantic values remain. The selected-action and catalogue memory
+cases retain their `[False, True]` parametrization, `selected`/`catalogue` IDs,
+five-player geometry, `<700_000` temporary-buffer assertion, and `<6_000`
+persistent-state assertion.
+
+All 135 audited JSON/YAML/binary resources remain byte-identical to both Ticket
+9 and the fixed starting revision. The approved game remains solely at
+`tests/obl/obl_train/conventions/h_group/approved/games/0-5-28-7-9.json`, with
+SHA-256 `346f1f421dd694b01eac3db7b3955164675837c752f452a0b5b67ad5b122db2c`
+and 518,189 bytes. Its direct final relocation remains Ticket 12. Six ignored
+generated checkpoint/config/source-snapshot files under
+`src/obl/obl_train/outputs/2026-06-16/06-16-12/` remain unchanged in place.
+No approved file was written, copied, regenerated, or captured.
+
+Static evidence is recorded in `/tmp/ticket10-inventory-verification.json`,
+`/tmp/ticket10-resource-hashes.json`, `/tmp/ticket10-owned-test-proof.json`,
+`/tmp/ticket10-hsm-tests-migration-proof.json`, and
+`/tmp/ticket10-workflow-test-proof.json`. The reusable read-only command is
+`uv run python /tmp/ticket10_inventory_audit.py verify --moves /tmp/ticket10-move-manifest.json`.
+It accepts only the three individually proven metadata/split deltas and
+reports no unresolved test or resource difference. Runtime validation and
+baseline failures are recorded separately in the master checklist evidence.

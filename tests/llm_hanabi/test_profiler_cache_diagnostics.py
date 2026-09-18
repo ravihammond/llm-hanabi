@@ -49,7 +49,7 @@ def _diagnostics(monkeypatch, enabled=True):
         Diagnostics module and its fake monitoring source.
     """
     # No XLA runtime or actual compilation is needed to check event attribution.
-    module = importlib.import_module("obl.obl_train.hsm_profiler.cache_diagnostics")
+    module = importlib.import_module("rl.hsm_profiler.cache_diagnostics")
     module = importlib.reload(module)
     monitoring = _Monitoring()
     fake = SimpleNamespace(
@@ -67,7 +67,7 @@ def test_cache_diagnostics_import_does_not_load_jax():
         [
             sys.executable,
             "-c",
-            "import sys; from obl.obl_train.hsm_profiler.cache_diagnostics import "
+            "import sys; from rl.hsm_profiler.cache_diagnostics import "
             "compilation_diagnostics; context = compilation_diagnostics(); "
             'assert "jax" not in sys.modules',
         ],

@@ -5,14 +5,21 @@ from pathlib import Path
 import pytest
 
 from hanabi_live.live_hsm_profiler import LiveHsmProfiler
-from obl.obl_train.hsm_profiler import client
+from rl.hsm_profiler import client
 
 
 class TerminalCommands:
     """Record external shell launches for each replacement attempt."""
 
     def __init__(self, directory: Path) -> None:
-        """Set the socket root and initialize recorded terminal launches."""
+        """Set the socket root and initialize recorded terminal launches.
+
+        Args:
+            directory: Temporary root for this terminal’s worker socket directories.
+        """
+
+        # Keep the socket root and initialize the terminal’s launch and generation
+        # counters.
         self.directory = directory
         self.generation = 0
         self.commands = []
@@ -21,7 +28,13 @@ class TerminalCommands:
 
     @property
     def session_directory(self) -> Path:
-        """Return this attempt's independent directory."""
+        """Return this attempt's independent directory.
+
+        Returns:
+            Directory allocated to the current terminal generation.
+        """
+
+        # Resolve the directory belonging to the current terminal generation.
         return self.directory / str(self.directory_generation)
 
     def reset_sessions(self, *, preserve_worker=False) -> None:
@@ -39,7 +52,15 @@ class TerminalCommands:
             self.directory_generation += 1
 
     def start_session(self, session, command, *, environment=None) -> None:
-        """Record the command and child environment crossing the PTY seam."""
+        """Record the command and child environment crossing the PTY seam.
+
+        Args:
+            session: Session identifier distinguishing worker and boundary terminals.
+            command: Profiler command arguments passed to the terminal.
+            environment: Optional child-process environment passed to the terminal.
+        """
+
+        # Record the command and environment before counting worker launches.
         self.commands.append((session, command, environment))
         self.worker_launches += session == "worker"
 
@@ -59,7 +80,17 @@ def test_compatible_restart_reuses_worker_and_replaces_attempt(
     resets = []
 
     def accept_reset(address, **request):
-        """Record the reset crossing the worker's external socket seam."""
+        """Record the reset crossing the worker's external socket seam.
+
+        Args:
+            address: Worker socket address receiving the reset request.
+            **request: Reset fields forwarded through the external socket seam.
+
+        Returns:
+            Accepted reset response carrying the supplied attempt identity.
+        """
+
+        # Record the transport request and acknowledge its supplied attempt identity.
         resets.append((address, request))
         return {"accepted": True, "attempt_id": request["attempt_id"]}
 
@@ -158,7 +189,15 @@ def test_failed_worker_is_replaced_with_a_new_socket(monkeypatch, tmp_path):
 
     # A stopped worker cannot acknowledge the replacement game.
     def refuse_reset(*args, **kwargs):
-        """Model a refused connection at the worker's external transport."""
+        """Model a refused connection at the worker's external transport.
+
+        Args:
+            *args: Positional arguments accepted by the substituted boundary.
+            **kwargs: Keyword arguments accepted by the substituted boundary.
+        """
+
+        # Simulate the failed worker transport so orchestration must replace its
+        # process.
         raise ConnectionRefusedError("worker exited")
 
     monkeypatch.setattr(client, "request_reset", refuse_reset)
@@ -183,7 +222,14 @@ def test_topology_change_replaces_worker_without_resetting_it(monkeypatch, tmp_p
 
     # A topology change must launch matching shapes instead of resetting old ones.
     def unexpected_reset(*args, **kwargs):
-        """Reject a reset request to the incompatible external worker."""
+        """Reject a reset request to the incompatible external worker.
+
+        Args:
+            *args: Positional arguments accepted by the substituted boundary.
+            **kwargs: Keyword arguments accepted by the substituted boundary.
+        """
+
+        # Reject a reset call when the changed topology requires a new worker.
         raise AssertionError("incompatible worker received reset")
 
     monkeypatch.setattr(client, "request_reset", unexpected_reset)

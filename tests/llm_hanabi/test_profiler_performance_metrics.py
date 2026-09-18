@@ -49,7 +49,7 @@ def _snapshot(cache="cold"):
 
 def test_metrics_show_only_requested_values():
     """Keep output to five measurements, without thresholds or extra diagnostics."""
-    from obl.obl_train.hsm_profiler.performance import render_performance
+    from rl.hsm_profiler.performance import render_performance
 
     # The selected-only workload has no catalogue allocation to display.
     assert render_performance(_snapshot()).splitlines() == [
@@ -68,7 +68,7 @@ def test_cache_evidence_never_becomes_a_cold_measurement(cache):
     Args:
         cache: Observed cache state of this compilation.
     """
-    from obl.obl_train.hsm_profiler.performance import render_performance
+    from rl.hsm_profiler.performance import render_performance
 
     # A cached run cannot supply a fresh cold measurement.
     text = render_performance(_snapshot(cache))
@@ -78,7 +78,7 @@ def test_cache_evidence_never_becomes_a_cold_measurement(cache):
 
 def test_combined_compilation_uses_wall_time_and_both_temporary_buffers():
     """Avoid adding overlapping compilation times or unrelated allocations."""
-    from obl.obl_train.hsm_profiler.performance import render_performance
+    from rl.hsm_profiler.performance import render_performance
 
     # The enclosing measurement already includes both overlapping stages.
     snapshot = _snapshot()
@@ -91,7 +91,7 @@ def test_combined_compilation_uses_wall_time_and_both_temporary_buffers():
 
 def test_existing_report_metrics_are_not_duplicated():
     """Allow appendices to retain mean and state measurements in their old places."""
-    from obl.obl_train.hsm_profiler.performance import render_performance
+    from rl.hsm_profiler.performance import render_performance
 
     # Rollouts already print arithmetic mean and HSM state bytes.
     text = render_performance(_snapshot(), include_mean=False, include_state=False)
@@ -102,7 +102,7 @@ def test_existing_report_metrics_are_not_duplicated():
 
 def test_unmeasured_metrics_do_not_invent_values():
     """Show absent measurements without assigning zero or a pass/fail verdict."""
-    from obl.obl_train.hsm_profiler.performance import render_performance
+    from rl.hsm_profiler.performance import render_performance
 
     # Worker startup has no selected turns yet; unavailable reports have no values.
     text = render_performance(None)
@@ -118,12 +118,19 @@ def test_measurement_records_real_executable_memory_and_keeps_startup_on_reset(
     Args:
         monkeypatch: Supply deterministic clock and external compiler evidence.
     """
-    from obl.obl_train.hsm_profiler import cache_diagnostics, performance
+    from rl.hsm_profiler import cache_diagnostics, performance
 
     # Stand in only for compiler work and its external cache-event source.
     @contextmanager
     def cache_scope():
-        """Supply one actual-cache-hit observation to the measurement boundary."""
+        """Supply one actual-cache-hit observation to the measurement boundary.
+
+        Yields:
+            Controlled cache-hit counts for the measurement scope.
+        """
+
+        # Yield controlled cache-hit evidence so the test measures reporting behavior
+        # without compiling.
         yield SimpleNamespace(hits=1, eligible=1, enabled=True)
 
     memory = SimpleNamespace(

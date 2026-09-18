@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler.configuration import parse_args
 
 from hanabi_live.control_api import ResearchControlClient
 from hanabi_live.live_hsm_profiler import profiler_control_client_factory
@@ -260,7 +260,17 @@ def test_known_trash_and_clearing_use_the_same_batch_delivery(unified) -> None:
 
 
 def expected_initial_report(num_players):
-    """Describe the independently specified initial note and unclassified action batch."""
+    """Describe the independently specified initial note and unclassified action batch.
+
+    Args:
+        num_players: Player count determining hand size and action geometry.
+
+    Returns:
+        Initial note batch and candidate-action snapshot for this player count.
+    """
+
+    # Build the initial note and action payload with the topology’s correct physical
+    # card order.
     return {
         "expected_table_id": 7,
         "expected_attempt_id": 1,

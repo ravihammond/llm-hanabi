@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from obl.obl_train.hsm_profiler import terminal
+from rl.hsm_profiler import terminal
 
 _REPORT = (
     "TECHNICAL APPENDIX\n"
@@ -58,24 +58,49 @@ class _Runtime:
     """Replace expensive external calculation while retaining startup ownership."""
 
     def __init__(self, config):
-        """Accept the same configuration as the calculating runtime."""
+        """Accept the same configuration as the calculating runtime.
+
+        Args:
+            config: Parsed profiler configuration received by the inert workload.
+        """
+
+        # Retain the supplied configuration so the fake runtime matches the startup
+        # constructor contract.
         self.config = config
 
     def warmup(self, *, progress):
-        """Complete each public runtime stage in its normal callback order."""
+        """Complete each public runtime stage in its normal callback order.
+
+        Args:
+            progress: Callback receiving the ordered startup stage and status updates.
+        """
         # Selected and catalogue share one compilation interval in startup output.
         for stage in ("selected", "catalogue", "authority"):
             progress(stage, "running")
             progress(stage, "done")
 
     def inspect(self):
-        """Return a ready report without printing its full game contents."""
+        """Return a ready report without printing its full game contents.
+
+        Returns:
+            Minimal report with unavailable performance measurements.
+        """
+
+        # Return the minimal ready report with performance measurements explicitly
+        # unavailable.
         return {"performance": None}
 
 
 @contextmanager
 def _diagnostics():
-    """Emit an import diagnostic and a final cache summary around runtime work."""
+    """Emit an import diagnostic and a final cache summary around runtime work.
+
+    Yields:
+        None while startup runs between the two diagnostic messages.
+    """
+
+    # Print the retained dependency diagnostic before yielding, then emit the final cache
+    # summary.
     print("Retained dependency diagnostic")
     yield
     print("Persistent cache: no calculation in this test.", file=sys.stderr)
@@ -88,19 +113,19 @@ def test_worker_prints_performance_after_finished_startup(monkeypatch, capsys):
         monkeypatch: Replace external calculation modules without importing JAX.
         capsys: Capture normal noninteractive startup output.
     """
-    from obl.obl_train.hsm_profiler import startup
-    from obl.obl_train.hsm_profiler.configuration import parse_args
+    from rl.hsm_profiler import startup
+    from rl.hsm_profiler.configuration import parse_args
 
     # Report identity is irrelevant here; startup must preserve and display it.
     monkeypatch.setattr(startup, "compilation_diagnostics", _diagnostics)
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.runtime",
+        "rl.conventions.h_group.profiler.runtime",
         SimpleNamespace(BoundaryRuntime=_Runtime),
     )
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.presentation",
+        "rl.conventions.h_group.profiler.presentation",
         SimpleNamespace(boundary_result=lambda result: result),
     )
     runtime, result = startup.WorkerStartup().initialize(parse_args([]))

@@ -6,7 +6,7 @@ import jax
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper
 
-from obl.obl_train.proxy_eval import sample_crossplay
+from rl.proxy_eval import sample_crossplay
 
 
 def test_proxy_evaluation_uses_raw_authority_inside_log_wrapper() -> None:

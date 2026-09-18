@@ -23,20 +23,36 @@ def test_standalone_computation_owns_cache_diagnostics(monkeypatch, arguments):
         monkeypatch: Replace external computation and diagnostic output boundaries.
         arguments: Public rollout or inspection command arguments.
     """
-    from obl.obl_train.hsm_profiler.command import main
+    from rl.hsm_profiler.command import main
 
     # Keep this dispatch test lightweight while observing the scope around work.
     events = []
 
     @contextmanager
     def diagnostics():
-        """Record entry and exit around the ordinary calculation call."""
+        """Record entry and exit around the ordinary calculation call.
+
+        Yields:
+            None while the enclosed workload runs.
+        """
+
+        # Record entry before yielding to the workload and record exit when that workload
+        # completes.
         events.append("enter")
         yield
         events.append("exit")
 
     def run(config):
-        """Stand in for the expensive workload at its existing module boundary."""
+        """Stand in for the expensive workload at its existing module boundary.
+
+        Args:
+            config: Parsed profiler configuration received by the inert workload.
+
+        Returns:
+            Zero, representing successful completion of the inert workload.
+        """
+
+        # Record dispatch at the workload boundary and return the successful stub status.
         events.append("run")
         return 0
 
@@ -45,12 +61,12 @@ def test_standalone_computation_owns_cache_diagnostics(monkeypatch, arguments):
     monkeypatch.setenv("XLA_FLAGS", "")
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.hsm_profiler.cache_diagnostics",
+        "rl.hsm_profiler.cache_diagnostics",
         SimpleNamespace(compilation_diagnostics=diagnostics),
     )
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.command",
+        "rl.conventions.h_group.profiler.command",
         SimpleNamespace(run=run),
     )
     assert main(arguments) == 0
@@ -58,13 +74,18 @@ def test_standalone_computation_owns_cache_diagnostics(monkeypatch, arguments):
 
 
 def test_worker_socket_is_hidden_until_it_can_accept_connections() -> None:
-    """Clients cannot discover the address during the bind-to-listen window."""
+    """Clients cannot discover the address during the bind-to-listen window.
+
+    """
+
+    # Hold socket activation in a child process and verify that clients cannot discover an
+    # unready address.
     source = """
 from pathlib import Path
 import socketserver
 import sys
 from time import sleep
-from obl.obl_train.hsm_profiler.command import main
+from rl.hsm_profiler.command import main
 def wait_before_listening(server):
     'Pause at the operating-system activation boundary.'
     Path(sys.argv[2]).touch()
@@ -94,7 +115,15 @@ raise SystemExit(main(['--serve', '--socket', sys.argv[1]]))
 
 
 def _reply(listener: socket.socket, document: dict) -> None:
-    """Serve one response at the external socket boundary."""
+    """Serve one response at the external socket boundary.
+
+    Args:
+        listener: Bound listening socket accepting the test client's request.
+        document: Complete response mapping serialized onto the accepted socket.
+    """
+
+    # Accept one request, verify its empty history, and flush the supplied response
+    # through the socket.
     try:
         connection, _ = listener.accept()
     except OSError:
@@ -107,10 +136,15 @@ def _reply(listener: socket.socket, document: dict) -> None:
 
 
 def test_worker_command_help_does_not_initialize_jax() -> None:
-    """Users can discover worker options without loading the computation stack."""
+    """Users can discover worker options without loading the computation stack.
+
+    """
+
+    # Read worker help in a fresh process and check that no computation package was
+    # imported.
     source = """
 import sys
-from obl.obl_train.hsm_profiler.command import main
+from rl.hsm_profiler.command import main
 try:
     main(["--help"])
 except SystemExit as error:
@@ -142,7 +176,7 @@ class NoJax(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'jax', 'jaxlib'}:
             raise AssertionError('session client imported JAX')
 sys.meta_path.insert(0, NoJax())
-from obl.obl_train.hsm_profiler.command import main
+from rl.hsm_profiler.command import main
 raise SystemExit(main(sys.argv[1:]))
 """
     document = {"schema": "hsm-profiler-boundary-v8", "result": {"turn": 0}}
@@ -182,10 +216,15 @@ raise SystemExit(main(sys.argv[1:]))
 
 
 def test_dead_worker_socket_fails_without_standalone_fallback() -> None:
-    """A stopped worker produces an ordinary command error without loading JAX."""
+    """A stopped worker produces an ordinary command error without loading JAX.
+
+    """
+
+    # Leave a stale socket address and verify that the client fails without starting local
+    # computation.
     source = """
 import sys
-from obl.obl_train.hsm_profiler.command import main
+from rl.hsm_profiler.command import main
 try:
     main(["--inspect-boundary"])
 except ConnectionRefusedError:
@@ -211,7 +250,11 @@ except ConnectionRefusedError:
 
 
 def test_worker_refuses_to_replace_an_existing_socket() -> None:
-    """Starting another worker preserves the listener already using its address."""
+    """Starting another worker preserves the listener already using its address.
+
+    """
+
+    # Keep the original listener open while a second worker attempts to claim its address.
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         address = directory + "/active.sock"
         with socket.socket(socket.AF_UNIX) as listener:

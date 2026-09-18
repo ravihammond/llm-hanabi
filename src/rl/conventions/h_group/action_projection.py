@@ -1,0 +1,657 @@
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Prepare shared player views for checking several actions.
+
+Repeat current game facts across candidate actions, find each clue's focus, and
+select the recipient's saved card assignment. Use build_pre to make the action
+rows, condition_action_clues to check their promises, and boundary_context to
+prepare Good Touch facts that all actions can reuse.
+
+Use B games, A actions, V observer variants, P players, and H hand slots to read
+the array shapes. Start player views with [B, V] and flatten [B, A, V] into N =
+B * A * V rows for rule inputs. Return new values without changing input arrays.
+"""
+
+from __future__ import annotations
+
+
+import jax
+import jax.numpy as jnp
+
+from rl.conventions.h_group import authority
+from rl.conventions.h_group import clue_analysis
+from rl.conventions.h_group import clue_promises
+from rl.conventions.h_group import good_touch_semantics
+from rl.conventions.h_group import hand_geometry
+from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import identity_masks
+
+from rl.conventions.h_group import early_game_semantics
+from rl.conventions.h_group import recipient_grounding
+from rl.conventions.h_group import rule_hierarchy
+
+
+def _empty_last_axis(value: jax.Array) -> jax.Array:
+    """Return the array with no entries on its final axis.
+
+    Slice the last axis from zero to zero. Keep every earlier axis and the
+    original data type so callers can remove unused data without changing the
+    surrounding array layout.
+
+    Args:
+        value: Array with at least one axis.
+
+    Returns:
+        An array with value.shape[:-1] followed by a zero-length final axis.
+    """
+    # Drop unused payload while preserving the surrounding array layout.
+    return value[..., :0]
+
+
+def _without_matching_buffers(
+    views: hsm_types.SafeProjection,
+) -> hsm_types.SafeProjection:
+    """Remove saved assignments that action expansion does not need.
+
+    Set the owner assignment table to None and empty the final axis of
+    assignment and Route-index arrays. Keep feasibility flags and card notes so
+    repeating views across actions does not also repeat the larger unused
+    arrays.
+
+    Args:
+        views: Original SafeProjection with [B, V] leading axes.
+
+    Returns:
+        A new projection with the saved assignments for every owner set to None,
+        matching domains and related stored assignment arrays sliced to empty
+        final axes, and effective Route indices emptied. Feasibility and
+        semantic display fields remain. Keep the original views for
+        action_grounding.
+    """
+    # Keep reusable facts while removing assignments that actions never read.
+    grounding = views.grounding
+
+    return views.replace(
+        grounding=grounding.replace(
+            owners=None,
+            program=None,
+            query_coordinates=None,
+            subject_domains=_empty_last_axis(grounding.subject_domains),
+            subject_valid=_empty_last_axis(grounding.subject_valid),
+            subject_capacities=_empty_last_axis(grounding.subject_capacities),
+            subject_matching=_empty_last_axis(grounding.subject_matching),
+            subject_promised=_empty_last_axis(grounding.subject_promised),
+            subject_promise_capacities=_empty_last_axis(
+                grounding.subject_promise_capacities
+            ),
+            subject_promise_minimums=_empty_last_axis(
+                grounding.subject_promise_minimums
+            ),
+            observer_domains=_empty_last_axis(grounding.observer_domains),
+            observer_valid=_empty_last_axis(grounding.observer_valid),
+            observer_capacities=_empty_last_axis(grounding.observer_capacities),
+            observer_matching=_empty_last_axis(grounding.observer_matching),
+            observer_promised=_empty_last_axis(grounding.observer_promised),
+            observer_promise_capacities=_empty_last_axis(
+                grounding.observer_promise_capacities
+            ),
+            observer_promise_minimums=_empty_last_axis(
+                grounding.observer_promise_minimums
+            ),
+            recipient_domains=_empty_last_axis(grounding.recipient_domains),
+            recipient_valid=_empty_last_axis(grounding.recipient_valid),
+            recipient_capacities=_empty_last_axis(grounding.recipient_capacities),
+            recipient_matching=_empty_last_axis(grounding.recipient_matching),
+            recipient_promised=_empty_last_axis(grounding.recipient_promised),
+            recipient_promise_capacities=_empty_last_axis(
+                grounding.recipient_promise_capacities
+            ),
+            recipient_promise_minimums=_empty_last_axis(
+                grounding.recipient_promise_minimums
+            ),
+            stable_promised=_empty_last_axis(grounding.stable_promised),
+        ),
+        effective_route_indices=_empty_last_axis(views.effective_route_indices),
+    )
+
+
+def _flatten_views(
+    views: hsm_types.SafeProjection, action_width: int
+) -> hsm_types.SafeProjection:
+    """Repeat player views for each action and flatten their rows.
+
+    Remove the assignment arrays that are not needed in action rows. Repeat each
+    remaining array across the requested actions and combine its game, action,
+    and variant axes into one row axis.
+
+    Args:
+        views: Original SafeProjection with leading axes [B, V].
+        action_width: Number A of requested actions per game.
+
+    Returns:
+        A SafeProjection with leading dimension N=B*A*V in game/action/variant
+        order. Unused saved assignment arrays and the saved owner assignments
+        are removed first; remaining trailing axes are preserved.
+    """
+    # Trim unused buffers before repeating views across candidate actions.
+    views = _without_matching_buffers(views)
+    batch_size, variant_count = views.variant_active.shape
+
+    def flatten(value: jax.Array) -> jax.Array:
+        """Repeat one player-view array for each requested action.
+
+        Insert the action axis between games and variants and repeat the
+        existing values along it. Flatten those three axes while leaving all
+        later axes in the same order.
+
+        Args:
+            value: Array shaped [B, V, ...], matching the enclosing original
+                views.
+
+        Returns:
+            An array shaped [B*A*V, ...] in game/action/variant order.
+        """
+        # Broadcast the saved view without allocating new convention state.
+        expanded = jnp.broadcast_to(
+            value[:, None], (batch_size, action_width) + value.shape[1:]
+        )
+        return expanded.reshape(
+            (batch_size * action_width * variant_count,) + value.shape[2:]
+        )
+
+    return jax.tree.map(flatten, views)
+
+
+def _focus_identity_mask(
+    views: hsm_types.SafeProjection,
+    actions: authority.ActionFacts,
+    focus_card: jax.Array,
+) -> jax.Array:
+    """Keep focus identities that match the literal clue.
+
+    Read each focus card's possible identities from the subject's view. Build
+    the color or rank mask for the requested action and intersect it with those
+    identities.
+
+    Args:
+        views: Original views with subject identity masks shaped [B, V,
+            MAX_CARDS].
+        actions: Public action facts with leading axes [B, A].
+        focus_card: Stable focus IDs shaped [B, A, V]; negative IDs are clipped
+            for gathering and must be masked by the caller.
+
+    Returns:
+        uint32 masks shaped [B, A, V], intersecting each gathered focus domain
+        with the action's color or rank clue. No focus-validity mask is applied.
+    """
+    # Restrict the focus to identities consistent with the literal clue.
+    batch_size, action_width = actions.actor.shape
+    variants = views.variant_active.shape[1]
+    identity = jnp.broadcast_to(
+        views.subject_identity_masks[:, None],
+        (batch_size, action_width, variants, hsm_types.MAX_CARDS),
+    )
+    focus_mask = jnp.take_along_axis(
+        identity,
+        jnp.clip(focus_card, 0, hsm_types.MAX_CARDS - 1)[..., None],
+        axis=3,
+    )[..., 0]
+    clue_mask = identity_masks.pack_membership(
+        identity_masks.clue_membership(actions.clue_is_color, actions.clue_value)
+    )
+    focus_mask &= clue_mask[:, :, None]
+    return focus_mask
+
+
+def _action_variant_arrays(
+    views: hsm_types.SafeProjection, actions: authority.ActionFacts
+) -> tuple[jax.Array, ...]:
+    """Find each clue's focus in every observer variant.
+
+    Read the recipient's touched cards, existing clue protection, and chop slot.
+    Apply the focus rule separately for each variant, then restrict the chosen
+    card's possible identities to the clue's color or rank.
+
+    Args:
+        views: Original [B, V] views with clue protection, chops, and actor
+            support.
+        actions: Public action facts with leading axes [B, A] and target hands.
+
+    Returns:
+        A tuple (focus_card, focus_mask, focus_slot), each shaped [B, A, V].
+        Focus selection uses touched occupied slots, variant-specific effective
+        clues, and positional chop. Missing focuses have card and slot -1 and
+        identity mask zero; valid masks are conditioned on the literal clue.
+    """
+    # Apply the focus rule using each interpretation's retained card meanings.
+    batch_size, action_width = actions.actor.shape
+    variants = views.variant_active.shape[1]
+    target_cards = jnp.broadcast_to(
+        actions.target_card_ids[:, :, None, :],
+        (
+            batch_size,
+            action_width,
+            variants,
+            actions.target_card_ids.shape[-1],
+        ),
+    )
+    safe_cards = jnp.clip(target_cards, 0, hsm_types.MAX_CARDS - 1)
+    gotten = jnp.broadcast_to(
+        views.gotten[:, None],
+        (batch_size, action_width, variants, hsm_types.MAX_CARDS),
+    )
+    hand_gotten = jnp.take_along_axis(gotten, safe_cards, axis=3)
+    touched = jnp.broadcast_to(actions.touched_slots[:, :, None, :], target_cards.shape)
+    valid = target_cards >= 0
+    batch = jnp.arange(batch_size)[:, None, None]
+    variant = jnp.arange(variants)[None, None, :]
+    target = jnp.clip(actions.target_player, 0, views.chop_slots.shape[-1] - 1)
+    chop = views.chop_slots[batch, variant, target[..., None]]
+    focus_slot = hand_geometry.select_focus_slots(touched & valid, hand_gotten, chop)
+    focus_card = jnp.take_along_axis(
+        target_cards,
+        jnp.clip(focus_slot, 0, target_cards.shape[-1] - 1)[..., None],
+        axis=3,
+    )[..., 0]
+    focus_card = jnp.where(focus_slot >= 0, focus_card, -1).astype(jnp.int8)
+    focus_mask = _focus_identity_mask(views, actions, focus_card)
+    return focus_card, jnp.where(focus_card >= 0, focus_mask, 0), focus_slot
+
+
+def build_pre(
+    views: hsm_types.SafeProjection,
+    actions: authority.ActionFacts,
+    legal_mask: jax.Array,
+) -> hsm_types.PreAction:
+    """Build the facts needed to check every action and variant.
+
+    Repeat the safe views and public action facts, find each variant's clue
+    focus, and combine action legality with variant feasibility. Put those
+    values in a PreAction with one row for each game, action, and variant.
+
+    Args:
+        views: Original SafeProjection with leading axes [B, V].
+        actions: Public ActionFacts with leading axes [B, A], aligned with
+            views.
+        legal_mask: Boolean legality supplied by the game engine shaped [B, A].
+
+    Returns:
+        PreAction with leading dimension N=B*A*V in game/action/variant order.
+        active combines legality with observer-and-subject feasibility. Public
+        facts repeat across variants, while focus selection uses each variant's
+        clues and chop. Saved assignment arrays are removed from the embedded
+        view; retain original views for card assignment reuse.
+    """
+    # Align public action facts with the same safe observer interpretations.
+    batch_size, action_width = legal_mask.shape
+    variants = views.variant_active.shape[1]
+    flat_view = _flatten_views(views, action_width)
+    focus_card, focus_mask, _ = _action_variant_arrays(views, actions)
+
+    def expand(value: jax.Array) -> jax.Array:
+        """Repeat one public action fact across all observer variants.
+
+        Insert a variant axis after the game and action axes and repeat the
+        action's value. Flatten those axes in game, action, then variant order,
+        keeping any remaining card or hand axes.
+
+        Args:
+            value: Action-fact array shaped [B, A, ...].
+
+        Returns:
+            An array shaped [B*A*V, ...] in game/action/variant order.
+        """
+        # Broadcast saved facts in the same game/action/variant order.
+        shaped = jnp.broadcast_to(
+            value[:, :, None], value.shape[:2] + (variants,) + value.shape[2:]
+        )
+        return shaped.reshape((batch_size * action_width * variants,) + value.shape[2:])
+
+    touched = jnp.broadcast_to(
+        actions.touched_card_mask[:, :, None, :],
+        (batch_size, action_width, variants, hsm_types.MAX_CARDS),
+    ).reshape(-1, hsm_types.MAX_CARDS)
+    return hsm_types.PreAction(
+        flat_view,
+        (legal_mask[:, :, None] & views.variant_active[:, None, :]).reshape(-1),
+        expand(actions.actor),
+        expand(actions.action_kind),
+        expand(actions.card_id),
+        expand(actions.target_player),
+        expand(actions.clue_value),
+        expand(actions.clue_is_color),
+        touched,
+        focus_card.reshape(-1),
+        focus_mask.reshape(-1),
+    )
+
+
+def _boundary_pre(
+    view: hsm_types.SafeProjection, actor: jax.Array
+) -> hsm_types.PreAction:
+    """Put shared game facts into a PreAction without an action.
+
+    Keep the supplied player views, actors, and active flags. Fill unused
+    action, card, recipient, and focus fields with -1 or empty masks so shared
+    Good Touch calculations can use the usual PreAction structure.
+
+    Args:
+        view: SafeProjection already flattened to B*V boundary rows.
+        actor: Acting subject seats shaped [B*V].
+
+    Returns:
+        PreAction with B*V rows for shared across actions semantic reduction.
+        Activity comes from view; action, card, target, clue, and focus indices
+        are -1, with false touches and zero focus masks.
+    """
+    # Supply only boundary facts for the shared Good Touch calculation.
+    batch_size = view.variant_active.shape[0]
+    return hsm_types.PreAction(
+        view,
+        view.variant_active,
+        actor,
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.zeros((batch_size,), dtype=jnp.bool_),
+        jnp.zeros((batch_size, hsm_types.MAX_CARDS), dtype=jnp.bool_),
+        jnp.full((batch_size,), -1, dtype=jnp.int8),
+        jnp.zeros((batch_size,), dtype=jnp.uint32),
+    )
+
+
+def flatten_boundary_views(
+    views: hsm_types.SafeProjection,
+) -> hsm_types.SafeProjection:
+    """Combine the game and variant axes of player views.
+
+    Remove the table of assignments for all modeled owners. Reshape each
+    remaining array from separate game and variant axes into one row axis,
+    keeping its later axes and the selected assignments.
+
+    Args:
+        views: Original SafeProjection with leading axes [B, V].
+
+    Returns:
+        A projection with leading dimension B*V in game/variant order,
+        preserving stored assignment arrays and trailing axes but dropping the
+        saved assignments for every owner. The input projection is unchanged.
+    """
+    # Keep selected assignments while removing the unneeded full owner table.
+    batch_size, variants = views.variant_active.shape
+    program = views.grounding.program
+    views = views.replace(grounding=views.grounding.replace(owners=None, program=None))
+    flattened = jax.tree.map(
+        lambda value: value.reshape((batch_size * variants,) + value.shape[2:]),
+        views,
+    )
+    return flattened.replace(grounding=flattened.grounding.replace(program=program))
+
+
+def condition_action_clues(
+    views,
+    pre,
+    analysis,
+    action_shape,
+    *,
+    grounding,
+    literal_recipient,
+    literal_recipient_masks,
+    literal_overflow,
+    semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
+    original_giver_trust=None,
+    establish_giver_trust=True,
+):
+    """Condition meanings with newly established or preserved giver trust.
+
+    Args:
+        views: Original boundary projections retaining every owner witness.
+        pre: Flattened action facts and active observer rows.
+        analysis: Raw clue meanings before promise conditioning.
+        action_shape: Static game and action dimensions.
+        grounding: Saved assignments selected for this action.
+        literal_recipient: Exact literal recipient witness.
+        literal_recipient_masks: Complete literal recipient hand support.
+        literal_overflow: Incomplete literal or required-identity proofs.
+        semantic_group_limit: Static group width; actor queries may use one.
+        original_giver_trust: Optional original trust for restricted queries.
+        establish_giver_trust: Whether this request establishes the decision.
+
+    Returns:
+        Conditioned clue analysis and the exact prospective promise projection.
+    """
+    # Establish agreement before restrictions can influence recipient meanings.
+    shape = action_shape + (views.variant_active.shape[1],)
+    giver = pre.active & (pre.view.outer_observer == pre.view.subject_player)
+    giver = giver.reshape(shape)
+    accepted = analysis.good_touch.giver_accepted.reshape(shape)
+    trusted = jnp.all(~giver | accepted, axis=2) & jnp.any(giver, axis=2)
+    trusted = jnp.broadcast_to(trusted[..., None], shape).reshape(-1)
+    if original_giver_trust is not None:
+        trusted = jnp.where(establish_giver_trust, trusted, original_giver_trust)
+    projection = clue_promises.project_clue_promises(
+        pre,
+        analysis,
+        grounding,
+        trusted,
+        literal_recipient=literal_recipient,
+        literal_recipient_masks=literal_recipient_masks,
+        literal_overflow=literal_overflow,
+        semantic_group_limit=semantic_group_limit,
+    )
+    return clue_promises.condition_clue_analysis(analysis, projection), projection
+
+
+def action_grounding(
+    views: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    action_shape: tuple[int, int],
+) -> hsm_types.GroundingContext:
+    """Select saved recipient assignments for the requested actions.
+
+    Repeat the subject and observer assignments across actions. Read each
+    action's recipient from the saved owner table, using the actor for
+    non-clues, and return those selected assignments in flattened action-row
+    order.
+
+    Args:
+        views: Original [B, V] views retaining owners with leading axes [B, V,
+            P].
+        pre: Flattened [N] action inputs identifying recipient and actor seats.
+        action_shape: Tuple (B, A) matching pre and views.
+
+    Returns:
+        GroundingContext with N=B*A*V rows in game/action/variant order. Subject
+        and observer card assignments repeat across actions; recipient fields
+        come from each action's target owner, falling back to the actor for
+        non-clues. The returned saved owner assignments is None.
+
+    Raises:
+        ValueError: The saved assignments for every owner has already been
+            discarded.
+    """
+    # Reuse the saved owner assignments instead of solving each action again.
+    variants = views.variant_active.shape[1]
+    rows = action_shape[0] * action_shape[1] * variants
+
+    def expand(value: jax.Array) -> jax.Array:
+        """Repeat one saved assignment array across requested actions.
+
+        Insert an action axis between the array's game and variant axes and
+        repeat its values. Flatten those axes into the captured row count
+        without solving a new card assignment.
+
+        Args:
+            value: Original card assignment array shaped [B, V, ...].
+
+        Returns:
+            An array shaped [N, ...] in game/action/variant order, using the
+            enclosing action_shape and variant count.
+        """
+        # Broadcast saved facts in the same game/action/variant order.
+        expanded = jnp.broadcast_to(value[:, None], action_shape + value.shape[1:])
+        return expanded.reshape((rows,) + value.shape[2:])
+
+    grounding = jax.tree.map(expand, views.grounding.replace(owners=None, program=None))
+    owners = views.grounding.owners
+    if owners is None:
+        raise ValueError("Action grounding requires the native owner witness bank")
+    target = jnp.where(pre.target_player >= 0, pre.target_player, pre.actor)
+    target = target.reshape(action_shape + (variants,))
+    batch = jnp.arange(action_shape[0])[:, None, None]
+    variant = jnp.arange(variants)[None, None, :]
+    selected = {
+        (name if name == "stable_promised" else f"recipient_{name}"): value[
+            batch, variant, target
+        ].reshape((rows,) + value.shape[3:])
+        for name, value in zip(owners._fields, owners)
+    }
+    return grounding.replace(**selected, program=views.grounding.program)
+
+
+def boundary_context(
+    views: hsm_types.SafeProjection,
+) -> good_touch_semantics.GoodTouchContext:
+    """Calculate Good Touch facts shared by all requested actions.
+
+    Flatten the current game and variant axes and wrap them in a PreAction with
+    no selected action. Use that input to calculate the Good Touch context once
+    for the current player views.
+
+    Args:
+        views: Original boundary projection with leading game/variant axes [B,
+            V] and its retained subject and observer card assignments.
+
+    Returns:
+        GoodTouchContext with B*V rows in game/variant order. It computes the
+        shared across actions semantic context without creating an action axis;
+        use expand_action_context to reuse it for a requested action set.
+    """
+    # Prepare the boundary's Good Touch facts once for all requested actions.
+    boundary = flatten_boundary_views(views)
+    pre = _boundary_pre(boundary, views.subject_player.reshape(-1))
+    return good_touch_semantics.good_touch_context(
+        boundary, pre, variant_count=views.variant_active.shape[1]
+    )
+
+
+def expand_action_context(
+    context: good_touch_semantics.GoodTouchContext,
+    variant_shape: tuple[int, int],
+    action_width: int,
+) -> good_touch_semantics.GoodTouchContext:
+    """Repeat shared Good Touch facts for every requested action.
+
+    Restore separate game and variant axes on each context array. Insert and
+    repeat the action axis, then flatten all three axes in the order used by
+    action classification.
+
+    Args:
+        context: GoodTouchContext whose array leaves have leading dimension B*V.
+        variant_shape: Tuple (B, V) describing the original boundary axes.
+        action_width: Number A of requested actions per game.
+
+    Returns:
+        GoodTouchContext with N=B*A*V rows in game/action/variant order and the
+        same trailing axes. Existing context values are broadcast without
+        rerunning semantic analysis.
+    """
+    # Reuse the boundary context by broadcasting it across the action axis.
+    batch_size, variants = variant_shape
+
+    def expand(value: jax.Array) -> jax.Array:
+        """Repeat one Good Touch context array for the action query.
+
+        Use the captured game and variant sizes to restore the array's original
+        shape. Repeat it for each requested action and return the flattened
+        game, action, and variant rows.
+
+        Args:
+            value: Context array shaped [B*V, ...], aligned with variant_shape.
+
+        Returns:
+            An array shaped [B*A*V, ...] in game/action/variant order.
+        """
+        # Broadcast saved facts in the same game/action/variant order.
+        native = value.reshape(variant_shape + value.shape[1:])
+        expanded = jnp.broadcast_to(
+            native[:, None], (batch_size, action_width) + native.shape[1:]
+        )
+        return expanded.reshape(
+            (batch_size * action_width * variants,) + value.shape[1:]
+        )
+
+    return jax.tree.map(expand, context)
+
+
+def prepare_action_clues(
+    views,
+    actions,
+    legal_mask,
+    topology,
+    context,
+    actor_only,
+    *,
+    semantic_group_limit,
+    original_giver_trust=None,
+    establish_giver_trust=True,
+    include_context_overflow=False,
+):
+    """Prepare exact clue evidence for catalogue or scheduled action requests.
+
+    Args:
+        views: Current boundary views with their original owner witness bank.
+        actions: Decoded public action facts with game and action axes.
+        legal_mask: Authority legality and request enablement.
+        topology: Static game geometry.
+        context: Good Touch facts for these exact views.
+        actor_only: Static or dynamic request for acting-observer rows only.
+        semantic_group_limit: Static retained group width for this caller.
+        original_giver_trust: Optional original decision for restricted states.
+        establish_giver_trust: Whether this request may establish new trust.
+        include_context_overflow: Whether required-identity overflow belongs in
+            the conditional projection instead of the original boundary views.
+
+    Returns:
+        Action facts, conditioned meanings, promise projection, and raw Minimum
+        Value. Each request uses its own recipient restrictions and witnesses.
+    """
+    # Keep unchanged boundary facts separate from the action's fresh proof.
+    shape = legal_mask.shape + (views.variant_active.shape[1],)
+    context = expand_action_context(
+        context, views.variant_active.shape, legal_mask.shape[1]
+    )
+    pre = build_pre(views, actions, legal_mask)
+    giver = pre.view.outer_observer == pre.view.subject_player
+    pre = pre.replace(active=pre.active & (~jnp.asarray(actor_only) | giver))
+    grounding = action_grounding(views, pre, legal_mask.shape)
+    recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(
+        pre, grounding
+    )
+    analysis = clue_analysis.analyze_clue(
+        pre.view,
+        pre,
+        topology,
+        context,
+        recipient_grounding.interpretation_pre(pre, recipient, masks),
+    )
+    value = rule_hierarchy.all_actor_variants(
+        early_game_semantics.minimum_clue_value(pre, analysis), pre, shape
+    )
+    analysis, projection = condition_action_clues(
+        views,
+        pre,
+        analysis,
+        legal_mask.shape,
+        grounding=grounding,
+        literal_recipient=recipient,
+        literal_recipient_masks=masks,
+        literal_overflow=overflow
+        | (include_context_overflow & context.capacity_overflow),
+        semantic_group_limit=semantic_group_limit,
+        original_giver_trust=original_giver_trust,
+        establish_giver_trust=establish_giver_trust,
+    )
+    return pre, analysis, projection, value

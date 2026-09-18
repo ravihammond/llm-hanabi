@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from obl.obl_train.hsm_profiler import client, worker
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler import client, worker
+from rl.hsm_profiler.configuration import parse_args
 
 
 def _report(seed, turn=0, generation=0):
@@ -175,7 +175,7 @@ def _running_worker(monkeypatch, attempt=None, *, hold_startup=False):
     )
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.presentation",
+        "rl.conventions.h_group.profiler.presentation",
         SimpleNamespace(boundary_result=lambda report: report),
     )
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:

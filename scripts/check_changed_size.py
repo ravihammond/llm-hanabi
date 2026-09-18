@@ -130,7 +130,12 @@ class _CallableVisitor(ast.NodeVisitor):
     """Discover qualified callable surfaces without flattening nested scopes."""
 
     def __init__(self, lines: list[str], code_lines: set[int]) -> None:
-        """Initialize source lines and the callable scope collected during traversal."""
+        """Initialize source lines and the callable scope collected during traversal.
+
+        Args:
+            lines: Complete source split into physical lines.
+            code_lines: One-based physical rows containing executable Python tokens.
+        """
         # Reuse the file's token accounting in each enclosing callable scope.
         self._lines = lines
         self._code_lines = code_lines
@@ -138,7 +143,11 @@ class _CallableVisitor(ast.NodeVisitor):
         self.surfaces: list[CallableSurface] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """Visit methods with their owning class in the qualified name."""
+        """Visit methods with their owning class in the qualified name.
+
+        Args:
+            node: Class definition whose name qualifies the methods visited below it.
+        """
 
         # Carry the class name into each nested method's diagnostic.
         self._scope.append(node.name)
@@ -146,19 +155,31 @@ class _CallableVisitor(ast.NodeVisitor):
         self._scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        """Record a synchronous callable and then inspect nested callables."""
+        """Record a synchronous callable and then inspect nested callables.
+
+        Args:
+            node: Synchronous function definition to record and traverse.
+        """
 
         # Use the same accounting for ordinary functions and nested helpers.
         self._visit_callable(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        """Record an asynchronous callable and then inspect nested callables."""
+        """Record an asynchronous callable and then inspect nested callables.
+
+        Args:
+            node: Asynchronous function definition to record and traverse.
+        """
 
         # Async functions have the same code budget as synchronous functions.
         self._visit_callable(node)
 
     def _visit_callable(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Count one callable's code within its decorator-inclusive source span."""
+        """Count one callable's code within its decorator-inclusive source span.
+
+        Args:
+            node: Function definition whose full decorated source span is counted.
+        """
 
         # Include decorators and nested definitions in the enclosing code budget.
         starts = [node.lineno, *(item.lineno for item in node.decorator_list)]
@@ -176,7 +197,14 @@ class _CallableVisitor(ast.NodeVisitor):
 
 
 def _git(*args: str) -> bytes:
-    """Run Git in the current repository and return its raw output."""
+    """Run Git in the current repository and return its raw output.
+
+    Args:
+        args: Ordered arguments passed to Git in the current repository.
+
+    Returns:
+        Raw standard-output bytes from the successful Git command.
+    """
 
     # Ask Git for authoritative state and keep command failures visible.
     completed = subprocess.run(
@@ -191,7 +219,14 @@ def _git(*args: str) -> bytes:
 
 
 def _fixed_revision(revision: str) -> str:
-    """Resolve an explicit comparison value to exactly one commit object."""
+    """Resolve an explicit comparison value to exactly one commit object.
+
+    Args:
+        revision: Caller-supplied Git revision that must identify one commit.
+
+    Returns:
+        The single resolved commit object identifier.
+    """
 
     # Resolve the caller's fixed baseline before inspecting any changes.
     resolved = _git("rev-parse", "--verify", f"{revision}^{{commit}}")
@@ -202,7 +237,14 @@ def _fixed_revision(revision: str) -> str:
 
 
 def _changed_files(revision: str) -> tuple[ChangedFile, ...]:
-    """Return rename-aware tracked and ignored-aware untracked final files."""
+    """Return rename-aware tracked and ignored-aware untracked final files.
+
+    Args:
+        revision: Fixed commit against which tracked final-tree changes are compared.
+
+    Returns:
+        Path-sorted added, modified, and renamed final files, including nonignored untracked files.
+    """
 
     # Combine tracked changes and untracked files into one final-tree inventory.
     raw = _git(
@@ -243,7 +285,14 @@ def _changed_files(revision: str) -> tuple[ChangedFile, ...]:
 
 
 def _file_lines(path: Path) -> int:
-    """Count code rows in executables and physical rows in other files."""
+    """Count code rows in executables and physical rows in other files.
+
+    Args:
+        path: Final-tree file, symbolic link, or submodule path to count.
+
+    Returns:
+        Applicable line count: code rows for source, physical rows for text, zero for binary artifacts, or the link/submodule count.
+    """
 
     # Links and submodules describe another location rather than inline code.
     if path.is_symlink():
@@ -372,7 +421,15 @@ def _python_code_lines(source: str, tree: ast.AST) -> set[int]:
 
 
 def _python_callables(path: str, source: str) -> dict[str, CallableSurface]:
-    """Parse Python and return unambiguous qualified callable surfaces."""
+    """Parse Python and return unambiguous qualified callable surfaces.
+
+    Args:
+        path: Source filename used in parse and ambiguity diagnostics.
+        source: Complete final Python source whose callables are inspected.
+
+    Returns:
+        Mapping from unambiguous qualified callable names to their complete source and code counts.
+    """
 
     # Parse once so nested scopes and their docstrings share one code count.
     try:
@@ -391,7 +448,14 @@ def _python_callables(path: str, source: str) -> dict[str, CallableSurface]:
 
 
 def _callable_failures(entry: ChangedFile) -> list[str]:
-    """Check every Python callable in a changed or relocated final-tree file."""
+    """Check every Python callable in a changed or relocated final-tree file.
+
+    Args:
+        entry: Changed final-tree file whose complete callable set is checked.
+
+    Returns:
+        Diagnostics for Python callables exceeding the limit, empty for accepted or non-Python files.
+    """
 
     # Check the whole final file, including unchanged functions moved with it.
     path = Path(entry.path)
@@ -413,7 +477,14 @@ def _callable_failures(entry: ChangedFile) -> list[str]:
 
 
 def _classification_failure(entry: ChangedFile) -> str | None:
-    """Return a diagnostic when changed content cannot be classified safely."""
+    """Return a diagnostic when changed content cannot be classified safely.
+
+    Args:
+        entry: Changed final-tree path whose content kind must be recognized.
+
+    Returns:
+        Unclassified-text diagnostic, or None when the content is recognized or exempt.
+    """
 
     # Recognize supported content before attempting a meaningful size verdict.
     path = Path(entry.path)
@@ -435,7 +506,14 @@ def _classification_failure(entry: ChangedFile) -> str | None:
 
 
 def _minification_failure(entry: ChangedFile) -> str | None:
-    """Reject executable lines dense enough to conceal physical complexity."""
+    """Reject executable lines dense enough to conceal physical complexity.
+
+    Args:
+        entry: Changed file checked for compressed executable source rows.
+
+    Returns:
+        First executable encoding or minification diagnostic, or None.
+    """
 
     # Reject compressed executable rows that would conceal their complexity.
     path = Path(entry.path)
@@ -463,7 +541,14 @@ def _minification_failure(entry: ChangedFile) -> str | None:
 
 
 def _disguised_executable_failure(entry: ChangedFile) -> str | None:
-    """Reject executable syntax embedded in nominal structured data."""
+    """Reject executable syntax embedded in nominal structured data.
+
+    Args:
+        entry: Changed nominal structured-data file checked for executable syntax.
+
+    Returns:
+        First disguised-source diagnostic, or None when no executable signature is found.
+    """
 
     # Keep nominal data files from becoming a hiding place for executable code.
     path = Path(entry.path)
@@ -529,7 +614,11 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser."""
+    """Build the command-line parser.
+
+    Returns:
+        Parser requiring the fixed comparison revision.
+    """
 
     # Require a caller-selected revision so repeated checks keep the same baseline.
     parser = argparse.ArgumentParser(
@@ -543,7 +632,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the changed-size check and render concise diagnostics."""
+    """Run the changed-size check and render concise diagnostics.
+
+    Args:
+        argv: Optional command arguments; None reads the process command line.
+
+    Returns:
+        One when validation fails, or zero after reporting a successful check.
+    """
 
     # Turn the complete changed-tree verdict into a useful command exit status.
     args = _parser().parse_args(argv)

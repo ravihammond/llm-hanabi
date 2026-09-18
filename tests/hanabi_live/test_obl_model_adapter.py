@@ -20,7 +20,7 @@ def test_live_obl_adapter_matches_eval_action_with_committed_fixture() -> None:
 
     # Compare the adapter action against direct greedy inference from the committed checkpoint.
     from hanabi_live.adapters.obl_model import load_model_adapter
-    from obl.obl_train.eval_inference import load_eval_inference_policy
+    from rl.eval_inference import load_eval_inference_policy
 
     adapter = load_model_adapter(str(FIXTURE_CHECKPOINT_DIR))
     adapter.start_game(_start_game_payload())
@@ -71,7 +71,7 @@ def test_model_folder_defaults_to_seed_zero_checkpoint(
     seed_zero_checkpoint.write_bytes(b"")
     captured: dict[str, Path | None] = {}
 
-    import obl.obl_train.eval_inference as eval_inference
+    import rl.eval_inference as eval_inference
 
     def fake_load_eval_inference_policy(
         checkpoint_dir_arg,
@@ -122,7 +122,7 @@ def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
 
     # Return a fixed policy slot and check its translation to the Hanabi.live card position.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
-    from obl.obl_train.eval_inference import GreedyAction
+    from rl.eval_inference import GreedyAction
 
     hidden_state = object()
 
@@ -186,7 +186,7 @@ def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
 
     # Supply a cached policy observation and check that inference receives that exact observation.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
-    from obl.obl_train.eval_inference import GreedyAction
+    from rl.eval_inference import GreedyAction
 
     hidden_state = object()
     calls: list[dict] = []
@@ -256,7 +256,7 @@ def test_live_obl_adapter_translates_eval_rank_clue_to_hanabi_live_value() -> No
 
     # Return a fixed rank-clue action and check the Hanabi.live clue value.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
-    from obl.obl_train.eval_inference import GreedyAction
+    from rl.eval_inference import GreedyAction
 
     hidden_state = object()
 
@@ -345,7 +345,7 @@ def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
 
     # Return a fixed color-clue action and check the corresponding Hanabi.live suit.
     from hanabi_live.adapters.obl_model import OblModelPathAdapter
-    from obl.obl_train.eval_inference import GreedyAction
+    from rl.eval_inference import GreedyAction
 
     hidden_state = object()
 

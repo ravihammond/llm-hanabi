@@ -16,7 +16,7 @@ from time import monotonic, sleep
 
 import pytest
 
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler.configuration import parse_args
 
 _BLOCKED_IMPORT = '''
 import importlib.abc
@@ -42,13 +42,20 @@ class DependencyGate(importlib.abc.MetaPathFinder):
         raise ImportError("dependency startup failed")
 
 sys.meta_path.insert(0, DependencyGate())
-from obl.obl_train.hsm_profiler.command import main
+from rl.hsm_profiler.command import main
 raise SystemExit(main(["--serve", "--socket", sys.argv[1]]))
 '''
 
 
 def _wait_for_import(process, marker: Path) -> None:
-    """Wait for the child to enter its dependency import."""
+    """Wait for the child to enter its dependency import.
+
+    Args:
+        process: Child worker process that must stay alive until its import marker appears.
+        marker: File touched when the child enters its gated dependency import.
+    """
+
+    # Poll the import marker while requiring a live child and a bounded wait.
     deadline = monotonic() + 10
     while not marker.exists():
         assert process.poll() is None
@@ -58,7 +65,14 @@ def _wait_for_import(process, marker: Path) -> None:
 
 @contextmanager
 def _blocked_worker():
-    """Launch an independent worker whose external dependency is held."""
+    """Launch an independent worker whose external dependency is held.
+
+    Yields:
+        Child process, temporary working directory, and worker socket path.
+    """
+
+    # Start the gated worker and expose its paths, then stop and reap it on every exit
+    # path.
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         address = root / "worker.sock"
@@ -85,7 +99,12 @@ def _blocked_worker():
 
 
 def test_worker_accepts_requests_during_import_and_preserves_diagnostics() -> None:
-    """Startup is visible while the socket serves and failures remain ordinary."""
+    """Startup is visible while the socket serves and failures remain ordinary.
+
+    """
+
+    # Query the listening worker during its gated import, then release the failure and
+    # check retained diagnostics.
     with _blocked_worker() as (process, root, address):
         output = (root / "stdout").read_text()
         assert "Startup\n" in output
@@ -110,7 +129,12 @@ def test_worker_accepts_requests_during_import_and_preserves_diagnostics() -> No
 
 
 def test_interrupt_during_import_preserves_output_and_removes_socket() -> None:
-    """Ctrl-C stops startup normally without discarding captured diagnostics."""
+    """Ctrl-C stops startup normally without discarding captured diagnostics.
+
+    """
+
+    # Interrupt the gated worker and check clean shutdown, preserved diagnostics, and
+    # socket removal.
     with _blocked_worker() as (process, root, address):
         process.send_signal(signal.SIGINT)
         assert process.wait(timeout=10) == 0
@@ -124,7 +148,14 @@ def test_interrupt_during_import_preserves_output_and_removes_socket() -> None:
 
 
 def _capture_terminal(master: int, chunks: list[bytes]) -> None:
-    """Drain terminal output continuously so the child cannot block on writes."""
+    """Drain terminal output continuously so the child cannot block on writes.
+
+    Args:
+        master: Master pseudoterminal descriptor receiving the child's output.
+        chunks: Mutable list receiving output bytes in read order.
+    """
+
+    # Drain each available terminal chunk until the child closes its output stream.
     while True:
         try:
             chunk = os.read(master, 65536)
@@ -137,7 +168,14 @@ def _capture_terminal(master: int, chunks: list[bytes]) -> None:
 
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_terminal_animation_stops_before_exit_diagnostics(interrupt: bool) -> None:
-    """Errors and Ctrl-C leave diagnostics after the final animated frame."""
+    """Errors and Ctrl-C leave diagnostics after the final animated frame.
+
+    Args:
+        interrupt: Whether to send Ctrl-C instead of releasing the dependency failure.
+    """
+
+    # Capture a real terminal while startup fails or is interrupted, then separate
+    # animation from final diagnostics.
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         master, slave = pty.openpty()
@@ -188,8 +226,8 @@ def test_startup_reports_one_combined_compilation_interval(monkeypatch, capsys):
         monkeypatch: Supply deterministic progress timestamps without compiling.
         capsys: Capture the ordinary noninteractive startup rows.
     """
-    from llm_hanabi import cli_progress
-    from obl.obl_train.hsm_profiler.startup import WorkerStartup
+    from rl import cli_progress
+    from rl.hsm_profiler.startup import WorkerStartup
 
     # Selected and catalogue callbacks overlap, so only their outer interval counts.
     timestamps = iter((10.0, 14.0, 20.0, 21.0))

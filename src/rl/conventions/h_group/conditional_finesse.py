@@ -1,0 +1,366 @@
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Read conditional responses from the original, ordered finesse window."""
+
+from __future__ import annotations
+
+import functools
+from typing import TYPE_CHECKING, NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from rl.conventions.h_group import (
+    hsm_types,
+    mask_reductions,
+    observer_state,
+    route_state,
+)
+
+if TYPE_CHECKING:
+    from rl.conventions.h_group import promise_frames
+
+
+class PendingResponses(NamedTuple):
+    """Keep conditional annotations separate from established requirements.
+
+    Attributes:
+        conditional: Paired response and blocker records shaped [B, V, P, R].
+        required_card_ids: Sole required supplier in each joint frame, with the
+            same shape. The supplier may be outside the modeled owner's hand.
+        required_identity_masks: Required identities in the same shape.
+    """
+
+    conditional: hsm_types.ConditionalFinesseProjection
+    required_card_ids: jax.Array
+    required_identity_masks: jax.Array
+
+
+def current_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
+    """Read each connection's original candidates at its current step.
+
+    Args:
+        state: Stored routes and public progress.
+
+    Returns:
+        Candidate IDs [B, R, H], required identities [B, R], retained candidate
+        flags [B, R, H], and conditional-stage flags [B, R].
+    """
+    # The public cursor selects a stage without changing its original cards.
+    cursor = jnp.clip(state.route_cursor, 0, hsm_types.MAX_PREREQUISITES - 1)
+    cards = jnp.take_along_axis(
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2
+    )[..., 0, :]
+    required = jnp.take_along_axis(
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
+    )[..., 0]
+    kind = jnp.take_along_axis(
+        state.route_prerequisite_kinds, cursor[..., None], axis=2
+    )[..., 0]
+    count = jnp.take_along_axis(
+        state.route_candidate_counts, cursor[..., None], axis=2
+    )[..., 0]
+    index = jnp.take_along_axis(
+        state.route_candidate_indices, cursor[..., None], axis=2
+    )[..., 0]
+
+    # Passed positions stay passed, even if a new card enters that hand slot.
+    positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
+    retained = (positions >= index[..., None]) & (positions < count[..., None])
+    pending = (kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)) & (
+        state.route_cursor < state.route_prerequisite_count
+    )
+    return cards, required, retained, pending
+
+
+def _supports_window_position(stable, query):
+    """Check one candidate position against the shared safe card table.
+
+    Args:
+        stable: Safe identity masks indexed by game, variant, owner, and card.
+        query: Stable Card IDs and required masks, each shaped [B, R].
+
+    Returns:
+        Boolean compatibility shaped [B, V, P, R].
+    """
+    # Keep only one position's identity lookup live before storing its Boolean.
+    cards, required = query
+    indices = jnp.clip(cards[:, None, None], 0, hsm_types.MAX_CARDS - 1)
+    support = jnp.take_along_axis(stable, indices, axis=-1)
+    return (cards[:, None, None] >= 0) & (
+        (support & required[:, None, None]) != 0
+    )
+
+
+def _supports_required_identities(
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    domains: jax.Array,
+    physical_domains: jax.Array,
+    cards: jax.Array,
+    required: jax.Array,
+) -> jax.Array:
+    """Check card requirements without revealing either hidden hand.
+
+    Args:
+        state: Current Stable Card IDs.
+        grid: Observer-owner joint frames [B, V, P, 2H].
+        domains: Allowed identities on those frame positions.
+        physical_domains: Exact visible card masks [B, P, H].
+        cards: Queried Stable Card IDs [B, R, W], including the focus position.
+        required: Required identity masks broadcastable to the queried cards.
+
+    Returns:
+        Boolean compatibility for each queried card [B, V, P, R, W].
+    """
+    # Start with visible facts on Stable Card IDs, then hide both complete hands.
+    # Overwriting an empty hidden domain preserves its emptiness without a
+    # second lookup that might expose the physical identity of that card.
+    batch, variants, owners = domains.shape[:3]
+    hand_ids = state.hand_card_ids.reshape(batch, -1)
+    hand_slots = jnp.where(hand_ids >= 0, hand_ids, hsm_types.MAX_CARDS)
+    visible = jnp.zeros((batch, hsm_types.MAX_CARDS), dtype=jnp.uint32)
+    visible = visible.at[jnp.arange(batch)[:, None], hand_slots].set(
+        physical_domains.reshape(batch, -1), mode="drop"
+    )
+    stable = jnp.broadcast_to(
+        visible[:, None, None],
+        (batch, variants, owners, hsm_types.MAX_CARDS),
+    )
+    frame_cards = jnp.concatenate(
+        (grid.outer_cards, grid.owner_cards), axis=-1
+    )
+    slots = jnp.where(grid.valid, frame_cards, hsm_types.MAX_CARDS)
+    stable = stable.at[
+        jnp.arange(batch)[:, None, None, None],
+        jnp.arange(variants)[None, :, None, None],
+        jnp.arange(owners)[None, None, :, None],
+        slots,
+    ].set(domains, mode="drop")
+    # Visit the short candidate window without retaining all identity lookups.
+    queries = jax.tree.map(
+        lambda value: jnp.moveaxis(value, -1, 0),
+        (cards, jnp.broadcast_to(required, cards.shape)),
+    )
+    supported = jax.lax.map(
+        functools.partial(_supports_window_position, stable), queries
+    )
+    return jnp.moveaxis(supported, 0, -1)
+
+
+def _supported_window(state, grid, domains, physical_domains, omitted_card_ids):
+    """Keep response candidates only where their focus meaning is possible.
+
+    Args:
+        state: Original candidates, current progress, and variant memberships.
+        grid: Joint observer-owner assignment frames.
+        domains: Current permitted frame identities [B, V, P, 2H].
+        physical_domains: Exact identities outside the joint hidden hands.
+        omitted_card_ids: Optional targets exempt from their own focus meaning.
+
+    Returns:
+        Original candidate IDs, required identities, and possible suppliers.
+    """
+    # Recipient possibilities cannot impose a response in an outer frame that
+    # sees a different focus identity. Read both from the same safe card lookup.
+    cards, required, retained, pending = current_window(state)
+    queries = jnp.concatenate((cards, state.route_focus_card_id[..., None]), axis=-1)
+    requirements = jnp.concatenate(
+        (jnp.broadcast_to(required[..., None], cards.shape),
+         state.route_identity_mask[..., None]), axis=-1
+    )
+    supported = _supports_required_identities(
+        state, grid, domains, physical_domains, queries, requirements
+    )
+    compatible = supported[..., -1]
+    if omitted_card_ids is not None:
+        # Convention Trash comparisons remove the target's own focus constraint.
+        compatible |= (
+            state.route_focus_card_id == omitted_card_ids[:, None]
+        )[:, None, None]
+    possible = retained[:, None, None] & supported[..., :-1]
+    membership = observer_state.variant_membership(
+        state.route_variant_bits, domains.shape[1]
+    )
+    possible &= (
+        membership[:, :, None, :, None] & pending[:, None, None, :, None]
+        & compatible[..., None]
+    )
+    return cards, required, possible
+
+
+def project_pending(
+    state: hsm_types.HSMState,
+    grid: promise_frames.AssignmentFrames,
+    domains: jax.Array,
+    physical_domains: jax.Array,
+    omitted_card_ids: jax.Array | None = None,
+) -> PendingResponses:
+    """Infer each modeled owner's response from the remaining turn window.
+
+    Args:
+        state: Original candidates, current progress, and variant memberships.
+        grid: Joint observer-owner assignment frames.
+        domains: Current permitted frame identities [B, V, P, 2H].
+        physical_domains: Exact identities outside the joint hidden hands.
+        omitted_card_ids: Optional targets exempt from their own focus meaning.
+
+    Returns:
+        Conditional notes and established requirements [B, V, P, R].
+    """
+    # Only supported meanings can contribute to this frame's response window.
+    cards, required, possible = _supported_window(
+        state, grid, domains, physical_domains, omitted_card_ids
+    )
+
+    # A player expects a later surviving supplier before inferring their own.
+    own = jnp.any(
+        cards[:, None, None, ..., None]
+        == grid.owner_cards[..., None, None, :],
+        axis=-1,
+    ) & (cards[:, None, None] >= 0)
+    positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
+    own_index = jnp.max(jnp.where(own, positions, jnp.int8(-1)), axis=-1)
+    later = jnp.any(possible & (positions > own_index[..., None]), axis=-1)
+    responds = jnp.any(own & possible, axis=-1) & ~later
+    previous = possible & (positions < own_index[..., None])
+    blocker_index = jnp.max(
+        jnp.where(previous, positions, jnp.int8(-1)), axis=-1
+    )
+    expanded_cards = jnp.broadcast_to(cards[:, None, None], possible.shape)
+    # The window is short. Select its position directly without building large
+    # multidimensional gather indices for every observer and Route.
+    own_card = _window_card(expanded_cards, own_index)
+    blocker = _window_card(expanded_cards, blocker_index)
+
+    # Earlier unresolved players make this a conditional note, not a promise.
+    waiting = responds & (blocker_index >= 0)
+    conditional = hsm_types.ConditionalFinesseProjection(
+        jnp.where(waiting, own_card, jnp.int8(-1)),
+        jnp.where(waiting, required[:, None, None], jnp.uint32(0)),
+        jnp.where(waiting, blocker, jnp.int8(-1)),
+    )
+    return PendingResponses(
+        conditional, *_frame_required_card(possible, expanded_cards, required)
+    )
+
+
+def _window_card(cards, index):
+    """Read one original response-window position using its compact axis.
+
+    Args:
+        cards: Stable Card IDs with the candidate window as the final axis.
+        index: Selected positions on the leading frame and Route coordinates.
+
+    Returns:
+        Selected Stable Card IDs; inactive negative indices use position zero.
+    """
+    # Read precisely one position, retaining the ordinary inactive placeholder.
+    selected = jnp.arange(cards.shape[-1]) == jnp.maximum(index, 0)[..., None]
+    return jnp.max(jnp.where(selected, cards, jnp.int8(-1)), axis=-1)
+
+
+def _frame_required_card(possible, cards, required):
+    """Find the sole remaining supplier from this joint frame's information.
+
+    Args:
+        possible: Supported unpassed original candidates [B, V, P, R, H].
+        cards: Original stable IDs expanded to the same frame coordinates.
+        required: Current connector identities [B, R].
+
+    Returns:
+        Established stable IDs and identity masks [B, V, P, R].
+    """
+    # Another player's separate self-view cannot settle this frame's choices.
+    unique = jnp.sum(possible, axis=-1) == 1
+    # A unique supplier needs no gather-index tensor; ambiguous rows are ignored.
+    selected = jnp.max(jnp.where(possible, cards, jnp.int8(-1)), axis=-1)
+    return (
+        jnp.where(unique, selected, jnp.int8(-1)),
+        jnp.where(unique, required[:, None, None], jnp.uint32(0)),
+    )
+
+
+def required_hand_masks(
+    state: hsm_types.HSMState, responses: PendingResponses
+) -> jax.Array:
+    """Place established identities on their current owner hand positions.
+
+    Args:
+        state: Current hands [B, P, H].
+        responses: Derived required response records [B, V, P, R].
+
+    Returns:
+        Required finesse identity masks [B, V, P, H].
+    """
+    # Stable IDs keep the response on its card when lower slots disappear.
+    return required_card_masks(state.hand_card_ids[:, None], responses)
+
+
+def required_card_masks(cards, responses):
+    """Read this frame's required identities at the supplied stable card IDs.
+
+    Args:
+        cards: Queried IDs with broadcastable frame axes [B, V, P, C].
+        responses: Established requirements for those same joint frames.
+
+    Returns:
+        Required identity masks with the broadcast query shape.
+    """
+    # Stable references connect each requirement to exactly its original card.
+    return mask_reductions.lookup(
+        responses.required_card_ids, responses.required_identity_masks, cards
+    )
+
+
+def advance_waiting(
+    state: hsm_types.HSMState,
+    actor: jax.Array,
+    accepted: jax.Array,
+    required_card_ids: jax.Array,
+    variant_active: jax.Array,
+) -> hsm_types.HSMState:
+    """Pass an original candidate only when that card is not required.
+
+    Args:
+        state: Original candidate windows before the public action.
+        actor: Acting seats [B].
+        accepted: Publicly accepted actions [B].
+        required_card_ids: All cached observer-established required IDs
+            [B, V, H], including obligations deferred by the leftmost card.
+        variant_active: Usable observer variants [B, V].
+
+    Returns:
+        State with ordinary waiting advanced within each observer's own rows.
+    """
+    cards, _, retained, pending = current_window(state)
+    positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
+    first = jnp.min(jnp.where(retained, positions, cards.shape[-1]), axis=-1)
+    candidate = jnp.take_along_axis(
+        cards, jnp.minimum(first, cards.shape[-1] - 1)[..., None], axis=-1
+    )[..., 0]
+    owners, _ = route_state.card_owner_and_slot(state.hand_card_ids)
+    batch = jnp.arange(cards.shape[0])[:, None]
+    candidate_owner = owners[batch, jnp.maximum(candidate, 0)]
+
+    # Natural clue rows contain one outer cohort; a refusal stays in that row.
+    membership = observer_state.variant_membership(
+        state.route_variant_bits, required_card_ids.shape[1]
+    )
+    # A different required card does not turn this connection's wait into refusal.
+    required = jnp.any(
+        candidate[:, None, :, None] == required_card_ids[:, :, None], axis=-1
+    )
+    waiting = membership & variant_active[..., None] & ~required
+    advance = jnp.any(waiting, axis=1) & pending & accepted[:, None]
+    advance &= (candidate >= 0) & (candidate_owner == actor[:, None])
+    stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
+    update = advance[..., None] & (stages == state.route_cursor[..., None])
+    return state.replace(
+        route_candidate_indices=jnp.where(
+            update,
+            state.route_candidate_indices + 1,
+            state.route_candidate_indices,
+        ).astype(jnp.int8)
+    )

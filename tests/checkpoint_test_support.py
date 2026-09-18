@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import jax
@@ -14,7 +13,6 @@ from flax.traverse_util import flatten_dict
 from safetensors.flax import save_file
 
 ROOT = Path(__file__).resolve().parents[1]
-OBL_TRAIN_DIR = ROOT / "src" / "obl" / "obl_train"
 FIXTURE_CHECKPOINT_DIR = ROOT / "tests" / "fixtures" / "rcpo_eval_checkpoint"
 
 
@@ -55,10 +53,7 @@ def _write_rcpo_checkpoint_folder(
     """
 
     # Initialize the policy from the fixed key before saving comma-flattened parameter names.
-    if str(OBL_TRAIN_DIR) not in sys.path:
-        sys.path.insert(0, str(OBL_TRAIN_DIR))
-
-    from agent import Agent
+    from rl.agent import Agent
 
     checkpoint_dir = tmp_path / "rcpo-checkpoint"
     checkpoint_dir.mkdir()

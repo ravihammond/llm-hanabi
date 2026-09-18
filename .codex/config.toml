@@ -13,3 +13,15 @@
 "tests/obl/obl_train/conventions/h_group/test_approved_verifier_output.py" = "read"
 "tests/obl/obl_train/conventions/h_group/approved_verifier_test_support.py" = "read"
 "tests/obl/obl_train/conventions/h_group/approved" = "read"
+
+# Preserve verifier protections during the Ticket 10 namespace move.
+"src/rl/verify_hgroup.py" = "read"
+"src/rl/hgroup_comparison.py" = "read"
+"src/rl/hgroup_report.py" = "read"
+"src/rl/hgroup_source.py" = "read"
+"src/rl/hgroup_verbose.py" = "read"
+"tests/rl/conventions/h_group/test_approved_comparison.py" = "read"
+"tests/rl/conventions/h_group/test_approved_verifier.py" = "read"
+"tests/rl/conventions/h_group/test_approved_verifier_errors.py" = "read"
+"tests/rl/conventions/h_group/test_approved_verifier_output.py" = "read"
+"tests/rl/conventions/h_group/approved_verifier_test_support.py" = "read"

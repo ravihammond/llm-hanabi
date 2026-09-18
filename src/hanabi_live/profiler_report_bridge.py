@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Queue
 
-from obl.obl_train.hsm_profiler.client import request_report
-from obl.obl_train.hsm_profiler.configuration import ProfilerConfig
+from rl.hsm_profiler.client import request_report
+from rl.hsm_profiler.configuration import ProfilerConfig
 
 from hanabi_live.control_api import ResearchControlClient
 from hanabi_live.profiler_actions import project_action_snapshot
@@ -43,7 +43,11 @@ class ProfilerReportBridge:
     """Own one ordered delivery consumer without storing player notes."""
 
     def __init__(self) -> None:
-        """Start the lightweight consumer for this live session."""
+        """Start the lightweight consumer for this live session.
+
+        """
+
+        # Create the ordered request queue and start its single delivery consumer.
         self._requests: Queue[_ReportRequest | None] = Queue()
         self._stopped = threading.Event()
         self._active_attempt: tuple[Path | None, str | None] = (None, None)
@@ -51,21 +55,41 @@ class ProfilerReportBridge:
         self._thread.start()
 
     def __enter__(self) -> ProfilerReportBridge:
-        """Return this session's delivery owner."""
+        """Return this session's delivery owner.
+
+        Returns:
+            This active report bridge.
+        """
+
+        # Use this existing consumer as the context-managed delivery owner.
         return self
 
     def __exit__(self, *_args: object) -> None:
-        """Release the consumer after its worker has been stopped."""
+        """Release the consumer after its worker has been stopped.
+
+        Args:
+            _args: Context-manager exception details, accepted without changing cleanup.
+        """
+
+        # Signal shutdown before waiting for the delivery thread to finish.
         self.stop()
         self.join()
 
     def stop(self) -> None:
-        """Stop accepting reports and wake a consumer waiting for work."""
+        """Stop accepting reports and wake a consumer waiting for work.
+
+        """
+
+        # Set the stop flag and wake a blocked queue read with the shutdown sentinel.
         self._stopped.set()
         self._requests.put(None)
 
     def join(self) -> None:
-        """Wait for delivery cleanup after the profiler worker exits."""
+        """Wait for delivery cleanup after the profiler worker exits.
+
+        """
+
+        # Wait until the existing delivery thread has completed its cleanup.
         self._thread.join()
 
     def activate(self, socket_path: Path | None, attempt_id: str | None = None) -> None:
@@ -124,7 +148,12 @@ class ProfilerReportBridge:
             )
 
     def _run(self) -> None:
-        """Apply completed reports sequentially through the ordinary API."""
+        """Apply completed reports sequentially through the ordinary API.
+
+        """
+
+        # Consume requests in order, discard stale attempts, and log delivery errors only
+        # for the active attempt.
         while not self._stopped.is_set():
             job = self._requests.get()
             if job is None:

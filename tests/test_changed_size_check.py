@@ -176,7 +176,15 @@ def test_binary_resources_do_not_consume_a_code_line_budget(tmp_path: Path) -> N
 
 
 def _git(repository: Path, *args: str) -> str:
-    """Run Git in a fixture repository and return stripped stdout."""
+    """Run Git in a fixture repository and return stripped stdout.
+
+    Args:
+        repository: Fixture Git repository used as the command working directory.
+        args: Ordered arguments passed to Git.
+
+    Returns:
+        Stripped standard output from the successful Git command.
+    """
 
     # Use a real fixture repository so CLI tests exercise Git discovery.
     completed = subprocess.run(
@@ -190,7 +198,15 @@ def _git(repository: Path, *args: str) -> str:
 
 
 def _repository(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
-    """Create a committed Git fixture and return its fixed base revision."""
+    """Create a committed Git fixture and return its fixed base revision.
+
+    Args:
+        tmp_path: Isolated parent directory supplied by pytest.
+        files: Initial repository-relative filenames mapped to their UTF-8 source text.
+
+    Returns:
+        Fixture repository path and its committed starting revision.
+    """
 
     # Commit the starting files before making the changes under test.
     repository = tmp_path / "repository"
@@ -208,7 +224,13 @@ def _repository(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
 
 
 def _write(repository: Path, relative: str, source: str) -> None:
-    """Write one final-tree fixture file."""
+    """Write one final-tree fixture file.
+
+    Args:
+        repository: Fixture repository receiving the file.
+        relative: Repository-relative destination path.
+        source: Exact UTF-8 fixture text to write.
+    """
 
     # Create the fixture exactly where final-tree discovery will find it.
     path = repository / relative
@@ -217,7 +239,15 @@ def _write(repository: Path, relative: str, source: str) -> None:
 
 
 def _run_check(repository: Path, revision: str) -> subprocess.CompletedProcess[str]:
-    """Run the public checker command against a fixture repository."""
+    """Run the public checker command against a fixture repository.
+
+    Args:
+        repository: Fixture repository used as the checker working directory.
+        revision: Fixed starting commit supplied to the public checker.
+
+    Returns:
+        Completed checker subprocess with captured text output and exit status.
+    """
 
     # Exercise the public CLI with the same interpreter as the test process.
     return subprocess.run(
@@ -230,11 +260,27 @@ def _run_check(repository: Path, revision: str) -> subprocess.CompletedProcess[s
 
 
 def _callable_fixture(value: int, *, include_added: bool) -> str:
-    """Return Python source containing every required callable form."""
+    """Return Python source containing every required callable form.
+
+    Args:
+        value: First assignment value distinguishing the original and changed callables.
+        include_added: Whether to append the extra newly introduced callable.
+
+    Returns:
+        Python fixture source containing the required callable variants.
+    """
 
     # Cover each Python callable shape without relying on checker internals.
     def body(indent: str, count: int) -> str:
-        """Build executable assignment rows at the requested indentation."""
+        """Build executable assignment rows at the requested indentation.
+
+        Args:
+            indent: Indentation prefix for each generated assignment row.
+            count: Number of executable assignment rows to generate.
+
+        Returns:
+            Concatenated assignment rows with the requested indentation and initial value.
+        """
         # Vary the first assignment so the existing callable is visibly changed.
         return "".join(
             f"{indent}value_{index} = {value if index == 0 else index}\n"
@@ -257,7 +303,11 @@ def _callable_fixture(value: int, *, include_added: bool) -> str:
 def test_check_enumerates_every_added_modified_and_renamed_final_tree_file(
     tmp_path: Path,
 ) -> None:
-    """All required file categories participate in the final-tree size gate."""
+    """All required file categories participate in the final-tree size gate.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Make each file category exceed its applicable budget, then check every diagnostic.
     oversized = "entry\n" * 1001
@@ -300,7 +350,11 @@ def test_check_enumerates_every_added_modified_and_renamed_final_tree_file(
 def test_check_gates_complete_changed_python_callables_of_every_form(
     tmp_path: Path,
 ) -> None:
-    """Syntax-aware discovery includes existing and added callable variants."""
+    """Syntax-aware discovery includes existing and added callable variants.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Change existing callables and add a new one in the same final-tree file.
     repository, base = _repository(
@@ -334,7 +388,11 @@ def test_check_gates_complete_changed_python_callables_of_every_form(
 def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
     tmp_path: Path,
 ) -> None:
-    """Unsafe executable inputs are named instead of silently skipped."""
+    """Unsafe executable inputs are named instead of silently skipped.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Unrecognized content must produce an explicit failure, never a silent pass.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
@@ -357,7 +415,11 @@ def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
 
 
 def test_check_rejects_minified_executable_code(tmp_path: Path) -> None:
-    """Executable statements cannot evade limits through physical minification."""
+    """Executable statements cannot evade limits through physical minification.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Pack statements into one row to verify the anti-minification safeguard.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
@@ -374,7 +436,11 @@ def test_check_rejects_minified_executable_code(tmp_path: Path) -> None:
 def test_check_rejects_executable_complexity_disguised_as_nominal_data(
     tmp_path: Path,
 ) -> None:
-    """A data suffix cannot conceal executable source from the check."""
+    """A data suffix cannot conceal executable source from the check.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Put executable syntax in a nominal JSON field and require rejection.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
@@ -397,7 +463,11 @@ def test_check_rejects_executable_complexity_disguised_as_nominal_data(
 def test_check_classifies_json_lines_and_rejects_disguised_code(
     tmp_path: Path,
 ) -> None:
-    """JSON Lines is nominal structured data with the existing code scan."""
+    """JSON Lines is nominal structured data with the existing code scan.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Accept ordinary event data before checking the same path with hidden code.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
@@ -425,7 +495,11 @@ def test_check_classifies_json_lines_and_rejects_disguised_code(
 def test_check_requires_a_revision_and_includes_untracked_final_tree_files(
     tmp_path: Path,
 ) -> None:
-    """The caller supplies the fixed base and need not hand-stage added files."""
+    """The caller supplies the fixed base and need not hand-stage added files.
+
+    Args:
+        tmp_path: Isolated directory used to create the checker's fixture repository.
+    """
 
     # Leave the oversized file untracked so index-only discovery cannot pass.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})

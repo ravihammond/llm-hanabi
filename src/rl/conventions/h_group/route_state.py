@@ -1,0 +1,323 @@
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Find current Route instructions and the cards they refer to.
+
+Look up card owners and hand slots from stable card IDs. Use Route cursors to
+read the next required play or the final focus meaning, and include retained
+Finesse cards when checking which cards are gotten.
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import mask_reductions
+
+
+def grouped_focus_masks(
+    state: hsm_types.HSMState, membership: jax.Array
+) -> jax.Array:
+    """Union alternatives within each clue while keeping independent clues apart.
+
+    Args:
+        state: Live Route identities, focus cards, and bounded clue-group IDs.
+        membership: Applicable Route membership shaped [games, variants, routes].
+
+    Returns:
+        Focus restrictions with the membership shape. Each record receives its
+        group's union in that variant; a negative group ID stays independent.
+    """
+    # Include the focus because different observer variants can select different
+    # cards for the same public clue. Unassigned records each get a unique key.
+    width = state.route_group_id.shape[1]
+    independent = jnp.arange(width, dtype=jnp.int32) + width
+    groups = jnp.where(
+        state.route_group_id >= 0, state.route_group_id, independent
+    )
+    keys = groups * hsm_types.MAX_CARDS + state.route_focus_card_id
+    masks = jnp.where(
+        membership, state.route_identity_mask[:, None], jnp.uint32(0)
+    )
+    return mask_reductions.lookup(
+        jnp.broadcast_to(keys[:, None], membership.shape), masks, keys[:, None]
+    )
+
+
+class CurrentRoutes(NamedTuple):
+    """Describe the current instruction and card for each stored Route.
+
+    Describe the next required play while a Route still has missing steps, or
+    its final focus meaning once those steps are complete. Keep the owner, card,
+    identity, role, priority, and Save reasons together for the selected
+    observer view.
+
+    Attributes:
+        active: Boolean membership in the selected observer variant.
+        kind: Current prerequisite kind or completed Route's final focus kind.
+        priority: Response precedence from the canonical Route priority table.
+        owner: Seat responsible for the prescription, or -1 for an absent focus.
+        candidate_card_id: Stable ID of the current candidate or final focus.
+        identity_mask: uint32 supported identities for the prescription.
+        save_reasons: Encoded Save provenance flags, zero while a stage remains.
+    """
+
+    active: jax.Array
+    kind: jax.Array
+    priority: jax.Array
+    owner: jax.Array
+    candidate_card_id: jax.Array
+    identity_mask: jax.Array
+    save_reasons: jax.Array
+
+
+def card_owner_and_slot(
+    hand_card_ids: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Find the owner and hand slot of every stable card ID.
+
+    Record each current card's player and slot at its Stable Card ID. Leave -1
+    for both coordinates when the card is no longer in a hand.
+
+    Args:
+        hand_card_ids: Unique current Stable Card IDs shaped [B, P, H], with -1
+            for unoccupied slots.
+
+    Returns:
+        A tuple (owner, slot) of int8 arrays shaped [B, C]. Each identifies the
+        current coordinates of a card, or -1 when that card is absent.
+    """
+    # Stable Card IDs are unique across the hands. Write their coordinates
+    # directly instead of comparing every hand slot with all fifty IDs.
+    batch, players, hand_size = hand_card_ids.shape
+    cards = hand_card_ids.reshape(batch, -1)
+    destinations = jnp.where(cards >= 0, cards, hsm_types.MAX_CARDS)
+    row = jnp.arange(batch)[:, None]
+    empty = jnp.full((batch, hsm_types.MAX_CARDS), -1, dtype=jnp.int8)
+    owners = jnp.repeat(jnp.arange(players, dtype=jnp.int8), hand_size)
+    slots = jnp.tile(jnp.arange(hand_size, dtype=jnp.int8), players)
+    owner = empty.at[row, destinations].set(owners[None], mode="drop")
+    slot = empty.at[row, destinations].set(slots[None], mode="drop")
+    return owner, slot
+
+
+def _current_stage_card(
+    state: hsm_types.HSMState, cursor: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Read the selected candidate and identity at each Route step.
+
+    Get the candidate list and candidate index at each supplied cursor. Select
+    the indexed card and return it with the identity required at that step.
+
+    Args:
+        state: Batched state containing Route candidate and prerequisite arrays.
+        cursor: In-range prerequisite indices shaped [B, R].
+
+    Returns:
+        A tuple (candidate_card_id, required_mask), each shaped [B, R]. Stored
+        candidate indices are clipped to the candidate axis before gathering;
+        unused stages retain their stored sentinel values.
+    """
+    # Read the candidate at the current prerequisite and candidate cursor.
+    candidates = jnp.take_along_axis(
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2
+    )[..., 0, :]
+    indices = jnp.take_along_axis(
+        state.route_candidate_indices, cursor[..., None], axis=2
+    )[..., 0]
+    candidate = jnp.take_along_axis(
+        candidates,
+        jnp.clip(indices, 0, candidates.shape[2] - 1)[..., None],
+        axis=2,
+    )[..., 0]
+    required = jnp.take_along_axis(
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
+    )[..., 0]
+    return candidate, required
+
+
+def current_routes(
+    state: hsm_types.HSMState, variant_index: jax.Array
+) -> CurrentRoutes:
+    """Read the current Route instructions for one view per game.
+
+    Check which Routes belong to the selected observer interpretation. For
+    Routes with unfinished steps, read the required role, owner, candidate, and
+    identity. Otherwise use the focus card and final meaning, then attach the
+    role priority and any Save reasons.
+
+    Args:
+        state: Batched state containing Route storage and current hand IDs.
+        variant_index: Observer variant indices shaped [B], within bitset width.
+
+    Returns:
+        CurrentRoutes with [B, R] fields. Pending Routes use the current
+        prerequisite; completed Routes use their final focus and its current
+        owner. Only active is variant-filtered; other fields remain populated
+        for inactive Routes and must be interpreted with that mask.
+    """
+    # Gather each active route's current owner, card, and required identity.
+    batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)
+    bit = jnp.left_shift(jnp.uint32(1), variant_index.astype(jnp.uint32))
+    active = (state.route_variant_bits & bit[:, None]) != 0
+    cursor = jnp.clip(
+        state.route_cursor.astype(jnp.int32),
+        0,
+        hsm_types.MAX_PREREQUISITES - 1,
+    )
+    stage = state.route_cursor < state.route_prerequisite_count
+    kind = jnp.take_along_axis(
+        state.route_prerequisite_kinds, cursor[..., None], axis=2
+    )[..., 0]
+    owner = jnp.take_along_axis(
+        state.route_prerequisite_owners, cursor[..., None], axis=2
+    )[..., 0]
+    candidate, required = _current_stage_card(state, cursor)
+    card_owner, _ = card_owner_and_slot(state.hand_card_ids)
+    safe_focus = jnp.clip(
+        state.route_focus_card_id, 0, hsm_types.MAX_CARDS - 1
+    )
+    final_owner = card_owner[batch[:, None], safe_focus]
+    final_kind = state.route_final_kind & jnp.int8(hsm_types.ROUTE_KIND_MASK)
+    current_kind = jnp.where(stage, kind, final_kind).astype(jnp.int8)
+    save_reasons = jnp.where(
+        stage,
+        jnp.int8(0),
+        state.route_final_kind & jnp.int8(hsm_types.SAVE_REASON_MASK),
+    )
+    return CurrentRoutes(
+        active,
+        current_kind,
+        hsm_types.ROUTE_PRIORITY_TABLE[current_kind.astype(jnp.int32)],
+        jnp.where(stage, owner, final_owner).astype(jnp.int8),
+        jnp.where(stage, candidate, state.route_focus_card_id).astype(
+            jnp.int8
+        ),
+        jnp.where(stage, required, state.route_identity_mask),
+        save_reasons,
+    )
+
+
+def remaining_prerequisites(state: hsm_types.HSMState) -> jax.Array:
+    """Mark the required Route steps that have not been completed.
+
+    Compare each stored step position with the current cursor and the Route's
+    required-step count. Keep positions from the cursor onward and exclude
+    positions beyond the final required step.
+
+    Args:
+        state: Batched state with Route cursors and prerequisite counts.
+
+    Returns:
+        A boolean [B, R, K] mask covering positions from cursor inclusive to
+        prerequisite_count exclusive, without filtering Route membership.
+    """
+    # Keep only unfinished prerequisites from the public route cursor onward.
+    positions = jnp.arange(state.route_candidate_indices.shape[-1])
+    return (positions >= state.route_cursor[..., None]) & (
+        positions < state.route_prerequisite_count[..., None]
+    )
+
+
+def effective_gotten(
+    state: hsm_types.HSMState,
+    literal_gotten: jax.Array,
+    variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
+    inferred_finesses: jax.Array | None = None,
+) -> jax.Array:
+    """Add retained Finesse cards to the literally gotten cards.
+
+    Find each observer view's remaining Finesse steps and read their current
+    candidate cards. Mark those cards as gotten in that view and combine the
+    flags with the cards that have positive literal clues.
+
+    Args:
+        state: Batched state containing observer-tagged Route candidates.
+        literal_gotten: Boolean public clue flags shaped [B, C].
+        variant_limit: Number V of leading observer variants to project.
+        inferred_finesses: Optional owner-established Finesse masks [B, V, P, H].
+
+    Returns:
+        Boolean flags shaped [B, V, C]. Every retained current candidate of an
+        unfinished Finesse prerequisite is marked in its Route's variants,
+        alongside the same literal clue flags in every variant.
+    """
+    variants = jnp.arange(variant_limit, dtype=jnp.int32)
+    bits = jnp.left_shift(jnp.uint32(1), variants.astype(jnp.uint32))
+    membership = (state.route_variant_bits[:, None] & bits[None, :, None]) != 0
+    finesse = remaining_prerequisites(state) & (
+        state.route_prerequisite_kinds == int(hsm_types.RouteKind.FINESSE)
+    )
+    candidate_count = state.route_candidate_card_ids.shape[-1]
+    candidates = jnp.take_along_axis(
+        state.route_candidate_card_ids,
+        jnp.clip(state.route_candidate_indices, 0, candidate_count - 1)[
+            ..., None
+        ],
+        axis=-1,
+    )[..., 0]
+    active = (
+        membership[..., None] & finesse[:, None] & (candidates[:, None] >= 0)
+    )
+    cards = jnp.where(active, candidates[:, None], hsm_types.MAX_CARDS)
+    batch = jnp.arange(state.hand_card_ids.shape[0])[:, None, None, None]
+    variant = variants[None, :, None, None]
+    obligated = jnp.zeros(
+        (state.hand_card_ids.shape[0], variant_limit, hsm_types.MAX_CARDS),
+        dtype=jnp.bool_,
+    )
+    obligated = obligated.at[batch, variant, cards].set(active, mode="drop")
+    # Current self-inferences count as gotten without sharing another frame's
+    # private useful-copy constraints.
+    if inferred_finesses is not None:
+        inferred = inferred_finesses != 0
+        cards = jnp.where(
+            inferred, state.hand_card_ids[:, None], hsm_types.MAX_CARDS
+        )
+        obligated = obligated.at[batch, variant, cards].max(
+            inferred, mode="drop"
+        )
+    return literal_gotten[:, None] | obligated
+
+
+def gather_card_values(
+    hand_card_ids: jax.Array,
+    values: jax.Array,
+    card_ids: jax.Array,
+) -> jax.Array:
+    """Look up hand values using stable card IDs.
+
+    Find the current owner and slot of each requested card, then read its value
+    from the hand arrays. Return zero for negative IDs or cards that are no
+    longer held, keeping any extra dimensions of the stored values.
+
+    Args:
+        hand_card_ids: Current Stable Card IDs shaped [B, P, H], with -1 absent.
+        values: Hand values shaped [B, P, H, ...].
+        card_ids: Requested Stable Card IDs shaped [B, ...]; use -1 for absent
+            requests and otherwise IDs in [0, MAX_CARDS).
+
+    Returns:
+        Values with card_ids.shape followed by values' axes after the hand
+        axis. Requests for absent cards return zeros of values.dtype.
+    """
+    # Resolve stable references before reading values from current hand slots.
+    owner, slot = card_owner_and_slot(hand_card_ids)
+    batch = jnp.arange(values.shape[0], dtype=jnp.int32).reshape(
+        (values.shape[0],) + (1,) * (card_ids.ndim - 1)
+    )
+    safe_cards = jnp.clip(card_ids, 0, hsm_types.MAX_CARDS - 1)
+    selected_owner = owner[batch, safe_cards]
+    selected_slot = slot[batch, safe_cards]
+    gathered = values[
+        batch,
+        jnp.clip(selected_owner, 0, values.shape[1] - 1),
+        jnp.clip(selected_slot, 0, values.shape[2] - 1),
+    ]
+    valid = (card_ids >= 0) & (selected_owner >= 0) & (selected_slot >= 0)
+    valid = valid.reshape(valid.shape + (1,) * (gathered.ndim - valid.ndim))
+    return jnp.where(valid, gathered, jnp.zeros((), gathered.dtype))

@@ -18,6 +18,9 @@ def game_seed_contract_metadata(*, num_players: int) -> dict[str, Any]:
 
     Args:
         num_players: Number of physical seats in the game.
+
+    Returns:
+        Inspectable metadata for the active JAXMARL Seed Contract.
     """
 
     # Keep dependency and reset-boundary metadata together for consumers.

@@ -65,7 +65,11 @@ class ProgressReporter:
         self._lock = threading.RLock()
 
     def __enter__(self):
-        """Start terminal animation for this context."""
+        """Start terminal animation for this context.
+
+        Returns:
+            This progress display after its animation starts.
+        """
 
         # Start the shared animation when the caller opens the progress context.
         self.start()
@@ -165,6 +169,9 @@ class ProgressReporter:
 
         Args:
             task: Task whose current status is being formatted.
+
+        Returns:
+            The formatted task row for the current animation frame.
         """
 
         # Freeze completed durations and keep running durations tied to the clock.
@@ -257,6 +264,9 @@ def format_status(
         detail: Optional text displayed after the task label.
         file: Output stream; defaults to standard output.
         running_frame: Index of the currently displayed animation frame.
+
+    Returns:
+        Formatted status, aligned task label, and optional detail.
     """
 
     # Combine the indicator, aligned label, and optional detail in one row.
@@ -283,6 +293,9 @@ def format_indicator(
         status: Current lifecycle status.
         file: Output stream; defaults to standard output.
         running_frame: Index of the currently displayed animation frame.
+
+    Returns:
+        Styled task status or the current animation frame.
     """
 
     # Select the current frame or final symbol before applying terminal styling.
@@ -313,6 +326,9 @@ def _style_indicator(text: str, code: str, *, file=None) -> str:
         text: Unstyled status indicator.
         code: ANSI style code for the status indicator.
         file: Output stream; defaults to standard output.
+
+    Returns:
+        The original text or its ANSI-styled form.
     """
 
     # Keep redirected output plain and decorate only capable terminals.
@@ -328,6 +344,9 @@ def supports_ansi_control(file) -> bool:
 
     Args:
         file: Output stream; defaults to standard output.
+
+    Returns:
+        Whether the stream is a supported interactive terminal.
     """
 
     # Require both an interactive stream and a usable terminal declaration.

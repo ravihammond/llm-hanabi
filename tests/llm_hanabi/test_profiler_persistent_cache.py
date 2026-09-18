@@ -12,9 +12,9 @@ import pytest
 _PROGRAM = '''
 import json
 import sys
-from obl.obl_train.hsm_profiler.compiler_configuration import configure_compiler
+from rl.hsm_profiler.compiler_configuration import configure_compiler
 configure_compiler()
-from obl.obl_train.hsm_profiler.cache_diagnostics import compilation_diagnostics
+from rl.hsm_profiler.cache_diagnostics import compilation_diagnostics
 import jax
 import numpy as np
 

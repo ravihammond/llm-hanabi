@@ -46,7 +46,7 @@ class OblModelPathAdapter:
         config_path = _resolve_config_path(path, checkpoint_path)
         checkpoint_dir = path if path.is_dir() else path.parent
         try:
-            from obl.obl_train.eval_inference import load_eval_inference_policy
+            from rl.eval_inference import load_eval_inference_policy
 
             inference = load_eval_inference_policy(
                 checkpoint_dir,

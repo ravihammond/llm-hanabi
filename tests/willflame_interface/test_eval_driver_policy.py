@@ -159,8 +159,7 @@ def test_run_eval_checkpoint_source_resolves_relative_model_paths(
         return tmp_path_arg
 
     fake_module = types.SimpleNamespace(make_model_cfg=make_model_cfg)
-    monkeypatch.setitem(sys.modules, "obl.obl_train.proxy_eval.run_pipeline_eval", fake_module)
-    monkeypatch.setattr(eval_driver, "_ensure_proxy_eval_on_path", lambda: None)
+    monkeypatch.setitem(sys.modules, "rl.proxy_eval.run_pipeline_eval", fake_module)
     monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
     monkeypatch.setattr(
         eval_driver,

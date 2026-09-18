@@ -42,6 +42,17 @@
 
 ### Approved H-Group regressions
 
+The explicitly authorized RL namespace migration may relocate verifier source
+and tests and update their imports and resource locators without changing
+comparison or replay behavior. Intermediate protected locations are
+`src/rl/verify_hgroup.py`, `src/rl/hgroup_{comparison,report,source,verbose}.py`,
+and the `test_approved_*.py` and `approved_verifier_test_support.py` files under
+`tests/rl/conventions/h_group/`. Protections apply at both old and new locations.
+Approved games remain untouched at their original location until their single
+explicitly authorized direct move in Ticket 12. No capture or regeneration is
+permitted. Run `uv run verify-hgroup` after changes under either the old or new
+`conventions/h_group/` source root.
+
 - Never create, modify, delete, rename, or regenerate anything under `tests/obl/obl_train/conventions/h_group/approved/`.
 - Never create, modify, delete, rename, or regenerate anything in src/obl/obl_train/verify_hgroup.py or src/obl/obl_train/hgroup_comparison.py.
 - Never run `hsm-profiler --capture-game`. The user captures games manually.

@@ -12,8 +12,8 @@ from typing import Any, Literal, Protocol
 from hanabi_live.config import ConfigError
 from hanabi_live.action_codec import ActionCodec
 from hanabi_live.profiler_report_bridge import ReportTarget, ProfilerReportBridge
-from obl.obl_train.hsm_profiler import client as profiler_client
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler import client as profiler_client
+from rl.hsm_profiler.configuration import parse_args
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,6 +22,9 @@ class ProfilerTerminal(Protocol):
     """Terminal operations needed by live profiler orchestration."""
 
     def reset_sessions(self, *, preserve_worker: bool = False) -> None:
+        # The terminal owner implements replacement while preserving worker ownership when
+        # requested.
+
         """Replace attempt terminals, optionally retaining the worker and socket.
 
         Args:
@@ -30,7 +33,13 @@ class ProfilerTerminal(Protocol):
 
     @property
     def session_directory(self) -> Path:
-        """Return the private socket directory for the active Game Attempt."""
+        # The terminal owner supplies the directory used for its worker socket.
+
+        """Return the private socket directory for the active Game Attempt.
+
+        Returns:
+            Private directory owned by the active terminal session.
+        """
 
     def start_session(
         self,
@@ -39,8 +48,15 @@ class ProfilerTerminal(Protocol):
         *,
         environment: dict[str, str] | None = None,
     ) -> None:
-        """Start one persistent terminal session for a Replay Boundary."""
+        # The terminal owner launches the supplied command with these session coordinates.
 
+        """Start one persistent terminal session for a Replay Boundary.
+
+        Args:
+            turn: Replay Boundary number, or worker for the persistent calculation process.
+            command: Ordered command arguments passed to the terminal process.
+            environment: Optional environment overrides for this session.
+        """
 
 class LiveHsmProfiler:
     """Coordinate one installed HSM Profiler Run per live decision boundary."""
@@ -50,7 +66,15 @@ class LiveHsmProfiler:
         terminal: ProfilerTerminal,
         report_bridge: ProfilerReportBridge | None = None,
     ) -> None:
-        """Attach profiler command orchestration to the terminal process owner."""
+        """Attach profiler command orchestration to the terminal process owner.
+
+        Args:
+            terminal: Owner of boundary terminals and the persistent worker process.
+            report_bridge: Optional consumer delivering completed reports into player notes.
+        """
+
+        # Start with no active worker or attempt, and retain the existing terminal and
+        # delivery owners.
         self._terminal = terminal
         self._game_seed = 0
         self._num_players = 0
@@ -65,7 +89,14 @@ class LiveHsmProfiler:
 
     @property
     def report_delivery_enabled(self) -> bool:
-        """Return whether completed reports are delivered to this session."""
+        """Return whether completed reports are delivered to this session.
+
+        Returns:
+            Whether a report-delivery bridge was supplied.
+        """
+
+        # Presence of the existing bridge determines whether authority note delivery is
+        # enabled.
         return self._report_bridge is not None
 
     def start_game(
@@ -75,7 +106,16 @@ class LiveHsmProfiler:
         game_seed: int | None = None,
         report_target: ReportTarget | None = None,
     ) -> None:
-        """Reset terminal sessions and inspect the initial Replay Boundary."""
+        """Reset terminal sessions and inspect the initial Replay Boundary.
+
+        Args:
+            payload: Authoritative game setup including the roster and optional seeded deck layout.
+            game_seed: Explicit authoritative Game Seed, or None to read it from the payload.
+            report_target: Optional authority destination for this attempt's delivered notes.
+        """
+
+        # Read the roster and deck layout before replacing attempt state and opening its
+        # first boundary.
 
         num_players = len(payload["roster_players"])
         if game_seed is None:
@@ -163,7 +203,17 @@ class LiveHsmProfiler:
         self._worker_num_players = self._num_players
 
     def validate_game(self, payload: dict[str, Any]) -> None:
-        """Reject topologies unsupported by the installed HSM profiler."""
+        """Reject topologies unsupported by the installed HSM profiler.
+
+        Args:
+            payload: Proposed game setup whose roster determines the number of players.
+
+        Raises:
+            ConfigError: The roster has fewer than two or more than five players.
+        """
+
+        # Validate the supported player count before any game or profiler process is
+        # created.
 
         num_players = len(payload["roster_players"])
         if not 2 <= num_players <= 5:
@@ -172,7 +222,15 @@ class LiveHsmProfiler:
     def restart_game(
         self, *, game_seed: int, status: dict[str, Any] | None = None
     ) -> None:
-        """Reset the profiler for an accepted replacement Game Attempt."""
+        """Reset the profiler for an accepted replacement Game Attempt.
+
+        Args:
+            game_seed: Authoritative Game Seed of the accepted replacement.
+            status: Replacement authority status, required when note delivery has a target.
+        """
+
+        # Refresh the authority destination before giving the replacement attempt a new
+        # transport identity.
 
         if self._report_target is not None:
             self._report_target = replace(
@@ -183,7 +241,14 @@ class LiveHsmProfiler:
         self._begin_attempt(game_seed=game_seed)
 
     def observe_status(self, status: dict[str, Any]) -> None:
-        """Open profiler sessions for every newly accepted live action."""
+        """Open profiler sessions for every newly accepted live action.
+
+        Args:
+            status: Current authority status with ordered actions and terminal information.
+        """
+
+        # Rebuild physical card order from accepted gameplay actions and open each unseen
+        # nonterminal boundary.
 
         raw_actions = list(status.get("actions") or [])
         actions = [
@@ -220,7 +285,13 @@ class LiveHsmProfiler:
     def _start_session(
         self, turn: int, command: tuple[str, ...], *, hands: list[list[int | None]]
     ) -> None:
-        """Start one session without allowing profiler failure to stop play."""
+        """Start one session without allowing profiler failure to stop play.
+
+        Args:
+            turn: Number of completed gameplay actions at this boundary.
+            command: Installed profiler command for this boundary.
+            hands: Physical card orders to freeze with a report-delivery request.
+        """
 
         try:
             self._terminal.start_session(
@@ -249,12 +320,30 @@ class ProfilerControlClient:
     """Delegate control operations while observing live profiler boundaries."""
 
     def __init__(self, client: Any, profiler: LiveHsmProfiler) -> None:
-        """Decorate the existing authority client with terminal observations."""
+        """Decorate the existing authority client with terminal observations.
+
+        Args:
+            client: Underlying authority control client.
+            profiler: Profiler orchestration owner shared by this session.
+        """
+
+        # Keep the original control client and route observations through the shared
+        # profiler owner.
         self._client = client
         self._profiler = profiler
 
     def create_single_game(self, payload: dict[str, Any]) -> Any:
-        """Create the game, then open its initial profiler session."""
+        """Create the game, then open its initial profiler session.
+
+        Args:
+            payload: Requested Single Game setup passed to the authority.
+
+        Returns:
+            Authority creation result, unchanged by profiler orchestration.
+        """
+
+        # Validate the topology, create the authority game, then observe its accepted seed
+        # and attempt.
 
         self._profiler.validate_game(payload)
         created = self._client.create_single_game(
@@ -268,7 +357,16 @@ class ProfilerControlClient:
         return created
 
     def _start_profiler(self, payload: dict, created: Any, game_seed: int) -> None:
-        """Attach the authoritative attempt whenever report delivery is enabled."""
+        """Attach the authoritative attempt whenever report delivery is enabled.
+
+        Args:
+            payload: Game setup used to initialize the profiler.
+            created: Authority creation result containing session and attempt identifiers.
+            game_seed: Accepted authoritative Game Seed.
+        """
+
+        # Require authority attempt coordinates only when completed reports will be
+        # delivered as notes.
         target = None
         if self._profiler.report_delivery_enabled:
             if created.table_id is None or created.attempt_id is None:
@@ -281,13 +379,33 @@ class ProfilerControlClient:
         self._profiler.start_game(payload, game_seed=game_seed, report_target=target)
 
     def create_pregame_table(self, payload: dict[str, Any]) -> Any:
-        """Reject the unsupported Pregame Table lifecycle before creation."""
+        """Reject the unsupported Pregame Table lifecycle before creation.
+
+        Args:
+            payload: Unused Pregame Table request.
+
+        Raises:
+            ConfigError: Always, because Pregame Table profiling is unsupported.
+        """
+
+        # Reject this lifecycle before calling the authority because profiling requires a
+        # Single Game.
 
         del payload
         raise ConfigError("--hsm-profiler requires a Single Game session.")
 
     def get_session_status(self, game_id: str) -> dict[str, Any]:
-        """Return authoritative status after opening its new boundaries."""
+        """Return authoritative status after opening its new boundaries.
+
+        Args:
+            game_id: Authority session identifier.
+
+        Returns:
+            Unchanged authority status mapping.
+        """
+
+        # Fetch authority status first, then let profiler observation fail without
+        # changing that result.
 
         status = self._client.get_session_status(game_id)
         _run_profiler("status", lambda: self._profiler.observe_status(status))
@@ -298,7 +416,18 @@ class ProfilerControlClient:
         game_id: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        """Apply a restart, then replace the profiler's Game Attempt."""
+        """Apply a restart, then replace the profiler's Game Attempt.
+
+        Args:
+            game_id: Authority session identifier.
+            payload: Restart request containing the replacement Game Seed.
+
+        Returns:
+            Unchanged authority restart response.
+        """
+
+        # Apply the authority restart before replacing the profiler attempt with its
+        # accepted coordinates.
 
         restarted = self._client.restart_single_game(game_id, payload)
         game_seed = int(payload["game_seed"])
@@ -309,7 +438,17 @@ class ProfilerControlClient:
         return restarted
 
     def __getattr__(self, name: str) -> Any:
-        """Delegate every unobserved control operation unchanged."""
+        """Delegate every unobserved control operation unchanged.
+
+        Args:
+            name: Attribute requested from the underlying control client.
+
+        Returns:
+            The original control client attribute.
+        """
+
+        # Forward attributes that do not need profiler observations directly to the
+        # authority client.
 
         return getattr(self._client, name)
 
@@ -320,12 +459,35 @@ def profiler_control_client_factory(
     *,
     report_bridge: ProfilerReportBridge | None = None,
 ) -> Callable[..., ProfilerControlClient]:
-    """Decorate a ResearchControlClient-compatible factory for profiling."""
+    """Decorate a ResearchControlClient-compatible factory for profiling.
+
+    Args:
+        base_factory: Factory constructing the underlying authority control client.
+        terminal: Shared owner of terminal sessions and the persistent profiler worker.
+        report_bridge: Optional consumer delivering reports to player notes.
+
+    Returns:
+        Factory creating control clients that share this profiler owner.
+    """
+
+    # Create one profiler owner and share it across all clients built by the returned
+    # factory.
 
     profiler = LiveHsmProfiler(terminal, report_bridge)
 
     def create_client(*args: Any, **kwargs: Any) -> ProfilerControlClient:
-        """Create a control client using the configured terminal owner."""
+        """Create a control client using the configured terminal owner.
+
+        Args:
+            args: Positional arguments forwarded to the underlying client factory.
+            kwargs: Keyword arguments forwarded to the underlying client factory.
+
+        Returns:
+            Decorated authority client using the shared profiler owner.
+        """
+
+        # Build the authority client with its original arguments before attaching profiler
+        # observations.
         return ProfilerControlClient(base_factory(*args, **kwargs), profiler)
 
     return create_client
@@ -337,7 +499,19 @@ def _profile_command(
     num_players: int,
     action_ids: tuple[int, ...],
 ) -> tuple[str, ...]:
-    """Build one installed boundary-inspection command."""
+    """Build one installed boundary-inspection command.
+
+    Args:
+        game_seed: Public Game Seed for this attempt.
+        num_players: Player count defining the profiler topology.
+        action_ids: Ordered Canonical Action IDs already completed at this boundary.
+
+    Returns:
+        Ordered command tuple inspecting exactly the supplied action prefix.
+    """
+
+    # Serialize the accepted action prefix and use its length as the inspected Replay
+    # Boundary.
 
     preset_actions = ",".join(str(action_id) for action_id in action_ids)
     return (
@@ -357,7 +531,15 @@ def _profile_command(
 
 
 def _run_profiler(operation: str, callback: Callable[[], None]) -> None:
-    """Log profiler failure without changing the gameplay control result."""
+    """Log profiler failure without changing the gameplay control result.
+
+    Args:
+        operation: Operation label included in any failure log.
+        callback: Profiler operation to attempt after authority control has succeeded.
+    """
+
+    # Keep profiler exceptions in the log so authority control can retain its established
+    # result.
 
     try:
         callback()

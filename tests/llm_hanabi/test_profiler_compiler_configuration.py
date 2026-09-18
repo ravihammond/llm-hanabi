@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from obl.obl_train.hsm_profiler import command
-from obl.obl_train.hsm_profiler import compiler_configuration
-from obl.obl_train.hsm_profiler.configuration import parse_args
+from rl.hsm_profiler import command
+from rl.hsm_profiler import compiler_configuration
+from rl.hsm_profiler.configuration import parse_args
 
 _DEFAULT_PASS = "--xla_disable_hlo_passes=while-loop-invariant-code-motion"
 
@@ -96,7 +96,14 @@ def test_each_computation_branch_configures_before_loading_work(monkeypatch, mod
     observed = []
 
     def workload(received):
-        """Record the environment seen by the first computation endpoint."""
+        """Record the environment seen by the first computation endpoint.
+
+        Args:
+            received: Configuration passed to the first inert computation endpoint.
+
+        Returns:
+            The sentinel exit status 19, proving dispatch to this stub.
+        """
         # The stub returns before any simulation, capture, or socket work starts.
         assert received is config
         observed.append(os.environ.get("XLA_FLAGS"))
@@ -105,12 +112,12 @@ def test_each_computation_branch_configures_before_loading_work(monkeypatch, mod
     monkeypatch.setattr(command, "run_capture", workload)
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.hsm_profiler.worker",
+        "rl.hsm_profiler.worker",
         SimpleNamespace(serve=workload),
     )
     monkeypatch.setitem(
         sys.modules,
-        "obl.obl_train.conventions.h_group.profiler.command",
+        "rl.conventions.h_group.profiler.command",
         SimpleNamespace(run=workload),
     )
     assert command.main([]) == 19
