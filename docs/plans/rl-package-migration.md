@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Ticket 1 is complete; Ticket 2 is in progress.
+Work proceeds strictly in ticket order. Tickets 1 and 2 are complete; Ticket 3 is next.
 
 ## Master checklist
 
@@ -28,10 +28,10 @@ Shared requirements apply independently to every implementation ticket:
 
 ### 2. Introduce lightweight `rl` helpers without breaking existing callers
 
-- [ ] Seed construction, physical deck reconstruction, prefix parsing, and progress behavior remain unchanged.
-- [ ] Importing `rl`, the seed contract, action parser, and progress module remains JAX-free.
-- [ ] Helper tests use the new package.
-- [ ] No permanent compatibility package or second HSM implementation is introduced.
+- [x] Seed construction, physical deck reconstruction, prefix parsing, and progress behavior remain unchanged.
+- [x] Importing `rl`, the seed contract, action parser, and progress module remains JAX-free.
+- [x] Helper tests use the new package.
+- [x] No permanent compatibility package or second HSM implementation is introduced.
 
 ### 3. Prepare the main training and reward workflow
 
@@ -205,3 +205,13 @@ state. Dedicated Hydra-composed `ippo.yaml` and `ippo_maxent.yaml` captures also
 ## Ticket 1 completion
 
 All baseline deliverables and shared gates are verified. Production source remains unchanged. The checker passed all 28 focused cases and the complete changed-tree check; memory tests passed both existing compiler cases; the complete uncontended seed-9 benchmark passed. Exact compact/verbose verifier failures are captured. The resource audit found 19 unchanged retained candidates and 76 prototype resources retired by the user, with no modified resource bytes. No approvals were changed or moved.
+
+## Ticket 2 completion
+
+The five canonical helpers now live under `src/rl`; the old implementations remain unchanged for callers whose owner tickets have not migrated yet. The package initializer imports no runtime modules. `pyproject.toml` temporarily includes `rl` and `uv sync` passed without a lockfile change.
+
+- TDD: fresh-process imports first failed because `rl` was absent, then all four lightweight import checks passed. The moved helper tests first failed on the missing `rl.game_seed`, then all 19 seed/layout/progress cases passed.
+- Executable AST comparison confirms all five helpers and all three moved test modules preserve their statements, expressions, assertions, decorators, and fixture signatures apart from the intended import changes. Documentation adds Google-style parameter descriptions and narrative comments.
+- Public prefix parsing preserves empty/signed/whitespace inputs and the exact malformed-input diagnostic. Two focused dependency-metadata checks passed.
+- The uncontended installed seed-9 CLI completed 54 actions with score 20: arithmetic mean 19.051 ms, persistent state 5,046 bytes, selected temporary buffers 650,952 bytes. The unchanged selected/catalogue compiler cases retain Ticket 1 measurements of 677,048/520,040 bytes.
+- Full changed-tree size check passes (18 final-tree files); `git diff --check` passes. Existing HSM, verifier, approvals, corpus resources, and model binaries have no refactor changes. No additional compatibility package or HSM implementation was introduced.

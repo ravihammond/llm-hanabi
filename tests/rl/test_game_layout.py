@@ -7,7 +7,9 @@ import numpy as np
 
 def test_complete_deck_restores_the_dealt_prefix_without_mutating_authority() -> None:
     """Keep the dealt hands before the remaining draw pile in original order."""
-    from llm_hanabi.game_layout import extract_deck_order
+
+    # Keep the dealt hands before the remaining draw pile in original order.
+    from rl.game_layout import extract_deck_order
     from willflame_interface.bridge import extract_deck_order as bot_deck_order
 
     # JAXMARL has cleared the dealt prefix, but the original cards remain in
@@ -24,9 +26,18 @@ def test_complete_deck_restores_the_dealt_prefix_without_mutating_authority() ->
 
     # These independently specified cards expose missing or reordered deal cards.
     assert actual[:12] == [
-        (0, 0), (1, 1), (2, 2), (3, 3), (4, 4),
-        (4, 0), (3, 1), (2, 2), (1, 3), (0, 4),
-        (2, 0), (1, 4),
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 4),
+        (4, 0),
+        (3, 1),
+        (2, 2),
+        (1, 3),
+        (0, 4),
+        (2, 0),
+        (1, 4),
     ]
     assert len(actual) == 50
     assert bot_deck_order(authority) == actual
