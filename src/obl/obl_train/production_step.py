@@ -92,22 +92,38 @@ class _AuthorityOutputs(NamedTuple):
 def _validate_control(
     control: ProductionStepControl, num_actors: int, num_envs: int
 ) -> None:
-    """Reject action overrides that would change the compiled schema."""
+    """Reject action overrides that would change the compiled schema.
+
+    Args:
+        control: Actor- and authority-axis action overrides for this turn.
+        num_actors: Number of flattened actor lanes.
+        num_envs: Number of batched game environments.
+    """
+
+    # Check shapes and integer dtypes before overrides enter transformed code.
 
     if control.action_override.shape != (num_actors,) or not jnp.issubdtype(
         control.action_override.dtype, jnp.integer
     ):
         raise ValueError("action override violates its fixed actor schema")
-    if control.authority_action_override.shape != (
-        num_envs,
-    ) or not jnp.issubdtype(control.authority_action_override.dtype, jnp.integer):
+    if control.authority_action_override.shape != (num_envs,) or not jnp.issubdtype(
+        control.authority_action_override.dtype, jnp.integer
+    ):
         raise ValueError("authority action override violates its fixed lane schema")
 
 
 def _prepare_boundary(
     context: _StepContext, env_state: Any, observations: Any
 ) -> _BoundaryInputs:
-    """Prepare shared legal, physical, and acting-player boundary facts."""
+    """Prepare shared legal, physical, and acting-player boundary facts.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        env_state: Environment and convention state before the real transition.
+        observations: Current observations grouped by agent.
+    """
+
+    # Read legal and physical facts once, retaining roster-major actor order.
 
     env = context.env
     authority = env_state.env_state.env_state
@@ -126,9 +142,7 @@ def _prepare_boundary(
     )
     actor_observations = batchify(observations, env.agents, context.num_actors)
     hands = authority.player_hands
-    actor_hands = hands.swapaxes(0, 1).reshape(
-        (context.num_actors, hands.shape[2], -1)
-    )
+    actor_hands = hands.swapaxes(0, 1).reshape((context.num_actors, hands.shape[2], -1))
     deck = authority.deck
     actor_deck = jnp.stack([deck] * env.num_agents).reshape(
         (context.num_actors, deck.shape[1], -1)
@@ -157,6 +171,39 @@ def _prepare_boundary(
     )
 
 
+def _apply_action_overrides(
+    context: _StepContext,
+    boundary: _BoundaryInputs,
+    control: ProductionStepControl,
+    sampled: jnp.ndarray,
+) -> jnp.ndarray:
+    """Apply authority overrides before actor overrides to sampled actions.
+
+    Args:
+        context: Static environment topology and dependencies.
+        boundary: Prepared acting-player indices and legal-action facts.
+        control: Actor- and authority-axis action overrides.
+        sampled: Actions sampled by the unchanged policy distribution.
+
+    Returns:
+        Selected actions on the flattened actor axis.
+    """
+    # Project each authority override onto its acting actor before combining it.
+    authority_override = (
+        jnp.full(
+            (context.num_actors,),
+            -1,
+            dtype=control.authority_action_override.dtype,
+        )
+        .at[boundary.acting_actor_index]
+        .set(control.authority_action_override)
+    )
+    effective_override = jnp.where(
+        authority_override == -1, control.action_override, authority_override
+    )
+    return jnp.where(effective_override == -1, sampled, effective_override)
+
+
 def _select_actions(
     context: _StepContext,
     train_state: Any,
@@ -166,7 +213,19 @@ def _select_actions(
     control: ProductionStepControl,
     rng: jnp.ndarray,
 ) -> _PolicyOutputs:
-    """Run policy inference and apply actor- and authority-axis overrides."""
+    """Run policy inference and apply actor- and authority-axis overrides.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        train_state: Policy parameters, inference function, and optimizer state.
+        hidden_state: Policy recurrent carry before the current observations.
+        done: Actor reset flags supplied to recurrent inference.
+        boundary: Prepared physical facts, legal actions, and acting-player indices.
+        control: Actor- and authority-axis action overrides for this turn.
+        rng: Current runtime key, split in the existing production order.
+    """
+
+    # Run the existing policy, split its sampling key, and then apply overrides.
 
     policy_input = (
         boundary.actor_observations[None],
@@ -180,19 +239,7 @@ def _select_actions(
     policy = distrax.Categorical(logits.squeeze())
     rng, policy_key = jax.random.split(rng)
     sampled = policy.sample(seed=policy_key)
-    authority_override = (
-        jnp.full(
-            (context.num_actors,),
-            -1,
-            dtype=control.authority_action_override.dtype,
-        )
-        .at[boundary.acting_actor_index]
-        .set(control.authority_action_override)
-    )
-    effective_override = jnp.where(
-        authority_override == -1, control.action_override, authority_override
-    )
-    action = jnp.where(effective_override == -1, sampled, effective_override)
+    action = _apply_action_overrides(context, boundary, control, sampled)
     environment_actions = unbatchify(
         action,
         context.env.agents,
@@ -219,7 +266,17 @@ def _encode_beliefs(
     boundary: _BoundaryInputs,
     done: jnp.ndarray,
 ) -> tuple[Any, jnp.ndarray]:
-    """Advance the configured belief-model encoder."""
+    """Advance the configured belief-model encoder.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        belief_train_state: Belief-model parameters and encoding function.
+        belief_hidden_state: Belief-model recurrent carry before this turn.
+        boundary: Prepared physical facts, legal actions, and acting-player indices.
+        done: Actor reset flags supplied to recurrent inference.
+    """
+
+    # Select the configured encoder without changing its parameters or carry.
 
     kwargs = (
         {}
@@ -242,7 +299,17 @@ def _step_authority(
     controller_state: Any,
     rng: jnp.ndarray,
 ) -> _AuthorityOutputs:
-    """Step every real environment lane once outside HSM classification."""
+    """Step every real environment lane once outside HSM classification.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        env_state: Environment and convention state before the real transition.
+        environment_actions: Selected actions grouped by environment agent.
+        controller_state: Constraint controller state for the rollout multiplier.
+        rng: Current runtime key, split in the existing production order.
+    """
+
+    # Split the environment stream after action sampling and step every real lane.
 
     rng, environment_key = jax.random.split(rng)
     environment_keys = jax.random.split(environment_key, context.num_envs)
@@ -265,14 +332,24 @@ def _advance_h_group(
     policy: _PolicyOutputs,
     authority: _AuthorityOutputs,
 ) -> tuple[Any, Any]:
-    """Advance one batched HSM state and add acting-player metrics."""
+    """Advance one batched HSM state and add acting-player metrics.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        env_state: Environment and convention state before the real transition.
+        boundary: Prepared physical facts, legal actions, and acting-player indices.
+        policy: Policy outputs and RNG after action selection.
+        authority: Completed real environment transition and advanced RNG.
+    """
+
+    # Advance the selected real action once and project its acting-player feedback.
 
     if context.h_group_runtime is None:
         return authority.logged_state, authority.info
     selected = policy.action[boundary.acting_actor_index].astype(jnp.int32)
-    legal = boundary.available_actions[
-        boundary.acting_actor_index, selected
-    ].astype(jnp.bool_)
+    legal = boundary.available_actions[boundary.acting_actor_index, selected].astype(
+        jnp.bool_
+    )
     update = context.h_group_runtime.step_selected(
         env_state.hsm_state,
         boundary.authority_state,
@@ -297,12 +374,24 @@ def _advance_h_group(
 
 
 def _flatten_info(context: _StepContext, info_by_agent: Any) -> Any:
-    """Project lane/agent information onto the flattened actor axis."""
+    """Project lane/agent information onto the flattened actor axis.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        info_by_agent: Environment and convention feedback before actor flattening.
+    """
+
+    # Keep canonical and legacy metric structures while flattening their actor axes.
 
     def flatten(value: jnp.ndarray) -> jnp.ndarray:
-        return value.swapaxes(0, 1).reshape(
-            (context.num_actors,) + value.shape[2:]
-        )
+        """Flatten lane and agent dimensions into the existing actor order.
+
+        Args:
+            value: Lane- and agent-aligned metric array.
+        """
+
+        # Place roster players before environments, retaining all trailing metric dimensions.
+        return value.swapaxes(0, 1).reshape((context.num_actors,) + value.shape[2:])
 
     if context.h_group_runtime is not None:
         return jax.tree.map(flatten, info_by_agent)
@@ -324,7 +413,14 @@ def _flatten_info(context: _StepContext, info_by_agent: Any) -> Any:
 def _convention_actions(
     context: _StepContext, boundary: _BoundaryInputs
 ) -> jnp.ndarray | None:
-    """Return legacy loss masks, absent from the canonical HSM route."""
+    """Return legacy loss masks, absent from the canonical HSM route.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        boundary: Prepared physical facts, legal actions, and acting-player indices.
+    """
+
+    # Leave HSM loss masks absent and retain the legacy verifier mask path.
 
     if context.h_group_runtime is not None:
         return None
@@ -339,36 +435,40 @@ def _convention_actions(
     return batchify(actions, context.env.agents, context.num_actors).squeeze()
 
 
-def _production_step(
+def _assemble_transition(
     context: _StepContext,
     runner_state: Any,
-    control: ProductionStepControl,
-) -> tuple[Any, Transition]:
-    """Advance one rollout turn through policy, authority, and HSM."""
+    boundary: _BoundaryInputs,
+    policy: _PolicyOutputs,
+    authority: _AuthorityOutputs,
+    encoded_state: jnp.ndarray,
+) -> tuple[Any, jnp.ndarray, Transition]:
+    """Attach convention feedback and assemble the unchanged rollout record.
 
-    _validate_control(control, context.num_actors, context.num_envs)
+    Args:
+        context: Static environment topology and dependencies.
+        runner_state: Original runner tuple from before the environment step.
+        boundary: Legal actions and physical facts from before the transition.
+        policy: Selected actions, policy values, and next recurrent carry.
+        authority: Real environment transition and its advanced RNG.
+        encoded_state: Belief encoding associated with the pre-step observations.
+
+    Returns:
+        Next environment state, actor reset flags, and the original transition.
+    """
+    # Advance conventions once, then keep each recorded field on its original axis.
     (
-        train_state,
-        belief_train_state,
+        _,
+        _,
         env_state,
         previous_action,
-        observations,
+        _,
         done,
         hidden_state,
-        belief_hidden_state,
-        controller_state,
-        rng,
+        _,
+        _,
+        _,
     ) = runner_state
-    boundary = _prepare_boundary(context, env_state, observations)
-    policy = _select_actions(
-        context, train_state, hidden_state, done, boundary, control, rng
-    )
-    next_belief_hidden, encoded_state = _encode_beliefs(
-        context, belief_train_state, belief_hidden_state, boundary, done
-    )
-    authority = _step_authority(
-        context, env_state, policy.environment_actions, controller_state, policy.rng
-    )
     next_env_state, info_by_agent = _advance_h_group(
         context, env_state, boundary, policy, authority
     )
@@ -396,6 +496,55 @@ def _production_step(
         boundary.actor_card_knowledge,
         _convention_actions(context, boundary),
     )
+    return next_env_state, next_done, transition
+
+
+def _production_step(
+    context: _StepContext,
+    runner_state: Any,
+    control: ProductionStepControl,
+) -> tuple[Any, Transition]:
+    """Advance one rollout turn through policy, authority, and HSM.
+
+    Args:
+        context: Static environment topology and production-step dependencies.
+        runner_state: Original production runner tuple and its runtime RNG.
+        control: Actor- and authority-axis action overrides for this turn.
+    """
+
+    # Read the original runner tuple and execute each production phase in order.
+
+    _validate_control(control, context.num_actors, context.num_envs)
+    (
+        train_state,
+        belief_train_state,
+        env_state,
+        previous_action,
+        observations,
+        done,
+        hidden_state,
+        belief_hidden_state,
+        controller_state,
+        rng,
+    ) = runner_state
+    boundary = _prepare_boundary(context, env_state, observations)
+    policy = _select_actions(
+        context, train_state, hidden_state, done, boundary, control, rng
+    )
+    next_belief_hidden, encoded_state = _encode_beliefs(
+        context, belief_train_state, belief_hidden_state, boundary, done
+    )
+    authority = _step_authority(
+        context, env_state, policy.environment_actions, controller_state, policy.rng
+    )
+    next_env_state, next_done, transition = _assemble_transition(
+        context,
+        runner_state,
+        boundary,
+        policy,
+        authority,
+        encoded_state,
+    )
     next_runner_state = (
         train_state,
         belief_train_state,
@@ -422,7 +571,18 @@ def make_production_step(
         0.0, dtype=jnp.float32
     ),
 ) -> Callable[[Any, ProductionStepControl], tuple[Any, Transition]]:
-    """Build one JAX-transformable production step for a static topology."""
+    """Build one JAX-transformable production step for a static topology.
+
+    Args:
+        env: Environment wrapper for the selected production workflow.
+        config: Resolved static training configuration.
+        h_group_runtime: Canonical HSM runtime, or None for the legacy route.
+        verifier: Legacy convention verifier used only outside the HSM route.
+        belief_encode_method: Optional Flax method selecting belief encoding.
+        rollout_lambda_fn: Function reading the constraint multiplier from its state.
+    """
+
+    # Capture static dependencies once; the returned function carries only runtime data.
 
     context = _StepContext(
         env,
@@ -438,7 +598,14 @@ def make_production_step(
     def production_step(
         runner_state: Any, control: ProductionStepControl
     ) -> tuple[Any, Transition]:
-        """Advance one complete production turn."""
+        """Advance one complete production turn.
+
+        Args:
+            runner_state: Original production runner tuple and its runtime RNG.
+            control: Actor- and authority-axis action overrides for this turn.
+        """
+
+        # Delegate the complete turn without adding a transformation or state wrapper.
 
         return _production_step(context, runner_state, control)
 

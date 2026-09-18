@@ -1,6 +1,7 @@
 from conventions.base import BaseConventionVerifier
 from conventions.gtp import GTPConventionVerifier
 from conventions.semantic import ConventionSemanticProviderResult
+from conventions.card_checks import card_is_playable
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -33,18 +34,129 @@ HAND_SIZE = 5
 NUM_COLORS = 5
 NUM_RANKS = 5
 
+
+def _hint_focus(touched_mask, unhinted, chop_index, has_chop):
+    """Select the existing play-clue focus among touched receiver cards.
+
+    Args:
+        touched_mask: Receiver slots touched by one candidate clue.
+        unhinted: Receiver slots that have not received a clue.
+        chop_index: Index of the receiver’s first unclued slot.
+        has_chop: Whether the receiver has any unclued slot.
+    """
+
+    # Prefer newly touched cards, using chop when the clue touches that unclued slot.
+    has_any = jnp.any(touched_mask)
+
+    # Check which touched cards have not received a clue.
+    unhinted_mask = jnp.logical_and(touched_mask, unhinted)
+    unhinted_includes_chop = jax.lax.cond(
+        has_chop,
+        lambda: unhinted_mask.at[chop_index].get(),
+        lambda: False,
+    )
+    has_unhinted = jnp.any(unhinted_mask)
+
+    last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_mask[::-1])
+    unhinted_focus = jax.lax.select(
+        unhinted_includes_chop, chop_index, last_true_unhinted
+    )
+    hinted_focus = (HAND_SIZE - 1) - jnp.argmax(touched_mask[::-1])
+    focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
+
+    return has_any, focus
+
+
+def _play_clue_functions(state, player_hand, unhinted, chop_index, has_chop):
+    """Bind color and rank play-clue checks to the current receiver hand.
+
+    Args:
+        state: Pre-action Hanabi state.
+        player_hand: Physical cards in the receiver hand.
+        unhinted: Receiver slots that have not received a clue.
+        chop_index: Index of the receiver’s first unclued slot.
+        has_chop: Whether the receiver has any unclued slot.
+    """
+
+    # Keep the conditional playability checks inside the original vectorized callbacks.
+    def can_give_color_hint(color: int) -> bool:
+        """Check whether this color clue focuses a playable card.
+
+        Args:
+            color: Zero-based candidate clue color.
+        """
+
+        # Find the touched-card focus before conditionally reading its playability.
+        has_any, last_true = _hint_focus(
+            player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_),
+            unhinted,
+            chop_index,
+            has_chop,
+        )
+        # if has_any is False, then no cards with this color, so can't clue
+        # if has_any is True, check if that card is playable
+        return jax.lax.cond(
+            has_any,
+            lambda: card_is_playable(state, player_hand.at[last_true].get()),
+            lambda: False,
+        )
+
+    def can_give_rank_hint(rank: int) -> bool:
+        """Check whether this rank clue focuses a playable card.
+
+        Args:
+            rank: Zero-based candidate clue rank.
+        """
+
+        # Find the touched-card focus before conditionally reading its playability.
+        has_any, last_true = _hint_focus(
+            player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_),
+            unhinted,
+            chop_index,
+            has_chop,
+        )
+        # if has_any is False, then no cards with this rank, so can't clue
+        # if has_any is True, check if that card is playable
+        return jax.lax.cond(
+            has_any,
+            lambda: card_is_playable(state, player_hand.at[last_true].get()),
+            lambda: False,
+        )
+
+    return can_give_color_hint, can_give_rank_hint
+
+
 class PlayConventionVerifier(BaseConventionVerifier):
     def __init__(self):
+        """Initialize the play verifier through its existing base class."""
+
+        # Keep base-class initialization unchanged for public verifier callers.
         super().__init__()
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_convention_applies(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> bool:
+        """Check whether a playable clue exists and a token is available.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Locate unclued receiver cards before checking color clues and then rank clues.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get() # (HAND_SIZE, NUM_COLORS, NUM_RANKS)
+        player_hand = state.player_hands.at[
+            coplayer_idx
+        ].get()  # (HAND_SIZE, NUM_COLORS, NUM_RANKS)
 
         # get hint information
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
 
@@ -54,94 +166,83 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
         # jax.debug.print("unhinted={}", unhinted)
         # jax.debug.print("chop_index={}", chop_index)
-        
-        def is_playable(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            is_playable = rank == jnp.sum(color_fireworks)
-            return is_playable
 
         def hint_tokens_available_check() -> bool:
+            """Return whether a clue token can be spent."""
+
+            # Count the current tokens before deciding whether a clue is available.
             hint_tokens_available = jnp.sum(state.info_tokens) > 0
             return hint_tokens_available
 
-        def get_color_hint_focus(color: int) -> tuple[bool, int]:
-            # has any cards with this color
-            color_mask = player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(color_mask)
+        can_give_color_hint, can_give_rank_hint = _play_clue_functions(
+            state, player_hand, unhinted, chop_index, has_chop
+        )
 
-            # has unhinted cards with this color
-            unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: False,
-            )
-            has_unhinted = jnp.any(unhinted_color_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(color_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
+        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(
+            jnp.arange(NUM_COLORS)
+        )
+        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(
+            jnp.arange(NUM_RANKS)
+        )
+        conv_applies = jnp.logical_or(
+            can_give_color_hints.any(), can_give_rank_hints.any()
+        ).astype(jnp.bool_)
+        return jnp.logical_and(
+            conv_applies, hint_tokens_available_check()
+        )  # Hint tokens need to be available
 
-            return has_any, focus
+    def get_conv_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the empty generic mask used by the play verifier.
 
-        def get_rank_hint_focus(rank: int) -> tuple[bool, int]:
-            # has any cards with this rank
-            rank_mask = player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(rank_mask)
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
 
-            # has unhinted cards with this rank
-            unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: False,
-            )
-            has_unhinted = jnp.any(unhinted_rank_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(rank_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def can_give_color_hint(color: int) -> bool:
-            has_any, last_true = get_color_hint_focus(color)
-            # if has_any is False, then no cards with this color, so can't clue
-            # if has_any is True, check if that card is playable
-            return jax.lax.cond(has_any, lambda: is_playable(player_hand.at[last_true].get()), lambda: False)
-
-        def can_give_rank_hint(rank: int) -> bool:
-            has_any, last_true = get_rank_hint_focus(rank)
-            # if has_any is False, then no cards with this rank, so can't clue
-            # if has_any is True, check if that card is playable
-            return jax.lax.cond(has_any, lambda: is_playable(player_hand.at[last_true].get()), lambda: False)
-        
-        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS))
-        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS))
-        conv_applies = jnp.logical_or(can_give_color_hints.any(), can_give_rank_hints.any()).astype(jnp.bool_)
-        return jnp.logical_and(conv_applies, hint_tokens_available_check()) # Hint tokens need to be available
-
-    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        # Play clues are supplied through their dedicated action-mask method.
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
 
-    def get_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the complete clue-action domain.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Enable the color and rank clue IDs in an otherwise empty mask.
         hint_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        hint_action_idxs = hint_action_idxs.at[2*HAND_SIZE + jnp.arange(NUM_COLORS+NUM_RANKS)].set(True)
+        hint_action_idxs = hint_action_idxs.at[
+            2 * HAND_SIZE + jnp.arange(NUM_COLORS + NUM_RANKS)
+        ].set(True)
         return hint_action_idxs
 
-    def get_play_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_play_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return clue IDs whose focused receiver card is playable.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Check the existing color and rank callbacks before projecting their action IDs.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
         player_hand = state.player_hands.at[coplayer_idx].get()
 
         # get hint information
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
         has_chop = jnp.any(unhinted)
@@ -149,72 +250,24 @@ class PlayConventionVerifier(BaseConventionVerifier):
         # get chop index
         chop_index = jnp.argmax(unhinted)
 
-        def is_playable(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            is_playable = rank == jnp.sum(color_fireworks)
-            return is_playable
+        can_give_color_hint, can_give_rank_hint = _play_clue_functions(
+            state, player_hand, unhinted, chop_index, has_chop
+        )
 
-        def get_color_hint_focus(color: int) -> tuple[bool, int]:
-            # has any cards with this color
-            color_mask = player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(color_mask)
-
-            # has unhinted cards with this color
-            unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(has_chop, lambda: unhinted_color_mask.at[chop_index].get(), lambda: False)
-            has_unhinted = jnp.any(unhinted_color_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(color_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def get_rank_hint_focus(rank: int) -> tuple[bool, int]:
-            # has any cards with this rank
-            rank_mask = player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(rank_mask)
-
-            # has unhinted cards with this rank
-            unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: False,
-            )
-            has_unhinted = jnp.any(unhinted_rank_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(rank_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def can_give_color_hint(color: int) -> bool:
-            has_any, last_true = get_color_hint_focus(color)
-            # jax.debug.print("color={} focus={}", color, last_true)
-            # if has_any is False, then no cards with this color, so can't clue
-            # if has_any is True, check if that card is playable
-            return jax.lax.cond(has_any, lambda: is_playable(player_hand.at[last_true].get()), lambda: False)
-
-        def can_give_rank_hint(rank: int) -> bool:
-            has_any, last_true = get_rank_hint_focus(rank)
-            # jax.debug.print("rank={} focus={}", rank, last_true)
-            # if has_any is False, then no cards with this rank, so can't clue
-            # if has_any is True, check if that card is playable
-            return jax.lax.cond(has_any, lambda: is_playable(player_hand.at[last_true].get()), lambda: False)
-
-        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS)).astype(jnp.bool_)
-        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS)).astype(jnp.bool_)
+        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(
+            jnp.arange(NUM_COLORS)
+        ).astype(jnp.bool_)
+        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(
+            jnp.arange(NUM_RANKS)
+        ).astype(jnp.bool_)
 
         valid_play_hint_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[2*HAND_SIZE + jnp.arange(NUM_COLORS)].set(can_give_color_hints)
-        valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[2*HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)].set(can_give_rank_hints)
+        valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[
+            2 * HAND_SIZE + jnp.arange(NUM_COLORS)
+        ].set(can_give_color_hints)
+        valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[
+            2 * HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)
+        ].set(can_give_rank_hints)
         return valid_play_hint_action_idxs
 
     def semantic_provider_result(
@@ -232,6 +285,8 @@ class PlayConventionVerifier(BaseConventionVerifier):
             Play-clue action domain, compatible play clues, candidate play-clue
             violations, availability, and public diagnostics.
         """
+
+        # Build compatibility first, then mark the remaining clue-domain violations.
 
         action_domain = self.get_hint_action_idxs(state, **kwargs)
         compatible_actions = self.get_play_hint_action_idxs(state, **kwargs)
@@ -253,72 +308,187 @@ class PlayConventionVerifier(BaseConventionVerifier):
             },
         )
 
-    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def convention_action_taken(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Check whether the acting player selected a clue.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Select the acting action before indexing the full clue domain.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
+        conv_action_mask = self.get_hint_action_idxs(
+            state, **kwargs
+        )  # NOTE: just check if a hint action is taken
         return conv_action_mask[a]
 
-    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Return legacy play-clue applicability, follow, and violation diagnostics.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Compare the chosen clue with the playable-focus clue mask.
         convention_applies = self.check_convention_applies(state, **kwargs)
-        
+
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
+        conv_action_mask = self.get_hint_action_idxs(
+            state, **kwargs
+        )  # NOTE: just check if a hint action is taken
         convention_action_taken = conv_action_mask[a]
 
         play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
         play_hint_action_taken = play_hint_action_idxs[a]
-        
-        convention_played = jnp.logical_and(convention_action_taken, play_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(play_hint_action_taken)).astype(jnp.bool_)
-        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
-    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        def _unset_hint_for_non_playable_idxs(avail_actions):
-            hint_action_idxs = self.get_hint_action_idxs(state, **kwargs)
-            play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
+        convention_played = jnp.logical_and(
+            convention_action_taken, play_hint_action_taken
+        ).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(
+            convention_action_taken, jnp.logical_not(play_hint_action_taken)
+        ).astype(jnp.bool_)
+        return (
+            convention_applies,
+            convention_played,
+            convention_broken,
+            convention_action_taken,
+            {},
+        )
 
-            allowed = jnp.logical_or(
-                jnp.logical_not(hint_action_idxs),   # keep all non-hint actions
-                play_hint_action_idxs,               # among hints, allow only play-hints
-            )
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], allowed).astype(jnp.float32) # zero out hint actions for non-playable cards
-            return new_avail_actions
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: dict,
+        mask_type: str,
+        **kwargs,
+    ) -> dict:
+        """Apply configured legacy play-clue restrictions to agent action masks.
 
-        def _set_play_hint_action_only_if_conv_applies(avail_actions):
-            play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
-                new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], play_hint_action_idxs).astype(jnp.float32)
-            return new_avail_actions
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            mask_type: Legacy IF, FI, combined, or IN mask selection.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
 
-        def _set_play_hint_actions(avail_actions):
-            play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.logical_or(
-                    avail_actions[agent].astype(jnp.bool_),
-                    play_hint_action_idxs,
-                ).astype(jnp.float32)
-            return new_avail_actions
-
+        # Apply IF, FI, and IN in the original order, retaining their conditional branches.
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = _unset_hint_for_non_playable_idxs(avail_actions) # NOTE: unset hint actions when focus is not playable
+            avail_actions = self._unset_hint_for_non_playable_idxs(
+                agents, state, avail_actions, **kwargs
+            )  # NOTE: unset hint actions when focus is not playable
         if "FI" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_play_hint_action_only_if_conv_applies(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if mask_type == "IN":
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_hint_actions(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_play_hint_actions(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         return avail_actions
+
+    def _unset_hint_for_non_playable_idxs(self, agents, state, avail_actions, **kwargs):
+        """Remove non-play clues while preserving non-clue actions.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Build the permitted clue mask before intersecting each agent’s current actions.
+        hint_action_idxs = self.get_hint_action_idxs(state, **kwargs)
+        play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
+
+        allowed = jnp.logical_or(
+            jnp.logical_not(hint_action_idxs),  # keep all non-hint actions
+            play_hint_action_idxs,  # among hints, allow only play-hints
+        )
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.logical_and(
+                avail_actions[agent], allowed
+            ).astype(
+                jnp.float32
+            )  # zero out hint actions for non-playable cards
+        return new_avail_actions
+
+    def _set_play_hint_action_only_if_conv_applies(
+        self, agents, state, avail_actions, **kwargs
+    ):
+        """Restrict each agent to playable-focus clue actions.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Start from an empty mask and enable the established play clues.
+        play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.zeros_like(
+                avail_actions[agent], dtype=jnp.float32
+            )  # set all actions to False
+            new_avail_actions[agent] = jnp.logical_or(
+                new_avail_actions[agent], play_hint_action_idxs
+            ).astype(jnp.float32)
+        return new_avail_actions
+
+    def _set_play_hint_actions(self, agents, state, avail_actions, **kwargs):
+        """Add playable-focus clues to each current action mask.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Retain each agent’s actions while enabling compatible play clues.
+        play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.logical_or(
+                avail_actions[agent].astype(jnp.bool_),
+                play_hint_action_idxs,
+            ).astype(jnp.float32)
+        return new_avail_actions
+
 
 # class PlayANDGTPVerifier(BaseConventionVerifier):
 #     def __init__(self):
 #         super().__init__()
-        
+
 #         self.play_verifier = PlayConventionVerifier()
 #         self.gtp_verifier = GTPConventionVerifier()
 

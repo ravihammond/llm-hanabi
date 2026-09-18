@@ -27,25 +27,53 @@ from typing import List
 #  19: 'H5 to P1 relative',
 #  20: 'N'}
 
-N_ACTIONS = 21
-HAND_SIZE = 5
-NUM_COLORS = 5
-NUM_RANKS = 5
-HINT_2_ACTION_IDX = 16
-HINT_5_ACTION_IDX = 19
-NUM_CARDS_OF_RANK=jnp.array([3, 2, 2, 2, 1])
+from conventions.card_checks import (
+    NUM_CARDS_OF_RANK,
+    card_is_playable,
+    card_is_already_played,
+    card_is_critical,
+    card_is_only_visible_copy,
+)
+from conventions.save_helpers import (
+    N_ACTIONS,
+    HAND_SIZE,
+    NUM_COLORS,
+    NUM_RANKS,
+    HINT_2_ACTION_IDX,
+    HINT_5_ACTION_IDX,
+    chop_focused_hint_action_idxs,
+    two_save_compatible_available,
+)
+
 
 class CriticalSaveConventionVerifier(BaseConventionVerifier):
     def __init__(self):
+        """Initialize the save verifier through its existing base class."""
+
+        # Keep base-class initialization unchanged for public verifier callers.
         super().__init__()
 
-    def get_chop_metrics(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> dict:
+    def get_chop_metrics(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> dict:
+        """Describe the receiver’s chop card and its save conditions.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Locate the receiver’s first unclued card before checking its rank and copies.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
         player_hand = state.player_hands.at[coplayer_idx].get()
 
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
         chop_index = jnp.argmax(unhinted)
@@ -72,7 +100,17 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             "is_playable": is_playable,
         }
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_convention_applies(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> bool:
+        """Check the legacy save conditions and available clue tokens.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read chop diagnostics before applying the existing reward-mix conditions.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         has_chop = chop_metrics["has_chop"]
         is_critical = chop_metrics["is_critical"]
@@ -80,19 +118,44 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
         hint_tokens_available = jnp.sum(state.info_tokens) > 0
         return jnp.logical_and(
             has_chop,
-            jnp.logical_and(is_critical, jnp.logical_and(jnp.logical_not(is_playable), hint_tokens_available)),
+            jnp.logical_and(
+                is_critical,
+                jnp.logical_and(jnp.logical_not(is_playable), hint_tokens_available),
+            ),
         )
 
-    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_conv_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the empty generic mask used by this save verifier.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Save clues are supplied through their dedicated action-mask methods.
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
 
-    def get_critical_save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_critical_save_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the chop card’s color and rank clue actions.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read chop identity before setting its two matching clue IDs.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         chop_color = chop_metrics["chop_color"]
         chop_rank = chop_metrics["chop_rank"]
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + NUM_COLORS + chop_rank].set(True)
+        conv_action_idxs = conv_action_idxs.at[2 * HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[
+            2 * HAND_SIZE + NUM_COLORS + chop_rank
+        ].set(True)
         return conv_action_idxs
 
     def get_chop_focused_hint_action_idxs(
@@ -100,74 +163,30 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return clue actions whose touched-card focus is the current chop."""
+        """Return clue actions whose touched-card focus is the current chop.
 
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Use the shared focus rule while preserving the public verifier method.
         del kwargs
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get()
-
-        colors_hint_received = (
-            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        ranks_hint_received = (
-            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        unhinted = jnp.logical_not(
-            jnp.logical_or(colors_hint_received, ranks_hint_received)
-        )
-        chop_index = jnp.argmax(unhinted)
-        has_chop = jnp.any(unhinted)
-
-        def clue_focuses_chop(touched_mask: jnp.ndarray) -> jnp.ndarray:
-            has_any = jnp.any(touched_mask)
-            new_touched_mask = jnp.logical_and(touched_mask, unhinted)
-            has_new = jnp.any(new_touched_mask)
-            new_count = jnp.sum(new_touched_mask.astype(jnp.int32))
-            new_touched_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: new_touched_mask.at[chop_index].get(),
-                lambda: jnp.array(False),
-            )
-            leftmost_new = (HAND_SIZE - 1) - jnp.argmax(new_touched_mask[::-1])
-            new_focus = jax.lax.select(
-                jnp.logical_and(new_count > 1, new_touched_includes_chop),
-                chop_index,
-                leftmost_new,
-            )
-            leftmost_retouched = (HAND_SIZE - 1) - jnp.argmax(touched_mask[::-1])
-            focus = jax.lax.select(has_new, new_focus, leftmost_retouched)
-            return jnp.logical_and(
-                has_any,
-                jnp.logical_and(has_chop, focus == chop_index),
-            )
-
-        color_focused = jax.vmap(
-            lambda color: clue_focuses_chop(
-                player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_COLORS))
-        rank_focused = jax.vmap(
-            lambda rank: clue_focuses_chop(
-                player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_RANKS))
-
-        focused_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + jnp.arange(NUM_COLORS)
-        ].set(color_focused)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)
-        ].set(rank_focused)
-        return focused_actions
+        return chop_focused_hint_action_idxs(state)
 
     def get_hint_action_idxs(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return the clue-action domain governed by critical save."""
+        """Return the clue-action domain governed by critical save.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Mark only clue IDs and leave play and discard actions outside the domain.
 
         del state, kwargs
         return (
@@ -191,6 +210,8 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             Critical-save action domain, compatible save clues, candidate
             critical-save clue violations, availability, and public diagnostics.
         """
+
+        # Determine compatible save clues before constructing violations and diagnostics.
 
         action_domain = self.get_hint_action_idxs(state, **kwargs)
         chop_metrics = self.get_chop_metrics(state, **kwargs)
@@ -232,71 +253,203 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             },
         )
 
-    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def convention_action_taken(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Check the acting player’s action under the legacy save contract.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Select the acting action and apply the convention’s established availability rule.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
         return self.get_critical_save_hint_action_idxs(state, **kwargs)[a]
 
-    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Return legacy save applicability, follow, and violation diagnostics.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read the acting action before combining the existing save and clue masks.
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        convention_action_taken = self.get_critical_save_hint_action_idxs(state, **kwargs)[a]
-        convention_played = jnp.logical_and(convention_applies, convention_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken).astype(jnp.bool_)
-        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
+        convention_action_taken = self.get_critical_save_hint_action_idxs(
+            state, **kwargs
+        )[a]
+        convention_played = jnp.logical_and(
+            convention_applies, convention_action_taken
+        ).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(
+            jnp.logical_not(convention_applies), convention_action_taken
+        ).astype(jnp.bool_)
+        return (
+            convention_applies,
+            convention_played,
+            convention_broken,
+            convention_action_taken,
+            {},
+        )
 
-    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        def _unset_critical_save_hint_idxs(avail_actions):
-            critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.logical_and(
-                    avail_actions[agent].astype(jnp.bool_),
-                    jnp.logical_not(critical_save_hint_action_idxs),
-                ).astype(jnp.float32)
-            return new_avail_actions
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: dict,
+        mask_type: str,
+        **kwargs,
+    ) -> dict:
+        """Apply configured legacy save restrictions to agent action masks.
 
-        def _set_critical_save_hint_action_only_if_conv_applies(avail_actions):
-            critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.logical_or(
-                    jnp.zeros_like(avail_actions[agent], dtype=jnp.bool_),
-                    critical_save_hint_action_idxs,
-                ).astype(jnp.float32)
-            return new_avail_actions
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            mask_type: Legacy IF, FI, combined, or IN mask selection.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
 
-        def _set_critical_save_hint_actions(avail_actions):
-            critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.logical_or(
-                    avail_actions[agent].astype(jnp.bool_),
-                    critical_save_hint_action_idxs,
-                ).astype(jnp.float32)
-            return new_avail_actions
-
+        # Apply IF, FI, and IN branches in their established order with the same conditions.
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_critical_save_hint_idxs(avail_actions))
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: avail_actions,
+                lambda: self._unset_critical_save_hint_idxs(
+                    agents, state, avail_actions, **kwargs
+                ),
+            )
         if "FI" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_critical_save_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_critical_save_hint_action_only_if_conv_applies(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if mask_type == "IN":
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_critical_save_hint_actions(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_critical_save_hint_actions(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         return avail_actions
+
+    def _unset_critical_save_hint_idxs(self, agents, state, avail_actions, **kwargs):
+        """Remove critical-save clue IDs from each agent’s action mask.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Keep each agent’s other actions while clearing the critical-save clues.
+        critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(
+            state, **kwargs
+        )
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.logical_and(
+                avail_actions[agent].astype(jnp.bool_),
+                jnp.logical_not(critical_save_hint_action_idxs),
+            ).astype(jnp.float32)
+        return new_avail_actions
+
+    def _set_critical_save_hint_action_only_if_conv_applies(
+        self, agents, state, avail_actions, **kwargs
+    ):
+        """Restrict each agent’s action mask to critical-save clues.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Start from an empty mask and retain only the save clue IDs.
+        critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(
+            state, **kwargs
+        )
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.logical_or(
+                jnp.zeros_like(avail_actions[agent], dtype=jnp.bool_),
+                critical_save_hint_action_idxs,
+            ).astype(jnp.float32)
+        return new_avail_actions
+
+    def _set_critical_save_hint_actions(self, agents, state, avail_actions, **kwargs):
+        """Add critical-save clues to each agent’s current action mask.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Retain existing actions while enabling the critical-save clue IDs.
+        critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(
+            state, **kwargs
+        )
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.logical_or(
+                avail_actions[agent].astype(jnp.bool_),
+                critical_save_hint_action_idxs,
+            ).astype(jnp.float32)
+        return new_avail_actions
+
 
 class FiveSaveConventionVerifier(BaseConventionVerifier):
     def __init__(self):
+        """Initialize the save verifier through its existing base class."""
+
+        # Keep base-class initialization unchanged for public verifier callers.
         super().__init__()
 
-    def get_chop_metrics(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> dict:
+    def get_chop_metrics(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> dict:
+        """Describe the receiver’s chop card and its save conditions.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Locate the receiver’s first unclued card before checking its rank and copies.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
         player_hand = state.player_hands.at[coplayer_idx].get()
 
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
         chop_index = jnp.argmax(unhinted)
@@ -308,15 +461,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
 
         is_5_on_chop = jnp.logical_and(has_chop, chop_rank == 4)
 
-        def is_playable(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            is_playable = rank == jnp.sum(color_fireworks)
-            return is_playable
-
-        _is_playable = is_playable(player_hand.at[chop_index].get())
+        _is_playable = card_is_playable(state, player_hand.at[chop_index].get())
 
         return {
             "has_chop": has_chop,
@@ -325,27 +470,50 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             "chop_rank": chop_rank,
             "is_5_on_chop": is_5_on_chop,
             "is_playable": _is_playable,
-            
         }
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_convention_applies(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> bool:
+        """Check the legacy save conditions and available clue tokens.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read chop diagnostics before applying the existing reward-mix conditions.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         has_chop = chop_metrics["has_chop"]
         is_5_on_chop = chop_metrics["is_5_on_chop"]
         is_playable = chop_metrics["is_playable"]
 
-        def hint_tokens_available_check() -> bool:  
+        def hint_tokens_available_check() -> bool:
+            """Return whether a clue token can be spent."""
+
+            # Count the current tokens before deciding whether a clue is available.
             return jnp.sum(state.info_tokens) > 0
 
         # convention applies if chop exists, there's a 5 on the chop, it's playable on chop, and hint tokens are available
         convention_applies = jnp.logical_and(
             jnp.logical_and(has_chop, is_5_on_chop),
-            jnp.logical_and(jnp.logical_not(is_playable), hint_tokens_available_check()),
+            jnp.logical_and(
+                jnp.logical_not(is_playable), hint_tokens_available_check()
+            ),
         )
         return convention_applies
 
-    def get_5save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_5save_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the rank-five clue action mask.
 
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Enable the single rank-five clue ID in an otherwise empty mask.
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         conv_action_idxs = conv_action_idxs.at[HINT_5_ACTION_IDX].set(True)
         return conv_action_idxs
@@ -355,74 +523,30 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return clue actions whose touched-card focus is the current chop."""
+        """Return clue actions whose touched-card focus is the current chop.
 
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Use the shared focus rule while preserving the public verifier method.
         del kwargs
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get()
-
-        colors_hint_received = (
-            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        ranks_hint_received = (
-            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        unhinted = jnp.logical_not(
-            jnp.logical_or(colors_hint_received, ranks_hint_received)
-        )
-        chop_index = jnp.argmax(unhinted)
-        has_chop = jnp.any(unhinted)
-
-        def clue_focuses_chop(touched_mask: jnp.ndarray) -> jnp.ndarray:
-            has_any = jnp.any(touched_mask)
-            new_touched_mask = jnp.logical_and(touched_mask, unhinted)
-            has_new = jnp.any(new_touched_mask)
-            new_count = jnp.sum(new_touched_mask.astype(jnp.int32))
-            new_touched_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: new_touched_mask.at[chop_index].get(),
-                lambda: jnp.array(False),
-            )
-            leftmost_new = (HAND_SIZE - 1) - jnp.argmax(new_touched_mask[::-1])
-            new_focus = jax.lax.select(
-                jnp.logical_and(new_count > 1, new_touched_includes_chop),
-                chop_index,
-                leftmost_new,
-            )
-            leftmost_retouched = (HAND_SIZE - 1) - jnp.argmax(touched_mask[::-1])
-            focus = jax.lax.select(has_new, new_focus, leftmost_retouched)
-            return jnp.logical_and(
-                has_any,
-                jnp.logical_and(has_chop, focus == chop_index),
-            )
-
-        color_focused = jax.vmap(
-            lambda color: clue_focuses_chop(
-                player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_COLORS))
-        rank_focused = jax.vmap(
-            lambda rank: clue_focuses_chop(
-                player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_RANKS))
-
-        focused_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + jnp.arange(NUM_COLORS)
-        ].set(color_focused)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)
-        ].set(rank_focused)
-        return focused_actions
+        return chop_focused_hint_action_idxs(state)
 
     def get_hint_action_idxs(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return the clue-action domain governed by 5-save."""
+        """Return the clue-action domain governed by 5-save.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Mark only clue IDs and leave play and discard actions outside the domain.
 
         del state, kwargs
         return (
@@ -446,6 +570,8 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             5-save action domain, compatible rank-5 chop clues, candidate
             5-save clue violations, availability, and public diagnostics.
         """
+
+        # Determine compatible save clues before constructing violations and diagnostics.
 
         action_domain = self.get_hint_action_idxs(state, **kwargs)
         chop_metrics = self.get_chop_metrics(state, **kwargs)
@@ -485,40 +611,108 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             },
         )
 
-    def get_color_or_5save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_color_or_5save_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the chop-color and rank-five clue action mask.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Enable the chop card’s color clue before adding the rank-five clue.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         chop_color = chop_metrics["chop_color"]
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[2 * HAND_SIZE + chop_color].set(True)
         conv_action_idxs = conv_action_idxs.at[HINT_5_ACTION_IDX].set(True)
         return conv_action_idxs
 
-    def color_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def color_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the clue action matching the chop card’s color.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read the chop color and enable its single color-clue ID.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         chop_color = chop_metrics["chop_color"]
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[2 * HAND_SIZE + chop_color].set(True)
         return conv_action_idxs
-   
-    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+
+    def get_conv_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the empty generic mask used by this save verifier.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Save clues are supplied through their dedicated action-mask methods.
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         return conv_action_idxs
 
-    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def convention_action_taken(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
         # check convention applies
+        """Check the acting player’s action under the legacy save contract.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Select the acting action and apply the convention’s established availability rule.
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_color_or_5save_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
-        return jax.lax.cond(convention_applies, lambda: conv_action_mask[a], lambda: jnp.array(False, dtype=jnp.bool_))
+        conv_action_mask = self.get_color_or_5save_hint_action_idxs(
+            state, **kwargs
+        )  # NOTE: just check if a hint action is taken
+        return jax.lax.cond(
+            convention_applies,
+            lambda: conv_action_mask[a],
+            lambda: jnp.array(False, dtype=jnp.bool_),
+        )
 
-    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Return legacy save applicability, follow, and violation diagnostics.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read the acting action before combining the existing save and clue masks.
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
 
-        color_or_5save_hint_action_idxs = self.get_color_or_5save_hint_action_idxs(state, **kwargs)
-        convention_action_taken = jnp.logical_and(convention_applies, color_or_5save_hint_action_idxs[a])
+        color_or_5save_hint_action_idxs = self.get_color_or_5save_hint_action_idxs(
+            state, **kwargs
+        )
+        convention_action_taken = jnp.logical_and(
+            convention_applies, color_or_5save_hint_action_idxs[a]
+        )
 
         color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
         color_hint_action_taken = color_hint_action_idxs[a]
@@ -526,52 +720,162 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         _5save_hint_action_idxs = self.get_5save_hint_action_idxs(state, **kwargs)
         _5save_hint_action_taken = _5save_hint_action_idxs[a]
 
-        convention_played = jnp.logical_and(convention_action_taken, _5save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, color_hint_action_taken).astype(jnp.bool_)
-        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
+        convention_played = jnp.logical_and(
+            convention_action_taken, _5save_hint_action_taken
+        ).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(
+            convention_action_taken, color_hint_action_taken
+        ).astype(jnp.bool_)
+        return (
+            convention_applies,
+            convention_played,
+            convention_broken,
+            convention_action_taken,
+            {},
+        )
 
-    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        def _unset_color_hint_for_5save(avail_actions):
-            chop_metrics = self.get_chop_metrics(state, **kwargs)
-            chop_color = chop_metrics["chop_color"]
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = avail_actions[agent].at[2*HAND_SIZE + chop_color].set(False).astype(jnp.float32)
-            return new_avail_actions
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: dict,
+        mask_type: str,
+        **kwargs,
+    ) -> dict:
+        """Apply configured legacy save restrictions to agent action masks.
 
-        def _set_5save_hint_only_if_conv_applies(avail_actions):
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
-                new_avail_actions[agent] = new_avail_actions[agent].at[HINT_5_ACTION_IDX].set(True).astype(jnp.float32)
-            return new_avail_actions
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            mask_type: Legacy IF, FI, combined, or IN mask selection.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
 
-        def _set_5save_hint_actions(avail_actions):
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = avail_actions[agent].at[HINT_5_ACTION_IDX].set(True).astype(jnp.float32)
-            return new_avail_actions
-
+        # Apply IF, FI, and IN branches in their established order with the same conditions.
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _unset_color_hint_for_5save(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._unset_color_hint_for_5save(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if "FI" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_5save_hint_only_if_conv_applies(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_5save_hint_only_if_conv_applies(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if mask_type == "IN":
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_5save_hint_actions(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_5save_hint_actions(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         return avail_actions
+
+    def _unset_color_hint_for_5save(self, agents, state, avail_actions, **kwargs):
+        """Remove the chop-color clue for the rank-five save rule.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Clear the chop-color clue while preserving each agent’s other actions.
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = (
+                avail_actions[agent]
+                .at[2 * HAND_SIZE + chop_color]
+                .set(False)
+                .astype(jnp.float32)
+            )
+        return new_avail_actions
+
+    def _set_5save_hint_only_if_conv_applies(
+        self, agents, state, avail_actions, **kwargs
+    ):
+        """Restrict each agent to the rank-five clue action.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Create an empty mask before enabling only the rank-five clue.
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.zeros_like(
+                avail_actions[agent], dtype=jnp.float32
+            )  # set all actions to False
+            new_avail_actions[agent] = (
+                new_avail_actions[agent]
+                .at[HINT_5_ACTION_IDX]
+                .set(True)
+                .astype(jnp.float32)
+            )
+        return new_avail_actions
+
+    def _set_5save_hint_actions(self, agents, state, avail_actions, **kwargs):
+        """Add the rank-five clue to every current action mask.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Preserve each agent’s actions and enable its rank-five clue.
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = (
+                avail_actions[agent].at[HINT_5_ACTION_IDX].set(True).astype(jnp.float32)
+            )
+        return new_avail_actions
+
 
 class TwoSaveConventionVerifier(BaseConventionVerifier):
     def __init__(self):
+        """Initialize the save verifier through its existing base class."""
+
+        # Keep base-class initialization unchanged for public verifier callers.
         super().__init__()
 
-    def get_chop_metrics(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> dict:
+    def get_chop_metrics(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> dict:
+        """Describe the receiver’s chop card and its save conditions.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Locate the receiver’s first unclued card before checking its rank and copies.
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
         player_hand = state.player_hands.at[coplayer_idx].get()
 
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )  # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
         chop_index = jnp.argmax(unhinted)
@@ -583,67 +887,21 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
 
         is_2_on_chop = jnp.logical_and(has_chop, chop_rank == 1)
 
-        def is_playable(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            is_playable = rank == jnp.sum(color_fireworks)
-            return is_playable
+        _is_playable = card_is_playable(state, player_hand.at[chop_index].get())
 
-        _is_playable = is_playable(player_hand.at[chop_index].get())
+        _is_already_played = card_is_already_played(
+            state, player_hand.at[chop_index].get()
+        )
 
-        def is_already_played(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            return jnp.sum(color_fireworks) > rank
+        _is_critical = card_is_critical(state, player_hand.at[chop_index].get())
 
-        _is_already_played = is_already_played(player_hand.at[chop_index].get())
-
-        def is_critical(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            n_discarded = jnp.sum(state.discard_pile.at[:, color, rank].get())
-            n_remaining = NUM_CARDS_OF_RANK.at[rank].get() - n_discarded
-            return n_remaining == 1
-
-        _is_critical = is_critical(player_hand.at[chop_index].get())
-
-        def is_only_visible_copy(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-
-            # Check 1: another copy of the chop card exists anywhere in coplayer's hand (excluding chop itself)
-            color_rank_mask = player_hand[:, color, rank].astype(jnp.bool_)
-            has_other_copy_in_coplayer_hand = color_rank_mask.at[chop_index].set(False).any()
-
-            # Check 2: identical visible copy in the current player's hand.
-            # The h-group double-chop exception allows the duplicate only when
-            # that copy is also on the current player's chop.
-            cur_player_hand = state.player_hands.at[cur_player_idx].get()
-            cur_colors_hinted = state.colors_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
-            cur_ranks_hinted = state.ranks_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
-            cur_unhinted = jnp.logical_not(jnp.logical_or(cur_colors_hinted, cur_ranks_hinted))
-            cur_chop_index = jnp.argmax(cur_unhinted)
-            cur_has_chop = jnp.any(cur_unhinted)
-            cur_color_rank_mask = cur_player_hand[:, color, rank].astype(jnp.bool_)
-            cur_non_chop_mask = jax.lax.cond(
-                cur_has_chop,
-                lambda: cur_color_rank_mask.at[cur_chop_index].set(False),
-                lambda: cur_color_rank_mask,
-            )
-            has_visible_non_chop_copy_in_current_player_hand = cur_non_chop_mask.any()
-
-            return jnp.logical_and(
-                jnp.logical_not(has_other_copy_in_coplayer_hand),
-                jnp.logical_not(has_visible_non_chop_copy_in_current_player_hand),
-            )
-
-        _is_only_visible_copy = is_only_visible_copy(player_hand.at[chop_index].get())
+        _is_only_visible_copy = card_is_only_visible_copy(
+            state,
+            player_hand,
+            cur_player_idx,
+            chop_index,
+            player_hand.at[chop_index].get(),
+        )
 
         return {
             "has_chop": has_chop,
@@ -657,7 +915,17 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             "is_only_visible_copy": _is_only_visible_copy,
         }
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_convention_applies(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> bool:
+        """Check the legacy save conditions and available clue tokens.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read chop diagnostics before applying the existing reward-mix conditions.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         has_chop = chop_metrics["has_chop"]
         is_2_on_chop = chop_metrics["is_2_on_chop"]
@@ -667,18 +935,39 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         is_only_visible_copy = chop_metrics["is_only_visible_copy"]
 
         def hint_tokens_available_check() -> bool:
+            """Return whether a clue token can be spent."""
+
+            # Count the current tokens before deciding whether a clue is available.
             return jnp.sum(state.info_tokens) > 0
 
         convention_applies = jnp.logical_and(
             jnp.logical_and(has_chop, is_2_on_chop),
-            jnp.logical_and(jnp.logical_not(is_playable),
-            jnp.logical_and(jnp.logical_not(is_already_played),
-            jnp.logical_and(jnp.logical_not(is_critical),
-            jnp.logical_and(is_only_visible_copy, hint_tokens_available_check())))),
+            jnp.logical_and(
+                jnp.logical_not(is_playable),
+                jnp.logical_and(
+                    jnp.logical_not(is_already_played),
+                    jnp.logical_and(
+                        jnp.logical_not(is_critical),
+                        jnp.logical_and(
+                            is_only_visible_copy, hint_tokens_available_check()
+                        ),
+                    ),
+                ),
+            ),
         )
         return convention_applies
 
-    def get_2save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_2save_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the rank-two clue action mask.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Enable the single rank-two clue ID in an otherwise empty mask.
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         conv_action_idxs = conv_action_idxs.at[HINT_2_ACTION_IDX].set(True)
         return conv_action_idxs
@@ -688,74 +977,30 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return clue actions whose touched-card focus is the current chop."""
+        """Return clue actions whose touched-card focus is the current chop.
 
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Use the shared focus rule while preserving the public verifier method.
         del kwargs
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get()
-
-        colors_hint_received = (
-            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        ranks_hint_received = (
-            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
-        )
-        unhinted = jnp.logical_not(
-            jnp.logical_or(colors_hint_received, ranks_hint_received)
-        )
-        chop_index = jnp.argmax(unhinted)
-        has_chop = jnp.any(unhinted)
-
-        def clue_focuses_chop(touched_mask: jnp.ndarray) -> jnp.ndarray:
-            has_any = jnp.any(touched_mask)
-            new_touched_mask = jnp.logical_and(touched_mask, unhinted)
-            has_new = jnp.any(new_touched_mask)
-            new_count = jnp.sum(new_touched_mask.astype(jnp.int32))
-            new_touched_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: new_touched_mask.at[chop_index].get(),
-                lambda: jnp.array(False),
-            )
-            leftmost_new = (HAND_SIZE - 1) - jnp.argmax(new_touched_mask[::-1])
-            new_focus = jax.lax.select(
-                jnp.logical_and(new_count > 1, new_touched_includes_chop),
-                chop_index,
-                leftmost_new,
-            )
-            leftmost_retouched = (HAND_SIZE - 1) - jnp.argmax(touched_mask[::-1])
-            focus = jax.lax.select(has_new, new_focus, leftmost_retouched)
-            return jnp.logical_and(
-                has_any,
-                jnp.logical_and(has_chop, focus == chop_index),
-            )
-
-        color_focused = jax.vmap(
-            lambda color: clue_focuses_chop(
-                player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_COLORS))
-        rank_focused = jax.vmap(
-            lambda rank: clue_focuses_chop(
-                player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_)
-            )
-        )(jnp.arange(NUM_RANKS))
-
-        focused_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + jnp.arange(NUM_COLORS)
-        ].set(color_focused)
-        focused_actions = focused_actions.at[
-            2 * HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)
-        ].set(rank_focused)
-        return focused_actions
+        return chop_focused_hint_action_idxs(state)
 
     def get_hint_action_idxs(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> jnp.ndarray:
-        """Return the clue-action domain governed by 2-save."""
+        """Return the clue-action domain governed by 2-save.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Mark only clue IDs and leave play and discard actions outside the domain.
 
         del state, kwargs
         return (
@@ -780,24 +1025,13 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             2-save clue violations, availability, and public diagnostics.
         """
 
+        # Determine compatible save clues before constructing violations and diagnostics.
+
         action_domain = self.get_hint_action_idxs(state, **kwargs)
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         hint_tokens_available = jnp.sum(state.info_tokens) > 0
-        compatible_available = jnp.logical_and(
-            chop_metrics["has_chop"],
-            jnp.logical_and(
-                chop_metrics["is_2_on_chop"],
-                jnp.logical_and(
-                    jnp.logical_not(chop_metrics["is_already_played"]),
-                    jnp.logical_and(
-                        jnp.logical_not(chop_metrics["is_critical"]),
-                        jnp.logical_and(
-                            chop_metrics["is_only_visible_copy"],
-                            hint_tokens_available,
-                        ),
-                    ),
-                ),
-            ),
+        compatible_available = two_save_compatible_available(
+            chop_metrics, hint_tokens_available
         )
         chop_focused_actions = self.get_chop_focused_hint_action_idxs(state, **kwargs)
         compatible_actions = jnp.logical_and(
@@ -831,77 +1065,237 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             },
         )
 
-    def get_color_or_2save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_color_or_2save_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the chop-color and rank-two clue action mask.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Enable the chop card’s color clue before adding the rank-two clue.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         chop_color = chop_metrics["chop_color"]
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[2 * HAND_SIZE + chop_color].set(True)
         conv_action_idxs = conv_action_idxs.at[HINT_2_ACTION_IDX].set(True)
         return conv_action_idxs
 
-    def color_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def color_hint_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the clue action matching the chop card’s color.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read the chop color and enable its single color-clue ID.
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         chop_color = chop_metrics["chop_color"]
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[2 * HAND_SIZE + chop_color].set(True)
         return conv_action_idxs
 
-    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_conv_action_idxs(
+        self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs
+    ) -> jnp.ndarray:
+        """Return the empty generic mask used by this save verifier.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Save clues are supplied through their dedicated action-mask methods.
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         return conv_action_idxs
 
-    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+    def convention_action_taken(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Check the acting player’s action under the legacy save contract.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Select the acting action and apply the convention’s established availability rule.
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
-        return jax.lax.cond(convention_applies, lambda: color_or_2save_hint_action_idxs[a], lambda: jnp.array(False, dtype=jnp.bool_))
-    
-    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(
+            state, **kwargs
+        )
+        return jax.lax.cond(
+            convention_applies,
+            lambda: color_or_2save_hint_action_idxs[a],
+            lambda: jnp.array(False, dtype=jnp.bool_),
+        )
+
+    def verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        **kwargs,
+    ) -> bool:
+        """Return legacy save applicability, follow, and violation diagnostics.
+
+        Args:
+            state: Pre-action Hanabi state.
+            actions: Per-player action IDs in environment seat order.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Read the acting action before combining the existing save and clue masks.
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        
-        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
-        convention_action_taken = jnp.logical_and(convention_applies, color_or_2save_hint_action_idxs[a])
-        
+
+        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(
+            state, **kwargs
+        )
+        convention_action_taken = jnp.logical_and(
+            convention_applies, color_or_2save_hint_action_idxs[a]
+        )
+
         color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
         color_hint_action_taken = color_hint_action_idxs[a]
-        
+
         _2save_hint_action_idxs = self.get_2save_hint_action_idxs(state, **kwargs)
         _2save_hint_action_taken = _2save_hint_action_idxs[a]
-        
-        convention_played = jnp.logical_and(convention_action_taken, _2save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, color_hint_action_taken).astype(jnp.bool_)
-        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
-    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        def _unset_color_hint_for_2save(avail_actions):
-            chop_metrics = self.get_chop_metrics(state, **kwargs)
-            chop_color = chop_metrics["chop_color"]
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = avail_actions[agent].at[2*HAND_SIZE + chop_color].set(False).astype(jnp.float32)
-            return new_avail_actions
+        convention_played = jnp.logical_and(
+            convention_action_taken, _2save_hint_action_taken
+        ).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(
+            convention_action_taken, color_hint_action_taken
+        ).astype(jnp.bool_)
+        return (
+            convention_applies,
+            convention_played,
+            convention_broken,
+            convention_action_taken,
+            {},
+        )
 
-        def _set_2save_hint_only_if_conv_applies(avail_actions):
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
-                new_avail_actions[agent] = new_avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
-            return new_avail_actions
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: dict,
+        mask_type: str,
+        **kwargs,
+    ) -> dict:
+        """Apply configured legacy save restrictions to agent action masks.
 
-        def _set_2save_hint_actions(avail_actions):
-            new_avail_actions = {}
-            for agent in agents:
-                new_avail_actions[agent] = avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
-            return new_avail_actions
-        
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            mask_type: Legacy IF, FI, combined, or IN mask selection.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Apply IF, FI, and IN branches in their established order with the same conditions.
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _unset_color_hint_for_2save(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._unset_color_hint_for_2save(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if "FI" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_2save_hint_only_if_conv_applies(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_2save_hint_only_if_conv_applies(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         if mask_type == "IN":
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_2save_hint_actions(avail_actions), lambda: avail_actions)
+            avail_actions = jax.lax.cond(
+                convention_applies,
+                lambda: self._set_2save_hint_actions(
+                    agents, state, avail_actions, **kwargs
+                ),
+                lambda: avail_actions,
+            )
         return avail_actions
+
+    def _unset_color_hint_for_2save(self, agents, state, avail_actions, **kwargs):
+        """Remove the chop-color clue for the rank-two save rule.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Clear the chop-color clue while preserving each agent’s other actions.
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = (
+                avail_actions[agent]
+                .at[2 * HAND_SIZE + chop_color]
+                .set(False)
+                .astype(jnp.float32)
+            )
+        return new_avail_actions
+
+    def _set_2save_hint_only_if_conv_applies(
+        self, agents, state, avail_actions, **kwargs
+    ):
+        """Restrict each agent to the rank-two clue action.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Create an empty mask before enabling only the rank-two clue.
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = jnp.zeros_like(
+                avail_actions[agent], dtype=jnp.float32
+            )  # set all actions to False
+            new_avail_actions[agent] = (
+                new_avail_actions[agent]
+                .at[HINT_2_ACTION_IDX]
+                .set(True)
+                .astype(jnp.float32)
+            )
+        return new_avail_actions
+
+    def _set_2save_hint_actions(self, agents, state, avail_actions, **kwargs):
+        """Add the rank-two clue to every current action mask.
+
+        Args:
+            agents: Agent names whose action masks are updated.
+            state: Pre-action Hanabi state.
+            avail_actions: Current action mask for each agent.
+            **kwargs: Additional context accepted by the verifier interface.
+        """
+
+        # Preserve each agent’s actions and enable its rank-two clue.
+        new_avail_actions = {}
+        for agent in agents:
+            new_avail_actions[agent] = (
+                avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
+            )
+        return new_avail_actions

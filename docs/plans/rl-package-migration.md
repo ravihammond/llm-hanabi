@@ -3,7 +3,12 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1 and 2 are complete; Ticket 3 is next.
+Work proceeds strictly in ticket order. Tickets 1–3 are complete; Ticket 4 is next.
+
+Print the entire master checklist directly in a user-visible assistant message
+after each individually verified acceptance criterion, before continuing work.
+Tool output, file updates, links, and partial summaries do not substitute for
+the full visible checklist. Reprint it on resuming after a context handoff.
 
 ## Master checklist
 
@@ -35,10 +40,10 @@ Shared requirements apply independently to every implementation ticket:
 
 ### 3. Prepare the main training and reward workflow
 
-- [ ] IPPO, high-entropy IPPO, and RCPO with HSM rewards run successfully, and their controlled updates, policy outputs, reward/cost feedback, and metrics match Ticket 1.
-- [ ] JIT/scan boundaries, pytree fields, and Flax scopes remain unchanged.
-- [ ] HSM semantic calculations are not rewritten.
-- [ ] Existing public imports remain usable until the coordinated namespace move.
+- [x] IPPO, high-entropy IPPO, and RCPO with HSM rewards run successfully, and their controlled updates, policy outputs, reward/cost feedback, and metrics match Ticket 1.
+- [x] JIT/scan boundaries, pytree fields, and Flax scopes remain unchanged.
+- [x] HSM semantic calculations are not rewritten.
+- [x] Existing public imports remain usable until the coordinated namespace move.
 
 ### 4. Prepare checkpoint evaluation and manual play
 
@@ -215,3 +220,84 @@ The five canonical helpers now live under `src/rl`; the old implementations rema
 - Public prefix parsing preserves empty/signed/whitespace inputs and the exact malformed-input diagnostic. Two focused dependency-metadata checks passed.
 - The uncontended installed seed-9 CLI completed 54 actions with score 20: arithmetic mean 19.051 ms, persistent state 5,046 bytes, selected temporary buffers 650,952 bytes. The unchanged selected/catalogue compiler cases retain Ticket 1 measurements of 677,048/520,040 bytes.
 - Full changed-tree size check passes (18 final-tree files); `git diff --check` passes. Existing HSM, verifier, approvals, corpus resources, and model binaries have no refactor changes. No additional compatibility package or HSM implementation was introduced.
+
+## Ticket 3 progress — controller and classifier preparation
+
+Ticket 3's four specific acceptance criteria and final shared gates are verified.
+Ticket 4 has not started.
+
+- Production-step assembly, training optimization, run naming, and actor–critic
+  feature construction now use smaller ordinary functions. Flax module ownership,
+  transformed update boundaries, and runner/transition fields are preserved.
+- The adaptive controller delegates PI/PID feedback and scalar configuration
+  validation to small helpers. All 67 existing adaptive-configuration cases pass,
+  including clipping, integral anti-windup, and first/later derivative feedback.
+- The ordinary resolved classifier separates clue resolution, legal action-mask
+  combination, and selected-action flags. Its 63 existing tests pass before and
+  after their split into five scenario files, sharing one support module.
+  Executable AST comparison against the fixed baseline preserves every test body,
+  decorator, assertion, and all 17 shared support definitions. No fixtures or
+  parametrization were added or removed.
+- Training setup now imports the canonical `rl.game_seed` helpers. All three
+  supported production configurations match their immutable references exactly:
+  IPPO 7 records/623 leaves, high-entropy IPPO 12 records/638 leaves, and HSM RCPO
+  5 records/747 leaves. Comparison covers configuration, stable pytree structure,
+  leaf paths/dtypes/values, optimizer/controller states, recurrent carries,
+  numerical metrics, and RNG state. Log: `ticket3-controller-comparison.log` in
+  the external evidence directory; candidate directory: `candidate-bad18byw`.
+- Changed production functions and split test/support functions have Google-style
+  argument documentation and narrative comments. Documentation-only edits pass
+  executable AST comparisons. The changed-tree size check passes against the
+  fixed starting revision, including untracked split test files.
+- The uncontended seed-9 CLI exits 0 after 54 actions, terminal score 20:
+  arithmetic mean 18.612 ms, persistent state 5,046 bytes, and selected temporary
+  buffers 650,952 bytes (`ticket3-controller-benchmark.log`). Catalogue inputs and
+  implementation remain unchanged; this run does not claim a new catalogue
+  measurement. Ticket 3's final gate will be checked after its remaining changes.
+- HSM implementation, protected verifier/comparator, and approved files have no
+  changes against the starting revision. User-owned prototype deletions remain
+  untouched. No excluded trainer was executed or repaired in this slice.
+
+## Ticket 3 final preparation and verification
+
+- Ordinary save, chop, play, good-touch, prompt, unit, and reward-wrapper
+  responsibilities now fit the limits. Identical card checks and save focus
+  calculations have one owner in `card_checks.py` and `save_helpers.py`.
+  Canonical HSM source remains byte-identical to the starting revision.
+- Thirty lifted numerical/callback bodies match the original executable ASTs.
+  The public prompt-clue interface matches the original compiled implementation
+  in 40 scenarios, including 18 positive cases and reversed acting seats.
+  Existing mask order and even the legacy chop callback's unchanged return
+  behavior are preserved; this ticket makes no algorithmic repairs.
+- The two oversized constraint tests use smaller scenario/action setup helpers.
+  All 45 original test definitions across those two files retain their
+  signatures, parametrization/decorators, and assertion expressions. All 58
+  adaptive configuration cases excluding HDR parameters pass. All 63 resolved
+  scenarios and both selected controller-wrapper smoke cases pass together.
+- The final three-family comparison passes exactly after all production edits:
+  IPPO 7 records/623 leaves, high-entropy IPPO 12 records/638 leaves, HSM RCPO
+  5 records/747 leaves. Evidence: `ticket3-final-comparison.log`, candidate
+  directory `candidate-hrk3af4a`. No excluded trainer was run.
+- Training JIT/scan call expressions, transformed decorators, and declared
+  state fields match the baseline. The sole network vmap callback extraction
+  binds `self` to the lifted existing belief-sampling function without changing
+  axes or the transform boundary. Supported parameter paths, state structures,
+  optimizer values, recurrent carries, metrics, and RNG leaves match exactly.
+- All 71 original public definitions in the owned production modules remain
+  importable through their existing package paths. A preliminary audit tried
+  an unsupported bare import of the package-relative `production_step` module;
+  using its established qualified import passed without a code change.
+- All 26 owned production modules meet the function/file limits and have
+  function docstrings. The complete changed-tree size check passes for 48 files;
+  `git diff --check` passes. All 19 retained resource hashes match; the 76
+  user-retired prototype resources remain deleted. Protected verifier,
+  comparator, and approval files have no changes against the starting revision.
+- Final uncontended seed-9 benchmark: exit 0, 54 turns, terminal score 20,
+  arithmetic mean 18.933 ms, persistent state 5,046 bytes, selected temporary
+  buffers 650,952 bytes (`ticket3-final-benchmark.log`). The two unchanged
+  selected-action/catalogue cases in `test_compilation_memory.py` both pass
+  their strict temporary-buffer and persistent-state limits, run separately
+  from the rollout benchmark as the sole pytest process.
+
+Ticket 3 is complete. All code and test changes are in the integration branch's
+repository working tree; temporary comparison artifacts remain outside it.

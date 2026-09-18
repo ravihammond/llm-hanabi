@@ -26,7 +26,15 @@ from .utils import log_convention_metrics, log_global_metrics
 def _env_step(
     context: TrainingContext, runner_state: Any, predetermined_action: jax.Array
 ) -> tuple[Any, Any]:
-    """Run one production step with no authority-axis override."""
+    """Run one production step with no authority-axis override.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        runner_state: Current network, environment, recurrent, controller, and RNG carry.
+        predetermined_action: Per-actor override IDs; negative entries sample the policy.
+    """
+
+    # Set only actor overrides, then delegate authority stepping to the production boundary.
 
     control = ProductionStepControl(
         action_override=predetermined_action,
@@ -40,13 +48,18 @@ def _env_step(
 def _collect_trajectory(
     context: TrainingContext, runner_state: Any
 ) -> CollectedTrajectory:
-    """Collect one configured on-policy trajectory."""
+    """Collect one configured on-policy trajectory.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        runner_state: Current network, environment, recurrent, controller, and RNG carry.
+    """
+
+    # Retain the initial recurrent carries before scanning policy-selected actions.
 
     config = context.config
     actor_hidden, belief_hidden = runner_state[-4], runner_state[-3]
-    actions = -jnp.ones(
-        (config["NUM_STEPS"], config["NUM_ACTORS"]), dtype=int
-    )
+    actions = -jnp.ones((config["NUM_STEPS"], config["NUM_ACTORS"]), dtype=int)
     runner_state, trajectory = jax.lax.scan(
         partial(_env_step, context), runner_state, actions, config["NUM_STEPS"]
     )
@@ -56,7 +69,15 @@ def _collect_trajectory(
 def _gae_step(
     context: TrainingContext, carry: Any, transition: Any
 ) -> tuple[Any, jax.Array]:
-    """Accumulate one reverse generalized-advantage step."""
+    """Accumulate one reverse generalized-advantage step.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        carry: Accumulated advantage, next value, and next done mask.
+        transition: One stored transition encountered in the reverse scan.
+    """
+
+    # Form the temporal-difference residual before adding the discounted remaining advantage.
 
     gae, next_value, next_done = carry
     delta = (
@@ -66,10 +87,7 @@ def _gae_step(
     )
     gae = (
         delta
-        + context.config["GAMMA"]
-        * context.config["GAE_LAMBDA"]
-        * (1 - next_done)
-        * gae
+        + context.config["GAMMA"] * context.config["GAE_LAMBDA"] * (1 - next_done) * gae
     )
     return (gae, transition.value, transition.done), gae
 
@@ -83,7 +101,19 @@ def _compute_targets(
     last_hidden: Any,
     trajectory: Any,
 ) -> jax.Array:
-    """Compute TD-lambda targets from one real or fictitious rollout."""
+    """Compute TD-lambda targets from one real or fictitious rollout.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        train_state: Policy parameters, optimizer state, and application function.
+        last_env_state: Environment state at the end of the collected rollout.
+        last_observations: Final per-agent observations used for value bootstrapping.
+        last_done: Final done flags used for value bootstrapping.
+        last_hidden: Final actor recurrent carry used for value bootstrapping.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+    """
+
+    # Bootstrap the final value before scanning the stored transitions backward.
 
     env, config = context.env, context.config
     last_observations = batchify(last_observations, env.agents, config["NUM_ACTORS"])
@@ -111,7 +141,14 @@ def _compute_targets(
 
 
 def _other_hands(hands: jax.Array, actor_index: int) -> jax.Array:
-    """Return every other hand from one player's rotated viewpoint."""
+    """Return every other hand from one player's rotated viewpoint.
+
+    Args:
+        hands: Batched physical hands in environment seat order.
+        actor_index: Seat whose viewpoint places its own hand first.
+    """
+
+    # Rotate the acting seat to the front, then flatten the remaining visible hands.
 
     rotated = jnp.roll(hands, -actor_index, axis=1)
     return rotated[:, 1:].reshape((rotated.shape[0], -1))
@@ -123,7 +160,16 @@ def _sample_fict_state_and_obs(
     trajectory: Any,
     rng: jax.Array,
 ) -> tuple[Any, Any, Any]:
-    """Sample one belief-compatible physical state and observation batch."""
+    """Sample one belief-compatible physical state and observation batch.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        belief_state: Belief-model parameters, optimizer state, and application function.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        rng: Random key owned by this sampling or shuffling operation.
+    """
+
+    # Sample physical hands before replacing the corresponding observation slice.
 
     config, env = context.config, context.env
     raw_state = trajectory.env_state.env_state.env_state
@@ -131,7 +177,9 @@ def _sample_fict_state_and_obs(
         raw_state.cur_player_idx
     )
     if config.get("CONV_BELIEF_INJECTION", False):
-        raise NotImplementedError("Convention-aware belief marginalisation is unavailable")
+        raise NotImplementedError(
+            "Convention-aware belief marginalisation is unavailable"
+        )
     fict_raw, metrics = sample_hand_from_belief_learned(
         belief_state,
         rng,
@@ -163,7 +211,17 @@ def _run_fict_rollout(
     runner_state: Any,
     actions: jax.Array,
 ) -> tuple[Any, Any]:
-    """Run one time-indexed k-step fictitious trajectory."""
+    """Run one time-indexed k-step fictitious trajectory.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        train_state: Policy parameters, optimizer state, and application function.
+        belief_state: Belief-model parameters, optimizer state, and application function.
+        runner_state: Current network, environment, recurrent, controller, and RNG carry.
+        actions: Time-indexed policy overrides for the rollout scan.
+    """
+
+    # Attach the fixed network states for the scan and remove them from its returned carry.
 
     runner_state = (train_state, belief_state) + runner_state
     runner_state, trajectory = jax.lax.scan(
@@ -176,7 +234,14 @@ def _fictitious_trajectory(
     context: TrainingContext,
     collected: CollectedTrajectory,
 ) -> tuple[Any, Any, Any]:
-    """Sample and execute all time-indexed OBL fictitious rollouts."""
+    """Sample and execute all time-indexed OBL fictitious rollouts.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        collected: Collected rollout, final runner state, and initial recurrent carries.
+    """
+
+    # Split sampling keys before rollout keys, keeping one fictitious path per time step.
 
     config = context.config
     runner = collected.runner_state
@@ -221,6 +286,8 @@ def _fictitious_trajectory(
 def _dummy_belief_metrics() -> dict[str, jax.Array]:
     """Return neutral belief diagnostics for non-OBL update paths."""
 
+    # Supply neutral diagnostics so ordinary policy updates keep the metric structure.
+
     return {
         "valid_percentage_hands": jnp.ones(1),
         "entropy_legal": jnp.zeros(1),
@@ -232,7 +299,14 @@ def _choose_trajectory(
     context: TrainingContext,
     collected: CollectedTrajectory,
 ) -> tuple[Any, jax.Array, jax.Array, Any]:
-    """Choose real or OBL-fictitious data and compute value targets."""
+    """Choose real or OBL-fictitious data and compute value targets.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        collected: Collected rollout, final runner state, and initial recurrent carries.
+    """
+
+    # Select the configured rollout path and derive targets from that same trajectory.
 
     config = context.config
     runner = collected.runner_state
@@ -241,8 +315,14 @@ def _choose_trajectory(
         fict_runner, fict_trajectory, metrics = _fictitious_trajectory(
             context, collected
         )
-        targets = jax.vmap(partial(_compute_targets, context, train_state), (0, 0, 0, 0, 0))(
-            fict_runner[0], fict_runner[2], fict_runner[3], fict_runner[4], fict_trajectory
+        targets = jax.vmap(
+            partial(_compute_targets, context, train_state), (0, 0, 0, 0, 0)
+        )(
+            fict_runner[0],
+            fict_runner[2],
+            fict_runner[3],
+            fict_runner[4],
+            fict_trajectory,
         )
         trajectory = jax.tree.map(lambda value: value[:, 0], fict_trajectory)
         targets = targets[:, 0]
@@ -257,7 +337,12 @@ def _choose_trajectory(
             runner[6],
             collected.trajectory,
         )
-        return collected.trajectory, targets, targets - collected.trajectory.value, _dummy_belief_metrics()
+        return (
+            collected.trajectory,
+            targets,
+            targets - collected.trajectory.value,
+            _dummy_belief_metrics(),
+        )
     zeros = jnp.zeros_like(collected.trajectory.value)
     return collected.trajectory, zeros, zeros, _dummy_belief_metrics()
 
@@ -267,7 +352,15 @@ def _prepare_training_trajectory(
     collected: CollectedTrajectory,
     process_id: jax.Array,
 ) -> TrainingTrajectory:
-    """Project rollout rewards, controller state, targets, and costs."""
+    """Project rollout rewards, controller state, targets, and costs.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        collected: Collected rollout, final runner state, and initial recurrent carries.
+        process_id: Device identifier used by host logging callbacks.
+    """
+
+    # Read rollout rewards before advancing feedback and constructing learning targets.
 
     trajectory = collected.trajectory
     if context.shaping_mode != ADAPTIVE_CONSTRAINT_MODE:
@@ -319,7 +412,17 @@ def _critic_loss(
     targets: jax.Array,
     actor_mask: jax.Array,
 ) -> jax.Array:
-    """Return the clipped PPO value loss."""
+    """Return the clipped PPO value loss.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        value: Current critic predictions for the stored observations.
+        targets: Bootstrapped value targets for the stored rollout.
+        actor_mask: Mask selecting actors that had a real action choice.
+    """
+
+    # Select participating critic rows before comparing clipped and unclipped value errors.
 
     critic_mask = jnp.ones_like(actor_mask)
     if context.config["ACTING_PLAYER_ONLY"]:
@@ -339,7 +442,18 @@ def _actor_loss(
     cost_advantages: jax.Array,
     controller_state: Any,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Return clipped actor loss, entropy, clip fraction, and mean ratio."""
+    """Return clipped actor loss, entropy, clip fraction, and mean ratio.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        logits: Current policy logits after legal-action masking.
+        advantages: Reward advantages for the stored rollout.
+        cost_advantages: Discounted violation costs for the stored rollout.
+        controller_state: Multiplier and feedback history used by the actor loss.
+    """
+
+    # Combine reward and cost advantages before clipping the policy probability ratio.
 
     actor_mask = 1 < trajectory.avail_actions.sum(axis=-1)
     policy = distrax.Categorical(logits)
@@ -351,11 +465,14 @@ def _actor_loss(
         controller_state.lagrange_multiplier,
         context.config,
     )
-    clipped = jnp.clip(
-        ratio,
-        1.0 - context.config["CLIP_EPS"],
-        1.0 + context.config["CLIP_EPS"],
-    ) * combined
+    clipped = (
+        jnp.clip(
+            ratio,
+            1.0 - context.config["CLIP_EPS"],
+            1.0 + context.config["CLIP_EPS"],
+        )
+        * combined
+    )
     loss = -(actor_mask * jnp.minimum(ratio * combined, clipped)).sum()
     loss /= actor_mask.sum()
     entropy = (actor_mask * policy.entropy()).sum() / actor_mask.sum()
@@ -368,7 +485,15 @@ def _actor_loss(
 def _convention_masking_loss(
     trajectory: Any, logits: jax.Array, actor_mask: jax.Array
 ) -> jax.Array:
-    """Return legacy policy mass placed outside convention masks."""
+    """Return legacy policy mass placed outside convention masks.
+
+    Args:
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        logits: Current policy logits after legal-action masking.
+        actor_mask: Mask selecting actors that had a real action choice.
+    """
+
+    # Measure policy mass outside the stored convention mask for participating actors.
 
     probability = jax.nn.softmax(logits, axis=-1)
     outside = (probability * (1.0 - trajectory.conv_action_idxs)).sum(axis=-1)
@@ -386,7 +511,21 @@ def _policy_objective(
     controller_state: Any,
     params: Any,
 ) -> tuple[jax.Array, tuple[Any, ...]]:
-    """Compute the actor-critic objective and diagnostics."""
+    """Compute the actor-critic objective and diagnostics.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        train_state: Policy parameters, optimizer state, and application function.
+        initial_hidden: Recurrent carry at the beginning of the training sequence.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        advantages: Reward advantages for the stored rollout.
+        cost_advantages: Discounted violation costs for the stored rollout.
+        targets: Bootstrapped value targets for the stored rollout.
+        controller_state: Multiplier and feedback history used by the actor loss.
+        params: Candidate network parameters being differentiated.
+    """
+
+    # Evaluate the policy once, then combine critic, actor, entropy, and optional mask losses.
 
     _, logits, value = train_state.apply_fn(
         params,
@@ -425,7 +564,18 @@ def _belief_objective(
     trajectory: Any,
     params: Any,
 ) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
-    """Compute legal-card and count belief-model losses."""
+    """Compute legal-card and count belief-model losses.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        belief_state: Belief-model parameters, optimizer state, and application function.
+        rng: Random key owned by this sampling or shuffling operation.
+        initial_hidden: Recurrent carry at the beginning of the training sequence.
+        trajectory: Stored observations, actions, values, masks, and diagnostics.
+        params: Candidate network parameters being differentiated.
+    """
+
+    # Predict card identities before weighting the legal-card and count losses.
 
     (_, _), (count_logits, legal_logits) = belief_state.apply_fn(
         params,
@@ -464,7 +614,17 @@ def _update_minibatch(
     train_states: Any,
     batch: Any,
 ) -> tuple[Any, Any]:
-    """Apply one actor-critic and belief-model minibatch update."""
+    """Apply one actor-critic and belief-model minibatch update.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        controller_state: Multiplier and feedback history used by the actor loss.
+        belief_rng: Random key supplied to the belief-model objective.
+        train_states: Policy and belief-model training states.
+        batch: Aligned recurrent carries, trajectory, advantages, costs, and targets.
+    """
+
+    # Apply policy gradients first, then the optional belief-model gradients.
 
     train_state, belief_state = train_states
     actor_hidden, belief_hidden, trajectory, advantages, costs, targets = batch
@@ -505,7 +665,15 @@ def _update_minibatch(
 
 
 def _minibatches(context: TrainingContext, batch: Any, rng: jax.Array) -> Any:
-    """Shuffle actor lanes and reshape one epoch into minibatches."""
+    """Shuffle actor lanes and reshape one epoch into minibatches.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        batch: Aligned recurrent carries, trajectory, advantages, costs, and targets.
+        rng: Random key owned by this sampling or shuffling operation.
+    """
+
+    # Shuffle actor lanes together so all trajectory tensors remain aligned.
 
     permutation = jax.random.permutation(rng, context.config["NUM_ACTORS"])
     shuffled = jax.tree.map(lambda value: jnp.take(value, permutation, axis=1), batch)
@@ -529,7 +697,16 @@ def _update_epoch(
     update_state: Any,
     unused: Any,
 ) -> tuple[Any, Any]:
-    """Shuffle and apply every minibatch in one PPO epoch."""
+    """Shuffle and apply every minibatch in one PPO epoch.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        controller_state: Multiplier and feedback history used by the actor loss.
+        update_state: Network states, rollout tensors, recurrent carries, and RNG carry.
+        unused: Unused scan input retained to preserve the transformed call signature.
+    """
+
+    # Split one epoch key, prepare its minibatches, then scan updates in their existing order.
 
     del unused
     (
@@ -554,7 +731,16 @@ def _update_epoch(
         (train_state, belief_state),
         batch,
     )
-    next_state = (*states, actor_hidden, belief_hidden, trajectory, advantages, costs, targets, rng)
+    next_state = (
+        *states,
+        actor_hidden,
+        belief_hidden,
+        trajectory,
+        advantages,
+        costs,
+        targets,
+        rng,
+    )
     return next_state, losses
 
 
@@ -564,7 +750,16 @@ def _summarize_metrics(
     losses: Any,
     belief_losses: Any,
 ) -> dict[str, Any]:
-    """Build one compact metric tree from the completed update."""
+    """Build one compact metric tree from the completed update.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        training: Prepared trajectory, targets, costs, controller, and reward metrics.
+        losses: Actor-critic losses and diagnostics from every minibatch.
+        belief_losses: Belief-model losses and diagnostics from every minibatch.
+    """
+
+    # Summarize completed episodes before attaching controller and averaged loss metrics.
 
     trajectory = training.trajectory
     metric = jax.tree.map(lambda value: value[-1].mean(), trajectory.info)
@@ -578,9 +773,7 @@ def _summarize_metrics(
     metric.update(training.constraint_metrics)
     losses = jax.tree.map(lambda value: value.mean(), losses)
     belief_losses = jax.tree.map(lambda value: value.mean(), belief_losses)
-    belief_metrics = jax.tree.map(
-        lambda value: value.mean(), training.belief_metrics
-    )
+    belief_metrics = jax.tree.map(lambda value: value.mean(), training.belief_metrics)
     metric["loss"] = {
         "total_loss": losses[0],
         "value_loss": losses[1][0],
@@ -600,18 +793,22 @@ def _summarize_metrics(
     return metric
 
 
-def _update_step(
+def _optimize_trajectory(
     context: TrainingContext,
-    process_id: jax.Array,
-    update_runner_state: Any,
-    unused: Any,
-) -> tuple[Any, None]:
-    """Collect one rollout, optimize networks, and publish update metrics."""
+    collected: CollectedTrajectory,
+    training: TrainingTrajectory,
+) -> tuple[Any, Any, Any]:
+    """Optimize one prepared trajectory using the existing epoch scan.
 
-    del unused
-    runner_state, update_steps = update_runner_state
-    collected = _collect_trajectory(context, runner_state)
-    training = _prepare_training_trajectory(context, collected, process_id)
+    Args:
+        context: Static training dependencies and optimizer configuration.
+        collected: Original rollout and its initial recurrent carries.
+        training: Prepared targets, advantages, and constraint controller state.
+
+    Returns:
+        Final epoch state, policy losses, and belief-model losses.
+    """
+    # Assemble the same epoch carry before scanning the existing update function.
     runner = collected.runner_state
     update_state = (
         runner[0],
@@ -629,6 +826,33 @@ def _update_step(
         update_state,
         None,
         context.config["UPDATE_EPOCHS"],
+    )
+    return update_state, losses, belief_losses
+
+
+def _update_step(
+    context: TrainingContext,
+    process_id: jax.Array,
+    update_runner_state: Any,
+    unused: Any,
+) -> tuple[Any, None]:
+    """Collect one rollout, optimize networks, and publish update metrics.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        process_id: Device identifier used by host logging callbacks.
+        update_runner_state: Runner carry paired with the completed update count.
+        unused: Unused scan input retained to preserve the transformed call signature.
+    """
+
+    # Preserve rollout, target preparation, optimization, and logging order.
+    del unused
+    runner_state, update_steps = update_runner_state
+    collected = _collect_trajectory(context, runner_state)
+    training = _prepare_training_trajectory(context, collected, process_id)
+    runner = collected.runner_state
+    update_state, losses, belief_losses = _optimize_trajectory(
+        context, collected, training
     )
     metric = _summarize_metrics(context, training, losses, belief_losses)
     jax.experimental.io_callback(
@@ -658,7 +882,15 @@ def _update_step(
 def update_agents(
     context: TrainingContext, update_state: Any, process_id: jax.Array
 ) -> Any:
-    """Run the configured number of compiled inner-loop updates."""
+    """Run the configured number of compiled inner-loop updates.
+
+    Args:
+        context: Static environment, networks, and training configuration.
+        update_state: Network states, rollout tensors, recurrent carries, and RNG carry.
+        process_id: Device identifier used by host logging callbacks.
+    """
+
+    # Carry the existing update state through the configured number of inner-loop scans.
 
     update_state, _ = jax.lax.scan(
         partial(_update_step, context, process_id),

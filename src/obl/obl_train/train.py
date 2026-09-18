@@ -40,55 +40,137 @@ def make_train(config: Any, run_name: str, wandb_run_name: str):
         A callable accepting one JAX random key and running training.
     """
 
+    # Build shared dependencies once and bind them to the existing training loop.
+
     context = build_training_context(config, run_name, wandb_run_name)
     return partial(run_training, context)
 
 
 def log_eval_policy_metrics(context, rng, projection, document):
-    """Run the policy-evaluation pathway used by the training host."""
+    """Run the policy-evaluation pathway used by the training host.
+
+    Args:
+        context: Shared training dependencies and configuration.
+        rng: Evaluation random key from the host loop.
+        projection: Host projection of the current training state.
+        document: Metric document populated by policy evaluation.
+    """
+
+    # Preserve the public forwarding seam until evaluation ownership is migrated.
 
     return _log_eval_policy_metrics(context, rng, projection, document)
 
 
 def log_eval_bm_metrics(context, rng, projection):
-    """Run the belief-evaluation pathway used by the training host."""
+    """Run the belief-evaluation pathway used by the training host.
+
+    Args:
+        context: Shared training dependencies and configuration.
+        rng: Evaluation random key from the host loop.
+        projection: Host projection of the current training state.
+    """
+
+    # Keep the existing belief-evaluation forwarding call without changing its inputs.
 
     return _log_eval_bm_metrics(context, rng, projection)
 
 
+def _obl_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[str]]:
+    """Derive the existing OBL level, name, and ordered tags.
+
+    Args:
+        config: Resolved training configuration.
+        num_agents: Existing player-count label used in filenames.
+
+    Returns:
+        The historical run name and its ordered tags.
+    """
+    # Read the existing checkpoint level before appending the configured OBL tags.
+    tags: list[str] = []
+    if config["BELIEF_MODEL_FOLDER"] is False:
+        level = "1"
+        tags += ["L1", "CountBM"]
+    else:
+        filenames = sorted(
+            name
+            for name in os.listdir(config["BELIEF_MODEL_FOLDER"])
+            if name.endswith(".safetensors")
+        )
+        level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)) + 1)
+        tags.append(f"L{level}")
+    run_name = f"OBL{level}_{num_agents}_L{level}"
+    tags += ["OBL", num_agents, f"L{level}"]
+    if config.get("CONV_AWARE_BELIEF_MODEL", False):
+        run_name += "_CONV_AWARE_BM"
+        tags.append("CONV_AWARE_BM_")
+    if config["CRITIC_CENTRALIZED"]:
+        run_name += "_CENTRAL"
+        tags.append("CENTRAL")
+    else:
+        run_name += "_LOCAL"
+        tags.append("LOCAL")
+    if config.get("CONV_BELIEF_INJECTION", False):
+        run_name += "_BELIEF_INJECTION"
+        tags.append("_BELIEF_INJECTION")
+    return run_name, tags
+
+
+def _belief_run_name_and_tags(config: Any, num_agents: str) -> tuple[str, list[str]]:
+    """Derive the existing belief-training name and ordered tags.
+
+    Args:
+        config: Resolved training configuration.
+        num_agents: Existing player-count label used in filenames.
+
+    Returns:
+        The historical run name and its ordered tags.
+    """
+    # Keep checkpoint-derived levels and policy-injection labels in their original order.
+    tags: list[str] = []
+    run_name = f"BM_{num_agents}"
+    tags += ["BM", num_agents]
+    if config["ACTOR_CRITIC_FOLDER"] is False:
+        run_name += "_L0"
+        tags.append("L0")
+    else:
+        filenames = sorted(
+            name
+            for name in os.listdir(config["ACTOR_CRITIC_FOLDER"])
+            if name.endswith(".safetensors")
+        )
+        level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)))
+        run_name += f"_L{level}"
+        tags.append(f"L{level}")
+    injection = config.get("CONV_PI_INJECTION", False)
+    injection = [injection] if isinstance(injection, str) else injection
+    active = {
+        value for value in injection if value and str(value).strip().upper() != "NONE"
+    }
+    if len(active) == 1:
+        (mask_type,) = active
+        run_name += f"_{mask_type}_PI_INJECTION"
+        tags.append(f"{mask_type}_PI_INJECTION")
+    elif active:
+        run_name += "_MIXED_PI_INJECTION"
+        tags.append("MIXED_PI_INJECTION")
+    return run_name, tags
+
+
 def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
-    """Derive the historical run name and tags from a training config."""
+    """Derive the historical run name and tags from a training config.
+
+    Args:
+        config: Resolved training configuration.
+    """
+
+    # Choose the historical workflow label, then append reward-mixing tags in order.
 
     run_name = ""
     tags: list[str] = []
     num_agents = f"{config['ENV_KWARGS']['num_agents']}P"
     if config["TRAIN_POLICY"]:
         if config["OBL"]:
-            if config["BELIEF_MODEL_FOLDER"] is False:
-                level = "1"
-                tags += ["L1", "CountBM"]
-            else:
-                filenames = sorted(
-                    name
-                    for name in os.listdir(config["BELIEF_MODEL_FOLDER"])
-                    if name.endswith(".safetensors")
-                )
-                level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)) + 1)
-                tags.append(f"L{level}")
-            run_name = f"OBL{level}_{num_agents}_L{level}"
-            tags += ["OBL", num_agents, f"L{level}"]
-            if config.get("CONV_AWARE_BELIEF_MODEL", False):
-                run_name += "_CONV_AWARE_BM"
-                tags.append("CONV_AWARE_BM_")
-            if config["CRITIC_CENTRALIZED"]:
-                run_name += "_CENTRAL"
-                tags.append("CENTRAL")
-            else:
-                run_name += "_LOCAL"
-                tags.append("LOCAL")
-            if config.get("CONV_BELIEF_INJECTION", False):
-                run_name += "_BELIEF_INJECTION"
-                tags.append("_BELIEF_INJECTION")
+            run_name, tags = _obl_run_name_and_tags(config, num_agents)
         elif config["CRITIC_CENTRALIZED"]:
             run_name = f"MAPPO_{num_agents}"
             tags += ["MAPPO", num_agents]
@@ -103,39 +185,18 @@ def _get_run_name_and_tags(config: Any) -> tuple[str, list[str]]:
             run_name += "_R_MIX"
             tags.append("R_MIX")
     elif config["TRAIN_BELIEF_MODEL"]:
-        run_name = f"BM_{num_agents}"
-        tags += ["BM", num_agents]
-        if config["ACTOR_CRITIC_FOLDER"] is False:
-            run_name += "_L0"
-            tags.append("L0")
-        else:
-            filenames = sorted(
-                name
-                for name in os.listdir(config["ACTOR_CRITIC_FOLDER"])
-                if name.endswith(".safetensors")
-            )
-            level = str(int(re.search(r"L(\d+)", filenames[0]).group(1)))
-            run_name += f"_L{level}"
-            tags.append(f"L{level}")
-        injection = config.get("CONV_PI_INJECTION", False)
-        injection = [injection] if isinstance(injection, str) else injection
-        active = {
-            value
-            for value in injection
-            if value and str(value).strip().upper() != "NONE"
-        }
-        if len(active) == 1:
-            (mask_type,) = active
-            run_name += f"_{mask_type}_PI_INJECTION"
-            tags.append(f"{mask_type}_PI_INJECTION")
-        elif active:
-            run_name += "_MIXED_PI_INJECTION"
-            tags.append("MIXED_PI_INJECTION")
+        run_name, tags = _belief_run_name_and_tags(config, num_agents)
     return run_name, tags
 
 
 def single_run(config: Any) -> None:
-    """Run one configured training experiment."""
+    """Run one configured training experiment.
+
+    Args:
+        config: Resolved training configuration.
+    """
+
+    # Resolve one seed and run name before opening the tracking run and training.
 
     seed = config["SEED"] if config["SEED"] is not False else np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
@@ -154,7 +215,13 @@ def single_run(config: Any) -> None:
 
 
 def tune(default_config: Any) -> None:
-    """Run the historical action-masking coefficient sweep."""
+    """Run the historical action-masking coefficient sweep.
+
+    Args:
+        default_config: Base configuration copied for each sweep point.
+    """
+
+    # Retain the existing sweep configuration and copy it for every requested point.
 
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
@@ -169,6 +236,8 @@ def tune(default_config: Any) -> None:
 
     def objective() -> None:
         """Run one sweep point supplied by Weights & Biases."""
+
+        # Read the sweep point into an independent copy before starting its training.
 
         wandb.init(project="multi-sweeps")
         config = copy.deepcopy(default_config)
@@ -201,14 +270,14 @@ def tune(default_config: Any) -> None:
         },
     }
     wandb.login()
-    sweep_id = wandb.sweep(
-        sweep_config, entity="shshnkreddy", project="multi-sweeps"
-    )
+    sweep_id = wandb.sweep(sweep_config, entity="shshnkreddy", project="multi-sweeps")
     wandb.agent(sweep_id, objective)
 
 
 def parse_args() -> argparse.Namespace:
     """Parse the training configuration source."""
+
+    # Accept the existing experiment name or a caller-supplied frozen configuration.
 
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -230,6 +299,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     """Load a resolved configuration and start training or tuning."""
+
+    # Read the selected configuration source before dispatching the existing run mode.
 
     args = parse_args()
     if args.config_file is not None:

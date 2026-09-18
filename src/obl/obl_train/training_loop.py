@@ -25,7 +25,15 @@ from .utils import save_model_checkpoint
 def _save_checkpoints(
     context: TrainingContext, index: int, projection: DeviceProjection
 ) -> None:
-    """Save policy and/or belief state at configured outer-loop boundaries."""
+    """Save policy and/or belief state at configured outer-loop boundaries.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        index: Zero-based outer-update index.
+        projection: Network states and per-device parameters prepared for host use.
+    """
+
+    # Check the save boundary before projecting and writing each device’s state.
 
     final = index == context.config["NUM_OUTER_UPDATES"] - 1
     if context.config["CHECKPOINTS"] is False and not final:
@@ -68,7 +76,18 @@ def _outer_update(
     pmapped_update: Any,
     last_call_time: float,
 ) -> tuple[jax.Array, Any, float]:
-    """Run one host outer update, evaluation, checkpoint, and progress report."""
+    """Run one host outer update, evaluation, checkpoint, and progress report.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        index: Zero-based outer-update index.
+        rng: Random key owned by this operation.
+        update_states: Pmapped runner states and completed update counters.
+        pmapped_update: Existing device-mapped inner update function.
+        last_call_time: Time recorded after the previous outer update.
+    """
+
+    # Finish device updates before projecting state and recording host-side outputs.
 
     print("\nOuter Update Step:", index + 1)
     started = time.time()
@@ -98,11 +117,20 @@ def _outer_update(
 
 
 def run_training(context: TrainingContext, rng: jax.Array) -> dict[str, Any]:
-    """Initialize and execute the complete pmapped host training loop."""
+    """Initialize and execute the complete pmapped host training loop.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        rng: Random key owned by this operation.
+    """
+
+    # Split initialization keys before binding and running the configured update sequence.
 
     rng, init_key = jax.random.split(rng)
     init_keys = jax.random.split(init_key, context.config["NUM_GPUS"])
-    initialize = jax.pmap(partial(initialize_update_state, context), axis_name="devices")
+    initialize = jax.pmap(
+        partial(initialize_update_state, context), axis_name="devices"
+    )
     update_states = initialize(
         init_keys, context.actor_critic_params, context.belief_model_params
     )

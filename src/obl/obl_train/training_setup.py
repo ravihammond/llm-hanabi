@@ -14,7 +14,7 @@ from flax.training.train_state import TrainState
 from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
-from llm_hanabi.game_seed import (
+from rl.game_seed import (
     key_from_game_seed,
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
@@ -38,7 +38,13 @@ from .wrappers import ConventionRewardLogWrapper
 def _configure_environment(
     config: Any,
 ) -> tuple[Any, bool, Any, Any, str, tuple[str, ...]]:
-    """Create one raw or legacy-wrapped environment and its semantic owner."""
+    """Create one raw or legacy-wrapped environment and its semantic owner.
+
+    Args:
+        config: Mutable training configuration normalized during setup.
+    """
+
+    # Choose the semantic owner before wrapping environment rewards and logging.
 
     h_group_route = config.get("VERIFIER_TYPE") == "h-group"
     shaping_mode = reward_shaping_mode(config)
@@ -72,7 +78,14 @@ def _configure_environment(
 
 
 def _expand_legacy_masks(config: Any, count: int) -> None:
-    """Normalize scalar legacy action-mask configuration to convention width."""
+    """Normalize scalar legacy action-mask configuration to convention width.
+
+    Args:
+        config: Mutable training configuration normalized during setup.
+        count: Number of configured convention providers.
+    """
+
+    # Expand disabled or shared settings to match the configured convention count.
 
     for field in ("CONV_ACTION_LOSS_MASKS", "CONV_PI_INJECTION"):
         value = config[field]
@@ -83,7 +96,14 @@ def _expand_legacy_masks(config: Any, count: int) -> None:
 
 
 def _configure_training_flags(config: Any, env: Any) -> None:
-    """Resolve model-mode flags and derived static training dimensions."""
+    """Resolve model-mode flags and derived static training dimensions.
+
+    Args:
+        config: Mutable training configuration normalized during setup.
+        env: Configured environment exposing player and action dimensions.
+    """
+
+    # Resolve model mode first, then derive rollout and update dimensions.
 
     if config["TRAIN_BELIEF_MODEL"]:
         if config["TRAIN_POLICY"] is not False:
@@ -120,11 +140,21 @@ def _configure_training_flags(config: Any, env: Any) -> None:
 
 
 def _stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> Any:
-    """Load and stack one model checkpoint per device, or return dummy zeros."""
+    """Load and stack one model checkpoint per device, or return dummy zeros.
+
+    Args:
+        folder: Checkpoint directory, or False to initialize model parameters.
+        num_devices: Number of device-specific checkpoints to stack.
+        actor: Whether actor parameters need the outer Flax params collection.
+    """
+
+    # Read checkpoint files in sorted order and stack only the requested device count.
 
     if folder is False:
         return jnp.zeros(num_devices)
-    filenames = sorted(name for name in os.listdir(folder) if name.endswith(".safetensors"))
+    filenames = sorted(
+        name for name in os.listdir(folder) if name.endswith(".safetensors")
+    )
     parameters = []
     for filename in filenames:
         raw = unflatten_dict(load_file(os.path.join(folder, filename)), sep=",")
@@ -139,7 +169,15 @@ def _stack_checkpoints(folder: str | bool, num_devices: int, *, actor: bool) -> 
 def build_training_context(
     config: Any, run_name: str, wandb_run_name: str
 ) -> TrainingContext:
-    """Build the static owner shared by initialization, updates, and host loop."""
+    """Build the static owner shared by initialization, updates, and host loop.
+
+    Args:
+        config: Mutable training configuration normalized during setup.
+        run_name: Stable experiment name used for output paths.
+        wandb_run_name: Tracking-service run name associated with this context.
+    """
+
+    # Configure the environment before binding its production step and checkpoint inputs.
 
     env, route, runtime, verifier, shaping, legacy = _configure_environment(config)
     _configure_training_flags(config, env)
@@ -174,7 +212,14 @@ def build_training_context(
 
 
 def _linear_schedule(context: TrainingContext, count: jax.Array) -> jax.Array:
-    """Return the configured linearly decayed learning rate."""
+    """Return the configured linearly decayed learning rate.
+
+    Args:
+        context: Static environment, networks, and normalized training configuration.
+        count: Number of optimizer steps completed.
+    """
+
+    # Convert optimizer steps to completed epochs before applying linear decay.
 
     config = context.config
     steps = config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"]
@@ -184,7 +229,15 @@ def _linear_schedule(context: TrainingContext, count: jax.Array) -> jax.Array:
 def _actor_state(
     context: TrainingContext, rng: jax.Array, loaded_params: Any
 ) -> tuple[TrainState, jax.Array]:
-    """Initialize one actor-critic network and optimizer."""
+    """Initialize one actor-critic network and optimizer.
+
+    Args:
+        context: Static environment, networks, and normalized training configuration.
+        rng: Random key used for network initialization.
+        loaded_params: Checkpoint parameters for this device when loading is enabled.
+    """
+
+    # Build the policy, initialize or load parameters, then attach its optimizer.
 
     config, env = context.config, context.env
     network = ActorCritic(env.action_space(env.agents[0]).n, config=config)
@@ -195,12 +248,21 @@ def _actor_state(
         rng, init_key = jax.random.split(rng)
         inputs = (
             jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),
-            jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)),
+            jnp.zeros(
+                (
+                    1,
+                    config["NUM_ACTORS"],
+                    env.hand_size * env.num_colors * env.num_ranks,
+                )
+            ),
             jnp.zeros((1, config["NUM_ACTORS"])),
             jnp.zeros((1, config["NUM_ACTORS"], env.action_space(env.agents[0]).n)),
         )
         hidden = ActorCritic.initialize_hidden_state(
-            config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+            config["RNN"],
+            config["NUM_RNN_LAYERS"],
+            config["NUM_ACTORS"],
+            config["LAYER_WIDTH"],
         )
         params = network.init(init_key, hidden, inputs)
     else:
@@ -218,7 +280,15 @@ def _actor_state(
 def _belief_state(
     context: TrainingContext, rng: jax.Array, loaded_params: Any
 ) -> tuple[TrainState, jax.Array]:
-    """Initialize one belief model and optimizer."""
+    """Initialize one belief model and optimizer.
+
+    Args:
+        context: Static environment, networks, and normalized training configuration.
+        rng: Random key used for network initialization.
+        loaded_params: Checkpoint parameters for this device when loading is enabled.
+    """
+
+    # Build the belief model, initialize or load parameters, then attach its optimizer.
 
     config, env = context.config, context.env
     model = BeliefModel(
@@ -237,9 +307,17 @@ def _belief_state(
         inputs = (
             jnp.zeros((1, config["NUM_ACTORS"], *shape)),
             jnp.zeros((1, config["NUM_ACTORS"])),
-            jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)),
+            jnp.zeros(
+                (
+                    1,
+                    config["NUM_ACTORS"],
+                    env.hand_size * env.num_colors * env.num_ranks,
+                )
+            ),
             jnp.zeros((1, config["NUM_ACTORS"], env.num_colors * env.num_ranks)),
-            jnp.zeros((1, config["NUM_ACTORS"], env.hand_size, env.num_colors * env.num_ranks)),
+            jnp.zeros(
+                (1, config["NUM_ACTORS"], env.hand_size, env.num_colors * env.num_ranks)
+            ),
         )
         hidden = LSTMEncoder.initialize_hidden_state(
             config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
@@ -264,7 +342,16 @@ def initialize_update_state(
     actor_critic_params: Any,
     belief_model_params: Any,
 ) -> tuple[Any, int]:
-    """Initialize network, authority, HSM, controller, and recurrent state."""
+    """Initialize network, authority, HSM, controller, and recurrent state.
+
+    Args:
+        context: Static environment, networks, and normalized training configuration.
+        rng: Random key used for network initialization.
+        actor_critic_params: Actor-critic checkpoint parameters for this device.
+        belief_model_params: Belief-model checkpoint parameters for this device.
+    """
+
+    # Initialize networks before seeded authority reset and the recurrent runner carry.
 
     config, env = context.config, context.env
     train_state, rng = _actor_state(context, rng, actor_critic_params)
@@ -281,7 +368,10 @@ def initialize_update_state(
             hsm_state=context.h_group_runtime.initialize(env_state.env_state),
         )
     actor_hidden = ActorCritic.initialize_hidden_state(
-        config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+        config["RNN"],
+        config["NUM_RNN_LAYERS"],
+        config["NUM_ACTORS"],
+        config["LAYER_WIDTH"],
     )
     belief_hidden = LSTMEncoder.initialize_hidden_state(
         config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]

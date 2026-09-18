@@ -28,7 +28,14 @@ class DeviceProjection(NamedTuple):
 
 
 def project_devices(context: TrainingContext, update_states: Any) -> DeviceProjection:
-    """Move pmapped state to one device and expose per-seed parameters."""
+    """Move pmapped state to one device and expose per-seed parameters.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        update_states: Pmapped runner states and completed update counters.
+    """
+
+    # Place the state on the selected device before selecting each policy’s parameters.
 
     state = jax.tree.map(
         lambda value: jax.device_put(value, jax.devices()[0]), update_states
@@ -50,7 +57,19 @@ def _record_action_diagnostics(
     action_matrices: Any,
     document: dict[str, Any],
 ) -> None:
-    """Record all-convention score, knowledge, action, and XP diagnostics."""
+    """Record all-convention score, knowledge, action, and XP diagnostics.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        name: Display label for this evaluation coordinate.
+        scores: Self-play evaluation scores for each device.
+        xp_scores: Cross-play evaluation score matrix.
+        knowledge: Evaluation card-knowledge metrics grouped by clue information.
+        action_matrices: Per-device action-count matrices used for plots.
+        document: Host metric mapping extended by this evaluation.
+    """
+
+    # Record aggregate scores before per-device knowledge metrics and plots.
 
     document.update(
         {
@@ -78,7 +97,18 @@ def _record_policy_evaluation(
     projection: DeviceProjection,
     document: dict[str, Any],
 ) -> None:
-    """Evaluate one convention coordinate and add its host metrics."""
+    """Evaluate one convention coordinate and add its host metrics.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        rng: Random key owned by this operation.
+        convention_index: Selected legacy convention coordinate, or -1 for all actions.
+        name: Display label for this evaluation coordinate.
+        projection: Network states and per-device parameters prepared for host use.
+        document: Host metric mapping extended by this evaluation.
+    """
+
+    # Run the existing cross-play evaluator before recording coordinate-specific results.
 
     started = time.time()
     results = get_cross_play_scores(
@@ -109,7 +139,16 @@ def log_eval_policy_metrics(
     projection: DeviceProjection,
     document: dict[str, Any],
 ) -> jax.Array:
-    """Run configured legacy coordinates and the all-action evaluation."""
+    """Run configured legacy coordinates and the all-action evaluation.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        rng: Random key owned by this operation.
+        projection: Network states and per-device parameters prepared for host use.
+        document: Host metric mapping extended by this evaluation.
+    """
+
+    # Split each evaluation key in order, finishing with the all-action coordinate.
 
     if not context.h_group_route:
         for index, name in enumerate(context.config["CONVENTIONS_STR"]):
@@ -118,9 +157,7 @@ def log_eval_policy_metrics(
                 context, evaluation_key, index, name, projection, document
             )
     rng, evaluation_key = jax.random.split(rng)
-    _record_policy_evaluation(
-        context, evaluation_key, -1, "All", projection, document
-    )
+    _record_policy_evaluation(context, evaluation_key, -1, "All", projection, document)
     return rng
 
 
@@ -129,7 +166,15 @@ def log_eval_bm_metrics(
     rng: jax.Array,
     projection: DeviceProjection,
 ) -> jax.Array:
-    """Evaluate every configured legacy belief-model convention coordinate."""
+    """Evaluate every configured legacy belief-model convention coordinate.
+
+    Args:
+        context: Static training dependencies and normalized configuration.
+        rng: Random key owned by this operation.
+        projection: Network states and per-device parameters prepared for host use.
+    """
+
+    # Preserve key progression and configuration copies before recording device results.
 
     for index, name in enumerate(context.config["CONVENTIONS_STR"]):
         rng, _ = jax.random.split(rng)

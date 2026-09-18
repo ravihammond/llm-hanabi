@@ -38,6 +38,13 @@ train = importlib.import_module("train")
 
 
 def _compose_constrained_ippo_config(**overrides):
+    """Compose the existing constrained IPPO experiment through Hydra.
+
+    Args:
+        **overrides: Configuration fields changed by the current scenario.
+    """
+
+    # Clear prior Hydra state before applying the requested experiment overrides.
     GlobalHydra.instance().clear()
     hydra_overrides = [f"{key}={value}" for key, value in overrides.items()]
     with initialize_config_dir(
@@ -52,6 +59,13 @@ def _compose_constrained_ippo_config(**overrides):
 
 
 def _compose_tiny_training_config(**overrides):
+    """Bound the production configuration to one small training update.
+
+    Args:
+        **overrides: Configuration fields changed by the current scenario.
+    """
+
+    # Keep the production settings while reducing rollout and network sizes for the smoke check.
     config = _compose_constrained_ippo_config(
         NUM_ENVS=1,
         NUM_STEPS=3,
@@ -82,6 +96,13 @@ def _compose_tiny_training_config(**overrides):
 
 
 def _build_logged_env(config):
+    """Build the existing convention reward and logging wrappers.
+
+    Args:
+        config: Composed training configuration for this scenario.
+    """
+
+    # Construct the verifier before wrapping the environment and its reward logs.
     verifier, _ = get_verifier(config)
     env = BaseConventionRewardWrapper(
         env=jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"]),
@@ -94,11 +115,27 @@ def _build_logged_env(config):
 
 
 def _acting_agent_index(hanabi_state) -> int:
+    """Translate the acting seat into the environment’s agent index.
+
+    Args:
+        hanabi_state: Underlying physical Hanabi state before the action.
+    """
+
+    # Read the physical acting seat before applying the state’s seat order.
     acting_seat = int(jnp.nonzero(hanabi_state.cur_player_idx, size=1)[0][0])
     return int(hanabi_state.seat_order[acting_seat])
 
 
 def _actions_for_acting_agent(env, acting_agent: int, action: int):
+    """Assign the selected action and idle actions to the agent mapping.
+
+    Args:
+        env: Wrapped Hanabi environment.
+        acting_agent: Index of the agent that acts on this turn.
+        action: Action ID assigned to the acting agent.
+    """
+
+    # Keep agent order while replacing only the acting agent’s idle action.
     return {
         agent: jnp.asarray(action if idx == acting_agent else 20)
         for idx, agent in enumerate(env.agents)
@@ -106,10 +143,15 @@ def _actions_for_acting_agent(env, acting_agent: int, action: int):
 
 
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
-def test_tiny_h_group_training_completes_one_update(
-    num_players, monkeypatch
-) -> None:
-    """Every topology reaches rollout, RCPO update, and actor optimization."""
+def test_tiny_h_group_training_completes_one_update(num_players, monkeypatch) -> None:
+    """Every topology reaches rollout, RCPO update, and actor optimization.
+
+    Args:
+        num_players: Player topology selected by the parametrized scenario.
+        monkeypatch: Pytest fixture for scoped replacement of external effects.
+    """
+
+    # Run the bounded HSM configuration and inspect the completed optimizer update.
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     config["ENV_KWARGS"] = {"num_agents": num_players}
@@ -137,10 +179,15 @@ def test_tiny_h_group_training_completes_one_update(
     assert "update_states" in out
 
 
-def test_h_group_training_runs_only_raw_score_evaluation(
-    monkeypatch, capsys
-) -> None:
-    """HSM training schedules one raw score pass without convention metrics."""
+def test_h_group_training_runs_only_raw_score_evaluation(monkeypatch, capsys) -> None:
+    """HSM training schedules one raw score pass without convention metrics.
+
+    Args:
+        monkeypatch: Pytest fixture for scoped replacement of external effects.
+        capsys: Pytest fixture that captures the emitted evaluation report.
+    """
+
+    # Exercise HSM evaluation scheduling and check the emitted raw-score report.
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     config["XP_LOGGING"] = True
@@ -175,17 +222,19 @@ def test_h_group_training_runs_only_raw_score_evaluation(
 
     output = capsys.readouterr().out
     assert output.count("[eval] Joint policies") == 1
-    assert not any(
-        "FracConvention" in key
-        for values in logged
-        for key in values
-    )
+    assert not any("FracConvention" in key for values in logged for key in values)
 
 
 def test_h_group_belief_training_does_not_schedule_belief_evaluation(
     monkeypatch,
 ) -> None:
-    """HSM belief training omits the unsupported convention-evaluation job."""
+    """HSM belief training omits the unsupported convention-evaluation job.
+
+    Args:
+        monkeypatch: Pytest fixture for scoped replacement of external effects.
+    """
+
+    # Guard the legacy belief callback and check the existing HSM scheduling branch.
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
     for field in (
@@ -210,7 +259,15 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
             "DEBUG": True,
         }
     )
+
     def reject_belief_evaluation(*args, **kwargs):
+        """Fail if the scheduling scenario invokes belief evaluation.
+
+        Args:
+            **kwargs: Arguments forwarded by the observed production call.
+        """
+
+        # Raise immediately so an unexpected legacy callback cannot pass silently.
         raise AssertionError("HSM training scheduled belief-model evaluation")
 
     monkeypatch.setattr(
@@ -229,6 +286,9 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
 
 
 def test_constrained_high_entropy_ippo_config_composes_and_validates() -> None:
+    """Verify that constrained high entropy ippo config composes and validates."""
+
+    # Compose the production experiment before checking its resolved training settings.
     config = _compose_constrained_ippo_config()
 
     validate_adaptive_constraint_config(config)
@@ -255,6 +315,13 @@ def test_constrained_high_entropy_ippo_config_composes_and_validates() -> None:
 def test_constrained_high_entropy_ippo_config_selects_supported_controllers(
     controller,
 ) -> None:
+    """Verify that constrained high entropy ippo config selects supported controllers.
+
+    Args:
+        controller: Controller method selected by the scenario.
+    """
+
+    # Override the controller through Hydra and validate the resulting configuration.
     config = _compose_constrained_ippo_config(CONSTRAINT_CONTROLLER=controller)
 
     validate_adaptive_constraint_config(config)
@@ -263,6 +330,9 @@ def test_constrained_high_entropy_ippo_config_selects_supported_controllers(
 
 
 def test_constrained_config_fixed_lambda_smoke_steps_wrapped_hanabi_env() -> None:
+    """Verify that constrained config fixed lambda smoke steps wrapped hanabi env."""
+
+    # Take a legal action with a fixed multiplier and check each agent’s shaped reward.
     config = _compose_constrained_ippo_config(INITIAL_LAMBDA=2.0)
     env = _build_logged_env(config)
     _, state = env.reset(jax.random.PRNGKey(0))
@@ -286,10 +356,42 @@ def test_constrained_config_fixed_lambda_smoke_steps_wrapped_hanabi_env() -> Non
     assert reward[env.agents[1]] == info["env_reward"][1] - 2.0 * raw_cost
 
 
+def _violating_actions(config, env, hanabi_state, legal_moves, acting_agent):
+    """Select a resolved violation for the existing smoke scenario.
+
+    Args:
+        config: Composed training configuration for this scenario.
+        env: Wrapped Hanabi environment.
+        hanabi_state: Underlying physical Hanabi state before the action.
+        legal_moves: Current legal action masks indexed by agent name.
+        acting_agent: Index of the agent that acts on this turn.
+    """
+
+    # Classify the legal action mask before assigning the chosen violation to the acting agent.
+    violating_action = int(
+        build_resolved_classifier_for_config(config)
+        .classify(
+            hanabi_state,
+            legal_moves[env.agents[acting_agent]],
+            actions=jnp.asarray([10, 20]),
+        )
+        .violating_actions.argmax()
+    )
+    actions = _actions_for_acting_agent(env, acting_agent, violating_action)
+    return actions
+
+
 @pytest.mark.parametrize("controller", ["rcpo", "pid"])
 def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_metrics(
     controller,
 ) -> None:
+    """Verify that constrained config lagrangian controller smoke updates from wrapper metrics.
+
+    Args:
+        controller: Controller method selected by the scenario.
+    """
+
+    # Take a violating action, collect decision metrics, and update the selected controller.
     config = _compose_constrained_ippo_config(
         CONSTRAINT_CONTROLLER=controller,
         INITIAL_LAMBDA=2.0,
@@ -301,16 +403,7 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
     hanabi_state = env_state.env_state.env_state
     legal_moves = env.get_legal_moves(hanabi_state)
     acting_agent = _acting_agent_index(hanabi_state)
-    violating_action = int(
-        build_resolved_classifier_for_config(config)
-        .classify(
-            hanabi_state,
-            legal_moves[env.agents[acting_agent]],
-            actions=jnp.asarray([10, 20]),
-        )
-        .violating_actions.argmax()
-    )
-    actions = _actions_for_acting_agent(env, acting_agent, violating_action)
+    actions = _violating_actions(config, env, hanabi_state, legal_moves, acting_agent)
 
     _, _, reward, _, info = env.step(
         jax.random.PRNGKey(1),
@@ -347,6 +440,20 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
 def _capture_cost_call(
     calls, controller, reward_shape, raw_cost, actor, opportunity, done, advantages
 ) -> None:
+    """Record cost-target inputs and outputs from the compiled update.
+
+    Args:
+        calls: Host-side collection of observed production calls.
+        controller: Controller method selected by the scenario.
+        reward_shape: Shape of the reward advantages passed to the production update.
+        raw_cost: Recorded explicit violation costs.
+        actor: Mask identifying each acting player row.
+        opportunity: Mask identifying resolved convention opportunities.
+        done: Episode completion flags before each recorded transition.
+        advantages: Advantages returned by the observed production calculation.
+    """
+
+    # Copy callback values to host arrays before recording their shapes and controller.
     calls.append(
         {
             "raw_cost": np.asarray(raw_cost),
@@ -365,6 +472,19 @@ def _capture_cost_call(
 def _spy_cost_advantages(
     calls, original, info, pre_transition_done, reward_advantages, config, **kwargs
 ):
+    """Observe the existing cost calculation without replacing its result.
+
+    Args:
+        calls: Host-side collection of observed production calls.
+        original: Original production helper called by the observer.
+        info: Wrapper metrics supplied to the cost calculation.
+        pre_transition_done: Episode completion flags before each transition.
+        reward_advantages: Reward advantages supplied to the actor update.
+        config: Composed training configuration for this scenario.
+        **kwargs: Arguments forwarded by the observed production call.
+    """
+
+    # Call the real cost helper before recording its inputs and computed advantages.
     advantages = original(
         info, pre_transition_done, reward_advantages, config, **kwargs
     )
@@ -388,6 +508,19 @@ def _spy_cost_advantages(
 def _capture_actor_call(
     calls, controller, rewards, mask, costs, multiplier, advantages
 ) -> None:
+    """Record actor-objective inputs and outputs from the compiled update.
+
+    Args:
+        calls: Host-side collection of observed production calls.
+        controller: Controller method selected by the scenario.
+        rewards: Recorded reward advantages.
+        mask: Mask selecting acting player rows for the actor objective.
+        costs: Cost advantages supplied to the actor update.
+        multiplier: Controller multiplier applied to the cost advantages.
+        advantages: Advantages returned by the observed production calculation.
+    """
+
+    # Copy callback values to host arrays so the completed actor calculation can be checked.
     calls.append(
         {
             "reward_advantages": np.asarray(rewards),
@@ -403,18 +536,35 @@ def _capture_actor_call(
     )
 
 
-def _spy_actor_advantages(
-    calls, original, rewards, mask, costs, multiplier, config
-):
+def _spy_actor_advantages(calls, original, rewards, mask, costs, multiplier, config):
+    """Observe the existing actor calculation without replacing its result.
+
+    Args:
+        calls: Host-side collection of observed production calls.
+        original: Original production helper called by the observer.
+        rewards: Recorded reward advantages.
+        mask: Mask selecting acting player rows for the actor objective.
+        costs: Cost advantages supplied to the actor update.
+        multiplier: Controller multiplier applied to the cost advantages.
+        config: Composed training configuration for this scenario.
+    """
+
+    # Call the real actor helper before recording reward, cost, and multiplier inputs.
     advantages = original(rewards, mask, costs, multiplier, config)
-    callback = partial(
-        _capture_actor_call, calls, config["CONSTRAINT_CONTROLLER"]
-    )
+    callback = partial(_capture_actor_call, calls, config["CONSTRAINT_CONTROLLER"])
     jax.debug.callback(callback, rewards, mask, costs, multiplier, advantages)
     return advantages
 
 
 def _expected_constraint_facts(config, cost_call):
+    """Derive the existing expected decision totals from recorded rollout values.
+
+    Args:
+        config: Composed training configuration for this scenario.
+        cost_call: Recorded inputs and outputs of the production cost helper.
+    """
+
+    # Exclude finished and non-acting rows before computing the configured objective.
     raw_cost = cost_call["raw_cost"]
     actor = cost_call["is_acting_player"].astype(bool)
     done = cost_call["pre_transition_done"].astype(bool)
@@ -436,6 +586,21 @@ def _expected_constraint_facts(config, cost_call):
 def _assert_controller_result(
     controller, config, state, metric, cost_call, raw_cost, done, adaptive, selected
 ) -> None:
+    """Check controller feedback against the recorded rollout costs.
+
+    Args:
+        controller: Controller method selected by the scenario.
+        config: Composed training configuration for this scenario.
+        state: Controller state returned by the completed update.
+        metric: Numerical metrics emitted by the completed training update.
+        cost_call: Recorded inputs and outputs of the production cost helper.
+        raw_cost: Recorded explicit violation costs.
+        done: Episode completion flags before each recorded transition.
+        adaptive: Normalized adaptive controller settings.
+        selected: Expected selected constraint objective.
+    """
+
+    # Reconstruct the cost targets before checking fixed or adaptive multiplier behavior.
     _, expected_costs = compute_cost_returns_and_advantages(
         jnp.asarray(raw_cost),
         jnp.asarray(done),
@@ -451,7 +616,9 @@ def _assert_controller_result(
     assert bool(state.has_prev_j)
     assert metric["lambda_before_update"] == pytest.approx(0.5)
     error = selected - 1.0
-    gain = adaptive.rcpo_lr if controller == "rcpo" else adaptive.pid_kp + adaptive.pid_ki
+    gain = (
+        adaptive.rcpo_lr if controller == "rcpo" else adaptive.pid_kp + adaptive.pid_ki
+    )
     expected = np.clip(0.5 + gain * error, 0.0, adaptive.max_lambda)
     assert metric["lambda_clamped_after_update"] == pytest.approx(expected)
     assert state.lagrange_multiplier == pytest.approx(expected)
@@ -460,6 +627,19 @@ def _assert_controller_result(
 def _assert_training_result(
     controller, config, state, metric, cost_call, actor_call, original_actor
 ) -> None:
+    """Check the recorded rollout, controller, and actor results together.
+
+    Args:
+        controller: Controller method selected by the scenario.
+        config: Composed training configuration for this scenario.
+        state: Controller state returned by the completed update.
+        metric: Numerical metrics emitted by the completed training update.
+        cost_call: Recorded inputs and outputs of the production cost helper.
+        actor_call: Recorded inputs and outputs of the production actor helper.
+        original_actor: Original actor helper used to check recorded inputs.
+    """
+
+    # Check decision counts before comparing controller feedback and the actor objective.
     raw_cost, done, active, totals, adaptive, selected = _expected_constraint_facts(
         config, cost_call
     )
@@ -467,15 +647,23 @@ def _assert_training_result(
     assert cost_call["pre_transition_done_shape"] == (3, 2)
     assert actor_call["cost_advantage_shape"] == (3, 2)
     assert totals[0] < float((~done).sum())
-    assert tuple(metric[key] for key in ("constraint_T", "constraint_O", "constraint_V")) == pytest.approx(totals)
+    assert tuple(
+        metric[key] for key in ("constraint_T", "constraint_O", "constraint_V")
+    ) == pytest.approx(totals)
     assert bool(done.any()) and not bool((active & done).any())
     _assert_controller_result(
         controller, config, state, metric, cost_call, raw_cost, done, adaptive, selected
     )
     expected_actor = original_actor(
-        *(jnp.asarray(actor_call[key]) for key in (
-            "reward_advantages", "actor_mask", "cost_advantages", "lagrange_multiplier"
-        )),
+        *(
+            jnp.asarray(actor_call[key])
+            for key in (
+                "reward_advantages",
+                "actor_mask",
+                "cost_advantages",
+                "lagrange_multiplier",
+            )
+        ),
         config,
     )
     assert np.allclose(actor_call["actor_advantages"], np.asarray(expected_actor))
@@ -490,6 +678,14 @@ def _assert_training_result(
 def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
     controller, monkeypatch
 ) -> None:
+    """Verify that tiny real training update smokes adaptive rollout to actor loss.
+
+    Args:
+        controller: Controller method selected by the scenario.
+        monkeypatch: Pytest fixture for scoped replacement of external effects.
+    """
+
+    # Record the bounded rollout and actor update before checking controller feedback.
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER=controller)
     cost_calls, actor_calls, metrics = [], [], []
     original_cost = training_update.compute_training_cost_advantages
@@ -505,7 +701,11 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
         partial(_spy_actor_advantages, actor_calls, original_actor),
     )
     monkeypatch.setattr(training_update, "log_convention_metrics", lambda *args: None)
-    monkeypatch.setattr(training_update, "log_global_metrics", lambda value, *args: metrics.append(value))
+    monkeypatch.setattr(
+        training_update,
+        "log_global_metrics",
+        lambda value, *args: metrics.append(value),
+    )
     monkeypatch.setattr(training_loop, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
     with jax.disable_jit(False):

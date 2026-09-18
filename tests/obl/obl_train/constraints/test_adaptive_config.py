@@ -32,10 +32,22 @@ ippo_hdr = importlib.import_module("ippo_hdr")
 
 
 def test_adaptive_constraint_controller_code_lives_in_constraints_package() -> None:
-    assert canonical_adaptive.update_controller_state.__module__ == "constraints.adaptive"
+    """Verify that adaptive constraint controller code lives in constraints package."""
+
+    # Check the public controller function keeps its canonical module owner.
+    assert (
+        canonical_adaptive.update_controller_state.__module__ == "constraints.adaptive"
+    )
 
 
 def _adaptive_config(**overrides):
+    """Build the supported adaptive configuration with explicit overrides.
+
+    Args:
+        **overrides: Configuration fields changed by the current scenario.
+    """
+
+    # Start with the shared adaptive defaults before applying each scenario’s overrides.
     config = {
         "REWARD_SHAPING_MODE": "adaptive_constraint",
         "ENV_KWARGS": {"num_agents": 2},
@@ -52,6 +64,13 @@ def _adaptive_config(**overrides):
 
 
 def _naming_config(**overrides):
+    """Build the minimal configuration used by run-name checks.
+
+    Args:
+        **overrides: Configuration fields changed by the current scenario.
+    """
+
+    # Keep naming inputs independent of environment construction.
     config = {
         "TRAIN_POLICY": True,
         "TRAIN_BELIEF_MODEL": False,
@@ -66,6 +85,13 @@ def _naming_config(**overrides):
 
 
 def _make_train_config(**overrides):
+    """Build the configuration needed to reach wrapper construction.
+
+    Args:
+        **overrides: Configuration fields changed by the current scenario.
+    """
+
+    # Extend the naming defaults with the existing environment and convention settings.
     config = _naming_config(
         CONVENTIONS=["play", "chop"],
         R_MIX=False,
@@ -80,12 +106,18 @@ def _make_train_config(**overrides):
 
 
 def test_builds_resolved_classifier_for_valid_adaptive_config() -> None:
+    """Verify that builds resolved classifier for valid adaptive config."""
+
+    # Build the classifier from a supported configuration before checking its public type.
     classifier = build_resolved_classifier_for_config(_adaptive_config())
 
     assert isinstance(classifier, ResolvedConventionClassifier)
 
 
 def test_adaptive_config_helper_exposes_controller_defaults() -> None:
+    """Verify that adaptive config helper exposes controller defaults."""
+
+    # Read normalized settings and compare each default with the established contract.
     adaptive_config = adaptive_constraint_config(_adaptive_config())
 
     assert adaptive_config.controller == "fixed_lambda"
@@ -99,6 +131,9 @@ def test_adaptive_config_helper_exposes_controller_defaults() -> None:
 
 
 def test_fixed_lambda_controller_state_initializes_and_does_not_update() -> None:
+    """Verify that fixed lambda controller state initializes and does not update."""
+
+    # Initialize the fixed multiplier, submit metrics, and confirm it remains fixed.
     state = init_controller_state(_adaptive_config(INITIAL_LAMBDA=0.75))
 
     assert state.lagrange_multiplier == pytest.approx(0.75)
@@ -123,6 +158,9 @@ def test_fixed_lambda_controller_state_initializes_and_does_not_update() -> None
 
 
 def test_base_config_defines_controller_defaults() -> None:
+    """Verify that base config defines controller defaults."""
+
+    # Load the committed base configuration before checking the controller settings.
     base_config = yaml.safe_load((TRAIN_SRC / "config" / "base.yaml").read_text())
 
     assert base_config["CONSTRAINT_CONTROLLER"] == "fixed_lambda"
@@ -148,9 +186,16 @@ def test_training_run_naming_uses_normalized_legacy_reward_mix(
     r_mix,
     expected_has_tag,
 ) -> None:
-    run_name, tags = training_module._get_run_name_and_tags(
-        _naming_config(R_MIX=r_mix)
-    )
+    """Verify that training run naming uses normalized legacy reward mix.
+
+    Args:
+        training_module: Existing trainer module whose configuration boundary is checked.
+        r_mix: Legacy reward-mix spelling supplied by the parametrized scenario.
+        expected_has_tag: Whether the normalized mix should add a naming tag.
+    """
+
+    # Generate the run name and tags from each supported reward-mix spelling.
+    run_name, tags = training_module._get_run_name_and_tags(_naming_config(R_MIX=r_mix))
 
     assert ("_R_MIX" in run_name) is expected_has_tag
     assert ("R_MIX" in tags) is expected_has_tag
@@ -175,12 +220,29 @@ def test_training_make_train_passes_normalized_reward_mix_to_wrapper(
     r_mix,
     expected,
 ) -> None:
+    """Verify that training make train passes normalized reward mix to wrapper.
+
+    Args:
+        monkeypatch: Pytest fixture for scoped replacement of external effects.
+        training_module: Existing trainer module whose configuration boundary is checked.
+        r_mix: Legacy reward-mix spelling supplied by the parametrized scenario.
+        expected: Expected normalized reward mix.
+    """
+
+    # Stop at wrapper construction to inspect the normalized mix without running training.
     captured = {}
 
     class WrapperConstructed(RuntimeError):
         pass
 
     def capture_wrapper(**kwargs):
+        """Record the reward mix and stop before environment execution.
+
+        Args:
+            **kwargs: Arguments forwarded by the observed production call.
+        """
+
+        # Capture the wrapper argument before raising the local construction sentinel.
         captured["r_mix"] = kwargs["r_mix"]
         raise WrapperConstructed
 
@@ -204,6 +266,9 @@ def test_training_make_train_passes_normalized_reward_mix_to_wrapper(
 
 
 def test_rejects_unknown_reward_shaping_mode() -> None:
+    """Verify that rejects unknown reward shaping mode."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="REWARD_SHAPING_MODE"):
         build_resolved_classifier_for_config(
             _adaptive_config(REWARD_SHAPING_MODE="lagrangian")
@@ -211,6 +276,9 @@ def test_rejects_unknown_reward_shaping_mode() -> None:
 
 
 def test_rejects_unknown_controller_method() -> None:
+    """Verify that rejects unknown controller method."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="CONSTRAINT_CONTROLLER"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONSTRAINT_CONTROLLER="bang_bang")
@@ -218,6 +286,9 @@ def test_rejects_unknown_controller_method() -> None:
 
 
 def test_rcpo_controller_increases_lambda_from_selected_objective_error() -> None:
+    """Verify that rcpo controller increases lambda from selected objective error."""
+
+    # Apply an above-target measurement and check the multiplier and logged update.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25
     )
@@ -242,6 +313,9 @@ def test_rcpo_controller_increases_lambda_from_selected_objective_error() -> Non
 
 
 def test_builds_resolved_classifier_for_rcpo_adaptive_config() -> None:
+    """Verify that builds resolved classifier for rcpo adaptive config."""
+
+    # Select RCPO while retaining the same resolved-classifier interface.
     classifier = build_resolved_classifier_for_config(
         _adaptive_config(CONSTRAINT_CONTROLLER="rcpo")
     )
@@ -260,6 +334,14 @@ def test_rcpo_controller_decreases_or_holds_lambda_from_selected_objective_error
     selected_objective,
     expected_lambda,
 ) -> None:
+    """Verify that rcpo controller decreases or holds lambda from selected objective error.
+
+    Args:
+        selected_objective: Constraint measurement supplied to the controller.
+        expected_lambda: Expected multiplier after the update.
+    """
+
+    # Vary the objective around its target and compare the resulting multiplier.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25
     )
@@ -288,6 +370,16 @@ def test_rcpo_controller_clamps_lambda_to_configured_range(
     expected_raw,
     expected_clamped,
 ) -> None:
+    """Verify that rcpo controller clamps lambda to configured range.
+
+    Args:
+        initial_lambda: Multiplier before the update.
+        selected_objective: Constraint measurement supplied to the controller.
+        expected_raw: Expected multiplier before clamping.
+        expected_clamped: Expected multiplier after clamping.
+    """
+
+    # Drive the raw update past each bound and check both raw and clamped values.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo",
         INITIAL_LAMBDA=initial_lambda,
@@ -310,6 +402,9 @@ def test_rcpo_controller_clamps_lambda_to_configured_range(
 def test_pi_controller_uses_proportional_and_integral_terms_without_derivative() -> (
     None
 ):
+    """Verify that pi controller uses proportional and integral terms without derivative."""
+
+    # Give PI a measurement and verify that the derivative gain contributes nothing.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="pi",
         INITIAL_LAMBDA=0.5,
@@ -340,6 +435,9 @@ def test_pi_controller_uses_proportional_and_integral_terms_without_derivative()
 
 
 def test_pid_controller_first_update_uses_zero_derivative() -> None:
+    """Verify that pid controller first update uses zero derivative."""
+
+    # Start without a previous measurement so the first derivative term must be zero.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="pid",
         INITIAL_LAMBDA=0.0,
@@ -369,6 +467,9 @@ def test_pid_controller_first_update_uses_zero_derivative() -> None:
 def test_pid_controller_later_update_uses_real_previous_measurement_derivative() -> (
     None
 ):
+    """Verify that pid controller later update uses real previous measurement derivative."""
+
+    # Advance the controller twice to expose the measured change in the derivative term.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="pid",
         INITIAL_LAMBDA=0.0,
@@ -398,6 +499,9 @@ def test_pid_controller_later_update_uses_real_previous_measurement_derivative()
 
 
 def test_pid_integral_anti_windup_caps_raw_integral() -> None:
+    """Verify that pid integral anti windup caps raw integral."""
+
+    # Accumulate repeated error and check that the integral stops at its configured cap.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="pi",
         INITIAL_LAMBDA=0.0,
@@ -422,6 +526,9 @@ def test_pid_integral_anti_windup_caps_raw_integral() -> None:
 
 
 def test_pi_controller_keeps_integral_unused_when_integral_gain_is_zero() -> None:
+    """Verify that pi controller keeps integral unused when integral gain is zero."""
+
+    # Disable integral gain and inspect the controller state after an update.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="pi",
         INITIAL_LAMBDA=0.5,
@@ -456,6 +563,17 @@ def test_pi_pid_controllers_clamp_lambda_to_configured_range(
     expected_raw,
     expected_clamped,
 ) -> None:
+    """Verify that pi pid controllers clamp lambda to configured range.
+
+    Args:
+        controller: Controller method selected by the scenario.
+        initial_lambda: Multiplier before the update.
+        selected_objective: Constraint measurement supplied to the controller.
+        expected_raw: Expected multiplier before clamping.
+        expected_clamped: Expected multiplier after clamping.
+    """
+
+    # Exercise both controllers at their limits and compare the reported clamp values.
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER=controller,
         INITIAL_LAMBDA=initial_lambda,
@@ -477,6 +595,9 @@ def test_pi_pid_controllers_clamp_lambda_to_configured_range(
 
 
 def test_rejects_unknown_objective() -> None:
+    """Verify that rejects unknown objective."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="CONSTRAINT_OBJECTIVE"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONSTRAINT_OBJECTIVE="cost")
@@ -484,6 +605,9 @@ def test_rejects_unknown_objective() -> None:
 
 
 def test_rejects_non_2_player_hanabi() -> None:
+    """Verify that rejects non 2 player hanabi."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="2-player"):
         build_resolved_classifier_for_config(
             _adaptive_config(ENV_KWARGS={"num_agents": 3})
@@ -491,6 +615,9 @@ def test_rejects_non_2_player_hanabi() -> None:
 
 
 def test_rejects_prompt_for_adaptive_v1() -> None:
+    """Verify that rejects prompt for adaptive v1."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="prompt"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONVENTIONS=["play", "prompt"])
@@ -498,6 +625,9 @@ def test_rejects_prompt_for_adaptive_v1() -> None:
 
 
 def test_accepts_disabled_legacy_reward_mix_forms() -> None:
+    """Verify that accepts disabled legacy reward mix forms."""
+
+    # Try each disabled spelling before checking that adaptive configuration is accepted.
     assert (
         build_resolved_classifier_for_config(_adaptive_config(R_MIX=False)) is not None
     )
@@ -512,16 +642,25 @@ def test_accepts_disabled_legacy_reward_mix_forms() -> None:
 
 
 def test_rejects_nonzero_legacy_reward_mix() -> None:
+    """Verify that rejects nonzero legacy reward mix."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="R_MIX"):
         build_resolved_classifier_for_config(_adaptive_config(R_MIX=[(0.0, 0.2, 0.0)]))
 
 
 def test_rejects_nonzero_flat_legacy_reward_mix() -> None:
+    """Verify that rejects nonzero flat legacy reward mix."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="R_MIX"):
         build_resolved_classifier_for_config(_adaptive_config(R_MIX=[0.0, 0.0, -0.5]))
 
 
 def test_rejects_policy_convention_injection() -> None:
+    """Verify that rejects policy convention injection."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="CONV_PI_INJECTION"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONV_PI_INJECTION=["IF", "None", "None"])
@@ -529,6 +668,9 @@ def test_rejects_policy_convention_injection() -> None:
 
 
 def test_rejects_convention_action_loss_masks() -> None:
+    """Verify that rejects convention action loss masks."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="CONV_ACTION_LOSS_MASKS"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONV_ACTION_LOSS_MASKS=["None", "state", "None"])
@@ -536,6 +678,9 @@ def test_rejects_convention_action_loss_masks() -> None:
 
 
 def test_rejects_legacy_action_loss_masks_alias() -> None:
+    """Verify that rejects legacy action loss masks alias."""
+
+    # Supply the unsupported setting and check the existing validation error.
     config = _adaptive_config(CONV_ACTION_LOSS_MASKS=False, ACTION_LOSS_MASKS=["state"])
 
     with pytest.raises(ValueError, match="CONV_ACTION_LOSS_MASKS"):
@@ -543,6 +688,9 @@ def test_rejects_legacy_action_loss_masks_alias() -> None:
 
 
 def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
+    """Verify that ippo maxent uses canonical action loss masks key."""
+
+    # Read the committed experiment and check that it uses the supported configuration key.
     ippo_maxent_config = yaml.safe_load(
         (TRAIN_SRC / "config" / "ippo_maxent.yaml").read_text()
     )
@@ -552,6 +700,9 @@ def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
 
 
 def test_ippo_maxent_adaptive_rcpo_config_is_named_experiment() -> None:
+    """Verify that ippo maxent adaptive rcpo config is named experiment."""
+
+    # Read the RCPO experiment and verify its selected controller and shaping mode.
     config = yaml.safe_load(
         (TRAIN_SRC / "config" / "ippo_maxent_adaptive_rcpo.yaml").read_text()
     )
@@ -561,6 +712,9 @@ def test_ippo_maxent_adaptive_rcpo_config_is_named_experiment() -> None:
 
 
 def test_rejects_nonzero_action_masking_coefficient() -> None:
+    """Verify that rejects nonzero action masking coefficient."""
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match="CONV_ACTION_MASKING_COEF"):
         build_resolved_classifier_for_config(
             _adaptive_config(CONV_ACTION_MASKING_COEF=0.1)
@@ -583,89 +737,62 @@ def test_rejects_nonzero_action_masking_coefficient() -> None:
     ],
 )
 def test_rejects_invalid_controller_numeric_config(overrides, message) -> None:
+    """Verify that rejects invalid controller numeric config.
+
+    Args:
+        overrides: Configuration fields changed by the current scenario.
+        message: Configuration field expected in the validation error.
+    """
+
+    # Supply the unsupported setting and check the existing validation error.
     with pytest.raises(ValueError, match=message):
         build_resolved_classifier_for_config(_adaptive_config(**overrides))
 
 
 def test_non_adaptive_mode_does_not_build_classifier() -> None:
+    """Verify that non adaptive mode does not build classifier."""
+
+    # Select legacy reward mixing and confirm no adaptive classifier is constructed.
     config = _adaptive_config(REWARD_SHAPING_MODE="r_mix", R_MIX=[(0.0, 0.2, 0.0)])
 
     assert build_resolved_classifier_for_config(config) is None
 
 
-def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> None:
-    info = {
-        "is_acting_player": jnp.array(
-            [
-                [True, False],
-                [False, True],
-                [True, False],
-            ]
-        ),
-        "raw_explicit_violation_cost": jnp.array(
-            [
-                [1.0, 1.0],
-                [0.0, 0.0],
-                [1.0, 1.0],
-            ]
-        ),
-        "resolved_opportunity": jnp.array(
-            [
-                [True, True],
-                [False, False],
-                [True, True],
-            ]
-        ),
-        "resolved_followed": jnp.array(
-            [
-                [False, False],
-                [False, True],
-                [False, False],
-            ]
-        ),
+def _decision_rows_info():
+    """Build mirrored player metrics with a finished final decision."""
+
+    # Keep the original metric arrays together so acting-row counting is easy to inspect.
+    return {
+        "is_acting_player": jnp.array([[True, False], [False, True], [True, False]]),
+        "raw_explicit_violation_cost": jnp.array([[1.0, 1.0], [0.0, 0.0], [1.0, 1.0]]),
+        "resolved_opportunity": jnp.array([[True, True], [False, False], [True, True]]),
+        "resolved_followed": jnp.array([[False, False], [False, True], [False, False]]),
         "resolved_not_followed": jnp.array(
-            [
-                [False, False],
-                [False, False],
-                [False, False],
-            ]
+            [[False, False], [False, False], [False, False]]
         ),
         "resolved_explicit_violation": jnp.array(
-            [
-                [True, True],
-                [False, False],
-                [True, True],
-            ]
+            [[True, True], [False, False], [True, True]]
         ),
         "resolved_convention_available": jnp.array(
-            [
-                [False, False],
-                [False, False],
-                [True, True],
-            ]
+            [[False, False], [False, False], [True, True]]
         ),
         "resolved_explicit_violation_available": jnp.array(
-            [
-                [True, True],
-                [False, False],
-                [True, True],
-            ]
+            [[True, True], [False, False], [True, True]]
         ),
         "resolved_main_clue_available": jnp.array(
-            [
-                [False, False],
-                [False, False],
-                [True, True],
-            ]
+            [[False, False], [False, False], [True, True]]
         ),
         "resolved_known_trash_available": jnp.array(
-            [
-                [False, False],
-                [False, False],
-                [False, False],
-            ]
+            [[False, False], [False, False], [False, False]]
         ),
     }
+
+
+def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> None:
+    """Verify that decision constraint metrics count acting rows not player rewards."""
+
+    # Include mirrored rewards and a finished row so only live acting decisions contribute.
+    info = _decision_rows_info()
     pre_transition_done = jnp.array(
         [
             [False, False],
@@ -699,6 +826,9 @@ def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> N
 
 
 def test_decision_constraint_metrics_select_configured_objective() -> None:
+    """Verify that decision constraint metrics select configured objective."""
+
+    # Compute the same decision rates and check that the requested objective is selected.
     info = {
         "is_acting_player": jnp.array([[True, False]]),
         "raw_explicit_violation_cost": jnp.array([[1.0, 1.0]]),
@@ -720,6 +850,9 @@ def test_decision_constraint_metrics_select_configured_objective() -> None:
 def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks() -> (
     None
 ):
+    """Verify that cost returns and advantages use raw cost and pre transition done masks."""
+
+    # Place an episode boundary in the trajectory and compare the original cost targets.
     raw_cost = jnp.array(
         [
             [1.0, 1.0],
@@ -750,6 +883,13 @@ def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks(
 def test_actor_advantage_helper_combines_reward_and_cost_for_lagrangian_controllers(
     controller,
 ) -> None:
+    """Verify that actor advantage helper combines reward and cost for lagrangian controllers.
+
+    Args:
+        controller: Controller method selected by the scenario.
+    """
+
+    # Use the selected controller to check whether cost advantages enter the actor objective.
     reward_advantages = jnp.array([[2.0, 4.0]])
     cost_advantages = jnp.array([[1.0, 2.0]])
     fixed_config = _adaptive_config(CONSTRAINT_CONTROLLER="fixed_lambda")

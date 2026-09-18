@@ -7,6 +7,25 @@ fingerprint, including assertions and decorators. Its detached `original/`
 checkout preserves fixtures, support, parameter expressions, and every resource.
 No aggregate expensive-test collection was run.
 
+Ticket 3 split `test_resolved_classifier.py` into the following existing scenario
+families under `tests/obl/obl_train/conventions/`, pending the Ticket 10 namespace
+move. All 63 test definitions and their executable bodies are preserved:
+
+| Current file | Preserved test definitions |
+| --- | ---: |
+| `test_resolved_classifier.py` | 9 |
+| `test_resolved_play.py` | 6 |
+| `test_resolved_good_touch.py` | 11 |
+| `test_resolved_saves.py` | 26 |
+| `test_resolved_discards.py` | 11 |
+
+The original 17 top-level state classes, provider classes, and builder functions
+have one owner, `resolved_support.py`. Their executable ASTs also match the
+baseline; documentation and imports are the only support-location changes.
+There were no fixtures or parametrized cases in this original file. The external
+`ticket3-resolved-test-moves.tsv` records every test's current location. All five
+files passed together as 63 ordinary convention cases; no HSM tests were collected.
+
 ## Tests and support
 
 All files below are accounted for. `move` preserves the cases and fixtures;
@@ -241,6 +260,13 @@ compilation reuse, and timing cases to the profiler. In particular:
   after their consumers are checked again.
 
 ## Resources
+
+Ticket 3 also extracts canonical ordinary-convention helpers into
+`src/obl/obl_train/conventions/card_checks.py` and `save_helpers.py`; these move
+with ordinary RL source in Ticket 10. They do not contain a second HSM.
+The two constraint test files retain all 45 original test definitions,
+parametrization/decorators, and assertions; their new helpers only organize
+existing scenario inputs and action setup. No additional tests are retired.
 
 `resources.sha256.tsv` records 95 starting JSON/binary resource candidates;
 `approved.sha256.tsv` separately records the one approved file, its SHA-256,
