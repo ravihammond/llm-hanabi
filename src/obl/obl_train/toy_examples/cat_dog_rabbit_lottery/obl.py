@@ -1,3 +1,5 @@
+"""Sampled NumPy belief hierarchies for the retained animal lottery example."""
+
 from q_learning import (play_game, plot_q_values, plot_xp_matrix,
                          NUM_ANIMALS, NUM_P1_OBS, O2_DUMMY)
 import numpy as np
@@ -6,14 +8,26 @@ import os
 
 def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
                p_lottery=0.5, r_lottery=5.0, p_ticket=0.5, reveal_reward=-5):
-  """Build P2's belief: belief[o2] = distribution over hidden states.
+  """Estimate player two's belief over the six hidden animal/ticket states.
 
-  Hidden state = has_lottery * NUM_ANIMALS + state  (values 0..5).
-  Only games where P2 actually acts contribute (lottery fires and bails are
-  excluded automatically because they return O2_DUMMY).
+  Args:
+      q_hierarchy: Sequence of player-one/player-two Q-table pairs by hierarchy level.
+      T: Multiplier applied to action values before softmax sampling.
+      bail_p1: Reward when player one bails out.
+      bail_p2: Reward when player two bails out.
+      bias: Probability that a dog signal is replaced with signal zero.
+      sample: Whether to sample a hierarchy level for each belief rollout.
+      level: Highest available hierarchy level, or fixed level when sampling is off.
+      p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+      r_lottery: Joint reward bonus when the lottery fires.
+      p_ticket: Probability that player one receives a lottery ticket.
+      reveal_reward: Reward assigned when player one reveals the animal.
 
-  belief shape: [2*NUM_ANIMALS+1, NUM_P1_OBS] = [7, 6]
+  Returns:
+      Array of shape [7, 6] containing normalized, Laplace-smoothed counts.
   """
+
+  # Start with one count per hidden state, then count episodes where player two acts.
   belief = np.zeros([2 * NUM_ANIMALS + 1, NUM_P1_OBS]) + 1   # Laplace prior
   for _ in range(10000):
     this_level = np.random.randint(level + 1) if sample else level
@@ -28,6 +42,7 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
       hidden = has_lottery * NUM_ANIMALS + state
       belief[o2, hidden] += 1
 
+  # Normalize each observation row after collecting its hidden-state counts.
   belief = belief / np.sum(belief, axis=1, keepdims=True)
   return belief
 
@@ -35,15 +50,27 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
 def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
                    bias=0.01, bail_p1=1.0, bail_p2=0.5, reveal_reward=-5,
                    p_lottery=0.5, r_lottery=5.0, p_ticket=0.5):
-  """Train an OBL hierarchy for cat_dog_rabbit_lottery.
+  """Build a lottery OBL hierarchy from optimistic initial action values.
 
-  Level 0 is a self-play agent.  Each subsequent level is trained against the
-  belief induced by the previous level's policy, following the OBL recipe.
+  Args:
+      n_levels: Number of hierarchy updates after the initial level.
+      T: Multiplier applied to action values before softmax sampling.
+      epsilon: Probability of choosing a uniformly random action.
+      step_size: Learning rate for the tabular action-value updates.
+      n_episode: Number of training episodes for each learned policy pair.
+      bias: Probability that a dog signal is replaced with signal zero.
+      bail_p1: Reward when player one bails out.
+      bail_p2: Reward when player two bails out.
+      reveal_reward: Reward assigned when player one reveals the animal.
+      p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+      r_lottery: Joint reward bonus when the lottery fires.
+      p_ticket: Probability that player one receives a lottery ticket.
 
-  Returns (q_hierarchy, res_s) where
-    q_hierarchy[l] = [q1, q2] for level l
-    res_s[l]       = [train_rewards, test_rewards] for level l
+  Returns:
+      Hierarchy of Q-table pairs and matching training/evaluation reward arrays.
   """
+
+  # Keep the initial optimistic level, then learn each successor from its belief.
   opt_init = 10
   sample   = False
 

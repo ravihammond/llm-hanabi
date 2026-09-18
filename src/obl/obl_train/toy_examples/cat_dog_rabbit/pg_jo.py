@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit pg jo example."""
+
 import os
 import numpy as np
 import jax
@@ -53,16 +55,47 @@ action_spaces = [
 
 
 def softmax(q, T=1):
+    """Normalize the action logits into a probability distribution.
+
+    Args:
+        q: Action values or logits for the policy being normalized.
+        T: Divisor applied to the shifted logits.
+
+    Returns:
+        Action probabilities with the same shape as the input.
+    """
+
+    # Shift the logits before exponentiating, then normalize their weights.
     q = q - jnp.max(q, axis=-1)[..., None]
     p = jnp.exp(q / T)
     return p / jnp.sum(p, axis=-1)[..., None]
 
 
 def greedy(q):
+    """Identify all maximizing actions along the final axis.
+
+    Args:
+        q: Action values or logits for the policy being normalized.
+
+    Returns:
+        Boolean mask marking every action tied for the maximum.
+    """
+
+    # Keep ties so the caller retains the example's original greedy-policy rule.
     return (q == jnp.max(q, axis=-1)[..., None])
 
 
 def greedy_logits_from_logits(logits):
+    """Sharpen each observation's logits to its maximizing actions.
+
+    Args:
+        logits: Policy logits in the example's established action ordering.
+
+    Returns:
+        Concatenated logits with value twenty at each maximizing action.
+    """
+
+    # Split by observation so each action set gets its own greedy choice.
     ids = [0, 5, 10, 15, 19, 23, 27, 31, 35, 39]
     greedy_logits = 20 * jnp.concatenate(
         [greedy(logits[..., ids[i-1]:ids[i]]) for i in range(1, 10)], axis=-1
@@ -71,6 +104,16 @@ def greedy_logits_from_logits(logits):
 
 
 def pi_from_logits(logits):
+    """Normalize each observation's action slice independently.
+
+    Args:
+        logits: Policy logits in the example's established action ordering.
+
+    Returns:
+        Concatenated action probabilities in the original action ordering.
+    """
+
+    # Split by observation before normalizing and joining the probability slices.
     ids = [0, 5, 10, 15, 19, 23, 27, 31, 35, 39]
     pi = jnp.concatenate(
         [softmax(logits[..., ids[i-1]:ids[i]]) for i in range(1, 10)], axis=-1
@@ -79,12 +122,20 @@ def pi_from_logits(logits):
 
 
 def J(logits, reveal_reward, alice_bail_reward, bob_bail_reward, r_mix=0.0):
-    """Expected return under uniform prior over states {cat, dog, rabbit}.
+    """Compute the expected task return for the joint policy.
 
-    Convention "dog-signal-2" shaping (r_mix != 0):
-      r_mix > 0 → +r_mix added to Alice's reward for (state=dog, sig1)
-      r_mix < 0 →  r_mix added to Alice's reward for (state≠dog, sig1)
+    Args:
+        logits: Policy logits in the example's established action ordering.
+        reveal_reward: Reward added when the first player reveals the animal.
+        alice_bail_reward: Reward when Alice bails out.
+        bob_bail_reward: Reward when Bob bails out.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Scalar expected return averaged over the hidden animals.
     """
+
+    # Evaluate each player's policy before combining the possible episode rewards.
     p = pi_from_logits(logits)
 
     # Convention shaping rewards (JAX-differentiable via jnp.where)
@@ -129,7 +180,16 @@ def J(logits, reveal_reward, alice_bail_reward, bob_bail_reward, r_mix=0.0):
 
 
 def entropy(logits):
-    """Tree-structured entropy: H(Alice) + stop_grad(P(Alice)) * H(Bob)."""
+    """Compute the policy entropy used by this example.
+
+    Args:
+        logits: Policy logits in the example's established action ordering.
+
+    Returns:
+        Scalar entropy objective.
+    """
+
+    # Use the existing probability weighting to form the entropy objective.
     p = pi_from_logits(logits)
 
     total = 0.0
@@ -168,9 +228,40 @@ def entropy(logits):
 def gradient_ascent_exact(rng, num_updates, batch_size, learning_rate, ent_coef,
                           random_init, anneal_learning_rate,
                           reveal_reward, alice_bail_reward, bob_bail_reward, r_mix):
+    """Scan the exact return and entropy gradient updates.
+
+    Args:
+        rng: JAX random key for initialization or trajectory sampling.
+        num_updates: Number of gradient-ascent updates in the scan.
+        batch_size: Unused compatibility argument; exact updates do not sample a batch.
+        learning_rate: Initial gradient-ascent step size.
+        ent_coef: Weight of the policy entropy objective.
+        random_init: Scale of the random initial policy logits.
+        anneal_learning_rate: Multiplier controlling learning-rate decay per update.
+        reveal_reward: Reward added when the first player reveals the animal.
+        alice_bail_reward: Reward when Alice bails out.
+        bob_bail_reward: Reward when Bob bails out.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Policy logits recorded after each update.
+    """
+
+    # Initialize the logits once, then carry the logits and step size through the scan.
     logits = random_init * jax.random.normal(rng, shape=(len(actions),))
 
     def update_step(carry, unused):
+        """Advance one policy-gradient scan iteration.
+
+        Args:
+            carry: Policy logits and learning rate from the preceding update.
+            unused: Unused scan input; the update reads its state from carry.
+
+        Returns:
+            Updated logits/learning-rate carry and the new logits.
+        """
+
+        # Unpack the previous state before computing this iteration's gradient.
         logits, lr = carry
         grad_fn         = jax.value_and_grad(lambda x: J(x, reveal_reward, alice_bail_reward, bob_bail_reward, r_mix))
         grad_fn_entropy = jax.value_and_grad(entropy)
@@ -185,6 +276,21 @@ def gradient_ascent_exact(rng, num_updates, batch_size, learning_rate, ent_coef,
 
 
 def sample_trajectory(rng, logits, reveal_reward, alice_bail_reward, bob_bail_reward, r_mix):
+    """Sample the two player decisions and their task returns.
+
+    Args:
+        rng: JAX random key for initialization or trajectory sampling.
+        logits: Policy logits in the example's established action ordering.
+        reveal_reward: Reward added when the first player reveals the animal.
+        alice_bail_reward: Reward when Alice bails out.
+        bob_bail_reward: Reward when Bob bails out.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Alice observation/action/return followed by Bob observation/action/return.
+    """
+
+    # Split keys in episode order as Alice observes and acts before Bob.
     rng, _rng = jax.random.split(rng)
     obs_alice = jax.random.randint(_rng, shape=(), minval=0, maxval=3)
 
@@ -239,6 +345,16 @@ def sample_trajectory(rng, logits, reveal_reward, alice_bail_reward, bob_bail_re
 
 
 def compute_advantages(batch):
+    """Compute observation baselines and action visit probabilities.
+
+    Args:
+        batch: Batched Alice/Bob observations, actions, and returns.
+
+    Returns:
+        Per-action advantages and empirical action visit probabilities.
+    """
+
+    # Accumulate action returns before subtracting each observation's baseline.
     (obs_alice, action_alice, Ra, obs_bob, action_bob, Rb) = batch
 
     advantages  = jnp.zeros(39)
@@ -272,9 +388,41 @@ def compute_advantages(batch):
 def gradient_ascent_emp(rng, num_updates, batch_size, learning_rate, ent_coef,
                         random_init, anneal_learning_rate,
                         reveal_reward, alice_bail_reward, bob_bail_reward, r_mix):
+    """Scan sampled policy-gradient updates and record mean returns.
+
+    Args:
+        rng: JAX random key for initialization or trajectory sampling.
+        num_updates: Number of gradient-ascent updates in the scan.
+        batch_size: Number of sampled episodes per empirical policy update.
+        learning_rate: Initial gradient-ascent step size.
+        ent_coef: Weight of the policy entropy objective.
+        random_init: Scale of the random initial policy logits.
+        anneal_learning_rate: Multiplier controlling learning-rate decay per update.
+        reveal_reward: Reward added when the first player reveals the animal.
+        alice_bail_reward: Reward when Alice bails out.
+        bob_bail_reward: Reward when Bob bails out.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Policy logits and batch mean returns recorded after each update.
+    """
+
+    # Initialize the logits once and preserve the random key in the scan state.
     logits = random_init * jax.random.normal(rng, shape=(len(actions),))
 
     def update_step(carry, unused):
+        """Advance one policy-gradient scan iteration.
+
+        Args:
+            carry: Random key, policy logits, and learning rate from the preceding
+                update.
+            unused: Unused scan input; the update reads its state from carry.
+
+        Returns:
+            Updated key/logits/learning-rate carry and logits/mean-return record.
+        """
+
+        # Unpack the previous state before computing this iteration's gradient.
         rng, logits, lr = carry
         rng, _rng = jax.random.split(rng)
         _rng  = jax.random.split(_rng, batch_size)
@@ -285,6 +433,16 @@ def gradient_ascent_emp(rng, num_updates, batch_size, learning_rate, ent_coef,
         advantages, visit_prob = compute_advantages(batch)
 
         def J_emp(logits):
+            """Form the empirical policy objective with fixed advantage weights.
+
+            Args:
+                logits: Policy logits in the example's established action ordering.
+
+            Returns:
+                Scalar weighted log-probability objective.
+            """
+
+            # Hold the sampled advantage weights fixed while differentiating the policy.
             pi = pi_from_logits(logits)
             total_factor = visit_prob * (advantages - ent_coef * jnp.log(1e-10 + pi))
             total_factor = jax.lax.stop_gradient(total_factor)
@@ -304,7 +462,22 @@ def gradient_ascent_emp(rng, num_updates, batch_size, learning_rate, ent_coef,
 
 def plot_xp_matrix(logits, reveal_reward, alice_bail_reward, bob_bail_reward,
                    labels, save_path, greedy_evaluation=True):
-    """logits: [n_runs, num_updates, 39]. Evaluates with r_mix=0 (pure task reward)."""
+    """Evaluate the final policies and save their cross-play score matrix.
+
+    Args:
+        logits: Policy logits with axes policy run, update, and action.
+        reveal_reward: Reward added when the first player reveals the animal.
+        alice_bail_reward: Reward when Alice bails out.
+        bob_bail_reward: Reward when Bob bails out.
+        labels: Labels grouping policy runs by entropy coefficient.
+        save_path: Destination path for the cross-play figure.
+        greedy_evaluation: Whether to sharpen each policy to its maximizing actions.
+
+    Returns:
+        None. The figure is saved at the caller's requested location.
+    """
+
+    # Pair the final Alice and Bob policies before drawing their expected returns.
     n = len(logits)
     k = n // len(labels)
 
@@ -334,12 +507,19 @@ def plot_xp_matrix(logits, reveal_reward, alice_bail_reward, bob_bail_reward,
 
 
 def plot_policy_grid(pi, r_mix_values, ent_coefs, results_dir):
-    """For each r_mix and seed, plot 9 figures (one per observation).
+    """Save observation-specific policy curves for each reward and seed.
 
-    pi: [n_rmix, n_ent, n_seeds, 39]
-    Each figure has all actions as lines over ent_coef.
-    Saved to results_dir/rmix_{value}/seed_{k}/.
+    Args:
+        pi: Probabilities with axes reward, entropy coefficient, seed, and action.
+        r_mix_values: Convention reward values indexing the policy grid.
+        ent_coefs: Entropy coefficients shown on the plot axis.
+        results_dir: Root directory for per-reward and per-seed policy figures.
+
+    Returns:
+        None. Figures are saved beneath results_dir.
     """
+
+    # Group the action slices by observation before iterating over rewards and seeds.
     obs_groups = [
         (slice( 0,  5), ["Sig0","Sig1","Sig2","Show","Bail"], "Alice obs=Cat",     "alice_cat"),
         (slice( 5, 10), ["Sig0","Sig1","Sig2","Show","Bail"], "Alice obs=Dog",     "alice_dog"),

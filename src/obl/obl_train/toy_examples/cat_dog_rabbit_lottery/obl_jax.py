@@ -1,3 +1,5 @@
+"""Sampled JAX belief hierarchies for the retained animal lottery example."""
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,17 +14,41 @@ from q_learning import plot_q_values, plot_policy, plot_xp_matrix  # reuse numpy
 def get_belief(key, q1, q2, T, bail_p1, bail_p2, bias,
                p_lottery, r_lottery, p_ticket, reveal_reward,
                n_rollout=10000, conv_aware_dog_signal_2=False):
-    """
-    Estimate belief[o2, hidden] via n_rollout greedy rollouts.
+    """Estimate observation-conditioned animal beliefs from sampled episodes.
 
-    P2 guesses the animal (Cat/Dog/Rabbit), not the lottery status.
-    Only episodes where P2 actually acts (o2 != O2_DUMMY) contribute.
+    Args:
+        key: JAX random key for this operation.
+        q1: Player-one action values indexed by hidden state and action.
+        q2: Player-two action values indexed by observation and action.
+        T: Multiplier applied to action values before softmax sampling.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        reveal_reward: Reward assigned when player one reveals the animal.
+        n_rollout: Number of episodes used to estimate the observation-conditioned belief.
+        conv_aware_dog_signal_2: Whether to replace signal-one belief with the dog/ticket mixture.
 
-    Returns [7, 3] float (Laplace-smoothed counts, normalised per o2 row).
+    Returns:
+        Array of shape [7, 3] with smoothed animal beliefs and the optional override.
     """
+
+    # Assign a key to each episode before counting only observations where player two acts.
     keys = jax.random.split(key, n_rollout)
 
     def one_rollout(k):
+        """Collect one observation and animal for belief estimation.
+
+        Args:
+            k: Random key for one belief-estimation rollout.
+
+        Returns:
+            Player-two observation and the episode's true animal.
+        """
+
+        # Disable exploration and updates while collecting the observation/animal pair.
         _, _, _, o2, state, _ = play_game(
             k, q1, q2, T=T, epsilon=0.0, step_size=0.0,
             bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
@@ -61,18 +87,30 @@ def get_OBL_policy(key, n_levels, T=1.0, epsilon=1.0, step_size=0.01,
                    bail_p1=1.0, bail_p2=0.5, bias=0.0, reveal_reward=-5.0,
                    p_lottery=0.5, r_lottery=5.0, p_ticket=0.5,
                    conv_aware_dog_signal_2=False):
-    """
-    Build OBL hierarchy of depth n_levels for cat_dog_rabbit_lottery.
+    """Build sampled-belief OBL levels from fresh optimistic Q-tables.
 
-    Level 0 = q1_init/q2_init if provided (e.g. a convention), else all-10 Q-values (uniform).
-    Level k (k>=1) = trained against belief estimated from level k-1.
-    n_levels is a static Python int — the loop unrolls at trace time,
-    making the function end-to-end JIT/vmap-able over key.
+    Args:
+        key: JAX random key for this operation.
+        n_levels: Number of hierarchy updates after the initial level.
+        T: Multiplier applied to action values before softmax sampling.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Learning rate for the tabular action-value updates.
+        n_episode: Number of training episodes for each learned policy pair.
+        n_rollout: Number of episodes used to estimate the observation-conditioned belief.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        reveal_reward: Reward assigned when player one reveals the animal.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        conv_aware_dog_signal_2: Whether to replace signal-one belief with the dog/ticket mixture.
 
     Returns:
-        q1s : [n_levels+1, 6, 5]
-        q2s : [n_levels+1, 7, 4]
+        Stacked Q-tables of shapes [n_levels + 1, 6, 5] and [n_levels + 1, 7, 4].
     """
+
+    # Retain the fresh tables as level zero and use them to initialize each successor.
     q1_fresh = jnp.full(Q1_SHAPE, 10.0)
     q2_fresh = jnp.full(Q2_SHAPE, 10.0)
 

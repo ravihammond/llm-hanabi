@@ -1,3 +1,5 @@
+"""Exact value hierarchies for the retained animal lottery example."""
+
 import jax.numpy as jnp
 import numpy as np
 import os
@@ -9,14 +11,24 @@ from q_learning import plot_q_values, plot_policy, plot_xp_matrix
 
 def exact_obl(n_levels, T, bail_p1, bail_p2, bias, reveal_reward,
               p_lottery, r_lottery, p_ticket):
-    """
-    Run exact OBL value iteration for n_levels levels.
+    """Build exact OBL levels starting from zero action values.
 
-    Level 0: uniform (zero) Q-values.
-    Level k: one exact OBL update on the previous level's Q-values.
+    Args:
+        n_levels: Number of hierarchy updates after the initial level.
+        T: Temperature divisor applied to values before softmax.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        reveal_reward: Reward assigned when player one reveals the animal.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
 
-    Returns Q1s [n_levels+1, 6, 5], Q2s [n_levels+1, 7, 4].
+    Returns:
+        Stacked Q-tables of shapes [n_levels + 1, 6, 5] and [n_levels + 1, 7, 4].
     """
+
+    # Keep the zero-value level before appending each exact successor.
     Q1 = jnp.zeros(Q1_SHAPE)
     Q2 = jnp.zeros(Q2_SHAPE)
 

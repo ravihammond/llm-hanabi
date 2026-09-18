@@ -356,3 +356,25 @@ remain byte-identical to Ticket 5, including the existing indirect shell-launche
 test, which passed. All 121 retained JSON/YAML/binary resources beneath RL source
 and tests remain byte-identical to the fixed baseline. External synthetic data
 and original/current reference captures provide dataset and command evidence.
+
+## Ticket 7 feedforward and retained example preparation
+
+The HDR workflow now has five owners under `src/obl/obl_train/`:
+`ippo_hdr.py` retains its public factory and orchestration;
+`ippo_hdr_setup.py`, `ippo_hdr_rollout.py`, `ippo_hdr_update.py`, and
+`ippo_hdr_logging.py` own initialization, rollout collection, updates, and
+logging. All 18 original toy modules remain: four under `cat_dog`, eight under
+`cat_dog_rabbit`, and six under `cat_dog_rabbit_lottery`. These changes prepare
+retained source structurally; no HDR or toy trainer was executed or repaired.
+
+All 188 tracked Python test/support files and 1,271 named test definitions from
+Ticket 6 remain. Only `constraints/test_adaptive_config.py` changes: it imports
+`ippo_hdr_setup` and redirects the HDR wrapper-construction monkeypatch to that
+owner. Its 37 tests and 110 assertions, and the unchanged adaptive wiring file's
+12 tests and 35 assertions, preserve the fixed baseline's assertions, names,
+decorators, and parametrized inputs. No direct toy tests were found at either
+baseline or in the current tree; this is a coverage absence, not runtime proof.
+All 121 retained JSON/YAML/binary resources beneath RL source and tests remain
+byte-identical to both Ticket 6 and the fixed starting revision. The read-only
+audit is recorded in `/tmp/ticket7-resource-test-review.md`, with per-file hashes
+in `/tmp/ticket7-resource-hashes.json`.

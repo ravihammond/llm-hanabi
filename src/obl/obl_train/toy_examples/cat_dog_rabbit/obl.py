@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit obl example."""
+
 from q_learning import play_game, plot_q_values, plot_xp_matrix
 import numpy as np
 import os
@@ -6,7 +8,29 @@ import os
 def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
                conv_aware=None, reveal_reward=-5, signal_penalty=0.0,
                conv=None, r_mix=0.0):
+    """Build conditional animal beliefs from the preceding policy level.
+
+    Args:
+        q_hierarchy: Previously trained Q-table pairs indexed by belief level.
+        T: Inverse temperature multiplying the action values.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        sample: Whether to sample a previous level for each belief episode.
+        level: Highest previous level available to belief estimation.
+        conv_aware: Convention override for the inferred belief.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        conv: Convention name controlling the signal reward.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Animal probabilities for each second-player observation.
+    """
+
     # Count-based belief initialised to 1 to avoid zeros.
+
+    # Collect or compute the observation evidence before applying the convention override.
     belief = np.zeros([7, 3]) + 1
     for i in range(10000):
         this_level = np.random.randint(level + 1) if sample else level
@@ -27,6 +51,28 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
 def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
                    bias=0.01, bail_p1=1.0, bail_p2=0.5, reveal_reward=-5,
                    conv_aware=None, signal_penalty=0.0, conv=None, r_mix=0.0):
+    """Build successive policy levels using the preceding level's belief.
+
+    Args:
+        n_levels: Number of belief-response levels after the initial policy.
+        T: Inverse temperature multiplying the action values.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Step size used for the policy or Q-value update.
+        n_episode: Number of training episodes at each policy level.
+        bias: Probability of replacing a dog signal with signal zero.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        reveal_reward: Reward added when the first player reveals the animal.
+        conv_aware: Convention override for the inferred belief.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        conv: Convention name controlling the signal reward.
+        r_mix: Signed convention reward added to the task reward.
+
+    Returns:
+        Policy-table hierarchy and per-level training/evaluation reward histories.
+    """
+
+    # Start from the untrained tables and append each completed response level.
     opt_init = 10
     sample   = False
 

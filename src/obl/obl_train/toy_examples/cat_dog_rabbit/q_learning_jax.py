@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit q learning jax example."""
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,7 +21,19 @@ Q2_SHAPE          = (7, 4)   # [2*NUM_ANIMALS+1, NUM_ANIMALS+1] — row 6 is dum
 
 
 def get_action(key, q, T, epsilon):
-    """Epsilon-greedy with softmax policy (temperature T)."""
+    """Choose an action using the example's exploration policy.
+
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q: Action values or logits for the policy being normalized.
+        T: Inverse temperature multiplying the action values.
+        epsilon: Probability of choosing a uniformly random action.
+
+    Returns:
+        Selected action index.
+    """
+
+    # Make the exploration or greedy choice before returning the policy action.
     k_eps, k_rand, k_pol = jax.random.split(key, 3)
     rand_a   = jax.random.randint(k_rand, (), 0, q.shape[0])
     pol_a    = jax.random.categorical(k_pol, T * q)
@@ -30,14 +44,31 @@ def get_action(key, q, T, epsilon):
 def play_game(key, q1, q2, T, epsilon, step_size,
               bail_p1, bail_p2, bias, train1, train2,
               belief, r_mix, use_conv, reveal_reward, signal_penalty):
-    """
-    One episode.  Returns (q1, q2, r, o2, state).
+    """Play one episode and apply the requested table updates.
 
-    belief   : [7, 3] float  — pass None for SP (no OBL fictitious reward).
-    use_conv : bool           — apply dog-signal-2 r_mix shaping on P1.
-    train1/2 : bool/float     — 0/False → no Q update for that player.
-    Note: alpha_ent not supported (always 0); add if needed.
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q1: First player Q table, indexed by hidden animal and action.
+        q2: Second player Q table, indexed by observation and action.
+        T: Inverse temperature multiplying the action values.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Step size used for the policy or Q-value update.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        train1: Whether to update the first player Q table.
+        train2: Whether to update the second player Q table.
+        belief: Conditional animal probabilities for each second-player observation.
+        r_mix: Signed convention reward added to the task reward.
+        use_conv: Whether to apply the dog-signal convention reward.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+    Returns:
+        Updated Q tables, task reward, second-player observation, and hidden animal.
     """
+
+    # Draw the hidden animal and first action before resolving the second player.
     k_state, k_a1, k_bias, k_a2, k_fict = jax.random.split(key, 5)
     state  = jax.random.randint(k_state, (), 0, NUM_ANIMALS)
     q1_row = q1[state]  # [5]
@@ -96,11 +127,47 @@ def play_game(key, q1, q2, T, epsilon, step_size,
 def train_loop(key, q1_init, q2_init, n_episode, T, epsilon, step_size,
                bail_p1, bail_p2, bias, train1, train2,
                belief, r_mix, use_conv, reveal_reward, signal_penalty):
-    """Train via lax.scan. Returns (q1, q2, rewards[n_episode])."""
+    """Scan the requested Q-learning episodes in order.
+
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q1_init: Initial first player Q table.
+        q2_init: Initial second player Q table.
+        n_episode: Number of training episodes at each policy level.
+        T: Inverse temperature multiplying the action values.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Step size used for the policy or Q-value update.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        train1: Whether to update the first player Q table.
+        train2: Whether to update the second player Q table.
+        belief: Conditional animal probabilities for each second-player observation.
+        r_mix: Signed convention reward added to the task reward.
+        use_conv: Whether to apply the dog-signal convention reward.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+    Returns:
+        Final Q tables and the reward from each episode.
+    """
+
+    # Allocate episode keys first, then scan with the existing exploration schedule.
     keys  = jax.random.split(key, n_episode)
     steps = jnp.arange(n_episode, dtype=jnp.float32)
 
     def body(carry, xs):
+        """Advance one episode in the Q-learning scan.
+
+        Args:
+            carry: First-player and second-player Q tables from the previous episode.
+            xs: Episode random key and index for the scan iteration.
+
+        Returns:
+            Updated Q-table carry and the episode task reward.
+        """
+
+        # Use the episode index to decay exploration before applying its Q update.
         q1, q2 = carry
         k, i   = xs
         eps    = epsilon * (1.0 - i / n_episode)
@@ -115,7 +182,23 @@ def train_loop(key, q1_init, q2_init, n_episode, T, epsilon, step_size,
 
 
 def eval_episode(key, q1, q2, bail_p1, bail_p2, bias, reveal_reward, signal_penalty):
-    """Single greedy eval episode (no training). Returns scalar reward."""
+    """Evaluate one episode with the established sharp softmax policy.
+
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q1: First player Q table, indexed by hidden animal and action.
+        q2: Second player Q table, indexed by observation and action.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+    Returns:
+        Scalar task reward from the evaluation episode.
+    """
+
+    # Disable exploration and table updates while keeping the evaluation temperature.
     _, _, r, _, _ = play_game(
         key, q1, q2, T=10.0, epsilon=0.0, step_size=0.0,
         bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
@@ -127,15 +210,42 @@ def eval_episode(key, q1, q2, bail_p1, bail_p2, bias, reveal_reward, signal_pena
 
 def eval_xp_matrix(key, q1s, q2s, n_trials, bail_p1, bail_p2, bias,
                    reveal_reward, signal_penalty):
+    """Evaluate every pairing of the supplied Q tables.
+
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q1s: First player Q tables for all evaluated policies.
+        q2s: Second player Q tables for all evaluated policies.
+        n_trials: Number of evaluation games per policy pairing.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+    Returns:
+        Cross-play score matrix with one row and column per policy.
     """
-    Cross-play matrix via vmap.
-    q1s: [n, 3, 5],  q2s: [n, 7, 4].  Returns XP: [n, n].
-    """
+
+    # Allocate keys per pairing, then retain the nested player-wise vectorization.
     n    = q1s.shape[0]
     keys = jax.random.split(key, n * n * n_trials).reshape(n, n, n_trials, 2)
 
     def eval_pair(q1_i, q2_j, pair_keys):
+        """Average evaluation rewards for one policy pairing.
+
+        Args:
+            q1_i: First player Q table for this pairing.
+            q2_j: Second player Q table for this pairing.
+            pair_keys: One random key per evaluation episode for this pairing.
+
+        Returns:
+            Mean task reward over the supplied episode keys.
+        """
+
         # pair_keys: [n_trials, 2]
+
+        # Evaluate each key independently before averaging this pairing's rewards.
         rs = jax.vmap(lambda k: eval_episode(
             k, q1_i, q2_j, bail_p1, bail_p2, bias,
             reveal_reward, signal_penalty))(pair_keys)

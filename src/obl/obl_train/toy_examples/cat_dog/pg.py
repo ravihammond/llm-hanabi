@@ -1,3 +1,5 @@
+"""Retained cat/dog pg example."""
+
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -14,13 +16,33 @@ from scipy.ndimage import gaussian_filter1d
 
 
 def softmax(logits):
+  """Normalize the action logits into a probability distribution.
+
+  Args:
+      logits: Policy logits in the example's established action ordering.
+
+  Returns:
+      Action probabilities with the same shape as the input.
+  """
+
+  # Shift the logits before exponentiating, then normalize their weights.
   logits = logits - np.max(logits)
   e = np.exp(logits)
   return e / np.sum(e)
 
 
 def get_action(logits, greedy=False):
-  """Sample an action from the softmax policy, or take the greedy argmax."""
+  """Choose an action using the example's exploration policy.
+
+  Args:
+      logits: Policy logits in the example's established action ordering.
+      greedy: Whether to choose the maximum-probability action without sampling.
+
+  Returns:
+      Selected action index.
+  """
+
+  # Make the exploration or greedy choice before returning the policy action.
   pi = softmax(logits)
   if greedy:
     return int(np.argmax(pi))
@@ -28,7 +50,24 @@ def get_action(logits, greedy=False):
 
 
 def _simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=False):
-  """Run one episode, return (state, a1, pi1, r, r_conv, o2, a2, pi2, r_fic)."""
+  """Sample one episode and retain the fields needed by REINFORCE.
+
+  Args:
+      theta1: First player policy logits, indexed by hidden animal and action.
+      theta2: Second player policy logits, indexed by observation and action.
+      bail_p1: Reward when the first player bails out.
+      bail_p2: Reward when the second player bails out.
+      bias: Probability of replacing a dog signal with signal zero.
+      conv: Convention name controlling the signal reward.
+      r_mix: Signed convention reward added to the task reward.
+      greedy: Whether to choose the maximum-probability action without sampling.
+
+  Returns:
+      Animal, first action/probabilities, task/convention rewards, second observation,
+      second action/probabilities, and the second-player reward.
+  """
+
+  # Resolve the first action before constructing the second player observation.
   cat_dog = np.random.randint(2)
   pi1 = softmax(theta1[cat_dog])
   a1  = get_action(theta1[cat_dog], greedy=greedy)
@@ -64,7 +103,20 @@ def _simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=False)
 
 
 def _batch_update(theta1, theta2, traj, step_size, alpha_ent):
-  """REINFORCE with per-state/obs advantages, averaged over a batch."""
+  """Apply the existing per-observation REINFORCE update in place.
+
+  Args:
+      theta1: First player policy logits, indexed by hidden animal and action.
+      theta2: Second player policy logits, indexed by observation and action.
+      traj: Episode tuples containing states, actions, probabilities, and rewards.
+      step_size: Step size used for the policy or Q-value update.
+      alpha_ent: Weight of the entropy term in the update.
+
+  Returns:
+      None. Both policy tables are updated in place.
+  """
+
+  # Collect the batch fields, then update each player using its observation baseline.
   states = np.array([t[0] for t in traj])
   a1s    = np.array([t[1] for t in traj])
   r1s    = np.array([t[3] + t[4] for t in traj], dtype=float)  # r + r_conv
@@ -106,13 +158,46 @@ def _batch_update(theta1, theta2, traj, step_size, alpha_ent):
 
 def play_game(theta1, theta2, step_size, bail_p1, bail_p2, bias, train,
               belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, greedy=False):
-  """Simulate one episode for evaluation (train is ignored)."""
+  """Evaluate one episode without updating either policy table.
+
+  Args:
+      theta1: First player policy logits, indexed by hidden animal and action.
+      theta2: Second player policy logits, indexed by observation and action.
+      step_size: Unused compatibility argument for the shared episode interface.
+      bail_p1: Reward when the first player bails out.
+      bail_p2: Reward when the second player bails out.
+      bias: Probability of replacing a dog signal with signal zero.
+      train: Unused compatibility argument for the shared episode interface.
+      belief: Unused compatibility argument for the shared episode interface.
+      alpha_ent: Unused compatibility argument for the shared episode interface.
+      r_mix: Signed convention reward added to the task reward.
+      conv: Convention name controlling the signal reward.
+      greedy: Whether to choose the maximum-probability action without sampling.
+
+  Returns:
+      The policy tables, task reward, and second-player observation/animal pair.
+  """
+
+  # Sample the episode once, then return the original policy tables with its score.
   cat_dog, a1, pi1, r, r_conv, o2, a2, pi2, r_fic = _simulate(
     theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=greedy)
   return theta1, theta2, r, [o2, cat_dog]
 
 
 def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, batch_size=64):
+  """Train one self-play pair and record training and evaluation rewards.
+
+  Args:
+      alpha_ent: Weight of the entropy term in the update.
+      conv: Convention name controlling the signal reward.
+      r_mix: Signed convention reward added to the task reward.
+      batch_size: Number of sampled episodes per empirical policy update.
+
+  Returns:
+      Both trained policy tables and their training/evaluation reward histories.
+  """
+
+  # Initialize both tables, then alternate training with the existing evaluation step.
   theta1 = np.zeros([2, 4])  # uniform init
   theta2 = np.zeros([4, 3])
   step_size = 0.01
@@ -135,7 +220,17 @@ def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, batch_size=64):
 # ── Plotting ──────────────────────────────────────────────────────────────────
 
 def _mark_policy(ax, theta):
-  """Draw a white rectangle around argmax action for each state row."""
+  """Mark the maximizing action in every policy row.
+
+  Args:
+      ax: Matplotlib axes on which to mark each greedy action.
+      theta: Policy logit table, indexed by observation and action.
+
+  Returns:
+      None. The supplied axes are updated in place.
+  """
+
+  # Walk the observation rows and highlight the action with the largest value.
   from matplotlib.patches import Rectangle
   for row in range(theta.shape[0]):
     col = int(np.argmax(theta[row]))
@@ -144,7 +239,19 @@ def _mark_policy(ax, theta):
 
 
 def plot_logits(agents, save_dir, filename="logits.png", title=""):
-  """Plot θ1 and θ2 logit heatmaps for all seeds."""
+  """Save the two player logit heatmaps for each trained seed.
+
+  Args:
+      agents: Policy-table pairs with their training and evaluation reward histories.
+      save_dir: Directory receiving the saved figure.
+      filename: Filename of the saved figure within save_dir.
+      title: Optional title supplied by the caller.
+
+  Returns:
+      None. The figure is saved to the requested directory.
+  """
+
+  # Label the observation and action axes before drawing each policy table.
   import matplotlib.gridspec as gridspec
 
   t1_obs     = ['Cat', 'Dog']
@@ -183,7 +290,19 @@ def plot_logits(agents, save_dir, filename="logits.png", title=""):
 
 
 def plot_training_curves(agents, save_dir, filename="curves.png", title=""):
-  """Plot smoothed train and test reward curves for all seeds."""
+  """Save smoothed training and evaluation reward curves.
+
+  Args:
+      agents: Policy-table pairs with their training and evaluation reward histories.
+      save_dir: Directory receiving the saved figure.
+      filename: Filename of the saved figure within save_dir.
+      title: Optional title supplied by the caller.
+
+  Returns:
+      None. The figure is saved to the requested directory.
+  """
+
+  # Draw each seed on shared axes so training and evaluation remain comparable.
   fig, ax = plt.subplots(figsize=(8, 4))
   if title:
     fig.suptitle(title, fontsize=10)
@@ -199,7 +318,19 @@ def plot_training_curves(agents, save_dir, filename="curves.png", title=""):
 
 
 def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
-  """Plot XP matrix with SP/XP mean±SEM annotations."""
+  """Save the score matrix with self-play and cross-play statistics.
+
+  Args:
+      XPs: Cross-play score matrix with first-player rows and second-player columns.
+      save_dir: Directory receiving the saved figure.
+      filename: Filename of the saved figure within save_dir.
+      title: Optional title supplied by the caller.
+
+  Returns:
+      None. The figure is saved at the caller's requested location.
+  """
+
+  # Draw the score matrix, then summarize its diagonal and cross-play entries.
   n_seeds = len(XPs)
   fig, ax = plt.subplots(figsize=(6, 5))
   if title:

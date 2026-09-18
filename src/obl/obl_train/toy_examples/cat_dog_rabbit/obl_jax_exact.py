@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit obl jax exact example."""
+
 import jax.numpy as jnp
 import numpy as np
 import os
@@ -12,7 +14,21 @@ ANIMAL_LABELS = ['Cat', 'Dog', 'Rabbit']
 
 
 def plot_policies(q1, q2, save_dir, filename="policies.png", title="", T=1.0):
-    """Plot softmax policies pi1[obs, action] and pi2[obs, action] as heatmaps."""
+    """Save probability heatmaps with their underlying Q values.
+
+    Args:
+        q1: First player Q table, indexed by hidden animal and action.
+        q2: Second player Q table, indexed by observation and action.
+        save_dir: Directory receiving the saved figure.
+        filename: Filename of the saved figure within save_dir.
+        title: Unused title argument retained for the plotting interface.
+        T: Temperature divisor for the action logits.
+
+    Returns:
+        None. The figure is saved to the requested directory.
+    """
+
+    # Convert each table to action probabilities before drawing the two heatmaps.
     from scipy.special import softmax
 
     q1_obs     = ['Cat', 'Dog', 'Rabbit']
@@ -52,9 +68,19 @@ def plot_policies(q1, q2, save_dir, filename="policies.png", title="", T=1.0):
 
 
 def plot_belief(belief, save_dir, filename="belief.png", title=""):
-    """Plot belief[o2, animal] = P(animal | o2) as a heatmap.
-    Excludes the dummy row (o2=6) since P2 never observes it.
+    """Save an animal-belief heatmap without the unused dummy row.
+
+    Args:
+        belief: Conditional animal probabilities for each second-player observation.
+        save_dir: Directory receiving the saved figure.
+        filename: Filename of the saved figure within save_dir.
+        title: Unused title argument retained for the plotting interface.
+
+    Returns:
+        None. The figure is saved to the requested directory.
     """
+
+    # Drop the dummy observation before labeling the real observations and animals.
     belief = np.array(belief[:6])   # drop dummy row
     o2_labels = O2_LABELS[:6]
     fig, ax = plt.subplots(figsize=(4, 4))
@@ -79,17 +105,25 @@ def plot_belief(belief, save_dir, filename="belief.png", title=""):
 def exact_obl(n_levels, T, bail_p1, bail_p2, bias, reveal_reward,
               r_mix=0.0, use_conv=False, signal_penalty=0.0,
               conv_aware=False):
+    """Build the policy hierarchy through exact belief-response updates.
+
+    Args:
+        n_levels: Number of belief-response levels after the initial policy.
+        T: Temperature divisor for the action logits.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        reveal_reward: Reward added when the first player reveals the animal.
+        r_mix: Convention reward or mapping from one-based level to reward.
+        use_conv: Whether to apply the dog-signal convention reward.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        conv_aware: Convention override for the inferred belief.
+
+    Returns:
+        Stacked Q tables with shapes [n_levels + 1, 3, 5] and [n_levels + 1, 7, 4].
     """
-    Run exact OBL value iteration for n_levels levels.
 
-    Level 0: uniform (zero) Q-values.
-    Level k: one exact OBL update on the previous level's Q-values.
-
-    r_mix: float applied to all levels, or dict {level: value} for per-level
-           scheduling (1-indexed; missing levels default to 0.0).
-
-    Returns Q1s [n_levels+1, 3, 5], Q2s [n_levels+1, 7, 4].
-    """
+    # Keep level zero, then append each response using its scheduled convention reward.
     Q1 = jnp.zeros(Q1_SHAPE)
     Q2 = jnp.zeros(Q2_SHAPE)
 

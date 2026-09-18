@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit q learning example."""
+
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -15,13 +17,34 @@ O2_DUMMY          = 2 * NUM_ANIMALS  # 6 - dummy obs when P1 bails (never indexe
 
 
 def softmax(q, T):
-  """Returns the probability distribution corresponding to the inputted logits q, with a given temperature T"""
+  """Normalize the action logits into a probability distribution.
+
+  Args:
+      q: Action values or logits for the policy being normalized.
+      T: Multiplier applied to the shifted action values.
+
+  Returns:
+      Action probabilities with the same shape as the input.
+  """
+
+  # Shift the logits before exponentiating, then normalize their weights.
   q = q - np.max(q)
   q = np.exp(T * q)
   return q / np.sum(q)
 
 def get_action(q, T, epsilon):
-  """Selects an action based on logits q, with a given temperature T. With probability epsilon explores randomly instead"""
+  """Choose an action using the example's exploration policy.
+
+  Args:
+      q: Action values or logits for the policy being normalized.
+      T: Inverse temperature multiplying the action values.
+      epsilon: Probability of choosing a uniformly random action.
+
+  Returns:
+      Selected action index.
+  """
+
+  # Make the exploration or greedy choice before returning the policy action.
   if np.random.rand() < epsilon:
     return np.random.randint(len(q))
   q = softmax(q, T)
@@ -29,11 +52,91 @@ def get_action(q, T, epsilon):
   return a
 
 def entropy(pi):
+  """Compute the policy entropy used by this example.
+
+  Args:
+      pi: Action probabilities.
+
+  Returns:
+      Scalar entropy objective.
+  """
+
+  # Use the existing probability weighting to form the entropy objective.
   return -np.sum(pi * np.log(pi + 1e-8))
+
+def _resolve_second_player_turn(q2, o2, T, epsilon, train, bail_p2, r, belief, state):
+  """Sample the second player action and compute both reward targets.
+
+  Args:
+      q2: Second player Q table, indexed by observation and action.
+      o2: Observation received by the second player.
+      T: Inverse temperature multiplying the action values.
+      epsilon: Probability of choosing a uniformly random action.
+      train: Two flags selecting which players receive Q-value updates.
+      bail_p2: Reward when the second player bails out.
+      r: Task reward accumulated before the second player acts.
+      belief: Conditional animal probabilities for each second-player observation.
+      state: Hidden animal index for the current episode.
+
+  Returns:
+      The observed Q row, action, task reward, and fictitious reward.
+  """
+
+  # Let the second player act, then keep the true and belief-based rewards separate.
+  q2_val = q2[o2]
+  a2 = get_action(q2_val, T, epsilon * train[1])
+
+  if a2 == P2_BAIL_ACTION:  # P2 bails
+    r += bail_p2
+    r_fic = r
+  else:
+    r_fic = r
+    if a2 == state:
+      r += 10   # correct guess
+    else:
+      r -= 10   # wrong guess
+
+    # OBL fictitious reward
+    if belief is not None:
+      probs = belief[o2]
+      state_fict = np.argmax(np.random.multinomial(1, pvals=probs))
+      if a2 == state_fict:
+        r_fic += 10
+      else:
+        r_fic -= 10
+    else:
+      r_fic = r
+
+  return q2_val, a2, r, r_fic
+
 
 def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
               belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, reveal_reward=-5,
               signal_penalty=0.0):
+  """Play one episode and apply the requested table updates.
+
+  Args:
+      q1: First player Q table, indexed by hidden animal and action.
+      q2: Second player Q table, indexed by observation and action.
+      T: Inverse temperature multiplying the action values.
+      epsilon: Probability of choosing a uniformly random action.
+      step_size: Step size used for the policy or Q-value update.
+      bail_p1: Reward when the first player bails out.
+      bail_p2: Reward when the second player bails out.
+      bias: Probability of replacing a dog signal with signal zero.
+      train: Two flags selecting which players receive Q-value updates.
+      belief: Conditional animal probabilities for each second-player observation.
+      alpha_ent: Weight of the entropy term in the update.
+      r_mix: Signed convention reward added to the task reward.
+      conv: Convention name controlling the signal reward.
+      reveal_reward: Reward added when the first player reveals the animal.
+      signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+  Returns:
+      The policy tables, task reward, and second-player observation/animal pair.
+  """
+
+  # Draw the hidden animal and first action before resolving the second player.
   state = np.random.randint(NUM_ANIMALS)  # 0=cat, 1=dog, 2=rabbit
   q1_val = q1[state]
   a1 = get_action(q1_val, T, epsilon * train[0])
@@ -72,29 +175,8 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
       o2 = state
       r = reveal_reward
 
-    q2_val = q2[o2]
-    a2 = get_action(q2_val, T, epsilon * train[1])
-
-    if a2 == P2_BAIL_ACTION:  # P2 bails
-      r += bail_p2
-      r_fic = r
-    else:
-      r_fic = r
-      if a2 == state:
-        r += 10   # correct guess
-      else:
-        r -= 10   # wrong guess
-
-      # OBL fictitious reward
-      if belief is not None:
-        probs = belief[o2]
-        state_fict = np.argmax(np.random.multinomial(1, pvals=probs))
-        if a2 == state_fict:
-          r_fic += 10
-        else:
-          r_fic -= 10
-      else:
-        r_fic = r
+    q2_val, a2, r, r_fic = _resolve_second_player_turn(
+        q2, o2, T, epsilon, train, bail_p2, r, belief, state)
 
     if train[0] > 0:
       error = r + r_conv - q1_val[a1]
@@ -118,6 +200,19 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
 # Q2: [2*NUM_ANIMALS, NUM_ANIMALS+1] = [6, 4]
 
 def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, signal_penalty=0.0):
+  """Train one self-play pair and record training and evaluation rewards.
+
+  Args:
+      alpha_ent: Weight of the entropy term in the update.
+      conv: Convention name controlling the signal reward.
+      r_mix: Signed convention reward added to the task reward.
+      signal_penalty: Reward adjustment for signalling when the animal is dog.
+
+  Returns:
+      Both trained policy tables and their training/evaluation reward histories.
+  """
+
+  # Initialize both tables, then alternate training with the existing evaluation step.
   q1 = np.zeros([NUM_ANIMALS, NUM_ANIMALS + 2]) + 10  # [3, 5]
   q2 = np.zeros([2 * NUM_ANIMALS, NUM_ANIMALS + 1]) + 10  # [6, 4]
   T = 1
@@ -142,6 +237,18 @@ def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, signal_penalty=0.0):
 
 
 def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
+  """Train independent pairs and evaluate every cross-play pairing.
+
+  Args:
+      n_seeds: Number of independently trained policy pairs.
+      n_trials: Number of evaluation games per policy pairing.
+      kwargs: Keyword arguments forwarded to self-play training.
+
+  Returns:
+      The mean score matrix and mean score over distinct-seed pairings.
+  """
+
+  # Train each pair first so every matrix entry uses the same final policies.
   agents  = []
   rewards = []
   for _ in range(n_seeds):
@@ -163,7 +270,17 @@ def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
 
 
 def _mark_policy(ax, q):
-  """Draw a white rectangle around argmax action and annotate Q values in each cell."""
+  """Mark each maximizing action and annotate the Q values.
+
+  Args:
+      ax: Matplotlib axes on which to mark each greedy action.
+      q: Action values or logits for the policy being normalized.
+
+  Returns:
+      None. The supplied axes are updated in place.
+  """
+
+  # Walk the observation rows and highlight the action with the largest value.
   from matplotlib.patches import Rectangle
   for row in range(q.shape[0]):
     col = int(np.argmax(q[row]))
@@ -180,7 +297,19 @@ def _mark_policy(ax, q):
 
 
 def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
-  """Plot Q1 and Q2 heatmaps for all seeds. agents: list of (q1, q2, res, res_test)."""
+  """Save the two player table heatmaps for each trained seed.
+
+  Args:
+      agents: Policy-table pairs with their training and evaluation reward histories.
+      save_dir: Directory receiving the saved figure.
+      filename: Filename of the saved figure within save_dir.
+      title: Unused title argument retained for the plotting interface.
+
+  Returns:
+      None. The figure is saved to the requested directory.
+  """
+
+  # Label the observation and action axes before drawing each policy table.
   import matplotlib.gridspec as gridspec
 
   q1_obs     = ['Cat', 'Dog', 'Rabbit']
@@ -217,7 +346,19 @@ def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
 
 
 def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
-  """Plot XP matrix with SP/XP mean±SEM annotations."""
+  """Save the score matrix with self-play and cross-play statistics.
+
+  Args:
+      XPs: Cross-play score matrix with first-player rows and second-player columns.
+      save_dir: Directory receiving the saved figure.
+      filename: Filename of the saved figure within save_dir.
+      title: Optional title supplied by the caller.
+
+  Returns:
+      None. The figure is saved at the caller's requested location.
+  """
+
+  # Draw the score matrix, then summarize its diagonal and cross-play entries.
   n_seeds = len(XPs)
   fig, ax = plt.subplots(figsize=(6, 5))
   if title:

@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit q learning jax exact example."""
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,14 +16,19 @@ _SIGNAL_1 = 1   # action index for Sig1 (lottery trigger / convention signal)
 
 
 def compute_exact_belief(q1, T, bias=0.0, conv_aware=False):
-    """
-    Analytically compute belief[o2, animal] = P(animal | o2).
+    """Compute the animal posterior for every second-player observation.
 
-    q1         : [3, 5]  P1 Q-values  (animal, action)
-    conv_aware : if True, override belief at Sig1 obs (o2=4) to be pure dog.
+    Args:
+        q1: First player Q table, indexed by hidden animal and action.
+        T: Temperature divisor for the action logits.
+        bias: Probability of replacing a dog signal with signal zero.
+        conv_aware: Convention override for the inferred belief.
 
-    Returns [7, 3] — posterior P(animal | o2) for each P2 observation.
+    Returns:
+        Posterior array of shape [7, 3], including the unused dummy row.
     """
+
+    # Marginalize the first player actions into joint observation/animal probabilities.
     pi1      = jax.nn.softmax(q1 / T, axis=1)   # [3, 5]
     p_animal = jnp.ones(NUM_ANIMALS) / NUM_ANIMALS
 
@@ -56,17 +63,25 @@ def compute_exact_belief(q1, T, bias=0.0, conv_aware=False):
 def compute_exact_q(q1_prev, T, bias, bail_p1, bail_p2, reveal_reward,
                     r_mix=0.0, use_conv=False, signal_penalty=0.0,
                     conv_aware=False):
-    """
-    Exact one-step OBL Q-value update.
+    """Compute one exact belief-based response for both Q tables.
 
-      1. Derive belief = P(animal | o2) from q1_prev.
-      2. Q2[o2, a2] = E_{animal ~ belief[o2]}[R_p2(a2, animal)]
-      3. pi2 = softmax(Q2 / T)
-      4. Q1[animal, a1] = r_immediate + E_{o2 | a1, animal}[V2(o2)]
-                        + reward shaping (signal_penalty, r_mix / use_conv)
+    Args:
+        q1_prev: First player Q table from the preceding belief level.
+        T: Temperature divisor for the action logits.
+        bias: Probability of replacing a dog signal with signal zero.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        reveal_reward: Reward added when the first player reveals the animal.
+        r_mix: Signed convention reward added to the task reward.
+        use_conv: Whether to apply the dog-signal convention reward.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        conv_aware: Convention override for the inferred belief.
 
-    Returns Q1 [3, 5], Q2 [7, 4].
+    Returns:
+        First-player [3, 5] and second-player [7, 4] Q tables.
     """
+
+    # Build the belief first, then value Bob's responses before Alice's actions.
     belief = compute_exact_belief(q1_prev, T, bias=bias,
                                   conv_aware=conv_aware)  # [7, 3]
 

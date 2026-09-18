@@ -1,3 +1,5 @@
+"""NumPy self-play and plotting for the retained animal lottery example."""
+
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -31,12 +33,35 @@ O2_DUMMY          = 2 * NUM_ANIMALS   # 6 – sentinel when P2 does not act
 
 
 def softmax(q, T):
+  """Convert action values into a normalized sampling distribution.
+
+  Args:
+      q: Action values for one observation.
+      T: Multiplier applied to action values before softmax sampling.
+
+  Returns:
+      Probabilities in the same action order as q.
+  """
+
+  # Center the values before exponentiating to keep the normalization stable.
   q = q - np.max(q)
   q = np.exp(T * q)
   return q / np.sum(q)
 
 
 def get_action(q, T, epsilon):
+  """Choose an exploratory action or sample the softmax policy.
+
+  Args:
+      q: Action values for one observation.
+      T: Multiplier applied to action values before softmax sampling.
+      epsilon: Probability of choosing a uniformly random action.
+
+  Returns:
+      Integer index of the chosen action.
+  """
+
+  # Draw the exploration decision before sampling the selected action branch.
   if np.random.rand() < epsilon:
     return np.random.randint(len(q))
   return np.argmax(np.random.multinomial(1, pvals=softmax(q, T)))
@@ -45,11 +70,30 @@ def get_action(q, T, epsilon):
 def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
               belief=None, p_lottery=0.5, r_lottery=5.0, p_ticket=0.5,
               reveal_reward=-5):
-  """Play one episode of cat_dog_rabbit_lottery.
+  """Play one lottery episode and update the enabled Q-tables.
 
-  Returns (q1, q2, r, info) where info = [o2, state, has_lottery].
-  When P2 does not act (bail / lottery fire), o2 = O2_DUMMY.
+  Args:
+      q1: Player-one action values indexed by hidden state and action.
+      q2: Player-two action values indexed by observation and action.
+      T: Multiplier applied to action values before softmax sampling.
+      epsilon: Probability of choosing a uniformly random action.
+      step_size: Learning rate for the tabular action-value updates.
+      bail_p1: Reward when player one bails out.
+      bail_p2: Reward when player two bails out.
+      bias: Probability that a dog signal is replaced with signal zero.
+      train: Two update flags, one for each player.
+      belief: Optional player-two belief rows used to sample fictitious hidden states.
+      p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+      r_lottery: Joint reward bonus when the lottery fires.
+      p_ticket: Probability that player one receives a lottery ticket.
+      reveal_reward: Reward assigned when player one reveals the animal.
+
+  Returns:
+      Updated q1 and q2, joint reward, and [o2, state, has_lottery].
+      The observation is O2_DUMMY when player one bails out.
   """
+
+  # Draw the hidden animal and ticket before choosing player one's action.
   state       = np.random.randint(NUM_ANIMALS)
   has_lottery = int(np.random.rand() < p_ticket)
   obs1        = has_lottery * NUM_ANIMALS + state   # P1's Q-table row
@@ -98,6 +142,7 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
     else:
       r_fic = r
 
+  # Apply each enabled update using the real or fictitious reward assigned above.
   if train[0] > 0:
     q1[obs1][a1] += (r - q1_val[a1]) * step_size
   if train[1] > 0:
@@ -110,6 +155,22 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
 
 def get_SP_agent(p_lottery=0.5, r_lottery=5.0, p_ticket=0.5,
                  bail_p1=1.0, bail_p2=0.5, bias=0.01, reveal_reward=-5):
+  """Train a self-play pair and record training and evaluation rewards.
+
+  Args:
+      p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+      r_lottery: Joint reward bonus when the lottery fires.
+      p_ticket: Probability that player one receives a lottery ticket.
+      bail_p1: Reward when player one bails out.
+      bail_p2: Reward when player two bails out.
+      bias: Probability that a dog signal is replaced with signal zero.
+      reveal_reward: Reward assigned when player one reveals the animal.
+
+  Returns:
+      Both final Q-tables and the per-episode training and evaluation rewards.
+  """
+
+  # Start both players optimistically, then anneal exploration over episodes.
   q1        = np.zeros([NUM_P1_OBS, NUM_ANIMALS + 2]) + 10
   q2        = np.zeros([2 * NUM_ANIMALS, NUM_ANIMALS + 1]) + 10
   T         = 1
@@ -131,10 +192,23 @@ def get_SP_agent(p_lottery=0.5, r_lottery=5.0, p_ticket=0.5,
         reveal_reward=reveal_reward)
     res[i]      = r
     res_test[i] = r_test
+
   return q1, q2, res, res_test
 
 
 def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
+  """Train independent self-play pairs and measure their cross-play.
+
+  Args:
+      n_seeds: Number of independently trained policy pairs.
+      n_trials: Number of evaluation episodes for each policy pairing.
+      kwargs: Keyword arguments forwarded to self-play training and evaluation.
+
+  Returns:
+      Mean reward matrix and the mean reward across distinct seed pairings.
+  """
+
+  # Train each seed before pairing its first player with every second player.
   agents  = []
   rewards = []
   for _ in range(n_seeds):
@@ -142,6 +216,7 @@ def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
     agents.append([q1, q2])
     rewards.append([res, res_test])
 
+  # Evaluate each ordered pairing after every seed has finished training.
   XPs = np.zeros([n_seeds, n_seeds])
   xp_avg = 0.0
   for i in range(n_seeds):
@@ -165,7 +240,19 @@ def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
 # ── Plotting ──────────────────────────────────────────────────────────────────
 
 def _mark_policy(ax, q):
+  """Outline the greedy action in each heatmap row.
+
+  Args:
+      ax: Matplotlib axes containing the action-value heatmap.
+      q: Action-value matrix with one observation per row.
+
+  Returns:
+      None.
+  """
+
+  # Find each row's largest action value and outline that cell in white.
   from matplotlib.patches import Rectangle
+
   for row in range(q.shape[0]):
     col = int(np.argmax(q[row]))
     ax.add_patch(Rectangle((col - 0.5, row - 0.5), 1, 1,
@@ -173,6 +260,19 @@ def _mark_policy(ax, q):
 
 
 def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
+  """Save both players' Q-table heatmaps for every seed.
+
+  Args:
+      agents: Per-seed tuples of both Q-tables and training/evaluation reward arrays.
+      save_dir: Directory in which to save the figure.
+      filename: Filename for the saved figure.
+      title: Optional title shown above the figure.
+
+  Returns:
+      None.
+  """
+
+  # Label the hidden-state and observation rows before arranging the panels.
   import matplotlib.gridspec as gridspec
 
   q1_obs     = ['Cat(no)', 'Dog(no)', 'Rabbit(no)',
@@ -212,12 +312,27 @@ def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
     if s == 0:
       ax.set_ylabel('Obs')
 
+  # Create the destination, write the complete figure, and release its resources.
   os.makedirs(save_dir, exist_ok=True)
   plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
   plt.close()
 
 
 def plot_policy(agents, save_dir, filename="policy.png", title="", T=1.0):
+  """Save softmax-policy heatmaps for both players and every seed.
+
+  Args:
+      agents: Per-seed tuples of both Q-tables and training/evaluation reward arrays.
+      save_dir: Directory in which to save the figure.
+      filename: Filename for the saved figure.
+      title: Optional title shown above the figure.
+      T: Multiplier applied to action values before softmax sampling.
+
+  Returns:
+      None.
+  """
+
+  # Use the same row and action labels as the Q-table plots.
   import matplotlib.gridspec as gridspec
 
   q1_obs     = ['Cat(no)', 'Dog(no)', 'Rabbit(no)',
@@ -260,12 +375,26 @@ def plot_policy(agents, save_dir, filename="policy.png", title="", T=1.0):
     if s == 0:
       ax.set_ylabel('Obs')
 
+  # Create the destination, write the complete figure, and release its resources.
   os.makedirs(save_dir, exist_ok=True)
   plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
   plt.close()
 
 
 def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
+  """Save the cross-play reward matrix with self-play statistics.
+
+  Args:
+      XPs: Square matrix of mean rewards for player-one/player-two seed pairings.
+      save_dir: Directory in which to save the figure.
+      filename: Filename for the saved figure.
+      title: Optional title shown above the figure.
+
+  Returns:
+      None.
+  """
+
+  # Display the seed pairings, then summarize diagonal and off-diagonal rewards.
   n_seeds = len(XPs)
   fig, ax = plt.subplots(figsize=(6, 5))
   if title:
@@ -284,6 +413,7 @@ def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
   xp_mean, xp_sem = xp_vals.mean(), xp_vals.std() / np.sqrt(len(xp_vals))
   ax.set_title(f'SP: {sp_mean:.1f}±{sp_sem:.1f}   XP: {xp_mean:.1f}±{xp_sem:.1f}')
 
+  # Create the destination, write the complete figure, and release its resources.
   os.makedirs(save_dir, exist_ok=True)
   plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
   plt.close()

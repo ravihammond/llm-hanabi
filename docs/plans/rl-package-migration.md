@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–6 are complete; Ticket 7 is next.
+Work proceeds strictly in ticket order. Tickets 1–7 are complete; Ticket 8 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–6 are complete.
-Ticket 7 is next; Tickets 7–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–7 are complete.
+Ticket 8 is next; Tickets 8–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -81,14 +81,14 @@ Ticket 7 is next; Tickets 7–15 have not begun.
 
 ### 7. Prepare feedforward training and best-response workflows
 
-- [ ] Required structural preparation preserves the existing expressions without requiring HDR/best-response or toy training to run.
-- [ ] RNG order, optimizer updates, advantage arithmetic, and JAX transformations remain unchanged.
-- [ ] Retained examples satisfy the style requirements; they are not silently retired.
-- [ ] No generalized training framework is introduced.
-- [ ] All changed or relocated retained feedforward/HDR modules, shared helpers, examples, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Feedforward/HDR extraction preserves shapes, dtypes, recurrent state where used, Flax parameter names, and checkpoint formats alongside the existing arithmetic and RNG requirements; verify structurally without executing excluded trainers or introducing algorithmic optimizations.
-- [ ] Preserve retained trainer/example test assertions and expectations, and keep retained JSON fixtures and binary model resources byte-identical.
-- [ ] After feedforward structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Required structural preparation preserves the existing expressions without requiring HDR/best-response or toy training to run.
+- [x] RNG order, optimizer updates, advantage arithmetic, and JAX transformations remain unchanged.
+- [x] Retained examples satisfy the style requirements; they are not silently retired.
+- [x] No generalized training framework is introduced.
+- [x] All changed or relocated retained feedforward/HDR modules, shared helpers, examples, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Feedforward/HDR extraction preserves shapes, dtypes, recurrent state where used, Flax parameter names, and checkpoint formats alongside the existing arithmetic and RNG requirements; verify structurally without executing excluded trainers or introducing algorithmic optimizations.
+- [x] Preserve retained trainer/example test assertions and expectations, and keep retained JSON fixtures and binary model resources byte-identical.
+- [x] After feedforward structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 8. Prepare recurrent training workflows
 
@@ -757,3 +757,84 @@ both original cases passing: selected temporaries 677,048 bytes; catalogue
 logs and process coordination; benchmark and pytest ran sequentially without
 competing heavy validation. Evidence: /tmp/ticket6-final-performance-review.md,
 /tmp/ticket6-final-benchmark.log, /tmp/ticket6-final-memory.log.
+
+### Ticket 7 completed evidence
+
+Ticket 6 was committed as 1e1d92f before Ticket 7 began. All Ticket 6 agent
+work is complete. Fresh ticket7_feedforward, ticket7_toy_card_games, and
+ticket7_toy_lottery agents own the feedforward trainer, twelve card-game
+examples, and six lottery examples respectively. Source inventory records
+19 retained files and 128 original named functions in the external
+ticket7-source-inventory.json. No excluded trainer execution is planned.
+
+Existing relevant tests are the run-naming and wrapper-configuration nodes in
+test_adaptive_config.py and the public helper identity node in
+test_adaptive_training_wiring.py. These can check configuration boundaries
+without running HDR training. Any moved monkeypatch target will follow its
+actual owner while preserving all assertions and input scenarios. No toy-example
+tests were found. Ticket 7 criteria are verified individually below; Ticket 8 has
+not begun.
+
+Ticket 7 criterion 3: all eighteen toy modules remain present. Static review
+covers 112 documented callables; largest file is 327 code lines and largest
+function is 48 code lines. Lottery modules retain their exact executable AST;
+card-game modules do too after inlining the two extracted second-player phases.
+Both comparisons use Ticket 1's fixed revision and Ticket 6's commit. Root
+reran the external AST/style verifiers without importing or executing examples.
+Evidence: /tmp/ticket7_card_verify.py and /tmp/ticket7_lottery_verify.py.
+
+Ticket 7 criterion 4: source review confirms four HDR-specific helper modules
+containing ordinary phase functions and closures. Existing public factories,
+Transition record, and ActorCritic owner remain; there is no framework base,
+registry, plugin mechanism, or generalized training abstraction.
+
+Ticket 7 criterion 7: all 188 retained Python test/support files remain, with
+1,271 named test functions. Only two setup-owner references changed in the
+adaptive configuration tests; assertions, parameterization, and expectations
+are preserved. All 121 tracked JSON/YAML/binary resources match both baseline
+revisions byte-for-byte. Twenty existing configuration/helper-contract cases
+passed in one pytest process; wrapper construction stops at the existing test
+sentinel before training. No excluded trainer was executed. Evidence:
+/tmp/ticket7-resource-test-review.md, /tmp/ticket7-resource-hashes.json,
+and /tmp/ticket7-focused-tests.log.
+
+Ticket 7 criterion 5: complete changed-tree size verification against df844b2
+passes all 118 final-tree files. HDR preparation has 48 documented functions
+across five modules, with maxima of 335 file code lines and 50 function code
+lines. Together with the eighteen toy modules, 160 callables received the
+structural/style review. The existing configuration test changes add no
+callables or logic. Google-style Args/Returns, explanatory comments, and phase
+spacing were reviewed alongside the static size counts.
+
+Ticket 7 criterion 1: root reran the strengthened HDR reconstruction proof.
+All 30 extracted phases/factories reconstruct the exact original executable
+AST against both df844b2 and 1e1d92f, checking actual return values, argument
+ordering, dependency owners, and scope boundaries. Independent review found no
+implementation defect; five intentionally invalid audit-AST mutations were
+rejected. Toy modules have the corresponding exact static comparisons. No HDR,
+best-response, or toy trainer was run or repaired. Evidence:
+/tmp/ticket7_check_hdr.py and /tmp/ticket7-hdr-independent-review.md.
+
+Ticket 7 criterion 2: the static comparison and closure review preserve each
+random split and draw, clipped Adam construction, gradient/application order,
+reward/cost advantage calculations, and normalization. Existing jit, pmap,
+rollout/epoch/minibatch scans, reverse GAE scan, axes, and unroll settings retain
+their original boundaries; extracted helpers add no transformations.
+
+Ticket 7 criterion 6: the unchanged Transition class, runner-state fields,
+network construction and apply expressions preserve shapes, dtypes, carries,
+reset timing, and parameter paths. Checkpoint loading keeps comma-separated
+unflattening and the params root; save calls retain the existing checkpoint
+owner and argument order. No Flax module wrapper, serialization change, cast,
+reshape, or algorithmic optimization was introduced. Evidence is structural;
+it does not claim excluded HDR runtime correctness.
+
+Ticket 7 criterion 8: exact five-player seed-9 benchmark completed all 54 turns,
+terminal score 20, arithmetic mean 20.420 ms, persistent state 5,046 bytes,
+and rollout temporaries 650,952 bytes. The two original compilation-memory
+cases passed separately: selected temporaries 677,048 bytes and catalogue
+temporaries 520,040 bytes, with 5,046-byte persistent state in each. Benchmark
+and pytest ran sequentially without competing heavy work, both exiting zero.
+Root checked the report and underlying logs. Evidence:
+/tmp/ticket7-final-performance-review.md, /tmp/ticket7-final-benchmark.log,
+and /tmp/ticket7-final-memory.log. All Ticket 7 agent work is complete.

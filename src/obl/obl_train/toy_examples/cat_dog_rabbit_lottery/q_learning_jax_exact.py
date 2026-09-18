@@ -1,3 +1,5 @@
+"""Exact belief and value calculations for the retained animal lottery example."""
+
 import jax
 import jax.numpy as jnp
 
@@ -9,12 +11,19 @@ from q_learning_jax import (
 
 
 def compute_exact_belief(q1, T, p_ticket=0.0, bias=0.0):
-    """
-    Analytically compute belief[o2, animal] = P(animal | o2).
+    """Sum the hidden-state/action probabilities into exact animal beliefs.
 
-    q1 : [6, 5]  P1 Q-values  (has_lottery * NUM_ANIMALS + state, action)
-    Returns [7, 3] — posterior P(animal | o2) for each P2 observation.
+    Args:
+        q1: Player-one action values indexed by hidden state and action.
+        T: Temperature divisor applied to values before softmax.
+        p_ticket: Probability that player one receives a lottery ticket.
+        bias: Probability that a dog signal is replaced with signal zero.
+
+    Returns:
+        Array of shape [7, 3] containing animal probabilities for each observation.
     """
+
+    # Convert the sender's values into probabilities before marginalizing hidden states.
     pi1 = jax.nn.softmax(q1 / T, axis=1)   # [6, 5]
 
     p_has_lottery = jnp.array([1.0 - p_ticket, p_ticket])
@@ -47,16 +56,24 @@ def compute_exact_belief(q1, T, p_ticket=0.0, bias=0.0):
 
 def compute_exact_q(q1_prev, T, p_ticket, bias,
                     bail_p1, bail_p2, reveal_reward, p_lottery, r_lottery):
-    """
-    Exact one-step OBL Q-value update.
+    """Apply one exact OBL value update for the lottery game.
 
-      1. Derive belief = P(animal | o2) from q1_prev.
-      2. Q2[o2, a2] = E_{animal ~ belief[o2]}[R_p2(a2, animal)]
-      3. pi2 = softmax(Q2 / T)
-      4. Q1[hidden, a1] = r_immediate + E_{o2 | a1, hidden}[V2(o2)]
+    Args:
+        q1_prev: Player-one action values from the preceding hierarchy level.
+        T: Temperature divisor applied to values before softmax.
+        p_ticket: Probability that player one receives a lottery ticket.
+        bias: Probability that a dog signal is replaced with signal zero.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        reveal_reward: Reward assigned when player one reveals the animal.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
 
-    Returns Q1 [6, 5], Q2 [7, 4].
+    Returns:
+        Player-one Q-table of shape [6, 5] and player-two Q-table of shape [7, 4].
     """
+
+    # Derive the receiver's animal beliefs before computing either player's values.
     belief = compute_exact_belief(q1_prev, T, p_ticket=p_ticket, bias=bias)  # [7, 3]
 
     # ── Q2 ────────────────────────────────────────────────────────────────────

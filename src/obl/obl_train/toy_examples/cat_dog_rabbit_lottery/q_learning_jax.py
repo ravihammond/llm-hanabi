@@ -1,3 +1,5 @@
+"""JAX episode, scan, and cross-play routines for the animal lottery example."""
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,7 +26,19 @@ Q2_SHAPE          = (2 * NUM_ANIMALS + 1, NUM_ANIMALS + 1)  # (7, 4); row 6 = du
 
 
 def get_action(key, q, T, epsilon):
-    """Epsilon-greedy with softmax policy (temperature T)."""
+    """Sample an epsilon-softmax action using separate random keys.
+
+    Args:
+        key: JAX random key for this operation.
+        q: Action values for one observation.
+        T: Multiplier applied to action values before softmax sampling.
+        epsilon: Probability of choosing a uniformly random action.
+
+    Returns:
+        Scalar int32 action index.
+    """
+
+    # Reserve independent keys for exploration, a uniform action, and the policy draw.
     k_eps, k_rand, k_pol = jax.random.split(key, 3)
     rand_a   = jax.random.randint(k_rand, (), 0, q.shape[0])
     pol_a    = jax.random.categorical(k_pol, T * q)
@@ -35,20 +49,31 @@ def get_action(key, q, T, epsilon):
 def play_game(key, q1, q2, T, epsilon, step_size,
               bail_p1, bail_p2, bias, train1, train2,
               belief, p_lottery, r_lottery, p_ticket, reveal_reward):
+    """Play one lottery episode with masked JAX action-value updates.
+
+    Args:
+        key: JAX random key for this operation.
+        q1: Player-one action values indexed by hidden state and action.
+        q2: Player-two action values indexed by observation and action.
+        T: Multiplier applied to action values before softmax sampling.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Learning rate for the tabular action-value updates.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        train1: Player-one update multiplier; zero disables its updates and exploration.
+        train2: Player-two update multiplier; zero disables its updates and exploration.
+        belief: Optional player-two belief rows used to sample fictitious hidden states.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        reveal_reward: Reward assigned when player one reveals the animal.
+
+    Returns:
+        Updated Q-tables, joint reward, player-two observation, animal, and ticket flag.
     """
-    One episode of cat_dog_rabbit_lottery.
 
-    Returns (q1, q2, r, o2, state, has_lottery).
-
-    Lottery mechanic (all in JAX, no Python branches):
-      If a1==Sig1 and has_lottery==1 → flip coin with p_lottery:
-        fire  → r_lottery bonus added; game continues, P2 still observes signal and guesses.
-        ~fire → game continues normally (signal goes through).
-
-    belief : [7, 6] float  — distribution over (has_lottery*NUM_ANIMALS+state)
-                             for each P2 obs.  Pass None for SP.
-    train1/2 : float  — 0.0 → no Q update.
-    """
+    # Split every episode draw before constructing the hidden state and actions.
     k_state, k_ticket, k_a1, k_lottery, k_bias, k_a2, k_fict = \
         jax.random.split(key, 7)
 
@@ -113,11 +138,47 @@ def play_game(key, q1, q2, T, epsilon, step_size,
 def train_loop(key, q1_init, q2_init, n_episode, T, epsilon, step_size,
                bail_p1, bail_p2, bias, train1, train2,
                belief, p_lottery, r_lottery, p_ticket, reveal_reward):
-    """Train via lax.scan. Returns (q1, q2, rewards[n_episode])."""
+    """Scan training episodes while annealing exploration.
+
+    Args:
+        key: JAX random key for this operation.
+        q1_init: Initial player-one action-value table.
+        q2_init: Initial player-two action-value table, including the dummy row.
+        n_episode: Number of training episodes for each learned policy pair.
+        T: Multiplier applied to action values before softmax sampling.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Learning rate for the tabular action-value updates.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        train1: Player-one update multiplier; zero disables its updates and exploration.
+        train2: Player-two update multiplier; zero disables its updates and exploration.
+        belief: Optional player-two belief rows used to sample fictitious hidden states.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        reveal_reward: Reward assigned when player one reveals the animal.
+
+    Returns:
+        Final Q-tables and the per-episode reward array.
+    """
+
+    # Prepare one key and floating-point index per episode before entering the scan.
     keys  = jax.random.split(key, n_episode)
     steps = jnp.arange(n_episode, dtype=jnp.float32)
 
     def body(carry, xs):
+        """Advance the training scan by one episode.
+
+        Args:
+            carry: Player-one and player-two action-value tables from the previous episode.
+            xs: Random key and floating-point episode index for this scan step.
+
+        Returns:
+            Updated Q-table carry and this episode's reward.
+        """
+
+        # Unpack the tables and scheduled episode input before applying its update.
         q1, q2 = carry
         k, i   = xs
         eps    = epsilon * (1.0 - i / n_episode)
@@ -127,13 +188,32 @@ def train_loop(key, q1_init, q2_init, n_episode, T, epsilon, step_size,
             belief, p_lottery, r_lottery, p_ticket, reveal_reward)
         return (q1, q2), r
 
+    # Carry both tables through the original scan and collect episode rewards.
     (q1, q2), rewards = jax.lax.scan(body, (q1_init, q2_init), (keys, steps))
     return q1, q2, rewards
 
 
 def eval_episode(key, q1, q2, bail_p1, bail_p2, bias,
                  p_lottery, r_lottery, p_ticket, reveal_reward):
-    """Single greedy eval episode (no training). Returns scalar reward."""
+    """Evaluate one episode with exploration and learning disabled.
+
+    Args:
+        key: JAX random key for this operation.
+        q1: Player-one action values indexed by hidden state and action.
+        q2: Player-two action values indexed by observation and action.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        reveal_reward: Reward assigned when player one reveals the animal.
+
+    Returns:
+        Scalar joint reward for the episode.
+    """
+
+    # Use the established evaluation policy multiplier without updating either table.
     _, _, r, _, _, _ = play_game(
         key, q1, q2, T=10.0, epsilon=0.0, step_size=0.0,
         bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
@@ -147,14 +227,42 @@ def eval_episode(key, q1, q2, bail_p1, bail_p2, bias,
 def eval_xp_matrix(key, q1s, q2s, n_trials,
                    bail_p1, bail_p2, bias, p_lottery, r_lottery, p_ticket,
                    reveal_reward):
+    """Average sampled rewards for every cross-seed policy pairing.
+
+    Args:
+        key: JAX random key for this operation.
+        q1s: Player-one Q-tables stacked along the seed axis.
+        q2s: Player-two Q-tables stacked along the seed axis, including dummy rows.
+        n_trials: Number of evaluation episodes for each policy pairing.
+        bail_p1: Reward when player one bails out.
+        bail_p2: Reward when player two bails out.
+        bias: Probability that a dog signal is replaced with signal zero.
+        p_lottery: Probability that a ticket triggers the signal-one lottery bonus.
+        r_lottery: Joint reward bonus when the lottery fires.
+        p_ticket: Probability that player one receives a lottery ticket.
+        reveal_reward: Reward assigned when player one reveals the animal.
+
+    Returns:
+        Square mean-reward matrix with player-one seeds as rows.
     """
-    Cross-play matrix via vmap.
-    q1s: [n, 6, 5],  q2s: [n, 7, 4].  Returns XP: [n, n].
-    """
+
+    # Allocate trial keys in row, column, and trial order before vectorizing pairings.
     n    = q1s.shape[0]
     keys = jax.random.split(key, n * n * n_trials).reshape(n, n, n_trials, 2)
 
     def eval_pair(q1_i, q2_j, pair_keys):
+        """Average evaluation rewards for one pair of Q-tables.
+
+        Args:
+            q1_i: Player-one Q-table for the selected row seed.
+            q2_j: Player-two Q-table for the selected column seed.
+            pair_keys: Evaluation random keys for this policy pairing.
+
+        Returns:
+            Scalar mean reward over the supplied trial keys.
+        """
+
+        # Evaluate each trial independently, then reduce only its reward axis.
         rs = jax.vmap(lambda k: eval_episode(
             k, q1_i, q2_j, bail_p1, bail_p2, bias,
             p_lottery, r_lottery, p_ticket, reveal_reward))(pair_keys)

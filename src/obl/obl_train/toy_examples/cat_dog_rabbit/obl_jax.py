@@ -1,3 +1,5 @@
+"""Retained cat/dog/rabbit obl jax example."""
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -13,16 +15,43 @@ from q_learning import plot_q_values, plot_xp_matrix  # reuse numpy plotting
 def get_belief(key, q1, q2, T, bail_p1, bail_p2, bias,
                reveal_reward, signal_penalty,
                n_rollout=10000, conv_aware_dog_signal_2=False, exact=False):
+    """Build conditional animal beliefs from the preceding policy level.
+
+    Args:
+        key: JAX random key for the draws performed by this function.
+        q1: First player Q table, indexed by hidden animal and action.
+        q2: Second player Q table, indexed by observation and action.
+        T: Inverse temperature multiplying the action values.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        n_rollout: Number of episodes used to estimate the conditional belief.
+        conv_aware_dog_signal_2: Whether to force the signal-one belief to dog.
+        exact: Whether to compute the belief analytically instead of from rollouts.
+
+    Returns:
+        Animal probabilities for each second-player observation.
     """
-    Estimate belief[o2, state] via n_rollout greedy rollouts.
-    Returns [7, 3] float (Laplace-smoothed counts, normalised per o2 row).
-    """
+
+    # Collect or compute the observation evidence before applying the convention override.
     keys = jax.random.split(key, n_rollout)
 
     if not exact:
 
         # T=100.0   # deterministic for belief estimation (matches numpy obl.py)
         def one_rollout(k):
+            """Sample the observation and hidden animal for one belief episode.
+
+            Args:
+                k: JAX random key for one belief-estimation episode.
+
+            Returns:
+                Second-player observation and hidden animal index.
+            """
+
+            # Run the supplied policy pair without updating either table.
             _, _, _, o2, state = play_game(
                 k, q1, q2, T=T, epsilon=0.0, step_size=0.0,
                 bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
@@ -59,18 +88,30 @@ def get_OBL_policy(key, n_levels, T=1.0, epsilon=1.0, step_size=0.01,
                    reveal_reward=-5.0, signal_penalty=0.0,
                    conv_aware_dog_signal_2=False,
                    use_conv=False, r_mix=0.0):
-    """
-    Build OBL hierarchy of depth n_levels.
+    """Build successive policy levels using the preceding level's belief.
 
-    Level 0 = untrained all-10 Q-values (uniform policy).
-    Level k (k>=1) = trained with belief estimated from level k-1.
-    n_levels is a static Python int — the loop is unrolled at trace time,
-    making the whole function end-to-end JIT-compilable (and vmappable over key).
+    Args:
+        key: JAX random key for the draws performed by this function.
+        n_levels: Number of belief-response levels after the initial policy.
+        T: Inverse temperature multiplying the action values.
+        epsilon: Probability of choosing a uniformly random action.
+        step_size: Step size used for the policy or Q-value update.
+        n_episode: Number of training episodes at each policy level.
+        n_rollout: Number of episodes used to estimate the conditional belief.
+        bail_p1: Reward when the first player bails out.
+        bail_p2: Reward when the second player bails out.
+        bias: Probability of replacing a dog signal with signal zero.
+        reveal_reward: Reward added when the first player reveals the animal.
+        signal_penalty: Reward adjustment for signalling when the animal is dog.
+        conv_aware_dog_signal_2: Whether to force the signal-one belief to dog.
+        use_conv: Whether to apply the dog-signal convention reward.
+        r_mix: Signed convention reward added to the task reward.
 
     Returns:
-        q1s : [n_levels+1, 3, 5]
-        q2s : [n_levels+1, 7, 4]
+        Stacked Q tables with shapes [n_levels + 1, 3, 5] and [n_levels + 1, 7, 4].
     """
+
+    # Start from the untrained tables and append each completed response level.
     q1_fresh = jnp.full(Q1_SHAPE, 10.0)
     q2_fresh = jnp.full(Q2_SHAPE, 10.0)
 
