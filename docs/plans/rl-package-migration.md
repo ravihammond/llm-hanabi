@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–7 are complete; Ticket 8 is next.
+Work proceeds strictly in ticket order. Tickets 1–8 are complete; Ticket 9 is next.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–7 are complete.
-Ticket 8 is next; Tickets 8–15 have not begun.
+Requirements are listed within each applicable ticket. Tickets 1–8 are complete.
+Ticket 9 is next; Tickets 9–15 have not begun.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -92,14 +92,14 @@ Ticket 8 is next; Tickets 8–15 have not begun.
 
 ### 8. Prepare recurrent training workflows
 
-- [ ] Existing Flax module names and parameter-shape expressions are preserved structurally; HDR checkpoint execution is not required.
-- [ ] Recurrent carries, reset timing, scan axes, masks, schedules, and RNG progression are preserved.
-- [ ] Required recurrent-helper migration is complete without requiring HDR training to run or repairing pre-existing failures.
-- [ ] Existing arithmetic remains in the same order.
-- [ ] All changed or relocated retained recurrent/HDR modules, shared helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
-- [ ] Recurrent extraction preserves JAX transformation boundaries, shapes, dtypes, Flax parameter paths, and checkpoint formats alongside the existing carry, mask, arithmetic, and RNG requirements; verify structurally without executing HDR or introducing algorithmic optimizations.
-- [ ] Preserve retained recurrent-workflow and shared-helper test assertions and expectations, and keep retained JSON fixtures and binary checkpoints byte-identical.
-- [ ] After recurrent structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
+- [x] Existing Flax module names and parameter-shape expressions are preserved structurally; HDR checkpoint execution is not required.
+- [x] Recurrent carries, reset timing, scan axes, masks, schedules, and RNG progression are preserved.
+- [x] Required recurrent-helper migration is complete without requiring HDR training to run or repairing pre-existing failures.
+- [x] Existing arithmetic remains in the same order.
+- [x] All changed or relocated retained recurrent/HDR modules, shared helpers, and their tests meet the 800-code-line file and 50-code-line function limits, excluding blank lines, comments, and docstrings; functions have Google-style docstrings, understandable narrative comments, and blank lines separating logical phases where appropriate. Check the complete changed tree against Ticket 1's fixed starting revision.
+- [x] Recurrent extraction preserves JAX transformation boundaries, shapes, dtypes, Flax parameter paths, and checkpoint formats alongside the existing carry, mask, arithmetic, and RNG requirements; verify structurally without executing HDR or introducing algorithmic optimizations.
+- [x] Preserve retained recurrent-workflow and shared-helper test assertions and expectations, and keep retained JSON fixtures and binary checkpoints byte-identical.
+- [x] After recurrent structural preparation, run the complete five-player seed-9 benchmark (`uv run hsm-profiler --num-players 5 --num-games 1 --seed 9`) without concurrent heavy workloads: arithmetic mean <50 ms and persistent state <6,000 bytes. Verify existing selected-action and catalogue temporary-buffer cases remain <700,000 bytes, measuring catalogue memory separately from rollout timing. For HSM/profiler/verifier pytest validation, select only one explicit file or nodes from that file per process, and run only one pytest process at a time.
 
 ### 9. Prepare Hanabi Live and Willflame consumers
 
@@ -838,3 +838,78 @@ and pytest ran sequentially without competing heavy work, both exiting zero.
 Root checked the report and underlying logs. Evidence:
 /tmp/ticket7-final-performance-review.md, /tmp/ticket7-final-benchmark.log,
 and /tmp/ticket7-final-memory.log. All Ticket 7 agent work is complete.
+
+### Ticket 8 completed evidence
+
+Ticket 7 was committed as e410e7b before Ticket 8 began. Fresh
+ticket8_recurrent_trainer, ticket8_recurrent_cell, and ticket8_resource_tests
+agents own recurrent structural preparation, the retained shared reset cell,
+and the independent test/resource audit. No excluded HDR trainer execution is
+planned. Ticket 8 acceptance criteria are verified individually below.
+
+Ticket 8 criterion 7: root reran the static resource/test audit. All 188 test
+and support files remain byte-identical to Ticket 7, preserving 1,271 named
+tests and 5,148 assertions. All 121 JSON/YAML/binary resources match Ticket 7
+and the fixed starting revision byte-for-byte. The two existing evaluation
+import and raw-authority proxy boundary tests pass; neither imports or executes
+the excluded HDR trainer. No direct recurrent HDR or reset-cell tests exist in
+the retained inventory. Evidence: /tmp/ticket8-resource-test-review.md,
+/tmp/ticket8_resource_audit.py, and /tmp/ticket8-focused-tests.log.
+
+Ticket 8 criterion 3: the retained reset cell has its canonical owner in
+recurrent.py. The HDR trainer imports that owner; the proxy module preserves
+its public alias for existing callers. Root reran the static proof: the cell
+matches both original implementations and the entire reconstructed proxy
+module matches both comparison revisions. The retired AH2 source remains
+byte-identical pending Ticket 14 deletion. No trainer execution or repair was
+needed. Evidence: /tmp/ticket8_verify_recurrent.py.
+
+Ticket 8 criterion 1: root reran the complete recurrent-trainer reconstruction
+against df844b2 and e410e7b. All original class bodies, decorators, layer
+creation order, actor embedding position, and parameter-shape expressions are
+exactly preserved after docstring removal. ActorLstm and ActorCriticRNN remain
+in their original module, and the shared cell keeps its name and base class.
+No new Flax wrapper or parameter scope was introduced; no HDR checkpoint was
+executed. Evidence: /tmp/ticket8_check_recurrent.py.
+
+Ticket 8 criterion 2: source and closure review preserve initial/per-step
+carries, pre-action done flags, reset timing, time-major HDR scans, batch-major
+proxy scans, axis-1 minibatch permutation, masks, and the original schedule.
+Every random split remains in order, including the unused greedy-action split.
+The nested greedy wrapper reads the enclosing training _rng at call time after
+its final reassignment; no extraction freezes the earlier initialization key.
+
+Ticket 8 criterion 4: the full reconstructed executable AST is identical for
+both comparison revisions after 21 ordinary helper/factory extractions.
+This covers advantage accumulation, clipping, normalization, entropy, KL
+regularization, optimizer updates, and reductions in their original order.
+The proof checks actual return expressions and arguments rather than assuming
+the extraction metadata is correct; no algebraic rewrite was introduced.
+
+Ticket 8 criterion 6: root source review and exact reconstruction preserve
+all existing jit/scan/value_and_grad boundaries, reshapes, dtypes, Flax paths,
+and checkpoint filename/serialization expressions. Both network initializations
+still use the same split key; actor parameters retain the same collection
+insertion. Checkpoint callbacks remain before optimization. The original final
+scan result remains discarded and the initial runner state remains the return
+value. Timing callbacks share the original per-train mutable list. No runtime
+correctness repair, HDR execution, or algorithmic optimization was introduced.
+
+Ticket 8 criterion 5: final complete changed-tree size check passes all 124
+files against df844b2. The seven affected recurrent/proxy modules contain 49
+documented callables, with maximum file size 149 code lines and maximum
+function size 45. Root and independent review checked narrative comments,
+phase spacing, and Google-style documentation; the final parameter/docstring
+audit passes. Two inaccurate comment descriptions were corrected without
+executable changes. Evidence: /tmp/ticket8_review_docstrings.py and
+/tmp/ticket8-recurrent-independent-review.md.
+
+Ticket 8 criterion 8: the exact five-player seed-9 benchmark completed all
+54 turns, terminal score 20, arithmetic mean 19.755 ms, persistent state
+5,046 bytes, and selected rollout temporaries 650,952 bytes. Separate original
+compilation-memory cases passed: selected temporaries 677,048 bytes, catalogue
+temporaries 520,040 bytes, and state 5,046 bytes in both. Benchmark and the sole
+pytest process ran sequentially without competing heavy workloads; both exited
+zero. Root verified the report and raw logs. Evidence:
+/tmp/ticket8-final-performance-review.md, /tmp/ticket8-final-benchmark.log,
+and /tmp/ticket8-final-memory.log. All Ticket 8 agent work is complete.

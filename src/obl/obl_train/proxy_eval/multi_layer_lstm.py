@@ -7,37 +7,7 @@ import numpy as np
 
 from typing import List
 
-
-class LstmCellWithHiddenStateReset(nn.OptimizedLSTMCell):
-    """
-    LSTM Cell that handles resetting the carry when the resets are passed alongside inputs.
-    """
-
-    def __call__(self, carry, x):
-        """Apply the recurrent network while preserving its parameter scopes.
-
-        Args:
-            carry: Cell and hidden arrays for this recurrent layer.
-            x: Batched features, optionally paired with per-lane reset flags.
-
-        Returns:
-            Updated recurrent carry and network outputs.
-        """
-
-        # NOTE: We handle two cases here:
-        #  - When resets is passed alongside inputs, we reset the carry if needed.
-        #  - When x contains just inputs, we simply call the LSTMCell.
-        if isinstance(x, tuple):
-            x, resets = x
-            init_rnn_state = self.initialize_carry(jax.random.PRNGKey(0), (x.shape[0], x.shape[1]))
-            carry = jax.tree_map(
-                lambda init, old: jnp.where(resets[:, np.newaxis], init, old),
-                init_rnn_state,
-                carry,
-            )
-
-        out = super().__call__(carry, x)
-        return out
+from obl.obl_train.recurrent import LstmCellWithHiddenStateReset
 
 
 class MultiLayerLstm(nn.Module):

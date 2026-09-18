@@ -378,3 +378,23 @@ All 121 retained JSON/YAML/binary resources beneath RL source and tests remain
 byte-identical to both Ticket 6 and the fixed starting revision. The read-only
 audit is recorded in `/tmp/ticket7-resource-test-review.md`, with per-file hashes
 in `/tmp/ticket7-resource-hashes.json`.
+
+## Ticket 8 recurrent preparation
+
+`src/obl/obl_train/recurrent.py` now owns the shared
+`LstmCellWithHiddenStateReset`. The retained `ippo_hdr_ah2ac2.py` imports that
+owner directly, and `proxy_eval/multi_layer_lstm.py` forwards its existing public
+class alias for retained proxy callers. The recurrent HDR trainer's structural
+helpers are `ippo_hdr_recurrent_setup.py`, `ippo_hdr_recurrent_rollout.py`,
+`ippo_hdr_recurrent_update.py`, and `ippo_hdr_recurrent_logging.py`. No excluded
+HDR trainer was imported, executed, or repaired.
+
+All 188 tracked Python test/support files remain byte-identical to Ticket 7,
+preserving 1,271 named tests and 5,148 explicit assertions. All 121 audited
+JSON/YAML/model resources remain byte-identical to Ticket 7 and the fixed
+starting revision; 110 are outside the excluded AH2AC2 tree. No tests or
+resources were retired. The existing evaluation-import boundary case and the
+direct proxy-wrapper boundary case both passed. These checks cover retained
+evaluation boundaries, not HDR training runtime. The read-only audit is recorded
+in `/tmp/ticket8-resource-test-review.md`, with per-file evidence in
+`/tmp/ticket8-test-hashes.json` and `/tmp/ticket8-resource-hashes.json`.
