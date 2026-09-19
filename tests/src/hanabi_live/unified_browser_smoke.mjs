@@ -175,13 +175,18 @@ try {
     const frame = globalThis.globals.elements.nameFrames[2];
     frame.playerName.fire("mouseenter");
     const hovered = {
-      handCursor: document.querySelector("#game").classList.contains("game-cursor-hand"),
+      pointerCursor: document.querySelector("#game").classList.contains("game-cursor-pointer"),
+      cursor: getComputedStyle(document.querySelector("#game")).cursor,
       fill: frame.playerName.fill(),
     };
     frame.playerName.fire("mouseleave");
     return hovered;
   });
-  assert(hover.handCursor && hover.fill === "#ffdf00", `Cathy hover was not interactive: ${JSON.stringify(hover)}`);
+  // Selectable names point; draggable cards use the distinct grab cursor.
+  assert(
+    hover.pointerCursor && hover.cursor === "pointer" && hover.fill === "#ffdf00",
+    `Cathy hover was not interactive: ${JSON.stringify(hover)}`,
+  );
 
   const cathy = await selectPerspective(page, 2);
   assert(cathy.replayActive === true, "A projection refresh closed Replay at the live boundary.");

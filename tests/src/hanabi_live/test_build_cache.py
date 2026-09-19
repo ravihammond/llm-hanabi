@@ -198,7 +198,10 @@ def test_source_edits_reuse_dependencies_and_compile_offline(tmp_path: Path) -> 
     try:
         _build(context, tag, revision, fingerprint, tmp_path / "baseline.log")
         source = context / SOURCE_DIRECTORY / "server/src/main.go"
-        source.write_text(source.read_text() + "\n// Local source cache regression.\n")
+        # A repeated run must not reuse the previous run's edited source layer.
+        source.write_text(
+            source.read_text() + f"\n// Local source cache regression: {tag}.\n"
+        )
         revision, fingerprint = revision + "-edited", fingerprint + "-edited"
         _offline_compilation(context)
         vertices = _build(context, tag, revision, fingerprint, tmp_path / "edited.log")

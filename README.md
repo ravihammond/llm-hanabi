@@ -25,6 +25,22 @@ one-way upload of changed checkpoints. Build the Willflame generation image
 with `bash scripts/build_willflame.sh`, using `docker/willflame.Dockerfile`.
 The bot implementation remains in `third_party/willflame-bot/`.
 
+## Hanabi.live integration tests
+
+With Docker running (including Compose and Buildx), the repository's npm
+dependencies installed, and Playwright's Chromium browser available, run:
+
+```bash
+make hanabi-live-integration-test
+```
+
+This enables all four optional Docker checks: dependency caching, a browser
+game, the unified interface, and the embedded terminal. They run sequentially
+in one pytest process. Browser checks use isolated headless sessions and do
+not connect to your existing Chrome session. The terminal check captures the
+launch URL instead of opening your desktop browser. Ordinary test runs keep
+these checks opt-in.
+
 ## H-Group
 
 The production H-Group Semantic Model is a bounded forward classifier shared

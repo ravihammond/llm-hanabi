@@ -10,7 +10,7 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached willflame-generate willflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-go-test \
-	hanabi-live-compose-up hanabi-live-compose-down \
+	hanabi-live-compose-up hanabi-live-compose-down hanabi-live-integration-test \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
@@ -68,7 +68,7 @@ IMAGE = $(DOCKER_IMAGE_NAME):latest
 
 .PHONY: lock build run run-detached eval-detached bc-detached ippo-hdr-detached \
 	ippo-hdr-ah2ac2-detached willflame-generate willflame-convert test test-local play-game workflow-test \
-	verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-compose-up hanabi-live-compose-down pipeline \
+	verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-compose-up hanabi-live-compose-down hanabi-live-integration-test pipeline \
 	pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp \
 	plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
@@ -77,6 +77,18 @@ HANABI_LIVE_COMPOSE = $(DOCKER) compose --env-file $(HANABI_LIVE_ENV) -f docker-
 
 hanabi-live-go-test:
 	cd third_party/hanabi-live/server/src && ../../../../scripts/hanabi_live_go.sh test . -run TestResearchControlAPI -count=1
+
+# Explicitly enable the four real Docker checks in one sequential pytest process.
+hanabi-live-integration-test:
+	RUN_HANABI_LIVE_BUILD_CACHE=1 \
+	RUN_HANABI_LIVE_COMPOSE_SMOKE=1 \
+	RUN_HANABI_LIVE_UNIFIED_SMOKE=1 \
+	RUN_HANABI_LIVE_TERMINAL_SMOKE=1 \
+	uv run pytest -o addopts= -v \
+		tests/src/hanabi_live/test_build_cache.py \
+		tests/src/hanabi_live/test_compose_smoke.py \
+		tests/src/hanabi_live/test_unified_compose_smoke.py \
+		tests/src/hanabi_live/test_terminal_compose_smoke.py
 
 hanabi-live-compose-up:
 	$(HANABI_LIVE_COMPOSE) up -d --build
