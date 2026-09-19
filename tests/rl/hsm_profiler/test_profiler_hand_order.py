@@ -13,7 +13,7 @@ import types
 import numpy as np
 import pytest
 
-from rl import hanabi_render
+from rl.evaluation import hanabi_render
 from rl.hsm_profiler import report as report_lib
 from rl.hsm_profiler import report_text
 

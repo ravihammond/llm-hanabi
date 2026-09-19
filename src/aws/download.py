@@ -37,9 +37,9 @@ def download_s3_dir(bucket, prefix, local_dir):
             print(f"Downloading {key} → {local_path}")
             s3.download_file(bucket, key, local_path)
 
-# Storage paths deliberately retain existing artifacts; they are not code imports.
+# Keep local artifacts outside source packages while preserving their S3 keys.
 if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "../../.aws/credentials"
-    download_s3_dir("llm-hanabi-s3", "models", "../obl/obl_train/models")
+    download_s3_dir("llm-hanabi-s3", "models", "../../artifacts/legacy-obl/obl_train/models")

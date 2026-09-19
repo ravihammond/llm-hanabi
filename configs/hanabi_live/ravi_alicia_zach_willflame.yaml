@@ -6,5 +6,5 @@ players:
       location: remote
       name: Lukas
   - model:
-      pathh: src/obl/obl_train/outputs/2026-06-16/06-16-12
+      pathh: artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12
       name:

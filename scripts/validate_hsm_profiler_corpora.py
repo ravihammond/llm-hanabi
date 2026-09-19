@@ -14,7 +14,7 @@ import jaxmarl
 import numpy as np
 
 from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
-from rl.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from rl.game.game_seed import key_from_game_seed, runtime_key_from_game_seed
 from rl.hsm_profiler.corpus import load_corpus
 from willflame_interface.bridge import extract_deck_order, fireworks_score
 

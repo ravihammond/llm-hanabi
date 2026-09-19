@@ -7,7 +7,7 @@ import numpy as np
 
 from typing import List
 
-from rl.recurrent import LstmCellWithHiddenStateReset
+from rl.models.recurrent import LstmCellWithHiddenStateReset
 
 
 class MultiLayerLstm(nn.Module):

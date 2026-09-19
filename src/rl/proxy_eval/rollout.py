@@ -2,7 +2,7 @@
 from functools import partial
 import jax
 import jax.numpy as jnp
-from rl.game_seed import runtime_key_from_game_seed_key
+from rl.game.game_seed import runtime_key_from_game_seed_key
 from rl.proxy_eval.policy_config import unwrap_state
 from rl.proxy_eval.policy_builders import get_agents
 from rl.proxy_eval.convention_policy import RLConvPolicy

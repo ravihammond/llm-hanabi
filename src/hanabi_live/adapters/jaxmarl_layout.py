@@ -14,7 +14,7 @@ from hanabi_live.layout import (
     assignment_map_from_seat_order,
     validate_seeded_initial_layout,
 )
-from rl.game_layout import extract_deck_order
+from rl.game.game_layout import extract_deck_order
 
 
 def resolve_seeded_initial_layout(
@@ -40,7 +40,7 @@ def resolve_seeded_initial_layout(
 
         with contextlib.redirect_stdout(io.StringIO()):
             from jaxmarl.environments.hanabi import Hanabi
-        from rl.game_seed import key_from_game_seed
+        from rl.game.game_seed import key_from_game_seed
 
     with timing.span("layout.resolve"):
         env = Hanabi(num_agents=num_players, shuffle_player_order=True)

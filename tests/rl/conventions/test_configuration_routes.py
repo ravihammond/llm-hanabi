@@ -147,7 +147,7 @@ def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
 
     path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
     config = OmegaConf.create(yaml.safe_load(path.read_text()))
-    train = importlib.import_module("rl.train")
+    train = importlib.import_module("rl.training.train")
 
     training_operation = train.make_train(config, "test", "test")
 
@@ -163,7 +163,7 @@ def test_removed_mcvp_flag_is_ignored_by_canonical_training_route() -> None:
     path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
     config = OmegaConf.create(yaml.safe_load(path.read_text()))
     config["HSM_ENABLE_MCVP"] = True
-    train = importlib.import_module("rl.train")
+    train = importlib.import_module("rl.training.train")
 
     training_operation = train.make_train(config, "test", "test")
 

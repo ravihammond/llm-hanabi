@@ -675,3 +675,109 @@ and an executable root lock. All original 1,078 retained tests and 4,508
 assertions remain; the current total is 1,079 named tests and 4,510 assertions
 across the same 185 Python test/support files. Removing only that new test from
 the changed test module reproduces its complete Ticket 13 AST exactly.
+
+## Ticket 15 final retirement and artifact preservation
+
+The user's final cleanup instruction supersedes Ticket 14's retention of frozen
+LLM source and packaging-only treatment of rejax. The complete `src/obl/`,
+`tests/obl/`, `tests/llm_hanabi/`, `src/llm_hanabi/`, and `src/rejax/` roots are
+now absent, including empty package markers and stale bytecode. Rejax was
+already absent. The frozen LLM tree contained exactly its 125 pre-denial
+snapshot paths: 39 tracked Python files and 86 ignored bytecode files, with no
+unexpected artifacts. Its contents were not reread after denial; the removal
+receipt uses the earlier hashes and freshly checked names, sizes, and status.
+
+Before removing the remaining OBL directories, all 39 saved artifact files
+were moved directly to `artifacts/legacy-obl/<old path relative to src/obl>`.
+Their 269,849,390 bytes and original inodes were preserved: ten checkpoints,
+six inert saved source snapshots, fifteen saved configurations, two manual game
+traces, three training logs, two Finder metadata files, and one local tool
+metadata file. The two manual traces remain tracked through Git renames; the
+other 37 files remain ignored under the existing `artifacts/` rule. No snapshot
+became active source or an installed package, and no remote storage was moved.
+
+This final cleanup removes 526 files: 486 obsolete bytecodes, the 39 frozen
+legacy Python files, and the docstring-only `tests/obl/__init__.py` marker.
+It removes no further test case, fixture, or assertion. The retained Python
+test/support inventory has 184 files. Before the new trace-data regression,
+these retained the same 1,079 named tests and 4,510 assertion nodes.
+Approved verifier, support, test, and JSON contents
+were hashed before and after cleanup and remain unchanged. The separately
+confirmed prototype and root-file deletions were preserved.
+
+The exhaustive pre-removal inventory is
+`/tmp/ticket15-remaining-retirement-inventory.json`; the per-file move/deletion
+receipt is `/tmp/ticket15-final-retirement-receipt.json`. It records every path,
+classification, size, hash provenance, tracking status, and final disposition.
+Earlier Ticket 14 audits describe their historical intermediate layout;
+Ticket 15's final audit must apply the authorized artifact mapping and necessary
+location-only configuration/example changes. Those locator changes and final
+installed/runtime validation are recorded separately in the master checklist.
+
+The required byte-preserving relocation includes two tracked manual traces with
+1,019 and 1,969 physical lines. The checker treats only these exact paths as
+preserved non-executable run data. Its added public regression has four cases
+and two assertions: each exact trace is accepted, another trace name is rejected,
+and an executable file at an exempt path is rejected. The final inventory is
+therefore 1,080 named tests and 4,512 assertions. Direct comparison with the fixed
+starting revision accounts for all 1,069 retained original test names and their
+decorators, all 17 fixture declarations, and all 4,489 retained original
+assertions. Only the previously authorized namespace/launcher metadata and
+stricter size/memory gates differ; extracted case lists are expanded for review.
+
+The final resource audit checks 128 retained resources against the fixed Git
+baseline: 114 remain byte-identical, and 14 YAML files differ only by individually
+enumerated source or artifact locators or source-location comments. Eleven of
+those YAML files change locator values; three change only source comments.
+All 25 external absolute model, dataset, and output settings remain unchanged.
+It independently reconstructs those
+edits from the original bytes and records both original and current hashes.
+All 39 archived artifacts still have their original bytes, inodes, and tracking
+status. The final evidence is `/tmp/ticket15-inventory-audit.json`; the current
+resource manifest for rebuilt distributions is
+`/tmp/ticket15-allowed-resource-manifest.json`. Earlier distribution checks cover
+only unchanged resources until the final archives are rebuilt and verified.
+
+## Ticket 15 final mirrored test layout
+
+The subsequent ML package organization is recorded in the
+[complete source/test layout manifest](rl-ml-layout-manifest.md). Twenty-six
+Python test/support files and three checkpoint fixture files move to their
+canonical owners. Two existing Live layout adapter cases move into their own
+adapter test module; their names, decorators, and executable bodies are
+unchanged. Ten empty package markers support the new test packages. The test
+root contains only its existing bootstrap. Application test directories match
+real source directories; `tests/scripts` and `tests/repository` are the user's
+explicit exceptions for tooling outside `src`.
+
+The layout move preserves 195 Python test/support files, with the same 1,080
+named tests, 4,512 assertions, and 17 fixture declarations. The independent
+executable-AST audit reconstructs every original test/support module after
+explicit module, node-ID, and resource-locator substitutions. Repository-depth
+locators, nine selected pytest node IDs, and twenty workflow source/function
+roots resolve to their actual final owners. The three checkpoint fixtures keep
+their bytes and inodes; only their `current` paths change in the resource
+manifest. Protected verifier tests, support, approved instructions, and approved
+JSON remain untouched.
+
+The newly relocated HSM contract tests receive documentation and narrative
+comments. The 55-code-line semantic-anchor case now calls one 13-line helper
+and contains 44 code lines. Inlining that helper reconstructs its original
+executable body, including assertion order; no assertion or case is added or
+removed. Evidence: `/tmp/ticket15-layout-final-test-proof.json` and
+`/tmp/ticket15-layout-test-style-extraction.json`. These are static preservation
+checks; serialized runtime validation remains separately recorded in the
+master checklist.
+
+Final packaging review found that the existing broad `models/` ignore rule hid
+the canonical model source and mirrored tests. The two exact directory
+exceptions preserve other ignored model artifacts. A new public size-checker
+regression recognizes `.gitignore` while enforcing its existing 1,000-line
+text limit: the 1,000-line case is accepted and the 1,001-line case rejected.
+This adds one named test, two parametrized cases, and two assertions, bringing
+the final inventory to 1,081 named tests, 4,514 assertions, and the same 17
+fixtures across 195 Python files. Removing only this explicit addition allows
+the final executable-AST proof to reconstruct all 1,080 pre-layout cases.
+The intended red failure is recorded in
+`/tmp/ticket15-layout-gitignore-red.log`; runtime validation belongs to the
+serialized root validation record.

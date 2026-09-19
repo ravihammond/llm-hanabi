@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 
-from rl.action_prefix import parse_action_prefix
+from rl.game.action_prefix import parse_action_prefix
 
 
 @dataclass(frozen=True)

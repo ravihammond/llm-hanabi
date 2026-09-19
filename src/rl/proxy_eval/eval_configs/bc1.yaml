@@ -1,7 +1,7 @@
 ## Policy config for BC-style RL agent (actor-only checkpoint)
 ##
 ## Usage:
-##   python src/obl/obl_train/proxy_eval/sample_crossplay.py \
+##   uv run python -m rl.proxy_eval.sample_crossplay \
 ##     --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
 ##     --pol1_cfg eval_configs/bc.yaml \
 ##     --pol2_cfg eval_configs/bc.yaml
@@ -12,7 +12,7 @@
 type: rl_bc
 
 # Required for rl_bc
-params_path: /home/shashank/src/obl/obl_train/proxy_eval/bc_test_proxies/bc_proxy_1/proxy_1.safetensors
+params_path: /home/shashank/src/rl/proxy_eval/bc_test_proxies/bc_proxy_1/proxy_1.safetensors
 
 # Network architecture (must match checkpoint)
 network:

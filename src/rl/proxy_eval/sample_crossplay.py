@@ -5,7 +5,7 @@ from typing import Optional
 import jax.numpy as jnp
 from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper
-from rl.game_seed import key_from_game_seed, keys_from_game_seed_range
+from rl.game.game_seed import key_from_game_seed, keys_from_game_seed_range
 from rl.proxy_eval.multi_layer_lstm import LstmCellWithHiddenStateReset
 from rl.proxy_eval.policy_config import (
     unwrap_state,
@@ -293,7 +293,7 @@ def _configure_metrics(args, base_env):
         Environment after optional convention wrapping.
     """
 
-    # Convention wrapper for metrics (mirrors `rl.eval`).
+    # Convention wrapper for metrics (mirrors `rl.evaluation.eval`).
     # IMPORTANT: Only wrap the env when the user explicitly requests metrics; otherwise
     # we avoid changing reward semantics / info keys for standard score evaluation.
     args.collect_convention_metrics = False

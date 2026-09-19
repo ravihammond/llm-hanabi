@@ -22,10 +22,11 @@ from rl.constraints.adaptive import (
 )
 from rl.constraints import adaptive as canonical_adaptive
 from rl.conventions.resolved import ResolvedConventionClassifier
-from rl import ippo_hdr_setup, training_setup
+from rl.training.hdr import ippo_hdr_setup
+from rl.training import training_setup
 
-train = importlib.import_module("rl.train")
-ippo_hdr = importlib.import_module("rl.ippo_hdr")
+train = importlib.import_module("rl.training.train")
+ippo_hdr = importlib.import_module("rl.training.hdr.ippo_hdr")
 
 
 def test_adaptive_constraint_controller_code_lives_in_constraints_package() -> None:

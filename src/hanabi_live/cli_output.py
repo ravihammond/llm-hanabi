@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from rl.cli_progress import (
+from rl.cli.cli_progress import (
     ProgressReporter,
     ProgressTask as _SetupTask,
     supports_ansi_control as _supports_ansi_control,

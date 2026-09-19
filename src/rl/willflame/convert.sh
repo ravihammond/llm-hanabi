@@ -5,8 +5,8 @@
 #   bash src/rl/willflame/convert.sh [options]
 #
 # Options:
-#   --input-dir   DIR   Root JSON directory (default: src/obl/obl_train/willflame/data/json)
-#   --output      FILE  Output safetensors path (default: src/obl/obl_train/willflame/data/bot_games.safetensors)
+#   --input-dir   DIR   Root JSON directory (default: artifacts/legacy-obl/obl_train/willflame/data/json)
+#   --output      FILE  Output safetensors path (default: artifacts/legacy-obl/obl_train/willflame/data/bot_games.safetensors)
 #   --min-score   N     Drop games with score < N (default: 0)
 #   --max-games   N     Cap number of converted games (default: unlimited)
 #   --validate-n  N     Number of games to replay-validate (default: 200; 0 = skip)
@@ -16,7 +16,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Keep existing dataset storage separate from the migrated executable location.
-DATA_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)/src/obl/obl_train/willflame/data"
+DATA_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)/artifacts/legacy-obl/obl_train/willflame/data"
 
 INPUT_DIR="$DATA_DIR/json"
 OUTPUT="$DATA_DIR/bot_games.safetensors"

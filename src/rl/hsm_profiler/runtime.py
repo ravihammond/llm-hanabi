@@ -16,7 +16,7 @@ import jax
 import jax.numpy as jnp
 import jaxmarl
 
-from rl import game_seed as seed_contract
+from rl.game import game_seed as seed_contract
 from rl.hsm_profiler import performance
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types

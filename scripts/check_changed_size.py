@@ -19,6 +19,11 @@ from pathlib import Path
 
 FILE_LINE_LIMIT = 1000
 CODE_FILE_LINE_LIMIT = 800
+FILE_LENGTH_EXEMPT_DATA = {
+    Path("uv.lock"),
+    Path("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_neg.txt"),
+    Path("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_pos.txt"),
+}
 APPROVED_GAMES_DIRECTORY = Path(
     "tests/rl/hgroup_verifier/approved/games"
 )
@@ -79,6 +84,7 @@ ARTIFACT_SUFFIXES = {
     ".zip",
 }
 KNOWN_NAMES = {
+    ".gitignore",
     ".mutagenignore",
     "Dockerfile",
     "LICENSE",
@@ -593,9 +599,9 @@ def check(revision: str) -> tuple[ChangedFile, ...]:
         approved_game_data = (
             path.parent == APPROVED_GAMES_DIRECTORY and path.suffix == ".json"
         )
-        # Generated lock data and reviewed JSON are exempt only from file length.
-        generated_lock_data = path == Path("uv.lock") and not executable
-        if lines > limit and not (approved_game_data or generated_lock_data):
+        # Preserve generated locks and archived game data without exempting code.
+        preserved_data = path in FILE_LENGTH_EXEMPT_DATA and not executable
+        if lines > limit and not (approved_game_data or preserved_data):
             failures.append(f"{entry.path}: file has {lines} {unit} (limit {limit})")
         classification_failure = _classification_failure(entry)
         if classification_failure:

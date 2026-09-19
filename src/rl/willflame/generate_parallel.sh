@@ -38,7 +38,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAMES_PER_WORKER=$(( (TOTAL_GAMES + WORKERS - 1) / WORKERS ))  # ceiling division
 
 # Preserve the existing replay storage location independently of the moved code.
-ALL_JSON="$(cd "$SCRIPT_DIR/../../.." && pwd)/src/obl/obl_train/willflame/data/json"
+ALL_JSON="$(cd "$SCRIPT_DIR/../../.." && pwd)/artifacts/legacy-obl/obl_train/willflame/data/json"
 mkdir -p "$ALL_JSON"
 
 echo "=== Generating $TOTAL_GAMES games across $WORKERS workers ($GAMES_PER_WORKER games each) ==="

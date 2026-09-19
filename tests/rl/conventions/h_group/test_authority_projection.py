@@ -18,7 +18,7 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from rl import game_seed
+from rl.game import game_seed
 from rl.conventions import h_group
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib

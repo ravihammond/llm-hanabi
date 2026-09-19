@@ -19,8 +19,8 @@ models/
 pipeline_models/
 pipeline_models_final/
 .config/
-# Preserve existing evaluation outputs and exclude outputs under the new source layout.
-src/obl/obl_train/proxy_eval/p/
+# Keep archived evaluation outputs and active-package outputs out of code sync.
+artifacts/legacy-obl/obl_train/proxy_eval/p/
 src/rl/proxy_eval/p/
 
 # These are some examples of commonly ignored file patterns.

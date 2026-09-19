@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from rl.action_prefix import parse_action_prefix
+from rl.game.action_prefix import parse_action_prefix
 
 from hanabi_live import timing
 from hanabi_live.action_codec import decode_action_prefix

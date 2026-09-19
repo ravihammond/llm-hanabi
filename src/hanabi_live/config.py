@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from rl.game_seed_contract import MAX_GAME_SEED
+from rl.game.game_seed_contract import MAX_GAME_SEED
 
 from hanabi_live.layout import (
     SeededInitialLayout,

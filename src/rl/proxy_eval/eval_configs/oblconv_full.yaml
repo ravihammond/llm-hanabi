@@ -1,10 +1,10 @@
 ## Fully-expanded config for convention-aware OBL policy evaluation.
 ##
 ## This is a materialized version of:
-##   src/obl/obl_train/config/base.yaml
-##   + src/obl/obl_train/config/ippo.yaml
-##   + src/obl/obl_train/config/obl.yaml
-##   + src/obl/obl_train/config/eval_oblconv.yaml
+##   src/rl/config/base.yaml
+##   + src/rl/config/ippo.yaml
+##   + src/rl/config/obl.yaml
+##   + src/rl/config/eval_oblconv.yaml
 ##
 ## (i.e., it does NOT rely on Hydra `defaults:` composition.)
 ##

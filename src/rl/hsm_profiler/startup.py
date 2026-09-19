@@ -5,7 +5,7 @@ import io
 import sys
 import threading
 
-from rl.cli_progress import ProgressReporter, ProgressTask
+from rl.cli.cli_progress import ProgressReporter, ProgressTask
 
 from .cache_diagnostics import compilation_diagnostics
 from .configuration import ProfilerConfig

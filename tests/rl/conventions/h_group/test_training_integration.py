@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from rl import wrappers
+from rl.envs import wrappers
 from rl.conventions import h_group
 
 

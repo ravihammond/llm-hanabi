@@ -226,7 +226,7 @@ def test_startup_reports_one_combined_compilation_interval(monkeypatch, capsys):
         monkeypatch: Supply deterministic progress timestamps without compiling.
         capsys: Capture the ordinary noninteractive startup rows.
     """
-    from rl import cli_progress
+    from rl.cli import cli_progress
     from rl.hsm_profiler.startup import WorkerStartup
 
     # Selected and catalogue callbacks overlap, so only their outer interval counts.

@@ -11,7 +11,7 @@ from rl.proxy_eval.policy_config import (
 
 class RLConvPolicy:
     """
-    Wrapper around `rl.agent.Agent` + convention verifier masking.
+    Wrapper around `rl.models.agent.Agent` + convention verifier masking.
 
     Requires:
     - a full ActorCritic params tree from a `.safetensors` file (not actor-only)
@@ -40,7 +40,7 @@ class RLConvPolicy:
         """
 
 
-        from rl.agent import Agent as TrainAgent  # noqa: WPS433 (initialize policy dependencies lazily)
+        from rl.models.agent import Agent as TrainAgent  # noqa: WPS433 (initialize policy dependencies lazily)
         from safetensors.flax import load_file as st_load_flax  # noqa: WPS433
 
         if config_dict is None and config_yaml_path is None:
@@ -53,7 +53,7 @@ class RLConvPolicy:
         # Use the CLI eval_mode to drive greedy vs sampling.
         config["GREEDY_EVAL"] = bool(eval_mode == "greedy")
 
-        # Match the derived-config behavior used in `rl.eval` and `rl.train`.
+        # Match the derived-config behavior used in `rl.evaluation.eval` and `rl.training.train`.
         # These flags affect how observations are sliced/combined inside ActorCritic.
         self._apply_derived_flags(config, env)
 
@@ -87,7 +87,7 @@ class RLConvPolicy:
 
     @staticmethod
     def _apply_derived_flags(config: dict, env) -> None:
-        """Apply the same config post-processing as `rl.eval` / `rl.train`.
+        """Apply the same config post-processing as `rl.evaluation.eval` / `rl.training.train`.
 
         This ensures we evaluate the policy with the same forward-path toggles it was trained with.
 

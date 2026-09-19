@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import jaxmarl
 import numpy as np
 
-from rl import game_seed
+from rl.game import game_seed
 from rl.hsm_profiler.performance import PerformanceMetrics
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import game_topology

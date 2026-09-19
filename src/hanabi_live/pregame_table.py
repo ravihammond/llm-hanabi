@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from rl.game_seed_contract import MAX_GAME_SEED
+from rl.game.game_seed_contract import MAX_GAME_SEED
 
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.config import attach_layout

@@ -36,7 +36,7 @@ import numpy as np
 from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper
 
-from rl.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from rl.game.game_seed import key_from_game_seed, runtime_key_from_game_seed
 
 # Reuse policy-building code from sample_crossplay to avoid divergence.
 from rl.proxy_eval.sample_crossplay import (  # noqa: E402

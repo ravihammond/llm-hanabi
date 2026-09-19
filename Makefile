@@ -49,10 +49,10 @@ DOCKER ?= docker
 # and letting `--env-file .env` populate them.
 WANDB_FLAGS =
 USE_CUDA ?= 1
-# Retain existing checkpoint, dataset, and log roots; import code from the installed rl package.
-WORKDIR = /home/$(USER)/src/obl/obl_train/
+# Store retained checkpoints, datasets, and logs outside the active source packages.
+WORKDIR = /home/$(USER)/artifacts/legacy-obl/obl_train/
 RL_SOURCE_DIR = /home/$(USER)/src/rl
-PROXY_EVAL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval
+PROXY_EVAL_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/proxy_eval
 
 BASE_FLAGS = -v ${PWD}:/home/$(USER)  --shm-size 20G
 IT_RUN_FLAGS = $(GPUS) -it --rm $(BASE_FLAGS)
@@ -99,25 +99,25 @@ run:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash
 
 run-detached:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.train $(TRAIN_ARGS)
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.training.train $(TRAIN_ARGS)
 
 eval-detached:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u -m rl.eval $(EVAL_ARGS) > eval.log 2>&1"
+	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u -m rl.evaluation.eval $(EVAL_ARGS) > eval.log 2>&1"
 
 bc-detached:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.bc $(TRAIN_ARGS)
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.training.bc $(TRAIN_ARGS)
 
 ippo-hdr-detached:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.ippo_hdr $(TRAIN_ARGS)
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.training.hdr.ippo_hdr $(TRAIN_ARGS)
 
 ippo-hdr-ah2ac2-detached:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.ippo_hdr_ah2ac2 $(TRAIN_ARGS)
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.training.hdr.ippo_hdr_ah2ac2 $(TRAIN_ARGS)
 
 WILLFLAME_BOT_DIR  = /home/$(USER)/third_party/willflame-bot
-WILLFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/willflame/data/bot_games.safetensors
-WILLFLAME_JSON_DIR = /home/$(USER)/src/obl/obl_train/willflame/data/json
-WILLFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/willflame/data/generate.log
-WILLFLAME_CONV_LOG = /home/$(USER)/src/obl/obl_train/willflame/data/convert.log
+WILLFLAME_OUTPUT   = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/bot_games.safetensors
+WILLFLAME_JSON_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/json
+WILLFLAME_GEN_LOG  = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/generate.log
+WILLFLAME_CONV_LOG = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/convert.log
 WILLFLAME_IMAGE    = hanabi-bot:latest
 
 # Step 1: generate JSON replays using the node-only hanabi-bot image
@@ -127,7 +127,7 @@ willflame-generate:
 		--user $(ID) \
 		-w /home/$(USER) \
 		$(WILLFLAME_IMAGE) \
-		/bin/bash -c "mkdir -p src/obl/obl_train/willflame/data && bash src/rl/willflame/generate_parallel.sh \
+		/bin/bash -c "mkdir -p artifacts/legacy-obl/obl_train/willflame/data && bash src/rl/willflame/generate_parallel.sh \
 			--bot-dir $(WILLFLAME_BOT_DIR) \
 			--no-convert \
 			> $(WILLFLAME_GEN_LOG) 2>&1"
@@ -163,7 +163,7 @@ test-local:
 
 MANUAL_GAME_ARGS := --player0 obl --player1 obl --weight0 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors --weight1 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors
 play-game:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u -m rl.manual_game $(MANUAL_GAME_ARGS) > debug.log 2>&1"
+	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u -m rl.evaluation.manual_game $(MANUAL_GAME_ARGS) > debug.log 2>&1"
 
 IPPO_DIR = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/ippo_full.yaml
 OBL_DIR = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/obl_full.yaml
@@ -177,14 +177,14 @@ WILLFLAME_L1_CFG = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/willflame_l1.yaml
 CONV_DIR = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/conv.yaml
 
 GRU_RESULTS_DIR = p
-PIPELINE_MODELS_DIR = ./src/obl/obl_train/pipeline_models_final
+PIPELINE_MODELS_DIR = ./artifacts/legacy-obl/obl_train/pipeline_models_final
 PIPELINE_EVAL_DIR = $(PIPELINE_MODELS_DIR)
 S3_BUCKET ?= s3://hanabi-pipeline-models
 
-IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
-OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
-OBL_CONV_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl_conv
-BOT_SP_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/bot_sp
+IPPO_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/ippo
+OBL_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/obl
+OBL_CONV_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/obl_conv
+BOT_SP_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/bot_sp
 
 PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
 PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
@@ -284,7 +284,7 @@ proxy-eval-pipeline:
 		$(if $(no_vmap),--no-vmap,) \
 		> $(GRU_RESULTS_DIR)/pipeline_eval.log 2>&1"
 
-PIPELINE_RESULTS_DIR  = /home/$(USER)/src/obl/obl_train/models/pipeline_v2/results2/pipeline_v2
+PIPELINE_RESULTS_DIR  = /home/$(USER)/artifacts/legacy-obl/obl_train/models/pipeline_v2/results2/pipeline_v2
 PLOT_PIPELINE_XP_OUT ?= $(PIPELINE_RESULTS_DIR)/pipeline_xp.png
 
 # Plot heatmap of pipeline XP results across algos.
@@ -356,37 +356,37 @@ fetch:
 #   make pipeline-obl gpu=0
 #   make pipeline-conv-obl gpu=1
 pipeline:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(cfg) \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(cfg) \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-obl:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/obl.yaml \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/obl.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-conv-obl:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/conv_obl.yaml \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/conv_obl.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-ippo-maxent:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/ippo_maxent.yaml \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/ippo_maxent.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-obl-rs:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/obl_rs.yaml \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/obl_rs.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-conv-obl-bc:
-	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/conv_obl_bc.yaml \
+	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.pipelines.pipeline_train $(RL_SOURCE_DIR)/pipeline_configs/conv_obl_bc.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,) \
 		--proxy-eval --proxy-eval-rollouts 4096

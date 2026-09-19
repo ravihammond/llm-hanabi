@@ -20,7 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
-from rl.game_seed import (
+from rl.game.game_seed import (
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )

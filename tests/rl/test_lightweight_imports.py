@@ -8,7 +8,7 @@ import pytest
 
 @pytest.mark.parametrize(
     "module_name",
-    ["rl", "rl.game_seed_contract", "rl.action_prefix", "rl.cli_progress"],
+    ["rl", "rl.game.game_seed_contract", "rl.game.action_prefix", "rl.cli.cli_progress"],
 )
 def test_helper_import_does_not_load_jax(module_name: str, tmp_path) -> None:
     """Import each lightweight helper in an otherwise empty Python process.

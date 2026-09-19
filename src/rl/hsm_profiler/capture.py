@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 
-from rl.game_layout import extract_deck_order
+from rl.game.game_layout import extract_deck_order
 from rl.hsm_profiler.configuration import (
     ProfilerConfig,
 )

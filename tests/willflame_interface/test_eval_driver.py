@@ -108,8 +108,7 @@ def _prepare_smoke_policy(tmp_path):
     params_path = (
         ROOT
         / "src"
-        / "obl"
-        / "obl_train"
+        / "rl"
         / "proxy_eval"
         / "bc_test_proxies"
         / "bc_proxy_1"

@@ -7,8 +7,15 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
-    config_paths = [
+def _example_config_paths() -> list[Path]:
+    """List the existing Live examples in their established scenario order.
+
+    Returns:
+        Ordered paths for the existing Live configuration scenarios.
+    """
+
+    # Keep scenario ordering stable so each later assertion reads the same example.
+    return [
         REPO_ROOT / "configs" / "hanabi_live" / "single_game_local_random_bot.yaml",
         REPO_ROOT / "configs" / "hanabi_live" / "pregame_table_local_random_bot.yaml",
         REPO_ROOT / "configs" / "hanabi_live" / "single_game_remote_human.yaml",
@@ -31,6 +38,14 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
         / "single_game_remote_human_local_model_bot_seeded.yaml",
     ]
 
+
+def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
+    """Check minimal examples and their preserved model-run selection.
+    """
+
+    # Load the same examples before checking their schema, seeds, and checkpoint paths.
+    config_paths = _example_config_paths()
+
     for path in config_paths:
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert {"mode", "players"} <= set(config)
@@ -47,21 +62,21 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
 
     trained = yaml.safe_load(config_paths[3].read_text(encoding="utf-8"))
     assert any(
-        _model_path(player).endswith("src/obl/obl_train/outputs/2026-06-16/06-16-12")
+        _model_path(player).endswith("artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12")
         for player in trained["players"]
     )
 
     local_model = yaml.safe_load(config_paths[4].read_text(encoding="utf-8"))
     assert "game" not in local_model or "seed" not in local_model["game"]
     assert any(
-        _model_path(player) == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        _model_path(player) == "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12"
         for player in local_model["players"]
     )
 
     seeded_local_model = yaml.safe_load(config_paths[5].read_text(encoding="utf-8"))
     assert seeded_local_model["game"]["seed"] == 1300
     assert any(
-        _model_path(player) == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        _model_path(player) == "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12"
         for player in seeded_local_model["players"]
     )
 
@@ -69,18 +84,22 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
     assert "game" not in remote_model or "seed" not in remote_model["game"]
     assert remote_model["players"] == [
         {"human": "remote"},
-        {"model": {"path": "src/obl/obl_train/outputs/2026-06-16/06-16-12"}},
+        {"model": {"path": "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12"}},
     ]
 
     seeded_remote_model = yaml.safe_load(config_paths[7].read_text(encoding="utf-8"))
     assert seeded_remote_model["game"]["seed"] == 1300
     assert seeded_remote_model["players"] == [
         {"human": "remote"},
-        {"model": {"path": "src/obl/obl_train/outputs/2026-06-16/06-16-12"}},
+        {"model": {"path": "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12"}},
     ]
 
 
 def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> None:
+    """Check current player configuration and tunnel terminology.
+    """
+
+    # Scan active guidance and examples before checking the supported tunnel contract.
     checked_paths = [
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
@@ -134,6 +153,10 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
 
 
 def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
+    """Check that retired tunnel providers remain absent from active source.
+    """
+
+    # Check packaging and source separately so retired providers cannot reappear unnoticed.
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert '"ngrok"' not in pyproject
@@ -154,6 +177,10 @@ def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
 
 
 def test_adr_index_has_contiguous_numbered_entries() -> None:
+    """Check the ADR sequence and each indexed decision status.
+    """
+
+    # Read the numbered decisions, then match each status and title to its index row.
     adr_dir = REPO_ROOT / "docs" / "adr"
     adr_paths = sorted(
         path for path in adr_dir.glob("*.md") if path.name != "README.md"
@@ -195,6 +222,16 @@ def test_adr_index_has_contiguous_numbered_entries() -> None:
 
 
 def _model_path(player: object) -> str:
+    """Read the model path from either supported player configuration form.
+
+    Args:
+        player: Player configuration in scalar or mapping form.
+
+    Returns:
+        Configured model path, or an empty string for other player kinds.
+    """
+
+    # Accept both the scalar model shorthand and the explicit path mapping.
     if isinstance(player, dict) and "model" in player:
         model = player["model"]
         if isinstance(model, dict):
@@ -204,6 +241,16 @@ def _model_path(player: object) -> str:
 
 
 def _is_superseded_adr(path: Path) -> bool:
+    """Identify an ADR whose frontmatter marks the decision superseded.
+
+    Args:
+        path: Candidate documentation path.
+
+    Returns:
+        Whether this path is an ADR with a superseded status.
+    """
+
+    # Limit frontmatter parsing to ADR files before inspecting their status.
     adr_dir = REPO_ROOT / "docs" / "adr"
     if path.parent != adr_dir:
         return False

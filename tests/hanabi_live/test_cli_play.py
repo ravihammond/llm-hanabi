@@ -36,7 +36,13 @@ class PlayHarness:
     delays: list[float] = field(default_factory=list)
 
     def install(self, monkeypatch) -> None:
-        """Install external doubles while keeping CLI orchestration real."""
+        """Install external doubles while keeping CLI orchestration real.
+
+        Args:
+            monkeypatch: Pytest fixture that restores patched service boundaries.
+        """
+
+        # Replace external services while exercising the real CLI orchestration.
         monkeypatch.setattr(cli, "resolve_seeded_initial_layout", self.layout)
         monkeypatch.setattr(cli, "DockerComposeStack", partial(RecordedStack, self))
         monkeypatch.setattr(
@@ -46,7 +52,17 @@ class PlayHarness:
         monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: self.token)
 
     def layout(self, seed: int, *, num_players: int) -> SeededInitialLayout:
-        """Return the expected two-player layout and record seed resolution."""
+        """Return the expected two-player layout and record seed resolution.
+
+        Args:
+            seed: Selected public game seed for this scenario.
+            num_players: Requested number of players in the resolved layout.
+
+        Returns:
+            Recorded initial deck and seat layout.
+        """
+
+        # Validate the requested seed and player count before returning the recorded layout.
         if self.expected_seed is not None:
             assert seed == self.expected_seed
         assert num_players == 2
@@ -58,7 +74,18 @@ class PlayHarness:
         )
 
     def run_game(self, *, timeout_seconds, bot_action_delay_seconds, **_kwargs) -> Path:
-        """Observe runner settings and produce its normal replay notification."""
+        """Observe runner settings and produce its normal replay notification.
+
+        Args:
+            timeout_seconds: Requested game-runner timeout.
+            bot_action_delay_seconds: Requested delay before bot actions.
+            _kwargs: Unused external-service keyword arguments.
+
+        Returns:
+            Expected replay path reported by the game runner.
+        """
+
+        # Record runner settings before returning the expected replay location.
         self.timeouts.append(timeout_seconds)
         self.delays.append(bot_action_delay_seconds)
         replay_path = self.directory / "replay.json"
@@ -72,7 +99,15 @@ class RecordedStack:
     control_base_url = "http://127.0.0.1:8081"
 
     def __init__(self, harness, *, compose_file, control_port):
-        """Validate the requested Compose configuration and port."""
+        """Validate the requested Compose configuration and port.
+
+        Args:
+            harness: Scenario recorder shared by the service doubles.
+            compose_file: Selected Compose configuration path.
+            control_port: Requested local control API port.
+        """
+
+        # Validate the supplied service settings before retaining this scenario harness.
         assert compose_file == harness.compose_path
         assert control_port == 8081
         self.harness = harness
@@ -80,17 +115,32 @@ class RecordedStack:
         self.running = harness.initially_running
 
     def is_control_api_running(self) -> bool:
-        """Expose whether this scenario begins with a running authority."""
+        """Expose whether this scenario begins with a running authority.
+
+        Returns:
+            Whether the scenario authority is currently running.
+        """
+
+        # Expose the recorded running state without contacting an authority.
         return self.running
 
     def start(self) -> None:
-        """Record stack startup and its resulting running state."""
+        """Record stack startup and its resulting running state.
+        """
+
+        # Record ownership of the started stack before marking its authority available.
         self.harness.lifecycle.append("started")
         self.harness.started.append(self)
         self.running = True
 
     def stop(self, **_kwargs) -> None:
-        """Record cleanup of the same stack instance."""
+        """Record cleanup of the same stack instance.
+
+        Args:
+            _kwargs: Unused external-service keyword arguments.
+        """
+
+        # Record cleanup of this stack before marking its authority unavailable.
         self.harness.lifecycle.append("stopped")
         self.harness.stopped.append(self)
         self.running = False
@@ -100,13 +150,30 @@ class RecordedAuthority:
     """Record the resolved startup payload at the external authority boundary."""
 
     def __init__(self, harness, *, base_url, admin_token):
-        """Validate the selected authority and newly generated admin token."""
+        """Validate the selected authority and newly generated admin token.
+
+        Args:
+            harness: Scenario recorder shared by the service doubles.
+            base_url: Selected authority API URL.
+            admin_token: Generated token used to create the game.
+        """
+
+        # Validate the supplied service settings before retaining this scenario harness.
         assert base_url == "http://127.0.0.1:8081"
         assert admin_token == harness.token
         self.harness = harness
 
     def create_single_game(self, payload: dict) -> CreatedSingleGame:
-        """Return the created game with its local human join link."""
+        """Return the created game with its local human join link.
+
+        Args:
+            payload: Resolved game creation request.
+
+        Returns:
+            Created game details and local human join link.
+        """
+
+        # Record the request before constructing the same seeded-game response.
         self.harness.payloads.append(payload)
         seed = payload["game"]["game_seed"]
         return CreatedSingleGame(
@@ -122,7 +189,19 @@ class RecordedAuthority:
 
 
 def _write_config(directory: Path, seed: int, *, bot="random", game_index=0) -> Path:
-    """Write a minimal human-and-bot game configuration for CLI execution."""
+    """Write a minimal human-and-bot game configuration for CLI execution.
+
+    Args:
+        directory: Temporary directory for the generated configuration.
+        seed: Selected public game seed for this scenario.
+        bot: Configured bot player or model specification.
+        game_index: Game offset combined with the run seed.
+
+    Returns:
+        Path to the generated configuration.
+    """
+
+    # Serialize the selected game and player settings into a temporary configuration.
     config_path = directory / "play.yaml"
     config_path.write_text(
         json.dumps(
@@ -137,11 +216,27 @@ def _write_config(directory: Path, seed: int, *, bot="random", game_index=0) -> 
 
 
 def test_build_command_builds_compose_images(monkeypatch) -> None:
-    """The build command requests the configured project's Compose images."""
+    """The build command requests the configured project's Compose images.
+
+    Args:
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+    """
+
+    # Record the Compose command before checking its complete configured argument list.
     calls: list[list[str]] = []
 
     def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
-        """Record the external Compose invocation without starting Docker."""
+        """Record the external Compose invocation without starting Docker.
+
+        Args:
+            command: External command requested by stack orchestration.
+            _kwargs: Unused external-service keyword arguments.
+
+        Returns:
+            Successful completed-process record for the supplied command.
+        """
+
+        # Collect the requested command and return a successful external-process result.
         calls.append(command)
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -163,7 +258,13 @@ def test_build_command_builds_compose_images(monkeypatch) -> None:
 
 
 def test_play_help_does_not_expose_build_cache_flags(capsys) -> None:
-    """Play help omits obsolete build-cache options."""
+    """Play help omits obsolete build-cache options.
+
+    Args:
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Capture ordinary help before checking that obsolete options remain absent.
     with pytest.raises(SystemExit) as help_exit:
         cli.main(["play", "--help"])
     assert help_exit.value.code == 0
@@ -173,7 +274,13 @@ def test_play_help_does_not_expose_build_cache_flags(capsys) -> None:
 
 
 def test_play_cli_does_not_expose_runner_selection(capsys) -> None:
-    """Play uses its supported runner without exposing a runner selector."""
+    """Play uses its supported runner without exposing a runner selector.
+
+    Args:
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Check help and parser rejection for the retired runner selector.
     with pytest.raises(SystemExit) as help_exit:
         cli.main(["play", "--help"])
     assert help_exit.value.code == 0
@@ -189,7 +296,15 @@ def test_play_cli_does_not_expose_runner_selection(capsys) -> None:
 def test_local_model_bot_configs_run_through_compose_stack(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Both supplied local-model examples resolve seeds and own their stacks."""
+    """Both supplied local-model examples resolve seeds and own their stacks.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Run both model examples through recorded services before checking their resolved requests.
     harness = PlayHarness(tmp_path)
     harness.install(monkeypatch)
     config_names = [
@@ -224,13 +339,24 @@ def test_local_model_bot_configs_run_through_compose_stack(
     assert harness.payloads[1]["game"]["game_index"] == 0
     assert harness.payloads[1]["game"]["game_seed"] == harness.seeds[1]
     assert [p["roster_players"][1]["runtime"]["path"] for p in harness.payloads] == [
-        "src/obl/obl_train/outputs/2026-06-16/06-16-12",
-        "src/obl/obl_train/outputs/2026-06-16/06-16-12",
+        "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12",
+        "artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12",
     ]
 
 
 def _run_existing_stack(tmp_path, monkeypatch, *, seed: int) -> PlayHarness:
-    """Exercise ordinary play against an already running stack."""
+    """Exercise ordinary play against an already running stack.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+        seed: Selected public game seed for this scenario.
+
+    Returns:
+        Harness containing the recorded replacement lifecycle.
+    """
+
+    # Start with an existing authority and observe the normal replacement lifecycle.
     config_path = _write_config(tmp_path, seed)
     harness = PlayHarness(tmp_path, seed, token="fresh-token", initially_running=True)
     harness.install(monkeypatch)
@@ -252,7 +378,14 @@ def _run_existing_stack(tmp_path, monkeypatch, *, seed: int) -> PlayHarness:
 
 
 def _assert_replacement_output(output: str, seed: int) -> None:
-    """Check the normal startup presentation without separate replacement stages."""
+    """Check the normal startup presentation without separate replacement stages.
+
+    Args:
+        output: Captured startup presentation.
+        seed: Selected public game seed for this scenario.
+    """
+
+    # Check the existing presentation without adding a separate replacement phase.
     assert "stopping existing stack" not in output
     assert "Previous Session Cleanup" not in output
     assert "Stop previous Hanabi.live services" not in output
@@ -264,7 +397,15 @@ def _assert_replacement_output(output: str, seed: int) -> None:
 def test_play_delegates_existing_stack_replacement_to_stack_start(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Stack startup owns replacement when no admin token already exists."""
+    """Stack startup owns replacement when no admin token already exists.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Clear an old token before checking that stack startup owns replacement.
     monkeypatch.delenv("HANABI_LIVE_ADMIN_TOKEN", raising=False)
     _run_existing_stack(tmp_path, monkeypatch, seed=1300)
     output = capsys.readouterr().out
@@ -276,7 +417,15 @@ def test_play_delegates_existing_stack_replacement_to_stack_start(
 def test_play_delegates_existing_stack_replacement_even_with_admin_token(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """A stale admin token does not bypass ordinary stack replacement."""
+    """A stale admin token does not bypass ordinary stack replacement.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Keep a stale token present and verify that the same replacement path still runs.
     monkeypatch.setenv("HANABI_LIVE_ADMIN_TOKEN", "stale-token")
     _run_existing_stack(tmp_path, monkeypatch, seed=1301)
     _assert_replacement_output(capsys.readouterr().out, 1301)
@@ -285,7 +434,15 @@ def test_play_delegates_existing_stack_replacement_even_with_admin_token(
 def test_play_starts_stack_and_creates_single_game(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    """Play starts its configured stack and forwards the resolved game layout."""
+    """Play starts its configured stack and forwards the resolved game layout.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+        capsys: Pytest fixture that captures CLI output.
+    """
+
+    # Resolve the configured layout through recorded services before checking startup and output.
     config_path = _write_config(tmp_path, 300, bot={"model": "/models/random"})
     compose_path = tmp_path / "compose.yml"
     compose_path.write_text("services: {}\n")
@@ -319,13 +476,26 @@ def test_play_starts_stack_and_creates_single_game(
 def test_play_interrupt_stops_stack_started_by_this_invocation(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """An interrupted game cleans up the stack created by that invocation."""
+    """An interrupted game cleans up the stack created by that invocation.
+
+    Args:
+        tmp_path: Isolated temporary directory supplied by pytest.
+        monkeypatch: Pytest fixture that restores patched service boundaries.
+    """
+
+    # Interrupt the game boundary and check cleanup of the stack this invocation owns.
     config_path = _write_config(tmp_path, 400, game_index=7)
     harness = PlayHarness(tmp_path, 407)
     harness.install(monkeypatch)
 
     def interrupting_live_slice(**_kwargs) -> Path:
-        """Interrupt at the external game runner boundary."""
+        """Interrupt at the external game runner boundary.
+
+        Args:
+            _kwargs: Unused external-service keyword arguments.
+        """
+
+        # Raise at the external runner boundary to exercise the CLI cleanup path.
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "run_persistent_single_game", interrupting_live_slice)

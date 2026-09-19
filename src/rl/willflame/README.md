@@ -105,7 +105,7 @@ The shared loader and dataloader live outside the retired AH2AC2 trainer tree:
 
 ```python
 from rl.datasets.dataset import HanabiLiveGamesDataset
-from obl.obl_train.datasets.dataloader import HanabiLiveGamesDataloader
+from rl.datasets.dataloader import HanabiLiveGamesDataloader
 ```
 
 The retained `bc.py` workflow consumes these shared dataset owners. Its existing

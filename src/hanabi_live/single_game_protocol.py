@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from rl.game_seed_contract import GAME_SEED_CONTRACT_VERSION
+from rl.game.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 from hanabi_live import timing
 from hanabi_live.bot_game_mirror import BotGameMirror
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge

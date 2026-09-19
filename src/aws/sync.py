@@ -45,9 +45,9 @@ def sync_to_s3(local_dir, bucket, s3_prefix=""):
             print(f"Uploading {relative_path} → s3://{bucket}/{s3_key}")
             s3.upload_file(local_path, bucket, s3_key)
 
-# Storage paths deliberately retain existing artifacts; they are not code imports.
+# Keep local artifacts outside source packages while preserving their S3 keys.
 if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "../../.aws/credentials"
-    sync_to_s3("../obl/obl_train/models", "llm-hanabi-s3", "models")
+    sync_to_s3("../../artifacts/legacy-obl/obl_train/models", "llm-hanabi-s3", "models")

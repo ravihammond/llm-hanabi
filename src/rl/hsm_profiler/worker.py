@@ -10,7 +10,7 @@ import threading
 import traceback
 from typing import Any
 
-from rl.game_seed_contract import MAX_GAME_SEED, MIN_GAME_SEED
+from rl.game.game_seed_contract import MAX_GAME_SEED, MIN_GAME_SEED
 
 from .client import ATTEMPT_ENVIRONMENT
 from .configuration import ProfilerConfig

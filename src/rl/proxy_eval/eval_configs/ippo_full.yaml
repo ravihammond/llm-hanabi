@@ -1,9 +1,9 @@
 ## Fully-expanded config for IPPO policy evaluation (non-OBL).
 ##
 ## Materialized version of:
-##   src/obl/obl_train/config/base.yaml
-##   + src/obl/obl_train/config/ippo.yaml
-##   + src/obl/obl_train/config/eval_ippo.yaml
+##   src/rl/config/base.yaml
+##   + src/rl/config/ippo.yaml
+##   + src/rl/config/eval_ippo.yaml
 ##
 ## (i.e., it does NOT rely on Hydra `defaults:` composition.)
 ##

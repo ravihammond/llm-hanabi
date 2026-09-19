@@ -81,6 +81,10 @@ Run `uv run verify-hgroup` after changes under either the old or new
   Blank lines, comments, and docstrings do not count. Other text files retain
   the 1,000-physical-line limit. Approved game JSON and the root generated
   `uv.lock` are exempt from file-line limits; refresh the lock only through uv.
+- The two byte-preserved `ippo_maxent_neg.txt` and `ippo_maxent_pos.txt` game
+  traces under `artifacts/legacy-obl/obl_train/proxy_eval/manual_games/` are
+  archived data and exempt only from the file-line limit. Other archived files
+  and executable content retain their existing checks.
 
 ## Scope of this file
 
@@ -103,12 +107,12 @@ Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/rl
 
 ### Convention test scope
 
-Legacy/current convention code used by the active constrained-RL PRD lives directly under:
+Ordinary convention code used by the active constrained-RL PRD lives directly under:
 
-- `src/obl/obl_train/conventions/*.py`
-- `tests/obl/obl_train/conventions/test_*.py`
+- `src/rl/conventions/*.py`
+- `tests/rl/conventions/test_*.py`
 
 The canonical replay-and-solve HSM implementation lives under:
 
-- `src/obl/obl_train/conventions/h_group/**`
-- `tests/obl/obl_train/conventions/h_group/**`
+- `src/rl/conventions/h_group/**`
+- `tests/rl/conventions/h_group/**`

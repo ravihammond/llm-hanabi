@@ -7,7 +7,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from rl.game_layout import extract_deck_order as extract_initial_deck
+from rl.game.game_layout import extract_deck_order as extract_initial_deck
 
 NUM_PLAYERS = 2
 HAND_SIZE = 5

@@ -1,7 +1,7 @@
 ## Policy config for VAE-style RL agent (actor-only checkpoint + latent z)
 ##
 ## Usage:
-##   python src/obl/obl_train/proxy_eval/sample_crossplay.py \
+##   uv run python -m rl.proxy_eval.sample_crossplay \
 ##     --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
 ##     --pol1_cfg eval_configs/vae.yaml \
 ##     --pol2_cfg eval_configs/vae.yaml
@@ -15,10 +15,10 @@
 
 type: rl_vae
 
-params_path: /home/shashank/src/obl/obl_train/proxy_eval/latent_test_proxies/vae_proxy_3/proxy_3.safetensors
+params_path: /home/shashank/src/rl/proxy_eval/latent_test_proxies/vae_proxy_3/proxy_3.safetensors
 
 # Provide ONE of the following:
-z_npy: /home/shashank/src/obl/obl_train/proxy_eval/latent_test_proxies/vae_proxy_3/z_for_proxy_3.npy
+z_npy: /home/shashank/src/rl/proxy_eval/latent_test_proxies/vae_proxy_3/z_for_proxy_3.npy
 yaml_with_z: null
 # sampled_z: [0.0, 0.1, ...]   # optional inline
 

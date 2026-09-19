@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from rl import hanabi_render
+from rl.evaluation import hanabi_render
 from rl.hsm_profiler import report as report_lib
 from rl.hsm_profiler import snapshot_display
 

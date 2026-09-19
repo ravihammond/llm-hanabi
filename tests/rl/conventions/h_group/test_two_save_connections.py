@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from rl import game_seed
+from rl.game import game_seed
 from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types

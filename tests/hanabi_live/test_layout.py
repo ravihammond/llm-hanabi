@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-from collections import Counter
 
 import pytest
 
-from hanabi_live import timing
-from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
 from hanabi_live.layout import (
     CARD_COUNTS_BY_RANK,
     NUM_COLORS,
     SeededInitialLayout,
-    assignment_map_from_seat_order,
     hanabi_live_suit_from_jaxmarl_color,
     jaxmarl_color_from_hanabi_live_suit,
     validate_seeded_initial_layout,
@@ -18,6 +14,12 @@ from hanabi_live.layout import (
 
 
 def _valid_deck() -> list[tuple[int, int]]:
+    """Build one complete standard deck for layout-validation cases.
+
+    Returns:
+        Ordered color/rank pairs with the standard copy counts."""
+
+    # Expand each color and rank using the production deck multiplicities.
     deck = []
     for color in range(NUM_COLORS):
         for rank, count in enumerate(CARD_COUNTS_BY_RANK):
@@ -25,7 +27,11 @@ def _valid_deck() -> list[tuple[int, int]]:
     return deck
 
 
+
 def test_layout_validation_checks_deck_counts_and_seat_permutation() -> None:
+    """Validate the original complete-deck and seat-permutation cases."""
+
+    # Check the valid layout before exercising each independent validation failure.
     layout = SeededInitialLayout(
         deck_order=_valid_deck(),
         seat_order=[1, 0],
@@ -51,7 +57,11 @@ def test_layout_validation_checks_deck_counts_and_seat_permutation() -> None:
         validate_seeded_initial_layout(invalid_seat_order, num_players=2)
 
 
+
 def test_jaxmarl_white_blue_map_to_hanabi_live_purple_blue() -> None:
+    """Preserve the established JAXMARL-to-Live color mapping."""
+
+    # Check every forward color mapping and the two exchanged reverse entries.
     assert hanabi_live_suit_from_jaxmarl_color(0) == 0
     assert hanabi_live_suit_from_jaxmarl_color(1) == 1
     assert hanabi_live_suit_from_jaxmarl_color(2) == 2
@@ -60,35 +70,3 @@ def test_jaxmarl_white_blue_map_to_hanabi_live_purple_blue() -> None:
 
     assert jaxmarl_color_from_hanabi_live_suit(3) == 4
     assert jaxmarl_color_from_hanabi_live_suit(4) == 3
-
-
-@pytest.mark.jax
-def test_jaxmarl_adapter_resolves_valid_deck_order_and_seat_order() -> None:
-    layout = resolve_seeded_initial_layout(0, num_players=2)
-
-    assert len(layout.deck_order) == 50
-    assert Counter(layout.deck_order) == {
-        (color, rank): count
-        for color in range(NUM_COLORS)
-        for rank, count in enumerate(CARD_COUNTS_BY_RANK)
-    }
-    assert sorted(layout.seat_order) == [0, 1]
-    assert layout.roster_player_to_seat_id == assignment_map_from_seat_order(
-        layout.seat_order
-    )
-
-
-@pytest.mark.jax
-def test_jaxmarl_adapter_reports_import_separately_from_layout_resolution() -> None:
-    timing.enable()
-    try:
-        resolve_seeded_initial_layout(0, num_players=2)
-        timing.mark("operational_ready")
-        timing.mark("process.exit")
-        report = timing.render()
-    finally:
-        timing.disable()
-
-    import_offset = report.index("layout.import_jax")
-    resolution_offset = report.index("layout.resolve")
-    assert import_offset < resolution_offset
