@@ -3,7 +3,7 @@
 Fixed starting revision: `df844b204234bc02e397ced47a661640967f821c`.
 Integration branch: `rl-package-integration`.
 
-Work proceeds strictly in ticket order. Tickets 1–15 are complete; Ticket 16 is the remaining final merge.
+Work proceeded strictly in ticket order. All 16 tickets are complete, including the local merge into `hgroup-ravi`.
 Use subagents for independent work within the active ticket as much as practical.
 Create fresh `ticket<N>_<descriptive_task>` agents for each ticket, including
 nested agents. Never reuse, rename, resume, or reassign an older ticket's agent
@@ -22,8 +22,8 @@ substitute for it. Preserve all criteria and verified checkbox states.
 
 ## Master checklist
 
-Requirements are listed within each applicable ticket. Tickets 1–15 are complete.
-Ticket 16 is the remaining final integration task.
+Requirements are listed within each applicable ticket. All 16 tickets are complete.
+The final integration is verified on the original parent branch, `hgroup-ravi`.
 
 ### 1. Establish behavioral references and the required validation gates
 
@@ -213,8 +213,8 @@ Ticket 16 is the remaining final integration task.
 
 - [x] Identify and record the actual original parent branch from Git history, reflogs, and the starting snapshot; do not guess the merge target.
 - [x] Begin final integration only after every expanded Ticket 15 ML-layout, mirrored-test, cleanup, and validation criterion is verified. Commit all authorized refactor changes while preserving unrelated user changes and the confirmed prototype deletions.
-- [ ] Merge the complete refactor branch into the original parent branch locally, resolving any integration conflicts without discarding either branch's intended changes or restoring retired code. Do not push or publish unless separately requested.
-- [ ] Verify the resulting parent-branch tree contains the complete canonical ML package layout, mirrored tests, legacy cleanup, and all other completed refactor changes, and preserves user work. If integration changes the tested code or configuration, rerun the affected gates, including the three supported trainers and HSM timing/memory/verifier gates where applicable, before declaring completion. Record the source branch, target branch, and final commit identifiers.
+- [x] Merge the complete refactor branch into the original parent branch locally, resolving any integration conflicts without discarding either branch's intended changes or restoring retired code. Do not push or publish unless separately requested.
+- [x] Verify the resulting parent-branch tree contains the complete canonical ML package layout, mirrored tests, legacy cleanup, and all other completed refactor changes, and preserves user work. If integration changes the tested code or configuration, rerun the affected gates, including the three supported trainers and HSM timing/memory/verifier gates where applicable, before declaring completion. Record the source branch, target branch, and final commit identifiers.
 
 ## Completed evidence
 
@@ -518,3 +518,23 @@ blank lines identified by the staged whitespace check were removed before
 commit; this does not alter executable code. All 39 archived artifacts and
 13 protected files retain their recorded hashes; archive and approved-game
 inodes are unchanged. No code/configuration integration conflict is expected.
+
+The complete source branch `rl-package-integration` was fast-forwarded into
+`hgroup-ravi` at `c5874d89bb05d5eabfccff8a1789a0eeefeb64c1`. The target's old
+commit was checked atomically, after proving ancestry and that no other worktree
+held the target. Advancing the target before switching between identical trees
+avoided materializing the old source/approval paths. The active checkout is now
+`hgroup-ravi`. No push or publication occurred. Both branch trees are identical
+at the integration commit; only this completion record changes afterward.
+No training, HSM, test, dependency, or configuration code changed during
+integration, so the final Ticket 15 runtime gates apply without rerunning them.
+The approved game's inode remains 259223153 and its hash remains unchanged;
+all 415 unrelated deletions remain unstaged.
+
+Final independent verification confirms the complete committed tree equals the
+source branch and all source/test/configuration files remain unchanged in the
+working tree. The only completion change is this record. All canonical model
+modules and mirrored checkpoint fixtures are committed. The final changed-size
+check passes for 499 files. `/tmp/ticket16-final-integration-proof.json` records
+the source/target commit identifiers and integrated tree
+`aaf3925b1647ffe5238428b7d9cd711974ac0df3`.
