@@ -15,14 +15,14 @@ tmp/
 wandb/
 outputs/
 .codex-runs/
-artifacts/
+runs/
 /core
 /core.*
 .sandcastle.*backup*/
 models/
 # Canonical model source and its mirrored tests are versioned code and fixtures.
 !/src/rl/models/
-!/tests/rl/models/
+!/tests/src/rl/models/
 pipeline_models/
 hf/
 

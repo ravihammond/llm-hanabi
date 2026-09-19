@@ -139,7 +139,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     profile = subparsers.add_parser("profile")
     profile.add_argument("--config", required=True)
-    profile.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
+    profile.add_argument("--replay-dir", default="runs/hanabi-live/replays")
     profile.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     profile.add_argument("--control-port", type=int, default=8081)
 
@@ -190,7 +190,7 @@ def _add_play_arguments(play: argparse.ArgumentParser) -> None:
     for player_number in range(1, 7):
         play.add_argument(f"--player{player_number}")
     play.add_argument("--write-artifact")
-    play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
+    play.add_argument("--replay-dir", default="runs/hanabi-live/replays")
     play.add_argument("--pregame-games", type=int, default=2)
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8081)

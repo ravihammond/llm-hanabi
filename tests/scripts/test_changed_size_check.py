@@ -13,24 +13,26 @@ CHECKER = ROOT / "scripts" / "check_changed_size.py"
 
 
 @pytest.mark.parametrize("count, expected_status", [(1000, 0), (1001, 1)])
-def test_gitignore_is_recognized_without_exempting_its_size(
-    tmp_path: Path, count: int, expected_status: int,
+@pytest.mark.parametrize("filename", [".gitignore", ".dockerignore"])
+def test_ignore_rules_are_recognized_without_exempting_their_size(
+    tmp_path: Path, count: int, expected_status: int, filename: str,
 ) -> None:
-    """Recognize Git ignore rules while preserving the ordinary text limit.
+    """Recognize ignore rules while preserving the ordinary text limit.
 
     Args:
         tmp_path: Isolated directory for the checker repository.
         count: Number of physical ignore-rule lines to write.
         expected_status: Required public command exit status.
+        filename: Git or Docker ignore file checked through the public command.
     """
     # Ignore rules describe repository packaging, but remain bounded text files.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
-    _write(repository, ".gitignore", "generated/\n" * count)
+    _write(repository, filename, "generated/\n" * count)
 
     completed = _run_check(repository, base)
     assert completed.returncode == expected_status, completed.stderr
     if expected_status:
-        assert ".gitignore: file has 1001 lines (limit 1000)" in completed.stderr
+        assert f"{filename}: file has 1001 lines (limit 1000)" in completed.stderr
 
 
 def test_python_size_excludes_comments_blanks_and_nested_docstrings(
@@ -420,7 +422,7 @@ def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
     _write(repository, "scripts/broken.py", "def broken(:\n    pass\n")
     _write(
         repository,
-        "artifacts/opaque.payload",
+        "runs/opaque.payload",
         "function concealed() { return 1; }\n",
     )
     _git(repository, "add", "--all")
@@ -430,7 +432,7 @@ def test_check_fails_closed_for_unparseable_or_unclassified_executable_source(
     assert completed.returncode == 1
     assert "scripts/broken.py: cannot parse Python source (line 1)" in completed.stderr
     assert (
-        "artifacts/opaque.payload: cannot safely classify changed text"
+        "runs/opaque.payload: cannot safely classify changed text"
         in completed.stderr
     )
 
@@ -578,38 +580,6 @@ def test_generated_lock_exception_is_limited_to_root_data(
         assert f"{relative}: file has " in completed.stderr
 
 
-@pytest.mark.parametrize(
-    "relative, executable, expected_status",
-    [
-        ("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_neg.txt", False, 0),
-        ("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_pos.txt", False, 0),
-        ("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/other.txt", False, 1),
-        ("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_neg.txt", True, 1),
-    ],
-)
-def test_preserved_game_trace_exception_keeps_its_exact_scope(
-    tmp_path: Path, relative: str, executable: bool, expected_status: int
-) -> None:
-    """Preserve archived game data without exempting other text or scripts.
-
-    Args:
-        tmp_path: Isolated temporary directory for the checker repository.
-        relative: Archived trace or another file checked through the command.
-        executable: Whether the file contains a shell script instead of game data.
-        expected_status: Required public checker exit status.
-    """
-    # The two existing traces must relocate without truncation or reformatting.
-    repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
-    source = "#!/bin/sh\n" + "echo value\n" * 1001 if executable else "Turn: 0\n" * 1001
-    _write(repository, relative, source)
-
-    # A similarly located file or executable payload retains its size gate.
-    completed = _run_check(repository, base)
-    assert completed.returncode == expected_status, completed.stderr
-    if expected_status:
-        assert f"{relative}: file has " in completed.stderr
-
-
 def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -> None:
     """Allow readable approved game data to exceed the code-file size limit.
 
@@ -620,7 +590,7 @@ def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
     _write(
         repository,
-        "tests/rl/hgroup_verifier/approved/games/0-2.json",
+        "tests/src/rl/hgroup_verifier/approved/games/0-2.json",
         "[\n" + "  0,\n" * 1000 + "  0\n]\n",
     )
 
@@ -634,9 +604,9 @@ def test_approved_game_json_is_exempt_from_the_file_line_limit(tmp_path: Path) -
     "relative",
     [
         "data/0-2.json",
-        "tests/rl/hgroup_verifier/approved/0-2.json",
-        "tests/rl/hgroup_verifier/approved/games/nested/0-2.json",
-        "tests/rl/hgroup_verifier/approved/games/helper.py",
+        "tests/src/rl/hgroup_verifier/approved/0-2.json",
+        "tests/src/rl/hgroup_verifier/approved/games/nested/0-2.json",
+        "tests/src/rl/hgroup_verifier/approved/games/helper.py",
     ],
 )
 def test_approved_data_exemption_does_not_extend_to_other_files(
@@ -674,7 +644,7 @@ def test_approved_game_json_still_rejects_disguised_executable_content(
     """
     # A game-data suffix cannot hide executable syntax behind the size exemption.
     repository, base = _repository(tmp_path, {"README.md": "fixture\n"})
-    relative = "tests/rl/hgroup_verifier/approved/games/0-2.json"
+    relative = "tests/src/rl/hgroup_verifier/approved/games/0-2.json"
     _write(
         repository,
         relative,

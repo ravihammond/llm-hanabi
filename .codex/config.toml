@@ -3,5 +3,5 @@
 ".codex" = "read"
 "docs/h-group" = "read"
 "src/rl/hgroup_verifier" = "read"
-"tests/rl/hgroup_verifier" = "read"
+"tests/src/rl/hgroup_verifier" = "read"
 "src/llm_hanabi" = "deny"

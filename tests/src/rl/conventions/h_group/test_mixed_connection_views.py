@@ -1,0 +1,47 @@
+# Copyright (c) 2025 Ravi Hammond
+# SPDX-License-Identifier: MIT
+
+"""Keep recipient connection alternatives safe in each supplier's own view."""
+
+import jax.numpy as jnp
+import pytest
+
+from rl.conventions.h_group import hsm_types
+from rl.hsm_profiler import boundary_inspection
+from rl.hsm_profiler import configuration
+from rl.hsm_profiler import runtime as runtime_lib
+from tests.src.rl.conventions.h_group import semantic_test_fixtures
+
+
+@pytest.mark.jax
+def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
+    """Keep Donald's view when Bob can interpret an immediate or prompted Play."""
+    # Bob sees a yellow clue as Y2 or Y3 through Donald's clued yellow card.
+    # Donald sees Bob's physical Y2, so the hypothetical Y3 cannot require him
+    # to hold another useful Y2 or erase his entire observer interpretation.
+    runtime = runtime_lib.BoundaryRuntime(configuration.parse_args(
+        ["--inspect-boundary", "--num-players", "5", "--seed", "0"]
+    ))
+    for action in (28, 7, 9, 4, 14):
+        runtime.advance(action)
+    views, _ = semantic_test_fixtures.project_views(
+        runtime.state, boundary_inspection.batch(runtime.authority),
+        jnp.asarray([[0]], dtype=jnp.int32), runtime.topology, all_outer=True,
+        variant_limit=runtime.state.variant_outer.shape[1],
+    )
+    donald = (views.outer_observer == 3) & views.variant_active
+    assert bool(jnp.any(donald))
+    notes, _ = semantic_test_fixtures.observer_card_notes(views, 3)
+    assert int(notes[1, 0, hsm_types.CardNoteKind.PLAY]) == (1 << 6) | (1 << 7)
+    assert int(notes[3, 1, hsm_types.CardNoteKind.PROMPT]) == 0
+    assert not bool(jnp.any(views.capacity_overflow))
+
+    # The later genuine Y4 connection still prompts Donald's original Y3.
+    for action in (46, 4, 12):
+        runtime.advance(action)
+    report = runtime.inspect()
+    response = next(row for row in report.actions if row["action_id"] == 5)
+    assert response["follows"] is True
+    assert response["rules"]["prompt_response"]["follows"] is True
+    assert report.snapshot["actions_available"] is True
+    assert not report.existing_capacity_overflow

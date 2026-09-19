@@ -5,7 +5,7 @@
 #   bash src/rl/willflame/validate.sh [options]
 #
 # Options:
-#   --dataset  FILE  Path to .safetensors file (default: artifacts/legacy-obl/obl_train/willflame/data/bot_games.safetensors)
+#   --dataset  FILE  Path to .safetensors file (default: runs/willflame/data/bot_games.safetensors)
 #   --n        N     Number of games to validate (default: 200)
 #   --verbose        Print turn-by-turn breakdown for mismatched games
 
@@ -14,7 +14,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Keep existing dataset storage separate from the migrated executable location.
-DATA_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)/artifacts/legacy-obl/obl_train/willflame/data"
+DATA_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)/runs/willflame/data"
 
 DATASET="$DATA_DIR/bot_games.safetensors"
 N=0

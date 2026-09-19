@@ -50,9 +50,9 @@ DOCKER ?= docker
 WANDB_FLAGS =
 USE_CUDA ?= 1
 # Store retained checkpoints, datasets, and logs outside the active source packages.
-WORKDIR = /home/$(USER)/artifacts/legacy-obl/obl_train/
+WORKDIR = /home/$(USER)/runs/
 RL_SOURCE_DIR = /home/$(USER)/src/rl
-PROXY_EVAL_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/proxy_eval
+PROXY_EVAL_DIR = /home/$(USER)/runs/proxy_eval
 
 BASE_FLAGS = -v ${PWD}:/home/$(USER)  --shm-size 20G
 IT_RUN_FLAGS = $(GPUS) -it --rm $(BASE_FLAGS)
@@ -114,10 +114,10 @@ ippo-hdr-ah2ac2-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u -m rl.training.hdr.ippo_hdr_ah2ac2 $(TRAIN_ARGS)
 
 WILLFLAME_BOT_DIR  = /home/$(USER)/third_party/willflame-bot
-WILLFLAME_OUTPUT   = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/bot_games.safetensors
-WILLFLAME_JSON_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/json
-WILLFLAME_GEN_LOG  = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/generate.log
-WILLFLAME_CONV_LOG = /home/$(USER)/artifacts/legacy-obl/obl_train/willflame/data/convert.log
+WILLFLAME_OUTPUT   = /home/$(USER)/runs/willflame/data/bot_games.safetensors
+WILLFLAME_JSON_DIR = /home/$(USER)/runs/willflame/data/json
+WILLFLAME_GEN_LOG  = /home/$(USER)/runs/willflame/data/generate.log
+WILLFLAME_CONV_LOG = /home/$(USER)/runs/willflame/data/convert.log
 WILLFLAME_IMAGE    = hanabi-bot:latest
 
 # Step 1: generate JSON replays using the node-only hanabi-bot image
@@ -127,7 +127,7 @@ willflame-generate:
 		--user $(ID) \
 		-w /home/$(USER) \
 		$(WILLFLAME_IMAGE) \
-		/bin/bash -c "mkdir -p artifacts/legacy-obl/obl_train/willflame/data && bash src/rl/willflame/generate_parallel.sh \
+		/bin/bash -c "mkdir -p runs/willflame/data && bash src/rl/willflame/generate_parallel.sh \
 			--bot-dir $(WILLFLAME_BOT_DIR) \
 			--no-convert \
 			> $(WILLFLAME_GEN_LOG) 2>&1"
@@ -149,9 +149,9 @@ PYTEST_RESOURCE_EXCLUDES = \
 	--ignore=tests/obl/obl_train/hsm_profiler \
 	--ignore=tests/obl/obl_train/hgroup_verifier \
 	--ignore=tests/llm_hanabi \
-	--ignore=tests/rl/conventions/h_group \
-	--ignore=tests/rl/hsm_profiler \
-	--ignore=tests/rl/hgroup_verifier
+	--ignore=tests/src/rl/conventions/h_group \
+	--ignore=tests/src/rl/hsm_profiler \
+	--ignore=tests/src/rl/hgroup_verifier
 
 # Docker-backed test — requires Docker and a built image. For local/agent use: make test-local
 test:
@@ -177,14 +177,14 @@ WILLFLAME_L1_CFG = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/willflame_l1.yaml
 CONV_DIR = $(RL_SOURCE_DIR)/proxy_eval/eval_configs/conv.yaml
 
 GRU_RESULTS_DIR = p
-PIPELINE_MODELS_DIR = ./artifacts/legacy-obl/obl_train/pipeline_models_final
+PIPELINE_MODELS_DIR = ./runs/pipeline_models_final
 PIPELINE_EVAL_DIR = $(PIPELINE_MODELS_DIR)
 S3_BUCKET ?= s3://hanabi-pipeline-models
 
-IPPO_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/ippo
-OBL_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/obl
-OBL_CONV_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/obl_conv
-BOT_SP_LOG_DIR = /home/$(USER)/artifacts/legacy-obl/obl_train/results/bot_sp
+IPPO_LOG_DIR = /home/$(USER)/runs/results/ippo
+OBL_LOG_DIR = /home/$(USER)/runs/results/obl
+OBL_CONV_LOG_DIR = /home/$(USER)/runs/results/obl_conv
+BOT_SP_LOG_DIR = /home/$(USER)/runs/results/bot_sp
 
 PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
 PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
@@ -284,7 +284,7 @@ proxy-eval-pipeline:
 		$(if $(no_vmap),--no-vmap,) \
 		> $(GRU_RESULTS_DIR)/pipeline_eval.log 2>&1"
 
-PIPELINE_RESULTS_DIR  = /home/$(USER)/artifacts/legacy-obl/obl_train/models/pipeline_v2/results2/pipeline_v2
+PIPELINE_RESULTS_DIR  = /home/$(USER)/runs/models/pipeline_v2/results2/pipeline_v2
 PLOT_PIPELINE_XP_OUT ?= $(PIPELINE_RESULTS_DIR)/pipeline_xp.png
 
 # Plot heatmap of pipeline XP results across algos.

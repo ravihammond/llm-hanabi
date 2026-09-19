@@ -29,6 +29,7 @@ data_output/
 .sandcastle/logs/
 .sandcastle/worktrees/
 artifacts/
+runs/
 
 third_party/hanabi-live/.git
 third_party/hanabi-live/.husky/_/

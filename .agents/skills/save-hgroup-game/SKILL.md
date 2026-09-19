@@ -11,7 +11,7 @@ players, and ordered action IDs are passed as skill arguments. Ask only for
 missing or conflicting game details.
 
 1. Read the repository instructions and
-   [approved-game workflow](../../../tests/rl/hgroup_verifier/approved/AGENTS.md).
+   [approved-game workflow](../../../tests/src/rl/hgroup_verifier/approved/AGENTS.md).
 
 2. From the repository root, run the installed CLI with `--capture-game` and
    the supplied game arguments. For example:

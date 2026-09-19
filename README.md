@@ -3,7 +3,27 @@
 LLM coordination and constrained reinforcement learning for reproducible
 Hanabi research.
 
-[RL commands, configuration, and existing checkpoint locations](docs/agents/rl-operations.md).
+Run supported training from the repository root:
+
+```bash
+uv run python -m rl.training.train ippo
+uv run python -m rl.training.train ippo_maxent
+uv run python -m rl.training.train ippo_maxent_hsm_rcpo
+```
+
+Production configuration lives in `src/rl/config/`. Pipeline, transfer, and
+Live runtime output defaults use `runs/`; training checkpoints follow the
+configured `SAVE_PATH` or Hydra output directory. Historical archived runs
+and their checkpoint-specific Live examples have been removed.
+
+The active environment helpers live in `src/rl/envs/` and use the pinned
+JAXMARL dependency. The unused root simulator and its legacy training launcher
+have been removed.
+
+S3 transfer commands live in `scripts/aws_*.sh`; `aws_sync_upload.sh` performs
+one-way upload of changed checkpoints. Build the Willflame generation image
+with `bash scripts/build_willflame.sh`, using `docker/willflame.Dockerfile`.
+The bot implementation remains in `third_party/willflame-bot/`.
 
 ## H-Group
 

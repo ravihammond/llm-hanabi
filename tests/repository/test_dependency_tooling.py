@@ -42,7 +42,7 @@ def _tracked_files() -> list[Path]:
             [
                 "git", "ls-files", "--", ":(top,glob)*",
                 "src/rl", "src/hanabi_live", "src/willflame_interface",
-                "src/aws", "src/rejax", "tests", "scripts", "configs", "docs",
+                "tests", "scripts", "configs", "docs",
                 ".agents", ".codex", ".sandcastle",
             ],
             cwd=REPO_ROOT,
@@ -102,11 +102,9 @@ def test_project_metadata_uses_one_uv_dependency_model() -> None:
 def test_project_uv_python_policy_avoids_active_conda_interpreters() -> None:
     """Check the managed Python selection policy."""
 
-    # Read both interpreter declarations before checking their combined policy.
+    # Let uv select a managed interpreter without depending on a deleted local pin.
     uv_config = tomllib.loads((REPO_ROOT / "uv.toml").read_text())
-    python_pin = (REPO_ROOT / ".python-version").read_text().strip()
 
-    assert python_pin == "cpython@3.11"
     assert uv_config["python-preference"] == "only-managed"
 
 

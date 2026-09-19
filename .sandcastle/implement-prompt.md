@@ -98,8 +98,8 @@ Aggregate HSM, profiler, and verifier test runs are prohibited until the perform
 removes this temporary resource guardrail. This applies to
 `tests/obl/obl_train/conventions/h_group/**`,
 `tests/obl/obl_train/hsm_profiler/**`, `tests/obl/obl_train/hgroup_verifier/**`,
-`tests/rl/conventions/h_group/**`, `tests/rl/hsm_profiler/**`,
-`tests/rl/hgroup_verifier/**`, and legacy profiler/capture files under
+`tests/src/rl/conventions/h_group/**`, `tests/src/rl/hsm_profiler/**`,
+`tests/src/rl/hgroup_verifier/**`, and legacy profiler/capture files under
 `tests/llm_hanabi/`, even when an issue explicitly
 names that path:
 

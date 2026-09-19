@@ -21,11 +21,9 @@ FILE_LINE_LIMIT = 1000
 CODE_FILE_LINE_LIMIT = 800
 FILE_LENGTH_EXEMPT_DATA = {
     Path("uv.lock"),
-    Path("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_neg.txt"),
-    Path("artifacts/legacy-obl/obl_train/proxy_eval/manual_games/ippo_maxent_pos.txt"),
 }
 APPROVED_GAMES_DIRECTORY = Path(
-    "tests/rl/hgroup_verifier/approved/games"
+    "tests/src/rl/hgroup_verifier/approved/games"
 )
 CALLABLE_LINE_LIMIT = 50
 EXECUTABLE_LINE_LIMIT = 500
@@ -84,6 +82,7 @@ ARTIFACT_SUFFIXES = {
     ".zip",
 }
 KNOWN_NAMES = {
+    ".dockerignore",
     ".gitignore",
     ".mutagenignore",
     "Dockerfile",

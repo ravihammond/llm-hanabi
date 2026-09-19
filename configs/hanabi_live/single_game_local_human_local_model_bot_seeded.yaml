@@ -1,6 +1,0 @@
-mode: single_game
-game:
-  seed: 1300
-players:
-  - human
-  - model: artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12

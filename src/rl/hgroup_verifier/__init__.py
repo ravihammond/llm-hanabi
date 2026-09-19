@@ -5,5 +5,5 @@ from pathlib import Path
 # Discovery and capture safeguards resolve the same authoritative repository root.
 APPROVED_DIRECTORY = (
     Path(__file__).resolve().parents[3]
-    / "tests/rl/hgroup_verifier/approved"
+    / "tests/src/rl/hgroup_verifier/approved"
 )

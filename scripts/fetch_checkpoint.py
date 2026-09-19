@@ -8,7 +8,7 @@ Usage:
     SRC_DIR  Substring to search for under the outputs directory on each node
              (e.g. "2026-02-23" or "2026-02-23/10-16-15")
     OUT_DIR  Destination relative to the models root, e.g. "bc/run1"
-             Full path will be: /homes/80/shashank/llm-hanabi/artifacts/legacy-obl/obl_train/models/<OUT_DIR>
+             Full path will be: /homes/80/shashank/llm-hanabi/runs/models/<OUT_DIR>
 
 Environment variables:
     NODES               Space-separated list of nodes (default: f1..f13, excl f7 f12)
@@ -26,8 +26,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 SEARCH_ROOT = "/homes/80/shashank"
-# New checkpoint copies go to the retained archive outside active source packages.
-CHECKPOINT_STORAGE_SUFFIX = "artifacts/legacy-obl/obl_train"
+# New checkpoint copies go to generated run storage outside source packages.
+CHECKPOINT_STORAGE_SUFFIX = "runs"
 DEFAULT_NODES = [
     # "f1",
     # "f2",
@@ -111,9 +111,11 @@ def _project_root(src_path):
     Returns:
         Checkout path before a recognized source or output directory.
     """
-    # Recognize both code layouts and outputs written from the repository root.
+    # Existing remote outputs may predate local storage cleanup; only reads use
+    # these historical markers, while every new copy goes into runs.
     for relative_root in (
-        CHECKPOINT_STORAGE_SUFFIX, "src/obl/obl_train", "src/rl", "outputs"
+        CHECKPOINT_STORAGE_SUFFIX, "artifacts/legacy-obl/obl_train",
+        "src/obl/obl_train", "src/rl", "outputs",
     ):
         marker = f"/{relative_root}/"
         if marker in src_path:
@@ -131,7 +133,7 @@ def run_remote(node, src_path, out_dir, store, dry_run):
         store: Established models or pipeline_models storage directory.
         dry_run: Whether to print the command without executing it.
     """
-    # Find the remote checkout, then copy into its separate artifact archive.
+    # Find the remote checkout, then copy into its generated run storage.
     project_root = _project_root(src_path)
     dest_root = f"{project_root}/{CHECKPOINT_STORAGE_SUFFIX}/{store}"
     full_out = f"{dest_root}/{out_dir}"

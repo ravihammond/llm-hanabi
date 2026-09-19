@@ -1,7 +1,0 @@
-mode: single_game
-game:
-  seed: 1300
-  game_index: 0
-players:
-  - human
-  - model: /Users/ravi/Documents/research/llm-hanabi/artifacts/legacy-obl/obl_train/outputs/2026-06-16/06-16-12

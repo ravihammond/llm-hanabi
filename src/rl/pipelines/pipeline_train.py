@@ -527,14 +527,14 @@ def _prepare_run_config(cfg):
     Returns:
         Absolute directory containing the experiment configurations.
     """
-    # Find package-owned configurations before resolving the separate artifact store.
+    # Find package-owned configurations before resolving generated run storage.
     script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     config_dir = os.path.join(script_dir, "config")
 
-    # Relative model roots use the archive; explicit absolute caller paths stay unchanged.
+    # Relative model roots use runs; explicit absolute caller paths stay unchanged.
     storage_dir = os.path.join(
         os.path.dirname(os.path.dirname(script_dir)),
-        "artifacts", "legacy-obl", "obl_train",
+        "runs",
     )
     if not os.path.isabs(cfg["models_root"]):
         cfg["models_root"] = os.path.join(storage_dir, cfg["models_root"])

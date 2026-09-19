@@ -16,8 +16,8 @@ For each branch:
 3. For every listed submodule, update the parent gitlink to exactly the published SHA. Update duplicate commit pins wherever the repository records the same nested revision.
 4. After resolving conflicts, verify with the smallest fast, targeted `uv run pytest` scope for the merged code, plus `uv run python -m compileall -q src/rl src/hanabi_live src/willflame_interface tests` if Python changed. Do not run JAX-marked tests, aggregate `tests/obl/obl_train/conventions/h_group/**`,
 `tests/obl/obl_train/hsm_profiler/**`, `tests/obl/obl_train/hgroup_verifier/**`,
-`tests/rl/conventions/h_group/**`, `tests/rl/hsm_profiler/**`,
-`tests/rl/hgroup_verifier/**`, and legacy profiler/capture files under
+`tests/src/rl/conventions/h_group/**`, `tests/src/rl/hsm_profiler/**`,
+`tests/src/rl/hgroup_verifier/**`, and legacy profiler/capture files under
 `tests/llm_hanabi/` targets, known multi-minute nodes, performance benchmarks, or full training/W&B jobs. Skip known multi-minute nodes and report the exact validation gap.
 5. If tests fail, fix the issues before proceeding to the next branch.
 

@@ -33,13 +33,17 @@ class WillflameRuntime(Protocol):
     """Runtime interface for live Willflame client processes."""
 
     def start(self, specs: list["WillflameRuntimeSpec"]) -> None:
-        """Start every configured Willflame Roster Player."""
+        """Start every configured Willflame Roster Player.
+
+        Args:
+            specs: Ordered roster-player specifications to launch.
+        """  # Implementations supply this runtime operation.
 
     def assert_healthy(self) -> None:
-        """Raise if any Willflame process has failed."""
+        """Raise if any Willflame process has failed."""  # Implementations supply this runtime operation.
 
     def shutdown(self) -> None:
-        """Stop all Willflame processes owned by this runtime."""
+        """Stop all Willflame processes owned by this runtime."""  # Implementations supply this runtime operation.
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,16 @@ CommandRunner = Callable[[list[str]], subprocess.CompletedProcess]
 
 
 def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+    """Run a command while capturing both output streams.
+
+    Args:
+        command: Executable and ordered command arguments.
+
+    Returns:
+        Completed process containing the captured text output.
+    """
+
+    # Capture diagnostics for callers to classify without printing subprocess output.
     return subprocess.run(
         command,
         stdout=subprocess.PIPE,
@@ -69,7 +83,7 @@ class DockerComposeWillflameRuntime:
 
     compose_file: Path
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
-    override_dir: Path = Path("artifacts/hanabi-live")
+    override_dir: Path = Path("runs/hanabi-live")
     command_runner: CommandRunner = _run_quiet
     compose_runner: ComposeRunner = run_compose_streaming
     compose_server_url: str = DEFAULT_COMPOSE_WILLFLAME_SERVER_URL
@@ -82,41 +96,17 @@ class DockerComposeWillflameRuntime:
     )
 
     def start(self, specs: list[WillflameRuntimeSpec]) -> None:
-        """Write the session override and start only Willflame services."""
+        """Write the session override and start only Willflame services.
 
+        Args:
+            specs: Ordered roster-player specifications for this session.
+        """
+
+        # Prepare the exact session services before constructing their Compose command.
         if not specs:
             return
-        self.override_dir.mkdir(parents=True, exist_ok=True)
-        self._service_to_roster_player_id = {
-            _service_name(spec.roster_player_id): spec.roster_player_id
-            for spec in specs
-        }
-        self._services = list(self._service_to_roster_player_id)
-        self._override_file = self.override_dir / (
-            f"willflame-{_safe_name(specs[0].join_session.game_id)}.compose.yml"
-        )
-        self._override_file.write_text(
-            yaml.safe_dump(
-                {
-                    "services": {
-                        service: {
-                            "extends": {
-                                "file": str(self.compose_file.resolve()),
-                                "service": "willflame-runtime",
-                            },
-                            "profiles": [],
-                            "command": _willflame_client_args(
-                                spec,
-                                server_url=self.compose_server_url,
-                            ),
-                        }
-                        for service, spec in zip(self._services, specs, strict=True)
-                    }
-                },
-                sort_keys=True,
-            ),
-            encoding="utf-8",
-        )
+        self._write_session_override(specs)
+
         command = [
             "docker",
             "compose",
@@ -132,6 +122,8 @@ class DockerComposeWillflameRuntime:
             "-d",
             *self._services,
         ]
+        # Keep environment overrides scoped to Compose, with failure reporting
+        # and the completion marker inside their original timing boundaries.
         progress_recorder = ComposeProgressSpanRecorder(
             parent_name="willflame.compose_up",
             span_name_for_working=lambda event: _willflame_compose_span_name(
@@ -160,8 +152,51 @@ class DockerComposeWillflameRuntime:
                 )
         timing.mark("willflame.compose_started")
 
+    def _write_session_override(self, specs: list[WillflameRuntimeSpec]) -> None:
+        """Record session service identities and write their Compose override.
+
+        Args:
+            specs: Nonempty ordered roster-player specifications for this session.
+        """
+        # Retain roster order in service names and the generated client commands.
+        self.override_dir.mkdir(parents=True, exist_ok=True)
+        self._service_to_roster_player_id = {
+            _service_name(spec.roster_player_id): spec.roster_player_id
+            for spec in specs
+        }
+        self._services = list(self._service_to_roster_player_id)
+        self._override_file = self.override_dir / (
+            f"willflame-{_safe_name(specs[0].join_session.game_id)}.compose.yml"
+        )
+
+        # Write the same YAML before starting any service or opening a timing span.
+        self._override_file.write_text(
+            yaml.safe_dump(
+                {
+                    "services": {
+                        service: {
+                            "extends": {
+                                "file": str(self.compose_file.resolve()),
+                                "service": "willflame-runtime",
+                            },
+                            "profiles": [],
+                            "command": _willflame_client_args(
+                                spec,
+                                server_url=self.compose_server_url,
+                            ),
+                        }
+                        for service, spec in zip(self._services, specs, strict=True)
+                    }
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
     def assert_healthy(self) -> None:
         """Raise if any generated Compose Willflame service has exited."""
+
+        # Skip absent sessions before checking the generated services.
 
         if self._override_file is None or not self._services:
             return
@@ -169,6 +204,9 @@ class DockerComposeWillflameRuntime:
             self._assert_healthy()
 
     def _assert_healthy(self) -> None:
+        """Raise with process diagnostics if any session service has exited."""
+
+        # Inspect only this session’s services and retain command failures separately from crashes.
         command = [
             *self._compose_base_command(),
             "ps",
@@ -209,6 +247,8 @@ class DockerComposeWillflameRuntime:
 
     def shutdown(self) -> None:
         """Stop generated Willflame services without tearing down the base stack."""
+
+        # Stop and remove only session-owned services, then report either command failure.
 
         if self._override_file is None or not self._services:
             return
@@ -260,6 +300,13 @@ class DockerComposeWillflameRuntime:
                 )
 
     def _compose_base_command(self) -> list[str]:
+        """Build the Compose command prefix for the active session.
+
+        Returns:
+            Compose arguments selecting the environment and both configuration files.
+        """
+
+        # Reuse the same project configuration for health checks and service operations.
         return [
             "docker",
             "compose",
@@ -272,6 +319,13 @@ class DockerComposeWillflameRuntime:
         ]
 
     def _compose_progress_base_command(self) -> list[str]:
+        # Compose progress is a global option, before project/file options.
+        """Build the Compose command prefix with structured progress enabled.
+
+        Returns:
+            Compose arguments selecting JSON progress and the active configuration.
+        """
+
         # Compose progress is a global option, before project/file options.
         return [
             "docker",
@@ -294,7 +348,19 @@ class DockerComposeWillflameRuntime:
         working_text: str,
         operation: str,
     ) -> subprocess.CompletedProcess:
-        """Run one shutdown command and record supported resource spans."""
+        """Run one shutdown command and record supported resource spans.
+
+        Args:
+            aggregate_name: Parent timing span for this shutdown command.
+            command: Executable and ordered command arguments.
+            working_text: Compose progress text indicating the operation has started.
+            operation: Operation label used in each roster player’s timing span.
+
+        Returns:
+            Completed process returned by the streaming Compose runner.
+        """
+
+        # Associate matching container progress events with their roster-player timing spans.
 
         recorder = ComposeProgressSpanRecorder(
             parent_name=aggregate_name,
@@ -314,6 +380,16 @@ class DockerComposeWillflameRuntime:
                 )
 
     def _run_compose_command(self, command: list[str]) -> subprocess.CompletedProcess:
+        """Run a Compose command with the session environment overrides.
+
+        Args:
+            command: Executable and ordered command arguments.
+
+        Returns:
+            Completed process returned by the configured command runner.
+        """
+
+        # Restore the surrounding process environment after the command completes.
         with _temporary_environment(self.compose_environment):
             return self.command_runner(command)
 
@@ -323,6 +399,17 @@ def _willflame_compose_span_name(
     *,
     service_to_roster_player_id: Mapping[str, str],
 ) -> str | None:
+    """Map supported Compose startup events to timing span names.
+
+    Args:
+        event: Structured progress event emitted by Compose.
+        service_to_roster_player_id: Session service names mapped to roster-player identifiers.
+
+    Returns:
+        The matching startup span name, or None for an unrelated event.
+    """
+
+    # Recognize shared image and dependency waits before matching player containers.
     if event.resource_id.startswith("Image ") and event.text == "Pulling":
         return "willflame.compose.image_pull"
     if (
@@ -355,6 +442,19 @@ def _willflame_shutdown_span_name(
     working_text: str,
     operation: str,
 ) -> str | None:
+    """Map a matching player-container shutdown event to its timing span.
+
+    Args:
+        event: Structured progress event emitted by Compose.
+        service_to_roster_player_id: Session service names mapped to roster-player identifiers.
+        working_text: Progress text for the shutdown operation being tracked.
+        operation: Shutdown operation label included in the span name.
+
+    Returns:
+        The matching shutdown span name, or None for an unrelated event.
+    """
+
+    # Require the expected operation text before matching a session container.
     if event.text != working_text:
         return None
     for service_name, roster_player_id in service_to_roster_player_id.items():
@@ -366,6 +466,17 @@ def _willflame_shutdown_span_name(
 def _willflame_client_args(
     spec: WillflameRuntimeSpec, *, server_url: str
 ) -> list[str]:
+    """Build native Willflame client arguments for one roster player.
+
+    Args:
+        spec: Player runtime configuration and join-session credentials.
+        server_url: Server endpoint reachable from the Compose service.
+
+    Returns:
+        Ordered client arguments including the convention-specific level when required.
+    """
+
+    # Translate the configured convention and add a level only for HGroup clients.
     convention = WILLFLAME_CONVENTION_TO_NATIVE[str(spec.runtime["convention"])]
     args = [
         f"server_url={server_url}",
@@ -378,20 +489,60 @@ def _willflame_client_args(
 
 
 def _service_name(roster_player_id: str) -> str:
+    """Build the Compose service name for a roster player.
+
+    Args:
+        roster_player_id: Session roster-player identifier.
+
+    Returns:
+        The prefixed, normalized service name.
+    """
+
+    # Keep generated services in the Willflame namespace.
     return f"willflame-{_safe_name(roster_player_id)}"
 
 
 def _safe_name(value: str) -> str:
+    """Normalize an identifier for generated file and service names.
+
+    Args:
+        value: Identifier to normalize.
+
+    Returns:
+        Lowercase alphanumeric words separated by single hyphens.
+    """
+
+    # Collapse unsupported characters and trim boundary separators.
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
 
 
 def _completed_text(value: object) -> str:
+    """Normalize captured subprocess output to stripped text.
+
+    Args:
+        value: Captured text, bytes, or an absent output value.
+
+    Returns:
+        Decoded and stripped output, with an empty string for absent content.
+    """
+
+    # Decode byte output tolerantly so diagnostics remain reportable after failures.
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip()
     return str(value or "").strip()
 
 
 def _completed_process_output(completed: subprocess.CompletedProcess) -> str:
+    """Combine available subprocess output into a diagnostic excerpt.
+
+    Args:
+        completed: Completed process whose output will be reported.
+
+    Returns:
+        Joined nonempty output streams, or a fallback when neither contains text.
+    """
+
+    # Retain stdout before stderr while omitting empty stream fragments.
     return "\n".join(
         part
         for part in (
@@ -408,6 +559,18 @@ def _failed_shutdown_command_report(
     command: list[str],
     completed: subprocess.CompletedProcess,
 ) -> dict[str, object]:
+    """Describe a failed shutdown command for the structured error report.
+
+    Args:
+        operation: Shutdown operation that failed.
+        command: Executable and ordered command arguments.
+        completed: Failed process result with captured output.
+
+    Returns:
+        Operation metadata, exit status, and output excerpts.
+    """
+
+    # Use combined output when stderr alone cannot explain the command failure.
     combined_excerpt = _completed_process_output(completed)
     stderr_excerpt = _completed_text(completed.stderr)
     return {
@@ -421,6 +584,16 @@ def _failed_shutdown_command_report(
 
 @contextmanager
 def _temporary_environment(environment: Mapping[str, str]) -> Iterator[None]:
+    """Temporarily apply environment overrides and restore prior values.
+
+    Args:
+        environment: Environment variables to override inside the context.
+
+    Yields:
+        Control while the requested environment overrides are active.
+    """
+
+    # Remember absent values as well as existing values so cleanup restores both cases.
     if not environment:
         yield
         return

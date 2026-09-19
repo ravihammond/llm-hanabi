@@ -13,8 +13,8 @@ export AWS_SHARED_CREDENTIALS_FILE="$PWD/.aws/credentials"
 MODE="${1:-both}"
 
 sync_dir() {
-    # Sync the retained local checkpoint archive using the existing remote keys.
-    local local_dir="artifacts/legacy-obl/obl_train/models/${1}/"
+    # Sync generated local checkpoints using the existing remote keys.
+    local local_dir="runs/models/${1}/"
     local s3_path="s3://llm-hanabi-s3/${1}/"
     aws s3 sync "$local_dir" "$s3_path"
     aws s3 sync "$s3_path" "$local_dir"

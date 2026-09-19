@@ -12,8 +12,6 @@ dependencies = [
     "jax==0.4.33",
     "jaxlib==0.4.33",
     "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@hanabi-seat-order-v1",
-    "compact-json",
-    "litellm",
     "flax==0.8.5",
     "safetensors",
     "chex",
@@ -34,7 +32,6 @@ dependencies = [
     "tqdm>=4.66.0",
     "rapidfuzz",
     "attrs>=23.2,<25",
-    "boto3",
     "fastapi",
     "uvicorn[standard]",
 ]
@@ -79,6 +76,7 @@ package = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
 markers = [
     "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
