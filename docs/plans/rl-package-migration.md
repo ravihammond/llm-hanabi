@@ -212,7 +212,7 @@ Ticket 16 is the remaining final integration task.
 ### 16. Merge the verified refactor into its original parent branch
 
 - [x] Identify and record the actual original parent branch from Git history, reflogs, and the starting snapshot; do not guess the merge target.
-- [ ] Begin final integration only after every expanded Ticket 15 ML-layout, mirrored-test, cleanup, and validation criterion is verified. Commit all authorized refactor changes while preserving unrelated user changes and the confirmed prototype deletions.
+- [x] Begin final integration only after every expanded Ticket 15 ML-layout, mirrored-test, cleanup, and validation criterion is verified. Commit all authorized refactor changes while preserving unrelated user changes and the confirmed prototype deletions.
 - [ ] Merge the complete refactor branch into the original parent branch locally, resolving any integration conflicts without discarding either branch's intended changes or restoring retired code. Do not push or publish unless separately requested.
 - [ ] Verify the resulting parent-branch tree contains the complete canonical ML package layout, mirrored tests, legacy cleanup, and all other completed refactor changes, and preserves user work. If integration changes the tested code or configuration, rerun the affected gates, including the three supported trainers and HSM timing/memory/verifier gates where applicable, before declaring completion. Record the source branch, target branch, and final commit identifiers.
 
@@ -509,3 +509,12 @@ to `rl-package-integration`; the new branch reflog records creation from HEAD.
 The parent remains an ancestor of every refactor commit and is not checked out
 in another worktree. Independent Ticket 16 agents confirmed the merge target
 and reviewed preservation separately from the completed Ticket 15 agents.
+
+The final source/layout/cleanup commit is
+`1930305a575dd1791bb89809c239dced17acfe85`. Staging used an explicit reviewed
+path inventory, excluding 413 prototype deletions, `§a`, and the separately
+observed `sandcastle_dindtest` deletion. All 415 remain unstaged. Two trailing
+blank lines identified by the staged whitespace check were removed before
+commit; this does not alter executable code. All 39 archived artifacts and
+13 protected files retain their recorded hashes; archive and approved-game
+inodes are unchanged. No code/configuration integration conflict is expected.
