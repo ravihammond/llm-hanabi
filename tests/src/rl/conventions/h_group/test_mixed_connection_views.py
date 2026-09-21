@@ -45,3 +45,10 @@ def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
     assert response["rules"]["prompt_response"]["follows"] is True
     assert report.snapshot["actions_available"] is True
     assert not report.existing_capacity_overflow
+
+    # The delayed Y4 clue is valid while Donald defers his ready Y3 prompt.
+    clue = next(row for row in report.actions if row["action_id"] == 9)
+    assert clue["follows"] is True
+    assert clue["violations"] is False
+    assert clue["rules"]["prompt_response"]["violations"] is False
+    assert clue["minimum_value"] is False

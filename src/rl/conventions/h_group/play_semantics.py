@@ -27,7 +27,7 @@ class PlayReasons(NamedTuple):
 
     Keep known playability, direct Play, Prompt, Finesse, and playable Good
     Touch as separate flags. Later rules can combine ordinary reasons while
-    still giving Prompt and Finesse responses their required priority.
+    allowing ready Prompts and enforcing required Finesse responses.
 
     Attributes:
         known_playable: Whether support is nonempty, entirely playable, and
@@ -47,14 +47,14 @@ class PlayReasons(NamedTuple):
 
 
 class ResponsePriority(NamedTuple):
-    """Record whether the actor should answer a Prompt or a Finesse.
+    """Record available Prompts and required Finesse responses.
 
     Keep a flag for an available Prompt and a flag for an available Finesse.
     When the hand has both kinds of ready response, the Finesse takes priority
     and the Prompt flag is false.
 
     Attributes:
-        prompt: Whether the acting player must answer an active Prompt.
+        prompt: Whether a ready Prompt is available without a required Finesse.
         finesse: Whether the acting player must answer an active Finesse.
         finesse_card_id: Stable ID of the leftmost required card, or -1.
         required_finesse_card_ids: All established required IDs on the final

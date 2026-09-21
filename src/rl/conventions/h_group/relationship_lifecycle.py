@@ -169,14 +169,13 @@ def _ended_routes(
     candidate_advance: jax.Array,
     matches: jax.Array,
     play_successful: jax.Array,
-    finesse_answered: jax.Array | bool = False,
 ) -> jax.Array:
     """Check which Routes end because of the selected action.
 
     End a Save when its focus is used and a direct Play when its focus is
     played. End a connection after a failed play, a wrong Finesse, or a wrong
-    Prompt with no next candidate. A refused Prompt ends, while an established
-    Finesse remains required when its owner acts elsewhere.
+    Prompt with no next candidate. Acting elsewhere defers a surviving Prompt
+    or Finesse without ending its connection.
 
     Args:
         kind: Current Route kinds, broadcastable to applicable.shape.
@@ -187,14 +186,14 @@ def _ended_routes(
         candidate_advance: Flags that a wrong Prompt can try another candidate.
         matches: Flags that the revealed identity meets the prescription.
         play_successful: Public success flags broadcastable to applicable.shape.
-        finesse_answered: Whether a higher-priority response deferred Prompts.
 
     Returns:
         Boolean endings with applicable.shape. Applicable focus removals end
         Saves; selected focus plays end direct Plays. Failed or exhausted
-        connections end, as do refused Prompts. A surviving Finesse remains
-        after refusal. All argument flags broadcast to the same shape.
+        connections end. Unrelated actions leave surviving connections intact.
+        All argument flags broadcast to the same shape.
     """
+    # End only meanings fulfilled or invalidated by the selected card itself.
     connection = kind >= int(hsm_types.RouteKind.PROMPT)
     selected_save = (
         applicable & (kind == int(hsm_types.RouteKind.SAVE)) & focus_selected
@@ -219,14 +218,8 @@ def _ended_routes(
             )
         )
     )
-    # Acting elsewhere does not release a surviving finesse obligation.
-    expired = (
-        applicable
-        & (kind == int(hsm_types.RouteKind.PROMPT))
-        & ~selected
-        & ~jnp.asarray(finesse_answered, dtype=jnp.bool_)
-    )
-    return selected_save | direct | bad_connection | expired
+    # Acting elsewhere leaves the connection available for a later turn.
+    return selected_save | direct | bad_connection
 
 
 def advance_route_lifecycle(
@@ -260,14 +253,13 @@ def advance_route_lifecycle(
 
     Returns:
         A new state with candidate progress, public prerequisite cursors, and
-        expired memberships updated. With both optional arrays, each variant
+        resolved memberships updated. With both optional arrays, each variant
         uses its supported candidate and unprojectable owner-acted memberships
         are removed. Otherwise stored candidates govern whole-Route endings.
         Empty Routes are reclaimed; the hand registry is unchanged.
     """
     if effective_indices is not None and variant_active is not None:
-        # Each observer advances normal waiting while keeping a refused duty.
-        finesse_answered = jnp.zeros_like(variant_active)
+        # Advance conditional waiting without releasing established duties.
         if response is not None:
             state = conditional_finesse.advance_waiting(
                 state,
@@ -275,9 +267,6 @@ def advance_route_lifecycle(
                 transition.accepted,
                 response.required_finesse_card_ids,
                 variant_active,
-            )
-            finesse_answered = play_semantics.answers_finesse(
-                response, action_kind[:, None], card_id[:, None]
             )
         return _advance_variant_routes(
             state,
@@ -287,7 +276,6 @@ def advance_route_lifecycle(
             transition,
             effective_indices,
             variant_active,
-            finesse_answered,
         )
 
     return _advance_stored_routes(
@@ -396,7 +384,6 @@ def _variant_route_events(
     card_id: jax.Array,
     transition: hsm_types.PublicTransition,
     effective_indices: jax.Array,
-    finesse_answered: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Check Prompt progress and Route endings in each observer view.
 
@@ -414,12 +401,11 @@ def _variant_route_events(
         transition: Public event containing revealed identities and play
             success.
         effective_indices: Supported current candidate indices shaped [B, V, R].
-        finesse_answered: Higher-priority response flags shaped [B, V].
 
     Returns:
         A tuple (advance, ended) of boolean [B, V, R] masks. advance identifies
         successful wrong Prompt plays with another candidate; ended identifies
-        resolved, invalidated, or expired memberships. State is unchanged.
+        resolved or invalidated memberships. State is unchanged.
     """
     # Compare the actual play with the observer's retained instruction.
     selected = (
@@ -458,7 +444,6 @@ def _variant_route_events(
         advance,
         matches,
         transition.play_successful[:, None, None],
-        finesse_answered[..., None],
     )
     return advance, ended
 
@@ -543,7 +528,6 @@ def _advance_variant_routes(
     transition: hsm_types.PublicTransition,
     effective_indices: jax.Array,
     variant_active: jax.Array,
-    finesse_answered: jax.Array,
 ) -> hsm_types.HSMState:
     """Apply the public action to each observer's Route meanings.
 
@@ -561,7 +545,6 @@ def _advance_variant_routes(
             board.
         effective_indices: Supported current candidate indices shaped [B, V, R].
         variant_active: Boolean observer-feasibility flags shaped [B, V].
-        finesse_answered: Observer-specific answered Finesse flags [B, V].
 
     Returns:
         A new state with ended and unprojectable owner-acted memberships
@@ -590,7 +573,6 @@ def _advance_variant_routes(
         card_id,
         transition,
         effective_indices,
-        finesse_answered,
     )
     unprojectable = owner_acted & ~variant_active[..., None]
     removed_bits = mask_reductions.union(

@@ -282,23 +282,22 @@ def test_good_touch_play_requires_justification_in_every_variant(
 @pytest.mark.parametrize(
     "response", [hsm_types.RouteKind.PROMPT, hsm_types.RouteKind.FINESSE]
 )
-def test_mandatory_response_vetoes_an_unrelated_good_touch_play(
+def test_only_finesse_blocks_an_unrelated_good_touch_play(
     unknown_hand, response
 ):
-    """Check that a required response overrides another useful play.
+    """Allow another useful play under a Prompt, but not a required Finesse.
 
-    Give the first card a playable R1 promise and require a B1 Prompt or Finesse
-    elsewhere. Evaluate both plays and require only the B1 response to follow,
-    while retaining the R1's stored Good Touch note.
+    Give the first card a playable R1 promise and a B1 Prompt or Finesse
+    elsewhere. The Prompt permits both plays, while the Finesse requires B1.
+    Retain the R1's stored Good Touch note in either case.
 
     Args:
         unknown_hand: Shared (state, authority) fixture with a size-one
             two-player game and broad actor-hand knowledge.
-        response: Required B1 response role, either Prompt or Finesse.
+        response: B1 response role, either Prompt or Finesse.
     """
 
-    # Introduce a required response and check that an unrelated useful play cannot
-    # bypass it.
+    # Compare an optional prompt with a finesse that must be answered first.
     state, authority = unknown_hand
     prerequisite_masks = state.route_prerequisite_identity_masks
     state = _promise(state, 1).replace(
@@ -325,9 +324,12 @@ def test_mandatory_response_vetoes_an_unrelated_good_touch_play(
     )
     profiled = _inspect(state, authority, actions=(5, 9))
 
-    assert profiled.result.follows.tolist() == [[False, True]]
-    assert profiled.result.violations.tolist() == [[True, False]]
-    assert profiled.evidence.good_touch_playable.tolist() == [[False, False]]
+    other_play_allowed = response == hsm_types.RouteKind.PROMPT
+    assert profiled.result.follows.tolist() == [[other_play_allowed, True]]
+    assert profiled.result.violations.tolist() == [[not other_play_allowed, False]]
+    assert profiled.evidence.good_touch_playable.tolist() == [
+        [other_play_allowed, False]
+    ]
     assert (
         int(
             profiled.evidence.card_note_masks[

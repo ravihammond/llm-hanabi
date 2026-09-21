@@ -114,11 +114,11 @@ def _response_rule_bits(
     pre: hsm_types.PreAction,
     priority: play_semantics.ResponsePriority,
 ) -> tuple[jax.Array, jax.Array]:
-    """Check whether actions obey required Prompt and Finesse responses.
+    """Authorize ready Prompts and enforce required Finesse responses.
 
     Read the ready card notes and find which card the action plays. Mark a
     matching play as following its response rule. A required Finesse blocks
-    every competing action; a Prompt retains its separate discard policy.
+    every competing action; a Prompt leaves other actions available.
 
     Args:
         view: Safe projection with N flattened action/variant rows and ready
@@ -129,9 +129,9 @@ def _response_rule_bits(
     Returns:
         A tuple of boolean Follow and Violation arrays [N, len(RuleKind)]. Only
         Prompt and Finesse response columns are set. Matching plays follow their
-        response rule. Competing active actions violate a required Finesse,
-        while Prompt response checks continue to exempt discards.
+        response rule. Only a required Finesse rejects competing actions.
     """
+    # Find whether the played card answers one of the actor's ready responses.
     hands = view.hand_card_ids
     prompt_cards = (hands >= 0) & (view.card_notes.ready_masks[..., 1] != 0)
     prompt, finesse = priority.prompt, priority.finesse
@@ -141,17 +141,13 @@ def _response_rule_bits(
         priority, pre.action_kind, pre.card_id
     )
     is_play = pre.action_kind == int(hsm_types.ActionKind.PLAY)
-    is_discard = pre.action_kind == int(hsm_types.ActionKind.DISCARD)
-    response_required = pre.active & ~is_discard
     follows, violations = rule_hierarchy.empty_rule_bits(pre.active.shape[0])
+    # A ready prompt authorizes its play without rejecting other actions.
     follows = follows.at[:, int(rule_hierarchy.RuleKind.PROMPT_RESPONSE)].set(
         pre.active & prompt & is_play & selected_prompt
     )
     follows = follows.at[:, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)].set(
         pre.active & finesse_answered
-    )
-    violations = violations.at[:, int(rule_hierarchy.RuleKind.PROMPT_RESPONSE)].set(
-        response_required & prompt & ~(is_play & selected_prompt)
     )
     # Once the finesse is required, even an otherwise useful discard waits.
     violations = violations.at[:, int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)].set(

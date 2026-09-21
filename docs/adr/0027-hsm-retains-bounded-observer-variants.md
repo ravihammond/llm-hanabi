@@ -36,9 +36,13 @@ Prompt and Finesse obligations. Established Play depends on the modeled
 owner's knowledge before the clue, not the giver's physical-card view, and
 creates no Prompt minimum. One transient projection separates retained
 meanings from actionable responses. Waiting stages and candidates can retain
-meaning without being ready; response priority is scoped to the acting player
-and determines which plays can Follow. Following Prompt and Finesse responses
-contribute to Actions Available under ADR 0025, as do following clues meeting
+meaning without being ready. A ready Prompt permits its play without blocking
+other actions. Choosing another action defers surviving Prompt connections;
+completion or contradictory evidence can still retire them. Only a required
+Finesse blocks competing actions, scoped to the acting player. Choosing a Prompt
+before a Finesse when interpreting a connection, and the order of Prompt
+candidates, remain unchanged. Following Prompt and Finesse responses contribute
+to Actions Available under ADR 0025, as do following clues meeting
 Minimum Value, including Save Principle clues.
 Successful intermediate dependencies advance the Route rather than completing
 its focus. This adds no persistent state or public note kind.

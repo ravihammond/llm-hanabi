@@ -743,16 +743,15 @@ def test_wrong_successful_prompt_advances_to_the_next_candidate() -> None:
 
 
 @pytest.mark.jax
-def test_effective_prompt_advances_only_supporting_membership() -> None:
-    """Check route advancement for the view that selects the played card.
+def test_public_prompt_progress_preserves_both_supported_memberships() -> None:
+    """Advance both surviving views when a public play supplies the prerequisite.
 
     Share a two-candidate Prompt route between two variants and give only the
-    second variant the played card as its effective candidate. Require the route
-    to advance and retain only that variant's membership.
+    second variant the played card as its effective candidate. The other view
+    defers its candidate, and public stack progress advances both memberships.
     """
 
-    # Accept the Prompt card and advance only interpretations that select it as their
-    # supplier.
+    # Both views survive even though they originally selected different suppliers.
     base = _state()
     state = _connection_route(base, (0, 1)).replace(
         variant_outer=base.variant_outer.at[0, 1].set(0),
@@ -769,7 +768,7 @@ def test_effective_prompt_advances_only_supporting_membership() -> None:
         jnp.asarray([[True, True]]),
     )
 
-    assert int(advanced.route_variant_bits[0, 0]) == 2
+    assert int(advanced.route_variant_bits[0, 0]) == 3
     assert int(advanced.route_cursor[0, 0]) == 1
 
 
@@ -801,3 +800,106 @@ def test_prompt_advance_reclaims_unprojectable_shared_membership() -> None:
 
     assert int(advanced.route_variant_bits[0, 0]) == 1
     assert int(advanced.route_candidate_indices[0, 0, 0]) == 1
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("observer_specific", [False, True])
+@pytest.mark.parametrize(
+    "action_kind",
+    [
+        hsm_types.ActionKind.PLAY,
+        hsm_types.ActionKind.DISCARD,
+        hsm_types.ActionKind.REVEAL_COLOR,
+        hsm_types.ActionKind.REVEAL_RANK,
+    ],
+)
+def test_other_actions_preserve_stored_and_observer_prompts(
+    observer_specific, action_kind
+):
+    """Defer the same prompt in stored and observer-specific advancement.
+
+    Args:
+        observer_specific: Whether advancement uses each observer's candidate.
+        action_kind: Unrelated play, discard, or clue chosen by the prompt owner.
+    """
+    # Keep the original supplier and focus while another card or clue is chosen.
+    state = _connection_route(_state(), (0, 1))
+    is_play = action_kind == hsm_types.ActionKind.PLAY
+    card_id = 2 if action_kind <= hsm_types.ActionKind.PLAY else -1
+    transition = _transition(revealed=5, successful=is_play, fireworks=0).replace(
+        removed_card_id=jnp.asarray([card_id], dtype=jnp.int8),
+        removed_slot=jnp.asarray([card_id], dtype=jnp.int8),
+    )
+    arguments = {}
+    if observer_specific:
+        arguments = dict(
+            effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+            variant_active=jnp.asarray([[True, True]]),
+        )
+    advanced = relationship_lifecycle.advance_route_lifecycle(
+        state, jnp.asarray([0]), jnp.asarray([int(action_kind)]),
+        jnp.asarray([card_id]), transition,
+        **arguments,
+    )
+    routes = route_state.current_routes(advanced, jnp.asarray([0]))
+
+    # Deferral changes neither membership, candidate ordering, nor readiness.
+    assert int(advanced.route_variant_bits[0, 0]) == 1
+    assert int(advanced.route_cursor[0, 0]) == 0
+    assert int(advanced.route_candidate_indices[0, 0, 0]) == 0
+    assert int(advanced.route_focus_card_id[0, 0]) == 5
+    assert int(routes.candidate_card_id[0, 0]) == 0
+    assert int(routes.kind[0, 0]) == int(hsm_types.RouteKind.PROMPT)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("observer_specific", [False, True])
+@pytest.mark.parametrize("revealed, successful", [(5, True), (0, False)])
+def test_failed_or_exhausted_prompts_still_end(
+    observer_specific, revealed, successful
+):
+    """Retire a failed prescribed play or an exhausted wrong candidate.
+
+    Args:
+        observer_specific: Whether each observer supplies its candidate index.
+        revealed: Identity revealed by the only original prompt candidate.
+        successful: Whether that candidate actually played successfully.
+    """
+    # Deferral applies to other choices, not an unsuccessful prescribed response.
+    state = _connection_route(_state(), (0,))
+    arguments = {}
+    if observer_specific:
+        arguments = dict(
+            effective_indices=jnp.zeros((1, 2, 2), dtype=jnp.int8),
+            variant_active=jnp.asarray([[True, True]]),
+        )
+    advanced = relationship_lifecycle.advance_route_lifecycle(
+        state, jnp.asarray([0]), jnp.asarray([int(hsm_types.ActionKind.PLAY)]),
+        jnp.asarray([0]),
+        _transition(revealed=revealed, successful=successful, fireworks=0),
+        **arguments,
+    )
+    assert int(advanced.route_variant_bits[0, 0]) == 0
+    assert int(advanced.route_focus_card_id[0, 0]) == -1
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "removed, survives", [((0,), True), ((0, 1), False), ((5,), False)]
+)
+def test_prompt_survives_only_with_its_focus_and_an_original_supplier(
+    removed, survives
+):
+    """Remove impossible connections while keeping an available original supplier.
+
+    Args:
+        removed: Stable card IDs no longer present after public hand updates.
+        survives: Whether the original connection still has both endpoints.
+    """
+    # New draws cannot replace the original candidates or the promised focus.
+    state = _connection_route(_state(), (0, 1))
+    missing = jnp.isin(state.hand_card_ids, jnp.asarray(removed))
+    state = state.replace(hand_card_ids=jnp.where(missing, -1, state.hand_card_ids))
+    remaining = relationship_lifecycle.retract_impossible_routes(state)
+
+    assert bool(remaining.route_variant_bits[0, 0]) is survives
