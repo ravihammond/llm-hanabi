@@ -37,6 +37,45 @@ class PendingResponses(NamedTuple):
     required_identity_masks: jax.Array
 
 
+def retain_supported_conditions(
+    state: hsm_types.HSMState,
+    conditional: hsm_types.ConditionalFinesseProjection,
+    focus_masks: jax.Array,
+    active: jax.Array,
+) -> hsm_types.ConditionalFinesseProjection:
+    """Remove recipient conditions whose competing interpretation disappeared.
+
+    Args:
+        state: Current routes and their focus card IDs.
+        conditional: Conditional records shaped [batch, variant, owner, route].
+        focus_masks: Supported focus identities shaped [batch, variant, route].
+        active: Feasible frames shaped [batch, variant, owner].
+
+    Returns:
+        Supported conditional records with absent entries cleared consistently.
+    """
+    # A recipient fallback needs both possible interpretations of the focus.
+    recipient = (
+        conditional.card_ids
+        == state.route_focus_card_id[:, None, None, :]
+    )
+    supported = focus_masks[:, :, None, :]
+    lower_supported = (supported & conditional.identity_masks) != 0
+    higher_supported = (supported & ~conditional.identity_masks) != 0
+    keep = (
+        (conditional.card_ids >= 0)
+        & active[..., None]
+        & (~recipient | (lower_supported & higher_supported))
+    )
+
+    # Clear the whole record so no detached identity or blocker survives.
+    return hsm_types.ConditionalFinesseProjection(
+        jnp.where(keep, conditional.card_ids, jnp.int8(-1)),
+        jnp.where(keep, conditional.identity_masks, jnp.uint32(0)),
+        jnp.where(keep, conditional.blocker_card_ids, jnp.int8(-1)),
+    )
+
+
 def current_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
     """Read each connection's original candidates at its current step.
 

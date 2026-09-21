@@ -622,13 +622,17 @@ def _project_owner_beliefs(
         active=active,
         routes=routes,
     )
+    # Final owner support determines which recipient ambiguities still exist.
+    conditional = conditional_finesse.retain_supported_conditions(
+        state, responses.conditional, grouped.focus_masks, active
+    )
     return _OwnerBeliefs(
         grounded,
         conditioned,
         feasible,
         notes,
         routes.effective_indices,
-        responses.conditional,
+        conditional,
         jnp.any(grouped.overflow, axis=-1),
     )
 

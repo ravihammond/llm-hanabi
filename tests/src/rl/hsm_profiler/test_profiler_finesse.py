@@ -8,6 +8,7 @@ from rl.conventions.h_group import rule_hierarchy
 from rl.hsm_profiler import report as report_lib
 from rl.hsm_profiler import report_text
 from rl.hsm_profiler import snapshot_display
+from rl.hsm_profiler.runtime import BoundaryRuntime
 from tests.src.rl.hsm_profiler import (
     profiler_test_support as profiler_cases,
 )
@@ -48,6 +49,64 @@ FINESSE_BOUNDARY_PREFIX = (
     0,
     40,
 )
+
+
+@pytest.mark.jax
+def test_later_clues_resolve_conditional_finesse_beliefs() -> None:
+    """Remove resolved conditions while retaining recipient ambiguity."""
+    runtime = BoundaryRuntime(profiler_cases.boundary_config())
+    reports = {}
+
+    # Replay one history so every belief follows the same real clues and cards.
+    for boundary, action_id in enumerate(FINESSE_BOUNDARY_PREFIX[:11], 1):
+        runtime.advance(action_id)
+        if boundary in (5, 10, 11):
+            reports[boundary] = runtime.inspect()
+    snapshots = {
+        boundary: report.snapshot for boundary, report in reports.items()
+    }
+
+    # Bob already knows Y2 before Alice responds to the earlier finesse route.
+    bob = snapshots[5]["hands"][1]["cards"][0]
+    assert bob["meanings"]["good_touch"] == ["Y2"]
+    assert bob["meanings"]["play"] == ["Y2"]
+    assert bob["conditions"] == []
+
+    # Donald still waits for Alice's response to her original physical card.
+    blocker_id = snapshots[5]["hands"][0]["cards"][3]["card_id"]
+    assert snapshots[10]["hands"][0]["cards"][3]["card_id"] == blocker_id
+    donald_before = snapshots[10]["hands"][3]["cards"][3]
+    assert donald_before["meanings"]["play"] == ["W1", "W2"]
+    assert donald_before["conditions"] == [{
+        "meaning": "finesse", "identities": ["W1"],
+        "condition": {
+            "kind": "non_response", "card_id": blocker_id,
+            "seat": 0, "hand_slot": 3,
+        },
+    }]
+
+    # Cathy's W2 promise resolves Donald's same card without a finesse response.
+    donald_after = snapshots[11]["hands"][3]["cards"][3]
+    assert donald_after["card_id"] == donald_before["card_id"]
+    assert donald_after["meanings"]["good_touch"] == ["W1"]
+    assert donald_after["meanings"]["play"] == ["W1"]
+    assert donald_after["conditions"] == []
+    assert snapshots[11]["hands"][2]["cards"][3]["meanings"]["play"] == ["W2"]
+    assert all(
+        not snapshot["required_finesse_cards"] for snapshot in snapshots.values()
+    )
+
+    # The terminal must present the same resolved and unresolved conditions.
+    assert "Conditional Finesse: Y2" not in (
+        report_text.render_boundary(reports[5])
+    )
+    assert "Conditional Finesse: W1 if Alice does not play Card 3" in (
+        report_text.render_boundary(reports[10])
+    )
+    assert "Conditional Finesse: W1" not in (
+        report_text.render_boundary(reports[11])
+    )
+
 
 @pytest.mark.jax
 def test_boundary_27_explains_every_competing_finesse_action() -> None:
