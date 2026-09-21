@@ -6,33 +6,111 @@ import sys
 from .configuration import ProfilerConfig, parse_args
 from .compiler_configuration import configure_compiler
 from .client import SOCKET_ENVIRONMENT, request_report
-from .output import publish, validate_capture_destination, write_capture
+from .output import (
+    CaptureTarget,
+    approved_game_paths,
+    publish,
+    read_capture_config,
+    resolve_capture_target,
+    write_capture,
+)
 from .performance import mark_command_start
 
 
+def confirm_replacement(message: str) -> bool:
+    """Ask whether the user wants to replace an existing capture.
+
+    Args:
+        message: Description identifying the capture being replaced.
+
+    Returns:
+        True only when the user explicitly accepts replacement.
+    """
+    # A positive answer is required before any expensive calculation starts.
+    while True:
+        try:
+            answer = input(f"{message} [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no", ""):
+            return False
+        print("Please answer y/yes or n/no.")
+
+
 def run_capture(config: ProfilerConfig) -> int:
-    """Replay an explicit prefix and save its complete semantic document once.
+    """Run confirmed single-game or batch capture through shared output.
 
     Args:
         config: Validated capture request with an optional export path.
 
     Returns:
-        Zero after the capture has been written successfully.
-
-    Raises:
-        ValueError: An export path is protected or replay is invalid.
-        OSError: The output already exists or cannot be created.
+        Zero after saving or cancelling, or one after a reported failure.
     """
-    # Reject unsuitable paths before loading or running the semantic engine.
-    if config.json_output is not None:
-        validate_capture_destination(config.json_output)
+    # Select the exact output before asking to replace any existing approval.
+    try:
+        if config.capture_all:
+            return _run_all_captures(config)
+        target = resolve_capture_target(config)
+        previous = target.shorter_path or (
+            target.path if target.replace_existing else None
+        )
+        if previous is not None and not confirm_replacement(f"Replace {previous}?"):
+            print("Capture cancelled; files unchanged.")
+            return 0
+        from .cache_diagnostics import compilation_diagnostics
+
+        # Calculation finishes before saving to approved storage or an export path.
+        with compilation_diagnostics():
+            from rl.hsm_profiler.capture import capture_game
+
+            return write_capture(capture_game(config), target)
+    except Exception as error:
+        print(f"Capture failed: {error}", file=sys.stderr)
+        return 1
+
+
+def _run_all_captures(config: ProfilerConfig) -> int:
+    """Regenerate all saved approved games after one batch confirmation.
+
+    Args:
+        config: Validated settings selecting all approved games.
+
+    Returns:
+        One if any game fails, or zero after completion or cancellation.
+    """
+    # Freeze the file list so each existing name is processed exactly once.
+    paths = approved_game_paths()
+    if not paths:
+        print("0 approved games; nothing to regenerate.")
+        return 0
+    for path in paths:
+        print(path)
+    if not confirm_replacement(f"Regenerate and replace {len(paths)} approved games?"):
+        print("Capture cancelled; files unchanged.")
+        return 0
+
+    # Share compilation across games without consulting old semantic evidence.
     from .cache_diagnostics import compilation_diagnostics
 
-    # Calculation finishes before saving to approved storage or an export path.
     with compilation_diagnostics():
-        from rl.hsm_profiler.capture import capture_game
+        from .capture import capture_game
 
-        return write_capture(capture_game(config), config.json_output)
+        runtimes = {}
+        failed = 0
+        for path in paths:
+            try:
+                game_config = read_capture_config(path, config)
+                document = capture_game(game_config, runtimes=runtimes)
+                write_capture(document, CaptureTarget(path, replace_existing=True))
+            except Exception as error:
+                # A failed game keeps its old file while later games still run.
+                failed += 1
+                print(f"FAIL {path.name}: {error}", file=sys.stderr)
+    print(f"{len(paths) - failed} saved; {failed} failed")
+    return int(failed > 0)
 
 
 def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
@@ -112,6 +190,4 @@ def run(config: ProfilerConfig) -> int:
             config.json_output,
         )
     result = rollout_timing.time_rollout(config)
-    return publish(
-        {"text": result["text"], "document": result}, config.json_output
-    )
+    return publish({"text": result["text"], "document": result}, config.json_output)

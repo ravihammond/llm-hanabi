@@ -2395,7 +2395,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "G1"
+            ]
+          }
         },
         {
           "action_id": 11,
@@ -2523,7 +2528,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 13,
@@ -2968,7 +2978,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "Y1"
+            ]
+          }
         },
         {
           "action_id": 20,
@@ -3553,7 +3568,16 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "G1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 29,
@@ -3620,7 +3644,14 @@
           "five_save_meaning": false,
           "two_save_meaning": true,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "two_save": [
+              "R2",
+              "Y2",
+              "G2"
+            ]
+          }
         },
         {
           "action_id": 30,
@@ -4199,7 +4230,16 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "G1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 39,
@@ -7328,7 +7368,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "Y1"
+            ]
+          }
         },
         {
           "action_id": 15,
@@ -8041,7 +8086,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "G1"
+            ]
+          }
         },
         {
           "action_id": 26,
@@ -8565,7 +8615,16 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "G1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 34,
@@ -9211,7 +9270,16 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "G1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 44,
@@ -11779,7 +11847,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "Y1"
+            ]
+          }
         },
         {
           "action_id": 10,
@@ -13010,7 +13083,14 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "W1"
+            ]
+          }
         },
         {
           "action_id": 29,
@@ -13077,7 +13157,15 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "G2"
+            ],
+            "delayed_play": [
+              "B2"
+            ]
+          }
         },
         {
           "action_id": 30,
@@ -13985,7 +14073,15 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "Y1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 44,
@@ -14042,17 +14138,33 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
           "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": true,
-          "play_meaning": false,
+          "play_meaning": true,
           "five_save_meaning": false,
           "two_save_meaning": true,
           "critical_save_meaning": false,
-          "minimum_value": true
+          "minimum_value": true,
+          "meaning_identities": {
+            "immediate_play": [
+              "G2"
+            ],
+            "delayed_play": [
+              "R2",
+              "Y2",
+              "W2",
+              "B2"
+            ],
+            "two_save": [
+              "R2",
+              "Y2",
+              "W2"
+            ]
+          }
         },
         {
           "action_id": 45,
@@ -17144,7 +17256,12 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "delayed_play": [
+              "Y2"
+            ]
+          }
         },
         {
           "action_id": 20,
@@ -18375,7 +18492,14 @@
           "five_save_meaning": false,
           "two_save_meaning": false,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "R1",
+              "W1",
+              "B1"
+            ]
+          }
         },
         {
           "action_id": 39,
@@ -18404,7 +18528,7 @@
               "violations": true
             },
             "save_principle": {
-              "follows": false,
+              "follows": true,
               "violations": false
             },
             "early_game": {
@@ -18443,12 +18567,27 @@
           "finesse_route": false,
           "good_touch": false,
           "good_touch_playable": false,
-          "save_principle": false,
+          "save_principle": true,
           "play_meaning": true,
           "five_save_meaning": false,
-          "two_save_meaning": false,
+          "two_save_meaning": true,
           "critical_save_meaning": false,
-          "minimum_value": false
+          "minimum_value": false,
+          "meaning_identities": {
+            "immediate_play": [
+              "G2"
+            ],
+            "delayed_play": [
+              "R2",
+              "Y2",
+              "W2",
+              "B2"
+            ],
+            "two_save": [
+              "R2",
+              "B2"
+            ]
+          }
         },
         {
           "action_id": 40,

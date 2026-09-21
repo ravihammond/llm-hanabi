@@ -26,12 +26,17 @@ missing or conflicting game details.
    `--turn` from the action count and validates any explicit boundary.
    Use the CLI directly; do not write a Python wrapper or intermediate capture.
 
-3. The command names the game, detects covered prefixes, and extends the longest
-   matching trajectory only when previously approved values are unchanged.
-   If capture, serialization, or comparison fails, report the error and stop;
+3. The command names the game and asks before replacing an exact existing game
+   or extending its longest shorter prefix. Confirmation approves the complete
+   fresh document, including changes to previously saved values. A strictly
+   shorter request fails and identifies the existing file that covers it.
+   Extensions save successfully before removing the longest shorter file.
+   Custom `--json-output` files use the same replacement confirmation, but
+   custom paths inside approved storage are prohibited.
+   If capture, serialization, or saving fails, report the error and stop;
    implementation fixes and expectation corrections are separate tasks.
    A suite run is not a prerequisite for saving.
 
 4. Review the resulting diff and report the saved file and final reviewed
-   boundary, or identify the existing file that already covers the prefix.
+   boundary, or report cancellation or the file covering a rejected prefix.
    The verifier discovers game JSON automatically; no registration is needed.

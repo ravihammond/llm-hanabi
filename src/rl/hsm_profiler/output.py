@@ -1,41 +1,165 @@
 """Shared host output for standalone and session profiler commands."""
 
 import json
+import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from rl.hgroup_verifier import APPROVED_DIRECTORY
 
+from .configuration import ProfilerConfig
 from .terminal import present
 
 
+@dataclass(frozen=True)
+class CaptureTarget:
+    """Describe where a completed capture will be saved.
+
+    Attributes:
+        path: Destination for the complete generated document.
+        replace_existing: Whether replacement of this file was selected.
+        shorter_path: Shorter approved file to retire after saving.
+    """
+
+    path: Path
+    replace_existing: bool = False
+    shorter_path: Path | None = None
+
+
 def validate_capture_destination(destination: str | Path) -> Path:
-    """Resolve an explicit capture path without touching approved expectations.
+    """Resolve an explicit capture path outside approved storage.
 
     Args:
-        destination: Caller-selected path for a new capture document.
+        destination: Caller-selected path for a capture document.
 
     Returns:
-        Resolved path outside approved storage that does not already exist.
+        Resolved path outside approved storage, whether new or existing.
 
     Raises:
         ValueError: The path is inside the protected approval directory.
-        FileExistsError: The path already contains a file or directory.
+        IsADirectoryError: The destination is a directory rather than a file.
     """
     # Resolve links before checking where the output will actually be written.
     path = Path(destination).expanduser().resolve()
     if path.is_relative_to(APPROVED_DIRECTORY.resolve()):
         raise ValueError("Capture cannot write into approved storage")
+    if path.is_dir():
+        raise IsADirectoryError(f"Capture output is a directory: {path}")
+    return path
+
+
+def approved_game_paths() -> list[Path]:
+    """List saved approved games in a stable order.
+
+    Returns:
+        Sorted JSON paths in the approved games directory.
+    """
+    # Use the same discovery order for individual and batch capture.
+    return sorted((APPROVED_DIRECTORY / "games").glob("*.json"))
+
+
+def read_capture_config(path: Path, base: ProfilerConfig) -> ProfilerConfig:
+    """Read only the saved inputs needed to regenerate a complete game.
+
+    Args:
+        path: Saved game document containing the replay inputs.
+        base: Invocation settings whose game coordinates will be replaced.
+
+    Returns:
+        Configuration using the resolved seed and complete saved action history.
+
+    Raises:
+        ValueError: The document or its required replay inputs are invalid.
+        OSError: The saved document cannot be read.
+    """
+    # Old reports and layouts are evidence, not inputs to fresh computation.
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict):
+        raise ValueError(f"Invalid saved game document: {path}")
+    seed = saved.get("game_seed")
+    players = saved.get("num_players")
+    actions = saved.get("actions")
+    if type(seed) is not int or seed < 0:
+        raise ValueError(f"Invalid game_seed in {path}")
+    if type(players) is not int or players not in (2, 3, 4, 5):
+        raise ValueError(f"Invalid num_players in {path}")
+    if not isinstance(actions, list) or any(
+        type(action) is not int or action < 0 for action in actions
+    ):
+        raise ValueError(f"Invalid actions in {path}")
+
+    # The stored seed already includes the original game index.
+    return replace(
+        base,
+        seed=seed,
+        game_index=0,
+        num_players=players,
+        preset_actions=tuple(actions),
+        turn=len(actions),
+        json_output=None,
+        capture_all=False,
+    )
+
+
+def resolve_capture_target(config: ProfilerConfig) -> CaptureTarget:
+    """Select a capture destination before computing its new document.
+
+    Args:
+        config: Validated capture coordinates and optional custom destination.
+
+    Returns:
+        Destination and whether an existing document requires replacement.
+
+    Raises:
+        ValueError: The destination is protected, covered, or saved input is invalid.
+        OSError: A game cannot be read or the destination is already occupied.
+    """
+    # Custom exports keep their chosen names but cannot enter approved storage.
+    if config.json_output is not None:
+        path = validate_capture_destination(config.json_output)
+        return CaptureTarget(path, replace_existing=path.exists())
+
+    # Scan every candidate so a longer game wins over an earlier exact match.
+    seed = config.seed + config.game_index
+    actions = config.preset_actions
+    exact = None
+    shorter = None
+    shorter_length = -1
+    for path in approved_game_paths():
+        saved = read_capture_config(path, config)
+        if (saved.seed, saved.num_players) != (seed, config.num_players):
+            continue
+        history = saved.preset_actions
+        if len(history) > len(actions) and history[: len(actions)] == actions:
+            raise ValueError(
+                f"Cannot capture: {path} already contains the requested actions"
+            )
+        if history == actions:
+            exact = path
+        elif actions[: len(history)] == history and len(history) > shorter_length:
+            shorter = path
+            shorter_length = len(history)
+
+    # An exact saved history keeps its existing filename after confirmation.
+    if exact is not None:
+        return CaptureTarget(exact, replace_existing=True)
+
+    # A new history receives its canonical seed, player count, and action name.
+    parts = [seed, config.num_players, *config.preset_actions]
+    path = (
+        APPROVED_DIRECTORY / "games" / ("-".join(str(part) for part in parts) + ".json")
+    )
     if path.exists():
         raise FileExistsError(f"Capture output already exists: {path}")
-    return path
+    return CaptureTarget(path, shorter_path=shorter)
 
 
 def _write_new_document(path: Path, serialized: str) -> None:
     """Create one complete JSON document without overwriting an existing file.
 
     Args:
-        path: Destination selected after capture and prefix validation.
+        path: Destination selected before capture and after prefix validation.
         serialized: Complete JSON prepared before creating the destination.
 
     Raises:
@@ -53,109 +177,63 @@ def _write_new_document(path: Path, serialized: str) -> None:
         raise
 
 
-def _require_unchanged_prefix(
-    existing: dict[str, Any], document: dict[str, Any], path: Path
-) -> None:
-    """Require an extension to preserve the complete previously approved prefix.
+def _replace_document(path: Path, serialized: str) -> None:
+    """Replace an existing document only after its successor is fully written.
 
     Args:
-        existing: Literal document read from the longest approved prefix.
-        document: Freshly captured document for the requested trajectory.
-        path: Existing file to identify if the comparison fails.
+        path: Existing destination selected before calculation.
+        serialized: Complete JSON prepared before touching the destination.
 
     Raises:
-        ValueError: Any previously approved value, type, or field differs.
+        OSError: Writing or replacing the document fails.
     """
-    # Trim only the newly played actions and boundaries before comparing facts.
-    count = len(existing["actions"])
-    prefix = {
-        **document,
-        "actions": document["actions"][:count],
-        "boundaries": document["boundaries"][: count + 1],
-    }
+    # Keep the temporary file on the same filesystem for atomic replacement.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            delete=False,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(serialized)
 
-    # Sorted JSON ignores object key order while distinguishing true, 1 and 1.0.
-    if json.dumps(existing, sort_keys=True, allow_nan=False) != json.dumps(
-        prefix, sort_keys=True, allow_nan=False
-    ):
-        raise ValueError(
-            f"Approved prefix differs from capture: {path}; files unchanged"
-        )
+        # Closing the file must succeed before the existing approval changes.
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
-def _save_approved_capture(document: dict[str, Any], serialized: str) -> int:
-    """Save a reviewed trajectory or extend its longest unchanged prefix.
+def write_capture(document: dict[str, Any], target: CaptureTarget) -> int:
+    """Save a complete capture and retire its shorter predecessor.
 
     Args:
-        document: Complete game generated from its seed and action history.
-        serialized: Complete JSON prepared before touching approved storage.
+        document: Complete freshly generated game document.
+        target: Destination selected before generation.
 
     Returns:
-        Zero after saving or finding an existing trajectory that covers it.
+        Zero after the document has been saved.
 
     Raises:
-        ValueError: Existing approval cannot be read or preserved exactly.
-        OSError: Storage cannot be read, written, or the shorter file removed.
+        TypeError: The document contains an unsupported JSON value.
+        ValueError: The document contains a non-finite number.
+        OSError: Saving or retiring the shorter file fails.
     """
-    # Find an existing covering trajectory or the longest prefix we can extend.
-    directory = APPROVED_DIRECTORY / "games"
-    actions = document["actions"]
-    previous = None
-    for path in sorted(directory.glob("*.json")):
-        existing = json.loads(path.read_text(encoding="utf-8"))
-        if (existing["game_seed"], existing["num_players"]) != (
-            document["game_seed"],
-            document["num_players"],
-        ):
-            continue
-        history = existing["actions"]
-        if history[: len(actions)] == actions:
-            print(f"Already covered by {path} (reviewed boundary {len(actions)})")
-            return 0
-        if actions[: len(history)] == history and (
-            previous is None or len(history) > len(previous[1]["actions"])
-        ):
-            previous = (path, existing)
-
-    # Check old facts before reserving the new trajectory's canonical filename.
-    if previous is not None:
-        _require_unchanged_prefix(previous[1], document, previous[0])
-    parts = [document["game_seed"], document["num_players"], *actions]
-    destination = directory / ("-".join(str(part) for part in parts) + ".json")
-    _write_new_document(destination, serialized)
-
-    # Retire the shorter file only after its complete replacement is on disk.
-    if previous is not None:
-        previous[0].unlink()
-    print(f"Saved game to {destination} (reviewed boundary {len(actions)})")
-    return 0
-
-
-def write_capture(
-    document: dict[str, Any], destination: str | Path | None = None
-) -> int:
-    """Save a reviewed game by default, or export to an explicit new JSON path.
-
-    Args:
-        document: Canonical game data produced independently of file output.
-        destination: Optional export path outside approved storage.
-
-    Returns:
-        Zero after saving, exporting, or finding an already covered prefix.
-
-    Raises:
-        ValueError: An export path is protected, JSON is invalid, or old facts differ.
-        OSError: The destination exists or cannot be created.
-    """
-    # Serialize first so a failed calculation or encoding cannot change approvals.
+    # Prepare every byte before changing an existing approval.
     serialized = json.dumps(document, indent=2, allow_nan=False) + "\n"
-    if destination is None:
-        return _save_approved_capture(document, serialized)
+    if target.replace_existing:
+        _replace_document(target.path, serialized)
+    else:
+        _write_new_document(target.path, serialized)
 
-    # An explicit export keeps its chosen path and never replaces an existing file.
-    path = validate_capture_destination(destination)
-    _write_new_document(path, serialized)
-    print(f"Captured game to {path}")
+    # The earlier approval survives until its complete successor exists.
+    if target.shorter_path is not None:
+        target.shorter_path.unlink()
+    print(f"Saved game to {target.path}")
     return 0
 
 

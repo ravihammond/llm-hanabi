@@ -66,11 +66,16 @@ def replay_boundaries(
             selected = runtime.advance(action_ids[boundary])
 
 
-def capture_game(config: ProfilerConfig) -> dict:
+def capture_game(
+    config: ProfilerConfig,
+    *,
+    runtimes: dict[int, BoundaryRuntime] | None = None,
+) -> dict:
     """Generate one semantic game document without saving or approving it.
 
     Args:
         config: Seed, player count, exact action prefix, and reviewed boundary.
+        runtimes: Optional command-local compiled runtimes keyed by player count.
 
     Returns:
         The seeded identity, single action history, and every boundary 0..N.
@@ -83,14 +88,22 @@ def capture_game(config: ProfilerConfig) -> dict:
     # The action history fixes the boundary count; stored layouts never drive reset.
     if config.turn != len(config.preset_actions):
         raise ValueError("--turn must equal the number of --preset-actions")
-    runtime = BoundaryRuntime(config, measure=False)
+
+    # Reuse compiled operations while starting each capture from a fresh game.
+    runtime = None if runtimes is None else runtimes.get(config.num_players)
+    if runtime is None:
+        runtime = BoundaryRuntime(config, measure=False)
+        if runtimes is not None:
+            runtimes[config.num_players] = runtime
+    else:
+        runtime.reset(config.seed + config.game_index)
+
+    # Every boundary is regenerated, even when the preceding replay failed.
     return {
         **game_identity(runtime),
         "actions": list(config.preset_actions),
         "boundaries": [
             snapshot
-            for snapshot, _ in replay_boundaries(
-                runtime, config.preset_actions
-            )
+            for snapshot, _ in replay_boundaries(runtime, config.preset_actions)
         ],
     }

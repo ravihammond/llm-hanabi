@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 
 class ClueMeaningMasks(NamedTuple):
-    """Retain accepted clue identities without repeating semantic evaluation.
+    """Retain recipient identities for clues with an established giver proof.
 
     Attributes:
         immediate_play: Immediately playable focus identities [games, actions].
@@ -112,8 +112,8 @@ class ProfilerEvidence(NamedTuple):
             hand_size], using -1 where no actor interpretation finds a bad touch.
         necessary_save_exception: Whether any active actor interpretation
             applies the existing necessary-save exception for each action.
-        meaning_identities: Separate accepted clue identity masks, reduced only
-            across surviving actor interpretations.
+        meaning_identities: Recipient clue identity masks, reduced only across
+            surviving actor interpretations and gated by universal giver proof.
     """
 
     rule_follows: jax.Array
@@ -539,15 +539,16 @@ def _profile_additional_outcomes(
     )
 
 
-def _profile_meaning_identities(work):
-    """Keep each accepted identity set from the already completed clue analysis.
+def _profile_meaning_identities(work, focal_justified):
+    """Report recipient alternatives only after the giver justifies the focus.
 
     Args:
         work: Shared classification with flattened accepted clue meanings.
+        focal_justified: Focus proof across all active giver interpretations.
 
     Returns:
         Five packed identity sets on [games, actions] axes, excluding foreign
-        and inactive observer interpretations.
+        and inactive observer interpretations and unjustified clues.
     """
     # Pack identities before reducing variants; each meaning keeps its own set.
     analysis = work.variants.analysis
@@ -564,6 +565,8 @@ def _profile_meaning_identities(work):
         jnp.where(active[..., None], masks.reshape(work.shape + (5,)), 0),
         axis=2,
     )
+    # Once justified, preserve every compatible recipient alternative.
+    masks = jnp.where(focal_justified[..., None], masks, jnp.uint32(0))
     return ClueMeaningMasks(*(masks[..., index] for index in range(5)))
 
 
@@ -574,8 +577,8 @@ def profile_evidence(
 
     Read the saved rule checks, discard facts, clue paths, focus cards, and
     card notes. Combine actor interpretations with any or all as each field
-    requires, then return the fields in ProfilerEvidence order for the
-    report.
+    requires. Clue meanings and routes require giver justification, even when
+    recipient alternatives are possible. Other rules may still reject the clue.
 
     Args:
         work: Completed shared HSM checks for a batch of action lists.
@@ -592,16 +595,19 @@ def profile_evidence(
     card_notes, ready_masks = profile_card_notes(work.views)
     rule_follows, rule_violations = _profile_rule_evidence(work)
     good_touch_playable, known_playable = _profile_play_reasons(work)
-    meanings = _profile_meaning_identities(work)
+
+    # Read the classifier's agreement across every active giver interpretation.
+    focal_justified = rule_follows[..., int(rule_hierarchy.RuleKind.FOCUSED_CLUE)]
+    meanings = _profile_meaning_identities(work, focal_justified)
     return ProfilerEvidence(
         rule_follows,
         rule_violations,
         work.discard.known_trash,
         work.discard.chop,
         focus_ids,
-        _variant_any(direct, work),
-        _variant_any(prompt, work),
-        _variant_any(finesse, work),
+        _variant_any(direct, work) & focal_justified,
+        _variant_any(prompt, work) & focal_justified,
+        _variant_any(finesse, work) & focal_justified,
         rule_follows[..., int(rule_hierarchy.RuleKind.GOOD_TOUCH)],
         good_touch_playable,
         rule_follows[..., int(rule_hierarchy.RuleKind.SAVE_PRINCIPLE)],

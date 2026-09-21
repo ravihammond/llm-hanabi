@@ -145,26 +145,45 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
 
 @pytest.mark.jax
 def test_prompt_clues_require_actor_known_prerequisites() -> None:
-    """Check that uncertain prerequisite cards do not enable Prompts.
+    """Keep justified immediate Plays without speculative giver connections.
 
-    Replay the opening rank-one clue and inspect three later clue actions.
-    Require their Prompt, Play, and follow flags to remain false and their
-    violation flags to be true.
+    Replay the opening rank-one clue and inspect its later clue actions.
+    Unsupported clues have no Play meaning; independently justified immediate
+    Plays retain their identities without the giver's speculative delayed Plays.
     """
 
-    # Compare Prompt candidates with the actor’s prerequisite knowledge before accepting
-    # support.
+    # Inspect both canonical identities and the action facts used by rendering.
     config = dataclasses.replace(
         profiler_cases.boundary_config(), turn=1, preset_actions=(28,)
     )
+    report = boundary_inspection.inspect_boundary(config)
     actions = {
         action["action_id"]: action
-        for action in boundary_inspection.inspect_boundary(config).actions
+        for action in report.actions
     }
 
     for action_id in (11, 29, 34):
         action = actions[action_id]
+        assert action["direct_route"] is False
         assert action["prompt_route"] is False
+        assert action["finesse_route"] is False
         assert action["play_meaning"] is False
         assert action["follows"] is False
         assert action["violations"] is True
+        assert "meaning_identities" not in report.snapshot["actions"][action_id]
+
+    # An immediate Play cannot justify a different, uncertain prerequisite.
+    rendered = report_text.render_boundary(report)
+    for action_id, identity in ((14, "Y1"), (25, "G1")):
+        action = actions[action_id]
+        assert report.snapshot["actions"][action_id]["meaning_identities"] == {
+            "immediate_play": [identity],
+        }
+        assert action["direct_route"] is True
+        assert action["play_meaning"] is True
+        assert action["good_touch"] is False
+        assert action["follows"] is False
+        assert action["violations"] is True
+        section = rendered.split(action["description"], 1)[1].split("\nClue ", 1)[0]
+        assert f"Meaning: Play ✓ ({identity}), 5 Save ✗, 2 Save ✗, Critical Save ✗" in section
+        assert "delayed" not in section

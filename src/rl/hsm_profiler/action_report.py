@@ -11,7 +11,7 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import rule_hierarchy
 from rl.hsm_profiler import snapshot_display
 
-__all__ = ["action_rows"]
+__all__ = ["action_display_order", "action_rows"]
 
 _COLOR_NAMES = ("Red", "Yellow", "Green", "White", "Blue")
 
@@ -331,6 +331,31 @@ def _action_row(
     }
 
 
+def action_display_order(topology: game_topology.Topology) -> tuple[int, ...]:
+    """Order card actions first, then colour and rank clues for each recipient.
+
+    Args:
+        topology: Fixed player, hand and action counts.
+
+    Returns:
+        Non-NOOP action IDs in actor-relative display order, regardless of legality.
+    """
+    # Start with discards and plays, then keep each recipient's clues together.
+    color_start = 2 * topology.hand_size
+    rank_start = color_start + 5 * (topology.num_players - 1)
+    action_ids = list(range(color_start))
+    for recipient in range(topology.num_players - 1):
+        action_ids.extend(
+            range(
+                color_start + 5 * recipient, color_start + 5 * (recipient + 1)
+            )
+        )
+        action_ids.extend(
+            range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))
+        )
+    return tuple(action_ids)
+
+
 def action_rows(
     snapshot: dict[str, Any],
     *,
@@ -348,21 +373,9 @@ def action_rows(
         Legal non-NOOP rows, with discards, plays and recipient-grouped clues.
     """
     # Keep the complete snapshot untouched while arranging the reader's catalogue.
-    color_start = 2 * topology.hand_size
-    rank_start = color_start + 5 * (topology.num_players - 1)
-    action_ids = list(range(color_start))
-    for recipient in range(topology.num_players - 1):
-        action_ids.extend(
-            range(
-                color_start + 5 * recipient, color_start + 5 * (recipient + 1)
-            )
-        )
-        action_ids.extend(
-            range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))
-        )
     by_id = {action["action_id"]: action for action in snapshot["actions"]}
     return tuple(
         _action_row(by_id[action_id], snapshot, topology, names_by_seat)
-        for action_id in action_ids
+        for action_id in action_display_order(topology)
         if action_id in by_id and by_id[action_id]["legal"]
     )

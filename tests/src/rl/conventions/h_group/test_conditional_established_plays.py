@@ -65,7 +65,7 @@ def test_unknown_established_one_keeps_paired_plays_and_independent_saves(observ
 
 @pytest.mark.jax
 def test_possible_connector_in_givers_hand_does_not_establish_follow():
-    """Require giver proof while retaining the recipient's conditional meaning."""
+    """Require giver proof before reporting a recipient's possible connection."""
     # Alice's ready one could be red or blue; Bob's actual red two needs red.
     authority = semantic_test_fixtures.authority_boundary(
         3, {0: (20, 8, 13, 18, 23), 1: (7, 1, 12, 17, 22),
@@ -83,12 +83,13 @@ def test_possible_connector_in_givers_hand_does_not_establish_follow():
         jnp.asarray([[True]]), machine.topology,
     )
 
-    # Rank two has no immediate Play: retaining Play means keeping a connection.
-    # A possible red connector explains a meaning, not permission to give it.
+    # A possible red connector alone cannot justify a positive clue explanation.
     assert result.result.capacity_overflow.tolist() == [[False]]
     assert result.result.follows.tolist() == [[False]]
     assert result.result.violations.tolist() == [[True]]
-    assert result.evidence.play_meaning.tolist() == [[True]]
+    assert result.evidence.play_meaning.tolist() == [[False]]
+    assert result.evidence.direct_route.tolist() == [[False]]
+    assert all(mask.tolist() == [[0]] for mask in result.evidence.meaning_identities)
 
 
 @pytest.mark.jax
@@ -103,9 +104,17 @@ def test_rank_three_connections_respect_supplier_visibility(supplier, observer):
     """
     # Y3 is immediately playable, independently justifying the actual clue.
     machine, authority = _rank_three_supplier_boundary(supplier)
+    state = machine.initialize(authority)
+    before = _profile_actions(
+        state, authority, jnp.asarray([[22]]), jnp.asarray([[True]]), machine.topology,
+    )
+    delayed = 0 if supplier == 0 else (1 << 2) | (1 << 17) | (1 << 22)
+    if supplier == 2:
+        delayed = 1 << 22
+    assert int(before.evidence.meaning_identities.delayed_play[0, 0]) == delayed
     after = semantic_test_fixtures.after_clue(authority, target=1, rank=2)
     update = _step_selected(
-        machine, machine.initialize(authority), authority, after,
+        machine, state, authority, after,
         jnp.asarray([22]), jnp.asarray([True]), jnp.asarray([False]),
     )
     assert update.follows.tolist() == [True]
@@ -116,9 +125,11 @@ def test_rank_three_connections_respect_supplier_visibility(supplier, observer):
         jnp.asarray([[True]]), machine.topology,
     )
     focus = result.evidence.card_note_masks[0, 1, 0]
-    expected = (1 << 7) | (1 << 12) | (1 << 22)
-    if supplier == 1 or observer == supplier:
-        expected |= (1 << 2) | (1 << 17)
+    expected = (1 << 7) | (1 << 12)
+    if supplier != 0:
+        expected |= 1 << 22
+        if supplier == 1 or observer == supplier:
+            expected |= (1 << 2) | (1 << 17)
     assert int(focus[int(hsm_types.CardNoteKind.PLAY)]) == expected
     assert int(result.evidence.ready_masks[0, 1, 0, 0]) == (1 << 7) | (1 << 12)
     notes = result.evidence.card_note_masks[0, supplier, 1]

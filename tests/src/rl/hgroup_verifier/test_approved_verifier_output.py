@@ -2,9 +2,187 @@
 
 import io
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
+
+
+def _action_report_result(action_ids, num_players=5):
+    """Build comparison evidence without replaying or writing an approved game.
+
+    Args:
+        action_ids: Canonical IDs in their original catalogue array order.
+        num_players: Number of players determining the action geometry.
+
+    Returns:
+        A result containing one changed verdict for each candidate action.
+    """
+    from rl.hgroup_verifier.command import Diagnostic, GameResult
+    from rl.hgroup_verifier.comparison import compare_value
+
+    # Keep array positions separate from IDs so ordering cannot rewrite paths.
+    approved = {
+        "observer_seat": 1,
+        "actions": [
+            {"action_id": action_id, "legal": False, "follows": False}
+            for action_id in action_ids
+        ],
+    }
+    current = deepcopy(approved)
+    for action in current["actions"]:
+        action["follows"] = True
+
+    # Supply ordinary report inputs, with comparison performed by the real comparator.
+    return GameResult(
+        name="ordering.json",
+        game={
+            "num_players": num_players,
+            "game_seed": 0,
+            "actions": [0],
+            "boundaries": [{}, approved],
+        },
+        current_boundaries={1: current},
+        differences=[
+            Diagnostic(mismatch, boundary=1, observer=1, context=current)
+            for mismatch in compare_value(approved, current, "boundaries[1]")
+        ],
+    )
+
+
+def test_compact_report_groups_clues_in_recipient_turn_order():
+    """Keep each recipient's colour and rank clues together with original paths."""
+    from rl.hgroup_verifier.report import print_compact
+
+    # Bob's Donald and Alice clues reproduce the reported ordering problem.
+    result = _action_report_result([14, 25, 33, 43])
+    original = deepcopy(result)
+    output = io.StringIO()
+    print_compact(result, output)
+
+    # Assert literal user-visible labels and source indices in the desired order.
+    text = output.getvalue()
+    headers = [line for line in text.splitlines() if line.startswith("Clue ")]
+    assert headers == [
+        "Clue Yellow to Donald (14) · ✓ FOLLOWS",
+        "Clue 1 to Donald (33) · ✓ FOLLOWS",
+        "Clue Green to Alice (25) · ✓ FOLLOWS",
+        "Clue 1 to Alice (43) · ✓ FOLLOWS",
+    ]
+    assert [line for line in text.splitlines() if line.startswith("Path:")] == [
+        "Path: boundaries[1].actions[0]",
+        "Path: boundaries[1].actions[2]",
+        "Path: boundaries[1].actions[1]",
+        "Path: boundaries[1].actions[3]",
+    ]
+    assert text.count("false → true") == 4
+    assert result == original
+
+
+def test_verbose_report_groups_clues_in_recipient_turn_order():
+    """Use the same recipient order for verbose evidence and exact source pointers."""
+    from rl.hgroup_verifier.verbose import print_verbose
+
+    # Render the same changed clues through the other production report interface.
+    result = _action_report_result([14, 25, 33, 43])
+    original = deepcopy(result)
+    output = io.StringIO()
+    print_verbose(result, output)
+
+    # Verbose headings and pointers must move together, without rewriting evidence.
+    lines = output.getvalue().splitlines()
+    assert [line for line in lines if line.startswith("Boundary 1 ›")] == [
+        "Boundary 1 › Bob › Clue Yellow to Donald (14)",
+        "Boundary 1 › Bob › Clue 1 to Donald (33)",
+        "Boundary 1 › Bob › Clue Green to Alice (25)",
+        "Boundary 1 › Bob › Clue 1 to Alice (43)",
+    ]
+    assert [line for line in lines if line.startswith("Pointer:")] == [
+        "Pointer:  /boundaries/1/actions/0/follows",
+        "Pointer:  /boundaries/1/actions/2/follows",
+        "Pointer:  /boundaries/1/actions/1/follows",
+        "Pointer:  /boundaries/1/actions/3/follows",
+    ]
+    assert output.getvalue().count("CHANGED · Follows") == 4
+    assert result == original
+
+
+@pytest.mark.parametrize(
+    "num_players, action_ids, expected_indices",
+    [
+        (2, [15, 10, 5, 0], [3, 2, 1, 0]),
+        (3, [25, 20, 15, 10, 5, 0], [5, 4, 3, 1, 2, 0]),
+        (4, [33, 28, 23, 18, 13, 8, 4, 0], [7, 6, 5, 2, 4, 1, 3, 0]),
+        (
+            5,
+            [47, 43, 33, 28, 27, 25, 17, 14, 8, 7, 4, 3, 0],
+            [12, 11, 10, 9, 8, 3, 7, 6, 2, 5, 4, 1, 0],
+        ),
+    ],
+)
+def test_report_orders_card_actions_before_each_recipients_clues(
+    num_players, action_ids, expected_indices
+):
+    """Keep slot, recipient, colour and rank order for every standard game size.
+
+    Args:
+        num_players: Standard game size under test.
+        action_ids: Deliberately reversed canonical action IDs.
+        expected_indices: Worked display order of the original catalogue positions.
+    """
+    from rl.hgroup_verifier.report import print_compact
+
+    # Reversed inputs expose every ordering level without relying on snapshot order.
+    result = _action_report_result(action_ids, num_players)
+    output = io.StringIO()
+    print_compact(result, output)
+
+    # Literal expected positions specify discard, play, then recipient clue order.
+    assert [
+        line for line in output.getvalue().splitlines() if line.startswith("Path:")
+    ] == [f"Path: boundaries[1].actions[{index}]" for index in expected_indices]
+
+
+def test_report_order_preserves_unavailable_actions_and_boundary_facts():
+    """Retain malformed, NOOP and removed records alongside unchanged fact positions."""
+    from rl.hgroup_verifier.command import Diagnostic
+    from rl.hgroup_verifier.comparison import compare_value
+    from rl.hgroup_verifier.report import print_compact
+
+    # Mix sortable clues with unavailable identities and a removed current record.
+    result = _action_report_result([43, None, 14, 48, 33, 25])
+    approved = result.game["boundaries"][1]
+    current = result.current_boundaries[1]
+    approved["board"] = {"clue_tokens": 7}
+    current["board"] = {"clue_tokens": 6}
+    current["actions"][2]["legal"] = True
+    current["actions"].pop()
+    result.differences = [
+        Diagnostic(mismatch, boundary=1, observer=1, context=current)
+        for mismatch in compare_value(approved, current, "boundaries[1]")
+    ]
+    result.differences.insert(1, result.differences.pop())
+    original_differences = list(result.differences)
+    output = io.StringIO()
+    print_compact(result, output)
+
+    # Only recognised action slots move; every literal difference survives.
+    text = output.getvalue()
+    assert [line for line in text.splitlines() if line.startswith("Path:")] == [
+        f"Path: boundaries[1].actions[{index}]" for index in [2, 1, 4, 3, 5, 0]
+    ]
+    assert (
+        text.index("Path: boundaries[1].actions[2]")
+        < text.index("boundaries[1].board.clue_tokens")
+        < text.index("Path: boundaries[1].actions[1]")
+    )
+    assert "Unavailable action (48)" in text
+    assert "Clue Green to Alice (25)" in text
+    assert "<absent>" in text
+    rows = [line for line in text.splitlines() if line.startswith(("CHANGED", "REMOVED"))]
+    assert len(rows) == 8
+    assert "follows" in rows[0] and "legal" in rows[1]
+    assert result.differences == original_differences
 
 
 def memory_corpus(monkeypatch, directory, documents):

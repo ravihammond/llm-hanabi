@@ -24,6 +24,7 @@ class ProfilerConfig:
     serve: bool = False
     socket: str | None = None
     capture_game: bool = False
+    capture_all: bool = False
 
 
 def _non_negative(value: str) -> int:
@@ -103,28 +104,68 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="save a reviewed prefix to approved/games/ by default",
     )
+    parser.add_argument(
+        "--all",
+        dest="capture_all",
+        action="store_true",
+        help="regenerate every approved game after one confirmation",
+    )
     parser.add_argument("--socket")
-    parser.add_argument("--num-games", type=_positive, default=10)
-    parser.add_argument("--num-players", type=_player_count, default=5)
+    parser.add_argument("--num-games", type=_positive)
+    parser.add_argument("--num-players", type=_player_count)
     parser.add_argument("--disable-hsm", action="store_true")
     parser.add_argument(
         "--seed",
         type=_non_negative,
-        default=0,
         help="Game Seed (rollout: starting corpus seed; default: 0)",
     )
-    parser.add_argument("--game-index", type=_non_negative, default=0)
+    parser.add_argument("--game-index", type=_non_negative)
     parser.add_argument(
         "--turn",
         type=_non_negative,
         help="completed actions (capture defaults to the action count; otherwise 0)",
     )
-    parser.add_argument("--preset-actions", type=parse_action_prefix, default=())
+    parser.add_argument("--preset-actions", type=parse_action_prefix)
     parser.add_argument(
         "--json-output",
-        help="output file; capture overrides must be new paths outside approved/",
+        help="output file; capture confirms replacement outside approved/",
     )
     return parser
+
+
+def _validate_capture_all(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Reject batch options that would override saved game inputs.
+
+    Args:
+        parser: Command parser used to report argument errors.
+        args: Parsed arguments before ordinary defaults have been restored.
+
+    Raises:
+        SystemExit: Batch capture is combined with another mode or selector.
+    """
+    # Absence stays distinct from explicit defaults until batch validation ends.
+    if not args.capture_all:
+        return
+    if not args.capture_game:
+        parser.error("--all requires --capture-game")
+    selectors = (
+        "num_games",
+        "num_players",
+        "seed",
+        "game_index",
+        "turn",
+        "preset_actions",
+        "json_output",
+    )
+    conflicts = [
+        "--" + name.replace("_", "-")
+        for name in selectors
+        if getattr(args, name) is not None
+    ]
+    if conflicts:
+        parser.error("--all cannot be combined with " + ", ".join(conflicts))
 
 
 def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfig:
@@ -139,12 +180,12 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
     # Reject incomplete requests before the command loads the semantic runtime.
     parser = _parser()
     args = parser.parse_args(argv)
+    _validate_capture_all(parser, args)
+    actions = args.preset_actions or ()
     turn = args.turn
     if turn is None:
-        turn = len(args.preset_actions) if args.capture_game else 0
-    if (args.inspect_boundary or args.capture_game) and turn != len(
-        args.preset_actions
-    ):
+        turn = len(actions) if args.capture_game else 0
+    if (args.inspect_boundary or args.capture_game) and turn != len(actions):
         parser.error("--turn must equal the number of --preset-actions")
     if args.capture_game and args.disable_hsm:
         parser.error("--capture-game requires HSM; remove --disable-hsm")
@@ -154,15 +195,16 @@ def parse_args(argv: list[str] | tuple[str, ...] | None = None) -> ProfilerConfi
         parser.error("--socket requires --serve")
     return ProfilerConfig(
         inspect_boundary=args.inspect_boundary,
-        num_games=args.num_games,
-        num_players=args.num_players,
+        num_games=args.num_games or 10,
+        num_players=args.num_players or 5,
         disable_hsm=args.disable_hsm,
-        seed=args.seed,
-        game_index=args.game_index,
+        seed=args.seed or 0,
+        game_index=args.game_index or 0,
         turn=turn,
-        preset_actions=args.preset_actions,
+        preset_actions=actions,
         json_output=args.json_output,
         serve=args.serve,
         socket=args.socket,
         capture_game=args.capture_game,
+        capture_all=args.capture_all,
     )

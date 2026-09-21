@@ -298,19 +298,37 @@ def _clued_prerequisites(
         fields are placeholders when unique is false. Proven retains the
         original giver proof; owner_count likewise retains giver evidence.
     """
-    # Resolve clued suppliers before assigning an unclued response.
+    # Agree on identities before selecting cards; different cards may supply them.
+    proof = play_semantics.established_play_membership(view, pre, context)
+    owner_masks = identity_masks.pack_membership(proof.retained)
+    rows = jnp.arange(pre.actor.shape[0])
+    giver_masks = jnp.stack(
+        (context.actor_required_identity_mask, owner_masks[rows, pre.actor]), axis=-1
+    )
+    agreed = good_touch_semantics.agreed_actor_proof_masks(
+        view, pre, context, giver_masks
+    )
+    supplier_context = context.replace(actor_required_identity_mask=agreed[:, 0])
+    owner_masks = owner_masks.at[rows, pre.actor].set(agreed[:, 1])
     hands, selected, owner_proven = _prompt_options(
-        view, pre, required_bits, focus_card_ids, context
+        view, pre, required_bits, focus_card_ids, supplier_context
     )
     owner_count = jnp.sum(owner_proven, axis=-1)
     owner = jnp.argmax(owner_proven, axis=-1)
     established, eligible = _established_dependencies(
-        view, pre, context, required_bits, owner
+        owner_masks, proof.retained_card_masks, required_bits, owner
     )
     unique = owner_count == 1
     proven = unique
     established &= unique
     selected &= ~established[..., None, None] | eligible
+
+    # Remove speculative giver suppliers before counting conditional owners.
+    giver_owns_hand = jnp.arange(view.hand_card_ids.shape[1])[None] == pre.actor[:, None]
+    conditional_masks &= jnp.where(
+        giver_owns_hand[..., None], agreed[:, 1, None, None],
+        hsm_types.FULL_IDENTITY_MASK,
+    )
     alternatives, conditional_owner, conditional = (
         established_connections.supplier_options(
             view.hand_card_ids, conditional_masks, required_bits, focus_card_ids
@@ -517,22 +535,20 @@ def _include_recipient(pre, required, cards, window, targets, enabled):
 
 
 def _established_dependencies(
-    view: hsm_types.SafeProjection,
-    pre: hsm_types.PreAction,
-    context: good_touch_semantics.GoodTouchContext,
+    owner_masks: jax.Array,
+    card_masks: jax.Array,
     required_bits: jax.Array,
     owners: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Read which owners and cards already support the required Play.
 
-    Find the established Play identities and candidate cards for each owner.
-    Check them against the required identity and return the selected owner's
-    proof together with the eligible-card flags.
+    Read the previously prepared owner guarantees and candidate eligibility.
+    Check the required identity and return the selected owner's proof together
+    with its eligible-card flags, without computing those guarantees again.
 
     Args:
-        view: Observer-safe state for T rows.
-        pre: Candidate actions for the same rows.
-        context: Good Touch evidence consumed by established Play projection.
+        owner_masks: Agreed established identity masks shaped [T, P].
+        card_masks: Existing established card eligibility shaped [T, P, H].
         required_bits: Required identities shaped [T, *query_axes].
         owners: Owner seats to gather, with required_bits.shape.
 
@@ -541,12 +557,10 @@ def _established_dependencies(
         eligible is Boolean shaped [T, *query_axes, P, H] and identifies cards
         carrying retained Play evidence for the queried identity.
     """
-    # Reuse the owner's established play knowledge for this prerequisite.
-    proof = play_semantics.established_play_membership(view, pre, context)
-    masks = identity_masks.pack_membership(proof.retained)
-    proven = (_expand_queries(masks, required_bits) & required_bits[..., None]) != 0
+    # Read each prerequisite from the proof prepared before supplier selection.
+    proven = (_expand_queries(owner_masks, required_bits) & required_bits[..., None]) != 0
     eligible = (
-        _expand_queries(proof.retained_card_masks, required_bits)
+        _expand_queries(card_masks, required_bits)
         & required_bits[..., None, None]
     ) != 0
     return (

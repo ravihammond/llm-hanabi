@@ -645,6 +645,35 @@ def _reduce_observer_variants(
     return result.reshape(values.shape)
 
 
+def agreed_actor_proof_masks(view, pre, context, masks):
+    """Keep only identity guarantees shared by relevant actor interpretations.
+
+    Args:
+        view: Current observer-relative facts with flattened variant rows.
+        pre: Matching action facts identifying the actor and active queries.
+        context: Existing feasibility, overflow, and variant grouping facts.
+        masks: Packed identity proofs shaped [rows, proof_channels].
+
+    Returns:
+        Agreed identity masks with the input shape; incomplete or inactive
+        queries cannot establish a guarantee.
+    """
+    # An incomplete interpretation must remove proof, not disappear from it.
+    active = pre.active & view.variant_active
+    complete = (
+        active & context.base_feasible & ~context.capacity_overflow
+        & ~view.capacity_overflow
+    )
+    masks = jnp.where(complete[:, None], masks, jnp.uint32(0))
+    agreed = _reduce_observer_variants(
+        view, masks, context.variant_count, jnp.bitwise_and.reduce,
+        int(hsm_types.FULL_IDENTITY_MASK), recipients=pre.actor[:, None],
+    )
+
+    # An empty observer group must never expose the intersection's neutral mask.
+    return jnp.where(active[:, None], agreed, jnp.uint32(0))
+
+
 def good_touch_context(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,

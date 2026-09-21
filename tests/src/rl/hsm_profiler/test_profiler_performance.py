@@ -3,6 +3,7 @@
 import dataclasses
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -52,8 +53,17 @@ def test_complete_seed_nine_rollout_meets_timing_and_state_gates(
     assert "terminal: yes" in completed.stdout
     assert result["games"][0]["action_count"] == 54
     mean_seconds = sum(turn["duration_seconds"] for turn in turns) / len(turns)
-    assert mean_seconds < 0.050
+    assert mean_seconds < 0.030
+    assert result["capacity_overflow_count"] == 0
     assert result["hsm_state_bytes_per_game"] < 6_000
+
+    # Require the executable's measured allocation rather than assuming a bound.
+    temporary = re.search(
+        r"Temporary buffers memory: selected ([\d,]+) bytes",
+        completed.stdout,
+    )
+    assert temporary is not None
+    assert int(temporary.group(1).replace(",", "")) < 700_000
 
 
 def _boundary_report() -> report_lib.BoundaryReport:

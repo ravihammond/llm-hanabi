@@ -153,6 +153,22 @@ def action_coordinates(diagnostic) -> tuple:
     return ()
 
 
+def _action_record(result, diagnostic, coordinates):
+    """Read the displayed action, falling back to approval when it is absent.
+
+    Args:
+        result: Verification result containing the approved game.
+        diagnostic: Difference carrying the current boundary context.
+        coordinates: Original catalogue record coordinates.
+
+    Returns:
+        Current or approved action record, or MISSING when neither exists.
+    """
+    # Use the same evidence for an action's position and its displayed label.
+    action = lookup(diagnostic.context, coordinates[2:])
+    return lookup(result.game, coordinates) if action is MISSING else action
+
+
 def groups(result) -> OrderedDict:
     """Group all differences once by boundary and affected action.
 
@@ -160,15 +176,42 @@ def groups(result) -> OrderedDict:
         result: Verification result containing recorded and current replay evidence.
 
     Returns:
-        Insertion-ordered diagnostic groups keyed by boundary and action coordinates.
+        Diagnostic groups with each boundary's actions in profiler display order.
     """
+    from rl.conventions.h_group.game_topology import Topology
+    from rl.hsm_profiler.action_report import action_display_order
 
     # Append differences to their first-seen boundary and action group in order.
     grouped = OrderedDict()
     for diagnostic in result.differences:
         key = (diagnostic.boundary, action_coordinates(diagnostic))
         grouped.setdefault(key, []).append(diagnostic)
-    return grouped
+
+    # Locate sortable actions without moving boundary facts or unavailable records.
+    topology = Topology.standard(result.game.get("num_players", 2))
+    display_rank = {
+        action_id: rank for rank, action_id in enumerate(action_display_order(topology))
+    }
+    ordered = list(grouped.items())
+    action_groups = {}
+    for position, (key, diagnostics) in enumerate(ordered):
+        boundary, coordinates = key
+        if not coordinates:
+            continue
+        action = _action_record(result, diagnostics[0], coordinates)
+        if not isinstance(action, dict):
+            continue
+        action_id = action.get("action_id")
+        if type(action_id) is int and action_id in display_rank:
+            action_groups.setdefault(boundary, []).append(
+                (display_rank[action_id], position, key)
+            )
+
+    # Rearrange only those slots, retaining source coordinates and every difference.
+    for entries in action_groups.values():
+        for (_, position, _), (_, _, key) in zip(entries, sorted(entries)):
+            ordered[position] = (key, grouped[key])
+    return OrderedDict(ordered)
 
 
 def compact_value(value: object, path: str) -> str:
@@ -257,9 +300,7 @@ def print_compact(result, stream) -> None:
             previous_boundary = boundary
         prefix = ""
         if coordinates:
-            action = lookup(diagnostic.context, coordinates[2:])
-            if action is MISSING:
-                action = lookup(result.game, coordinates)
+            action = _action_record(result, diagnostic, coordinates)
             if isinstance(action, dict) and type(action.get("action_id")) is int:
                 print(
                     action_label(action["action_id"], diagnostic.observer or 0, players)
