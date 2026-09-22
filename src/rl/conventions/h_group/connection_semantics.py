@@ -265,6 +265,38 @@ def _ordered_candidates(
     return jnp.where(valid, cards, -1).astype(jnp.int8), counts
 
 
+def _agreed_established_plays(view, pre, context):
+    """Combine established suppliers with the giver's shared identity proof.
+
+    Args:
+        view: Observer-safe cards and existing play meanings.
+        pre: Candidate action facts identifying the giver.
+        context: Good Touch evidence for the same interpretations.
+
+    Returns:
+        Established play proofs, owner masks, and agreed giver identity masks.
+    """
+    # Other hands retain their owner evidence; the giver must agree across views.
+    proof = play_semantics.established_play_membership(view, pre, context)
+    owner_masks = identity_masks.pack_membership(proof.retained)
+    independent = identity_masks.pack_membership(proof.independent)
+    rows = jnp.arange(pre.actor.shape[0])
+    giver_masks = jnp.stack(
+        (context.actor_required_identity_mask, owner_masks[rows, pre.actor],
+         independent[rows, pre.actor]), axis=-1
+    )
+    agreed = good_touch_semantics.agreed_actor_proof_masks(
+        view, pre, context, giver_masks
+    )
+    owner_masks = owner_masks.at[rows, pre.actor].set(agreed[:, 1])
+    proof = proof._replace(
+        independent=proof.independent.at[rows, pre.actor].set(
+            identity_masks.unpack_membership(agreed[:, 2])
+        )
+    )
+    return proof, owner_masks, agreed
+
+
 def _clued_prerequisites(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -290,26 +322,19 @@ def _clued_prerequisites(
             support, shaped like the hands.
 
     Returns:
-        A tuple (unique, owner_count, owner, cards, counts, established, proven). Except
-        cards, all arrays have required_bits.shape; cards appends an H axis.
+        A tuple (unique, owner_count, owner, cards, counts, established, proven,
+        independent). Except cards, arrays have required_bits.shape; cards
+        appends an H axis.
         Unique marks exactly one proven owner, owner_count counts proven owners,
         owner gives the selected seat, cards and counts describe its candidates,
         and established marks an existing Play guarantee. Owner and candidate
         fields are placeholders when unique is false. Proven retains the
         original giver proof; owner_count likewise retains giver evidence.
+        Independent requires support without an unresolved earlier response.
     """
     # Agree on identities before selecting cards; different cards may supply them.
-    proof = play_semantics.established_play_membership(view, pre, context)
-    owner_masks = identity_masks.pack_membership(proof.retained)
-    rows = jnp.arange(pre.actor.shape[0])
-    giver_masks = jnp.stack(
-        (context.actor_required_identity_mask, owner_masks[rows, pre.actor]), axis=-1
-    )
-    agreed = good_touch_semantics.agreed_actor_proof_masks(
-        view, pre, context, giver_masks
-    )
+    proof, owner_masks, agreed = _agreed_established_plays(view, pre, context)
     supplier_context = context.replace(actor_required_identity_mask=agreed[:, 0])
-    owner_masks = owner_masks.at[rows, pre.actor].set(agreed[:, 1])
     hands, selected, owner_proven = _prompt_options(
         view, pre, required_bits, focus_card_ids, supplier_context
     )
@@ -339,8 +364,14 @@ def _clued_prerequisites(
     owner = jnp.where(use_conditional, conditional_owner, owner)
     unique |= use_conditional
     established |= use_conditional
+    independent, _ = _established_dependencies(
+        identity_masks.pack_membership(proof.independent),
+        proof.retained_card_masks, required_bits, owner,
+    )
     cards, counts = _ordered_candidates(hands, selected)
-    return unique, owner_count, owner, cards, counts, established, proven
+    return unique, owner_count, owner, cards, counts, established, proven, (
+        established & independent
+    )
 
 
 def finesse_positions(
@@ -425,7 +456,7 @@ def _finesse_candidate(
     Args:
         view: Observer-safe hand and Finesse-note evidence for T rows.
         pre: Candidate actions supplying actor seats [T].
-        required_bits: First-stage identity masks shaped [T, *query_axes].
+        required_bits: Selected-stage identity masks shaped [T, *query_axes].
         target_players: Target seats with required_bits.shape.
         prompt_owner_count: Proven clued-owner counts with required_bits.shape.
         topology: Static player count used for cyclic turn distances.
@@ -448,6 +479,11 @@ def _finesse_candidate(
         & (distance < target_distance[..., None])
         & (prompt_owner_count[..., None] == 0)
     )
+    # A known focus cannot be its own missing rank outside the narrow contingency.
+    allowed = recipient_fallback | (
+        required_bits != _expand_queries(pre.focus_visible_identity_mask, required_bits)
+    )
+    window &= allowed[..., None]
     qualifies = window & (
         (_expand_queries(domains, required_bits) & required_bits[..., None]) != 0
     )
@@ -602,10 +638,64 @@ def _prerequisite_kinds(
     return kinds
 
 
+def finesse_stage_eligibility(needed: jax.Array, established: jax.Array) -> jax.Array:
+    """Find stages whose other prerequisites are already established.
+
+    Args:
+        needed: Required stages, excluding padded entries.
+        established: Stages with existing established suppliers, shaped like needed.
+
+    Returns:
+        Boolean eligibility for each possible single blind connector.
+    """
+    # A hidden-card question may change this stage's supplier, but not its peers.
+    missing = needed & ~established
+    other_missing = jnp.sum(missing, axis=-1, keepdims=True) - missing
+    return needed & (other_missing == 0)
+
+
+def _finesse_prerequisite(
+    view, pre, required_bits, needed, established, owner_count,
+    target_players, topology, recipient_fallback,
+):
+    """Find one new blind supplier among otherwise established dependencies.
+
+    Args:
+        view: Observer-safe cards and existing meanings.
+        pre: Clue giver and recipient facts.
+        required_bits: Identity masks with a final prerequisite-stage axis.
+        needed: Required stages, excluding padded entries.
+        established: Stages already supplied by established plays.
+        owner_count: Proven clued-supplier counts for each stage.
+        target_players: Recipient seats without the stage axis.
+        topology: Static player and hand geometry.
+        recipient_fallback: Existing one-rank recipient-contingency eligibility.
+
+    Returns:
+        Selected-stage flags and the supplier's owner, cards, count, and
+        conditional status. No stage is selected unless exactly one is missing.
+    """
+    # Preserve the complete chain while locating its only unestablished rank.
+    missing = finesse_stage_eligibility(needed, established) & ~established
+    stage = jnp.argmax(missing, axis=-1)
+    required = jnp.take_along_axis(required_bits, stage[..., None], axis=-1)[..., 0]
+    clued_owners = jnp.take_along_axis(owner_count, stage[..., None], axis=-1)[..., 0]
+    found, owner, cards, counts, conditional = _finesse_candidate(
+        view, pre, required, target_players, clued_owners, topology,
+        recipient_fallback,
+    )
+
+    # Search once, then place that original-card obligation at its actual stage.
+    selected = jnp.arange(required_bits.shape[-1]) == stage[..., None]
+    selected &= missing & found[..., None]
+    return selected, owner, cards, counts, conditional
+
+
 def resolve_prerequisites(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
     required_bits: jax.Array,
+    needed: jax.Array,
     focus_card_ids: jax.Array,
     target_players: jax.Array,
     topology: game_topology.Topology,
@@ -616,14 +706,15 @@ def resolve_prerequisites(
     """Choose suppliers and roles for the plays a connection needs.
 
     Look for gotten suppliers and established Plays for every missing rank. Also
-    look for a Finesse supplier for the first missing rank when no Prompt is
-    available. Choose each step's role and return its owner and candidate cards.
+    look for one new Finesse supplier when every other required rank is already
+    established. Choose each step's role and retain its original candidate cards.
 
     Args:
         view: Observer-safe hand and role evidence for T rows.
         pre: Candidate actions supplying actor seats [T].
         required_bits: Required identity masks shaped [T, *query_axes, S], with
             a nonempty final prerequisite-stage axis.
+        needed: Required stages with required_bits.shape, excluding padding.
         focus_card_ids: Excluded Stable Card IDs with required_bits.shape.
         target_players: Target seats shaped [T, *query_axes], without stage
             axis.
@@ -638,25 +729,19 @@ def resolve_prerequisites(
         found; this function does not allocate routes or update the supplied
         state.
     """
-    # Find clued dependencies first, then fill the first missing connector.
-    prompt, owner_count, owners, cards, counts, established, proven = (
+    # Find established dependencies before looking for one new blind connector.
+    prompt, owner_count, owners, cards, counts, established, proven, independent = (
         _clued_prerequisites(
             view, pre, required_bits, focus_card_ids, context, conditional_masks
         )
     )
     finesse, finesse_owner, finesse_cards, finesse_counts, conditional = (
-        _finesse_candidate(
-            view,
-            pre,
-            required_bits[..., 0],
-            target_players,
-            owner_count[..., 0],
-            topology,
-            recipient_fallback,
+        _finesse_prerequisite(
+            view, pre, required_bits, needed, independent, owner_count,
+            target_players, topology, recipient_fallback,
         )
     )
-    first = jnp.arange(required_bits.shape[-1]) == 0
-    use_finesse = first & finesse[..., None] & ~prompt
+    use_finesse = finesse & ~prompt
     kinds = _prerequisite_kinds(established, prompt, use_finesse)
     kinds = jnp.where(
         use_finesse & conditional[..., None],
@@ -665,7 +750,7 @@ def resolve_prerequisites(
     )
     return PrerequisitePlan(
         found=prompt | use_finesse,
-        giver_found=proven | (first & finesse[..., None]),
+        giver_found=proven | use_finesse,
         finesse=use_finesse,
         kinds=kinds.astype(jnp.int8),
         owners=jnp.where(use_finesse, finesse_owner[..., None], owners).astype(
@@ -809,6 +894,7 @@ def _plan_focus_prerequisites(
         view,
         pre,
         required,
+        needed,
         focus,
         target,
         topology,

@@ -153,8 +153,8 @@ def restore_boundary(boundary, state, prepared):
         ),
     )
     # Conditional responses carry only card pairs. Their identity requirement
-    # is the original Route's current requirement, repeated over observer frames.
-    required = conditional_finesse.current_window(state)[1]
+    # is the retained obligation's requirement, even before it becomes playable.
+    required = conditional_finesse.retained_window(state)[1]
     conditional = views.conditional_finesses
     conditional = conditional.replace(
         identity_masks=jnp.where(

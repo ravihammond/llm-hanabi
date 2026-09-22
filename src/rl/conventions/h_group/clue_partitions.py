@@ -96,9 +96,8 @@ def _connection_predicates(
     """Find prerequisite identities and observer cards worth testing.
 
     Read prerequisites from connection plans supported by the clue's focus.
-    Allow tests on cards that already count as clued. For a first prerequisite,
-    also allow the observer's Finesse-position card when that player acts
-    between the giver and recipient.
+    Allow tests on cards that already count as clued. A possible blind stage
+    also tests original finesse positions before its supplier is established.
 
     Args:
         pre: Selected clue facts with N flattened observer rows.
@@ -109,9 +108,9 @@ def _connection_predicates(
     Returns:
         A tuple of packed prerequisite masks [N, L * K] and eligible observer
         slots [N, L * K, H], where L is the compact focus-lane count and K the
-        prerequisite-stage count. Gotten cards may satisfy any stage; an
-        intervening player's finesse position is eligible only at the first
-        stage. Unsupported focus lanes contribute zero predicates.
+        prerequisite-stage count. Gotten cards may satisfy any stage; blind
+        cards are tested only at their planned stage. Unsupported focus lanes
+        contribute zero predicates.
     """
     plan = analysis.connection_plan
     supported = (plan.identity_mask & pre.focus_visible_identity_mask[:, None]) != 0
@@ -119,7 +118,14 @@ def _connection_predicates(
     # compiler. Mixed response plans still need their existing guard questions.
     supported &= ~established_connections.only_established(plan)[:, None]
     masks = jnp.where(supported[..., None], plan.prerequisite_masks, jnp.uint32(0))
+    # Complete group choices already constrain a Prompt's original suppliers.
+    # Splitting their complement would invent a competing blind interpretation.
+    masks = jnp.where(
+        plan.prerequisite_kinds == int(hsm_types.RouteKind.PROMPT), 0, masks
+    )
     identities = masks.reshape(masks.shape[0], -1)
+    # A guard can establish a missing supplier, so ask about original positions
+    # even when an unrefined lane has no complete solution yet.
     candidate_cards, _, candidate_valid = connection_semantics.finesse_positions(
         pre.view
     )
@@ -130,13 +136,14 @@ def _connection_predicates(
     between = (distance > 0) & (distance < (pre.target_player - pre.actor) % players)
     finesse = cards == candidate_cards[row, outer, None]
     finesse &= (candidate_valid[row, outer] & between)[:, None]
-    first = jnp.tile(jnp.arange(masks.shape[-1]) == 0, masks.shape[1])
-    # Deferred owners are resolved by public responses, without hand branches.
-    established = (
-        plan.prerequisite_kinds != int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
-    ).reshape(identities.shape)
+    kinds = plan.prerequisite_kinds
+    stages = connection_semantics.finesse_stage_eligibility(
+        plan.prerequisite_masks != 0, kinds == int(hsm_types.RouteKind.PLAY)
+    )
+    # Deferred owner choices remain attached to their public response conditions.
+    stages &= kinds != int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
     eligible = gotten[:, None] | (
-        first[None, :, None] & finesse[:, None] & established[..., None]
+        stages.reshape(identities.shape)[..., None] & finesse[:, None]
     )
     return identities, eligible
 

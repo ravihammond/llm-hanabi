@@ -298,21 +298,25 @@ def answers_finesse(
 class EstablishedPlayProof(NamedTuple):
     """Store owners and cards that can supply an established Play.
 
-    Keep owner-level identity flags for plays that are ready now and for Play
-    meanings that are still waiting. Also keep the eligible identities for each
-    card so a later connection can choose a supplier with the required evidence.
+    Keep owner-level identity flags for ordinary plays that are ready now and
+    established Play or Finesse meanings that are still waiting. Also keep each
+    card's eligible identities so later connections retain the original duty.
 
     Attributes:
         ready: Owner identity guarantees from currently justified ordinary
             plays.
-        retained: Owner guarantees including waiting established Play meanings.
+        retained: Owner guarantees including waiting Play and Finesse meanings.
         retained_card_masks: Identity-specific established Play eligibility for
             each card.
+        independent: Owner guarantees that do not depend on an unresolved
+            conditional finesse response. New blind connections require these
+            existing prerequisites before they can establish another obligation.
     """
 
     ready: jax.Array
     retained: jax.Array
     retained_card_masks: jax.Array
+    independent: jax.Array
 
 
 def _owner_play_membership(
@@ -368,15 +372,15 @@ def _owner_play_membership(
 
 
 def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
-    """Read pre-clue ordinary Play eligibility for every current card.
+    """Read pre-clue established play eligibility for every current card.
 
     Args:
         view: Safe boundary before applying the proposed clue's literal facts.
 
     Returns:
         Packed identity eligibility shaped like the current hands. Ordinary
-        readiness allows any compatible identity; waiting Play notes allow
-        only their retained identities. This does not prove an identity exists.
+        readiness allows any compatible identity; waiting Play and Finesse
+        notes allow only retained identities. Eligibility alone proves no copy.
     """
     # A clue may use an existing play, but cannot establish its own connector.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
@@ -384,10 +388,12 @@ def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
     notes = route_state.gather_card_values(
         view.hand_card_ids, view.card_notes.masks, cards
     )
-    masks = jnp.where(
-        ready, hsm_types.FULL_IDENTITY_MASK,
-        notes[..., int(hsm_types.CardNoteKind.PLAY)],
+    # An earlier blind duty remains established while lower ranks are waiting.
+    retained = (
+        notes[..., int(hsm_types.CardNoteKind.PLAY)]
+        | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
     )
+    masks = jnp.where(ready, hsm_types.FULL_IDENTITY_MASK, retained)
     return masks.reshape(view.hand_card_ids.shape)
 
 
@@ -396,12 +402,12 @@ def established_play_membership(
     pre: hsm_types.PreAction,
     context: good_touch_semantics.GoodTouchContext,
 ) -> EstablishedPlayProof:
-    """Find ready plays and Play meanings that can support later cards.
+    """Find ready plays and established meanings that support later cards.
 
-    Check ordinary play reasons for every current card. Add stored Play
-    identities to include meanings that are not ready yet. Prove which
-    identities each owner can supply under both sets of choices and keep the
-    eligible identities for each card.
+    Check ordinary play reasons for every current card. Add stored Play and
+    Finesse identities to include duties that are not ready yet. Prove which
+    identities each owner can supply and keep eligible identities for each card.
+    Separate unresolved conditional responses from independent prerequisites.
 
     Args:
         view: Flattened safe views containing current card support and notes.
@@ -409,21 +415,32 @@ def established_play_membership(
         context: Prepared Good Touch context for the same views and actions.
 
     Returns:
-        EstablishedPlayProof with ready and retained guarantees shaped [rows,
-        players, 25], plus retained uint32 card masks shaped [rows, players,
-        hand_size]. Waiting Play notes contribute only to retained support.
+        EstablishedPlayProof with ready, retained, and independent guarantees
+        shaped [rows, players, 25], plus retained uint32 card masks shaped
+        [rows, players, hand_size]. Waiting duties remain available, but an
+        unresolved response cannot independently justify a new blind connector.
     """
     # Combine current play evidence with retained future dependencies.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
     ready = ordinary_play_supported(play_reasons(view, cards))
     ready = jnp.where(ready, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
     masks = established_card_masks(view)
+
+    # A new blind duty cannot first resolve the condition that would justify it.
+    conditional = view.conditional_finesses
+    pending = mask_reductions.lookup(
+        conditional.card_ids, conditional.identity_masks, view.hand_card_ids
+    )
+    independent = masks & ~pending
     return EstablishedPlayProof(
         ready=_owner_play_membership(view, pre, context, ready),
         retained=_owner_play_membership(
             view, pre, context, masks.reshape(cards.shape)
         ),
         retained_card_masks=masks,
+        independent=_owner_play_membership(
+            view, pre, context, independent.reshape(cards.shape)
+        ),
     )
 
 

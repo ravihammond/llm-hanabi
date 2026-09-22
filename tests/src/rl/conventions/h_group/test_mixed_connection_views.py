@@ -40,6 +40,10 @@ def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
     for action in (46, 4, 12):
         runtime.advance(action)
     report = runtime.inspect()
+    donald_cards = report.snapshot["hands"][3]["cards"]
+    assert donald_cards[1]["meanings"]["good_touch"] == ["Y3"]
+    assert donald_cards[1]["ready"]["prompt"] == ["Y3"]
+    assert donald_cards[3]["meanings"]["finesse"] == []
     response = next(row for row in report.actions if row["action_id"] == 5)
     assert response["follows"] is True
     assert response["rules"]["prompt_response"]["follows"] is True
@@ -52,3 +56,23 @@ def test_recipient_play_alternative_preserves_the_outer_prompt_supplier():
     assert clue["violations"] is False
     assert clue["rules"]["prompt_response"]["violations"] is False
     assert clue["minimum_value"] is False
+
+
+@pytest.mark.jax
+def test_waiting_connector_does_not_extend_the_recipient_fallback():
+    """Keep Cathy's actual R2 from implying a second waiting R2 in Bob's hand."""
+    # Emily's established R1 already supports the red clue's actual R2 focus.
+    runtime = runtime_lib.BoundaryRuntime(configuration.parse_args(
+        ["--inspect-boundary", "--num-players", "5", "--seed", "0"]
+    ))
+    for action in (
+        28, 7, 9, 4, 14, 46, 4, 12, 5, 26, 16, 5, 0, 7, 4, 23, 31, 6, 2,
+    ):
+        runtime.advance(action)
+    report = runtime.inspect()
+    clue = next(row for row in report.actions if row["action_id"] == 18)
+
+    # The one-rank color contingency cannot expand into a waiting self-supplier.
+    assert clue["follows"] is True
+    assert clue["finesse_route"] is False
+    assert clue["meaning_identities"]["delayed_play"] == ["R2"]

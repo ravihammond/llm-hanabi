@@ -76,18 +76,68 @@ def retain_supported_conditions(
     )
 
 
-def current_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
-    """Read each connection's original candidates at its current step.
+def retained_response_stage(state: hsm_types.HSMState) -> jax.Array:
+    """Find each route's remaining conditional finesse stage.
+
+    Args:
+        state: Stored routes with prerequisite kinds and public cursors.
+
+    Returns:
+        Stage indices [B, R], using MAX_PREREQUISITES when none remains.
+    """
+    # A future obligation remains meaningful before its prerequisites play.
+    stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
+    remaining = route_state.remaining_prerequisites(state)
+    conditional = state.route_prerequisite_kinds == int(
+        hsm_types.RouteKind.CONDITIONAL_FINESSE
+    )
+    return jnp.min(
+        jnp.where(remaining & conditional, stages, hsm_types.MAX_PREREQUISITES),
+        axis=-1,
+    )
+
+
+def retained_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
+    """Read the original conditional candidates even before they can respond.
 
     Args:
         state: Stored routes and public progress.
 
     Returns:
+        Original cards, identities, retained positions, and pending-stage flags.
+    """
+    # Meaning follows the unfinished obligation rather than today's readiness.
+    return _response_window(state, retained_response_stage(state))
+
+
+def current_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
+    """Read the original candidates whose response can currently be required.
+
+    Args:
+        state: Stored routes and public progress.
+
+    Returns:
+        Original cards, identities, retained positions, and pending-stage flags.
+    """
+    # Only the stack-derived current stage can lose a response opportunity.
+    return _response_window(state, state.route_cursor)
+
+
+def _response_window(
+    state: hsm_types.HSMState, stage: jax.Array
+) -> tuple[jax.Array, ...]:
+    """Read each connection's original candidates at the requested step.
+
+    Args:
+        state: Stored routes and public progress.
+        stage: Requested prerequisite indices [B, R], possibly the absent sentinel.
+
+    Returns:
         Candidate IDs [B, R, H], required identities [B, R], retained candidate
         flags [B, R, H], and conditional-stage flags [B, R].
     """
-    # The public cursor selects a stage without changing its original cards.
-    cursor = jnp.clip(state.route_cursor, 0, hsm_types.MAX_PREREQUISITES - 1)
+    # Clip only for safe gathering; an absent stage remains inactive below.
+    cursor = jnp.clip(stage, 0, hsm_types.MAX_PREREQUISITES - 1)
     cards = jnp.take_along_axis(
         state.route_candidate_card_ids, cursor[..., None, None], axis=2
     )[..., 0, :]
@@ -108,7 +158,7 @@ def current_window(state: hsm_types.HSMState) -> tuple[jax.Array, ...]:
     positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
     retained = (positions >= index[..., None]) & (positions < count[..., None])
     pending = (kind == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)) & (
-        state.route_cursor < state.route_prerequisite_count
+        stage < state.route_prerequisite_count
     )
     return cards, required, retained, pending
 
@@ -203,7 +253,7 @@ def _supported_window(state, grid, domains, physical_domains, omitted_card_ids):
     """
     # Recipient possibilities cannot impose a response in an outer frame that
     # sees a different focus identity. Read both from the same safe card lookup.
-    cards, required, retained, pending = current_window(state)
+    cards, required, retained, pending = retained_window(state)
     queries = jnp.concatenate((cards, state.route_focus_card_id[..., None]), axis=-1)
     requirements = jnp.concatenate(
         (jnp.broadcast_to(required[..., None], cards.shape),

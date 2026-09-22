@@ -647,17 +647,28 @@ def _response_routes(state, conditioned, responses, candidate_bits):
         candidate_bits: Original candidate support from complete group choices.
 
     Returns:
-        Route projection with established conditional responses ready as Finesse.
+        Route projection retaining Finesse meanings with stack-based readiness.
     """
     # Reuse the inferred identity on its current card instead of inferring again.
     routes = route_projection.project_routes(state, conditioned, candidate_bits)
     required = conditional_finesse.required_hand_masks(state, responses)
+
+    # Established meaning can wait; only the public current stage is playable.
+    active = conditional_finesse.retained_response_stage(state) == state.route_cursor
+    ready_responses = responses._replace(
+        required_identity_masks=jnp.where(
+            active[:, None, None, :],
+            responses.required_identity_masks,
+            jnp.uint32(0),
+        )
+    )
+    ready = conditional_finesse.required_hand_masks(state, ready_responses)
     return routes._replace(
         meanings=routes.meanings.at[..., 2].set(
             routes.meanings[..., 2] | required
         ),
         ready_masks=routes.ready_masks.at[..., 2].set(
-            routes.ready_masks[..., 2] | required
+            routes.ready_masks[..., 2] | ready
         ),
     )
 
