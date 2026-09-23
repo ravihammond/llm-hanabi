@@ -88,8 +88,8 @@ class ProfilerEvidence(NamedTuple):
             newly useful recipient card or an active Finesse prerequisite.
         known_trash_by_card: Established Known Trash flags by owner and hand
             slot.
-        trash_before_chop: Whether the target respects Known Trash before
-            Chop.
+        trash_before_chop: Whether the target is the lowest Known Trash slot,
+            or Chop when no Known Trash exists.
         early_game_active: Boolean [B] public opening phase, independent of
             the queried action.
         actions_available: Boolean [B] qualifying play or clue availability,

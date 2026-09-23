@@ -370,7 +370,7 @@ def _assert_discard_breakdown(actions: dict) -> None:
     ) == (
         "Known trash",
         "Chop",
-        "Trash before chop",
+        "Trash discard order",
         "Early game",
         "Actions available",
     )
@@ -783,7 +783,7 @@ def _assert_action_breakdown_text(output, report) -> None:
 
     # Inspect the printed action facts and reconcile their violation total.
     assert "  Target: Known trash " in output
-    assert "  Checks: Trash before chop " in output
+    assert "  Checks: Trash discard order " in output
     assert "  Meaning: Direct " in output
     assert "Early game ✓, Actions available " in output
     assert "Blocked:" not in output

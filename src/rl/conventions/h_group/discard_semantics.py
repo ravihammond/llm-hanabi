@@ -4,8 +4,8 @@
 """Check discard targets against the actor's Known Trash and Chop.
 
 Use discard_facts to check whether each proposed discard selects an occupied
-card, Known Trash, or Chop. It also checks Trash Before Chop; rule_hierarchy
-uses these facts to make the final action classification.
+card, Known Trash, or Chop. It also checks the lowest-slot Trash discard order
+before allowing Chop; rule_hierarchy uses these facts for classification.
 """
 
 from typing import NamedTuple
@@ -19,14 +19,15 @@ from rl.conventions.h_group import hsm_types
 class DiscardFacts(NamedTuple):
     """Store the facts used to classify a discard.
 
-    Keep the Known Trash, Chop, and Trash Before Chop results for each queried
+    Keep the Known Trash, Chop, and discard-order results for each queried
     action. Also keep the original Known Trash flags for all hands so other
     checks can use the same knowledge.
 
     Attributes:
         known_trash: Whether the selected discard is established Known Trash.
         chop: Whether the selected discard targets positional Chop.
-        trash_before_chop: Whether the target respects Known Trash before Chop.
+        trash_before_chop: Whether the target is the lowest Known Trash slot,
+            or Chop when no Known Trash exists.
         known_trash_by_card: Established Known Trash flags by owner and hand
             slot.
     """
@@ -47,8 +48,8 @@ def discard_facts(
 
     Read the actor's hand and Known Trash flags. Keep only legal discards of
     occupied slots, then check each target against Known Trash and the Chop
-    slot. Allow Chop under Trash Before Chop only when the actor has no Known
-    Trash card.
+    slot. Prefer the lowest Known Trash slot and allow Chop only when the actor
+    has no Known Trash card.
 
     Args:
         views: Native boundary projections indexed by game and variant.
@@ -74,4 +75,11 @@ def discard_facts(
     known = valid & jnp.take_along_axis(known_hand, slots, axis=1)
     chop = valid & (action_ids == views.chop_slots[:, 0][batch, actor, None])
     has_trash = jnp.any(known_hand, axis=1, keepdims=True)
-    return DiscardFacts(known, chop, known | (chop & ~has_trash), known_by_card)
+
+    # Choose from the whole hand, even when the query omits the preferred slot.
+    # Known guards argmax's zero fallback when the hand contains no Known Trash.
+    first_trash_slot = jnp.argmax(known_hand, axis=1, keepdims=True)
+    preferred_trash = known & (action_ids == first_trash_slot)
+    return DiscardFacts(
+        known, chop, preferred_trash | (chop & ~has_trash), known_by_card
+    )

@@ -90,7 +90,7 @@ def _discard_explanations(action: dict, snapshot: dict) -> tuple[dict, ...]:
         {
             "heading": "Checks",
             "facts": _facts(
-                action, (("Trash before chop", "trash_before_chop"),)
+                action, (("Trash discard order", "trash_before_chop"),)
             )
             + _facts(
                 snapshot,

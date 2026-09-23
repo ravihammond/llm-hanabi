@@ -227,39 +227,20 @@ def test_possible_trash_in_different_slots_does_not_block_chop():
     ]
 
 
-@pytest.mark.jax
-@pytest.mark.parametrize(
-    "known_slots, expected_trash, expected_checks, expected_follows",
-    [
-        ((), [False, False], [True, False], [True, False]),
-        ((0,), [True, False], [True, False], [True, False]),
-        ((1,), [False, True], [False, True], [False, True]),
-        ((0, 1), [True, True], [True, True], [True, True]),
-    ],
-)
-def test_discard_targets_and_trash_priority_share_definite_knowledge(
-    known_slots, expected_trash, expected_checks, expected_follows
-):
-    """Check discard decisions for different sets of known Trash cards.
-
-    Reveal exact identities in the chosen first two slots and evaluate every
-    discard after Early Game. Compare Known Trash, Chop priority, and final
-    Follow flags with the expected case values.
+def _known_trash_boundary(known_slots):
+    """Prepare a hand with the chosen slots certainly Trash after Early Game.
 
     Args:
-        known_slots: Actor slots among zero and one given exact knowledge of
-            already-played identities.
-        expected_trash: Expected Known Trash flags for the first two discard
-            targets.
-        expected_checks: Expected Trash Before Chop flags for the first two
-            targets.
-        expected_follows: Expected final Follow flags for the first two targets.
+        known_slots: Slots among zero through three given exact played identities.
+
+    Returns:
+        Authority and HSM states with no clue tokens and Early Game ended.
     """
     # Compare Chop and Trash facts across the actor's configured views.
     authority = semantic_cases.authority_boundary(
         2,
         {0: (0, 5, 10, 15, 20), 1: (1, 6, 11, 16, 21)},
-        fireworks=(1, 1, 0, 0, 0),
+        fireworks=(1, 1, 1, 1, 0),
     )
     knowledge = authority.card_knowledge
     for slot in known_slots:
@@ -272,19 +253,49 @@ def test_discard_targets_and_trash_priority_share_definite_knowledge(
         authority
     )
     state = state.replace(early_game_active=jnp.asarray([False]))
+    return authority, state
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "known_slots, expected_discard_slot",
+    [
+        ((), 0),
+        ((0,), 0),
+        ((1,), 1),
+        ((0, 1), 0),
+        ((0, 1, 2, 3), 0),
+        ((2, 3), 2),
+        ((1, 2, 3), 1),
+    ],
+)
+def test_discard_targets_and_trash_priority_share_definite_knowledge(
+    known_slots, expected_discard_slot
+):
+    """Allow only the lowest known Trash slot, falling back to Chop.
+
+    Args:
+        known_slots: Actor slots given exact knowledge of already-played cards.
+        expected_discard_slot: The sole following discard from the worked case.
+    """
+    # Keep factual Trash separate from the one discard that respects its order.
+    authority, state = _known_trash_boundary(known_slots)
 
     result = _inspect_discards(authority, state)
+    expected_follows = [slot == expected_discard_slot for slot in range(5)]
 
     assert result.evidence.chop.tolist() == [
         [True, False, False, False, False]
     ]
     assert result.evidence.known_trash.tolist() == [
-        expected_trash + [False] * 3
+        [slot in known_slots for slot in range(5)]
     ]
-    assert result.evidence.trash_before_chop.tolist() == [
-        expected_checks + [False] * 3
+    assert result.evidence.trash_before_chop.tolist() == [expected_follows]
+    assert result.result.follows.tolist() == [expected_follows]
+    assert result.result.violations.tolist() == [
+        [not follows for follows in expected_follows]
     ]
-    assert result.result.follows.tolist() == [expected_follows + [False] * 3]
+    assert not bool(jnp.any(result.result.capacity_overflow))
 
 
 @pytest.mark.jax
@@ -776,6 +787,64 @@ def test_valuable_save_principle_play_clue_blocks_early_chop(
     assert bool(result.result.violations[0, 0]) is clue_available
     assert result.evidence.early_game_active.tolist() == [True]
     assert result.evidence.actions_available.tolist() == [clue_available]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "action_ids, expected_follows",
+    [
+        ((1, 2), (True, False)),
+        ((2,), (False,)),
+        ((3, 2, 1, 1), (False, False, True, True)),
+    ],
+)
+def test_known_trash_priority_agrees_across_public_paths(
+    action_ids, expected_follows
+):
+    """Keep the preferred Trash discard fixed across queries and execution.
+
+    Args:
+        action_ids: Ordinary, narrow, or reversed and repeated discard queries.
+        expected_follows: Reviewed Follow verdicts in the requested order.
+    """
+    # The hand's first Trash is slot one, even when the query starts elsewhere.
+    authority, state = _known_trash_boundary((1, 2, 3))
+    machine = h_group.HSM(game_topology.Topology.standard(2))
+    actions = jnp.asarray([action_ids])
+    legal = jnp.ones_like(actions, dtype=jnp.bool_)
+    candidate = jax.jit(machine.evaluate_actions)(
+        state, authority, actions, legal
+    )
+    profiled = _discard_catalogue(2)(state, authority, actions, legal)
+
+    for result in (candidate, profiled.result):
+        assert result.follows.tolist() == [list(expected_follows)]
+        assert result.violations.tolist() == [
+            [not flag for flag in expected_follows]
+        ]
+        assert not bool(jnp.any(result.capacity_overflow))
+    assert profiled.evidence.known_trash.tolist() == [[True] * len(action_ids)]
+
+    # Execute each real discard from the same boundary and compare its verdict.
+    for action_id, follows in zip(action_ids, expected_follows):
+        selected = _real_transition(authority, action_id, state)
+        assert selected.follows.tolist() == [follows]
+        assert selected.violations.tolist() == [not follows]
+        assert selected.capacity_overflow.tolist() == [False]
+
+
+@pytest.mark.jax
+def test_illegal_known_trash_discard_is_unclassified():
+    """Keep an authority-illegal preferred discard outside classification."""
+    # Even the preferred Trash slot needs permission from game authority.
+    authority, state = _known_trash_boundary((1, 2, 3))
+    result = _discard_catalogue(2)(
+        state, authority, jnp.asarray([[1]]), jnp.asarray([[False]])
+    )
+    assert result.result.follows.tolist() == [[False]]
+    assert result.result.violations.tolist() == [[False]]
+    assert result.evidence.trash_before_chop.tolist() == [[False]]
+    assert result.result.capacity_overflow.tolist() == [[False]]
 
 
 @pytest.mark.jax

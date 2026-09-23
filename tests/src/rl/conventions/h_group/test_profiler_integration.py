@@ -119,7 +119,7 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
     """Check that the clued play blocks an early chop discard.
 
     Replay the opening rank-one clue and inspect Bob's first discard. Keep its
-    Trash-before-chop check, public phase, and action availability true while
+    trash-discard-order check, public phase, and action availability true while
     requiring a violation because a following play is available.
     """
 
@@ -135,7 +135,7 @@ def test_following_play_blocks_later_early_game_chop_discard() -> None:
     checks = discard["explanations"][1]["facts"]
 
     assert {fact["label"]: fact["established"] for fact in checks} == {
-        "Trash before chop": True,
+        "Trash discard order": True,
         "Early game": True,
         "Actions available": True,
     }
