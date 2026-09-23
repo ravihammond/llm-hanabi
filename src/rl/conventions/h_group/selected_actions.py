@@ -674,14 +674,12 @@ def _initial_schedule(inputs, topology):
     trust = jnp.zeros((inputs.state.variant_outer.size,), dtype=jnp.bool_)
     available = jnp.zeros((inputs.actions.shape[0],), dtype=jnp.bool_)
     cache_shape = jax.eval_shape(
-        selected_evaluation.prepare_boundary,
+        _prepare_original_cache,
         inputs.state,
         inputs.prepared,
-        inputs.legal[:, 0],
-        jnp.bool_(True),
-        jnp.bool_(False),
+        inputs.legal,
     )
-    cache = _empty_tree(selected_evaluation.compact_boundary(cache_shape))
+    cache = _empty_tree(cache_shape)
     abstract = jax.eval_shape(
         functools.partial(selected_evaluation.evaluate_query, topology=topology),
         inputs.state,
@@ -860,6 +858,47 @@ def _visit_schedule(current, inputs, topology):
     return updated._replace(selected=selected)
 
 
+def _visit_cached_schedule(current, inputs, cache, topology):
+    """Reuse the original boundary without carrying it as mutable loop state.
+
+    Args:
+        current: Query progress with cache fields omitted.
+        inputs: Original selected action and immutable boundary facts.
+        cache: Exact original boundary prepared before the first probe.
+        topology: Static game geometry.
+
+    Returns:
+        Updated progress with the immutable cache omitted again.
+    """
+    # The original boundary is prepared once and stays fixed through every visit.
+    restored = current._replace(cache=cache, cache_ready=jnp.bool_(True))
+    updated = _visit_schedule(restored, inputs, topology)
+
+    # Only search progress changes; keeping the cache outside avoids loop copies.
+    return updated._replace(cache=None, cache_ready=None)
+
+
+def _prepare_original_cache(state, prepared, legal):
+    """Capture the exact original boundary before evaluating the first action.
+
+    Args:
+        state: Original convention state.
+        prepared: Original action facts and shared physical boundary.
+        legal: Original authority legality shaped [B, 1].
+
+    Returns:
+        Compact views and context with the original probe's overflow included.
+    """
+    # This replaces the first probe's preparation without adding a matching pass.
+    boundary = selected_evaluation.prepare_boundary(
+        state, prepared, legal[:, 0], jnp.bool_(True), jnp.bool_(False)
+    )
+    views = boundary.views
+    overflow = boundary.context.capacity_overflow.reshape(views.variant_active.shape)
+    views = views.replace(capacity_overflow=views.capacity_overflow | overflow)
+    return selected_evaluation.compact_boundary(boundary._replace(views=views))
+
+
 def _run_selected(
     state, authority_before, prepared, actions, legal, transition, topology
 ):
@@ -892,11 +931,13 @@ def _run_selected(
         facts,
         candidate_legal,
     )
+    # Keep the original boundary fixed without duplicating the action evaluator.
     initial = _initial_schedule(inputs, topology)
+    cache = _prepare_original_cache(state, prepared, legal)
     completed = jax.lax.while_loop(
         lambda current: (current.stage != SELECTED) | (current.selected.phase != DONE),
-        lambda current: _visit_schedule(current, inputs, topology),
-        initial,
+        lambda current: _visit_cached_schedule(current, inputs, cache, topology),
+        initial._replace(cache=None, cache_ready=None),
     )
     return completed.selected
 

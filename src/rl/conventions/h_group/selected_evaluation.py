@@ -14,6 +14,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
+from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import discard_semantics
@@ -86,26 +87,40 @@ def prepare_boundary(state, prepared, legal, initial, actor_only):
 
 
 def compact_boundary(boundary):
-    """Keep one owner witness bank and conditional card pairs in cached views.
+    """Keep compact owner witnesses and hidden-card facts in cached views.
 
     Args:
         boundary: Original boundary views and their exact Good Touch context.
 
     Returns:
-        Same record with reconstructible fields replaced by None.
+        Same record with reconstructible fields omitted and Boolean flags packed.
     """
     # All selected witnesses come from owners; the program belongs to the caller.
     views = boundary.views
     grounding = views.grounding
+    owners = grounding.owners._replace(
+        **{
+            name: jnp.packbits(getattr(grounding.owners, name), axis=-1)
+            for name in ("valid", "promised", "stable_promised")
+        }
+    )
     cleared = {
         field.name: None
         for field in dataclasses.fields(grounding)
         if field.name != "owners"
     }
     conditional = views.conditional_finesses.replace(identity_masks=None)
+    # Owner witnesses and the Grounded note already retain these identity facts.
     return boundary._replace(
         views=views.replace(
-            grounding=grounding.replace(**cleared), conditional_finesses=conditional
+            grounding=grounding.replace(**cleared, owners=owners),
+            conditional_finesses=conditional,
+            observer_identity_masks=None,
+            subject_identity_masks=None,
+            grounded_masks=None,
+            gotten=jnp.packbits(views.gotten, axis=-1),
+            literal_grounded_masks=views.literal_grounded_masks[:, :1],
+            literal_trash_masks=views.literal_trash_masks[:, :1],
         )
     )
 
@@ -123,7 +138,18 @@ def restore_boundary(boundary, state, prepared):
     """
     # The three selected assignments are deterministic gathers of the same bank.
     views = boundary.views
-    owners = views.grounding.owners
+    owners = views.grounding.owners._replace(
+        **{
+            name: jnp.unpackbits(
+                getattr(views.grounding.owners, name), axis=-1, count=count
+            ).astype(jnp.bool_)
+            for name, count in (
+                ("valid", views.grounding.owners.domains.shape[-1]),
+                ("promised", views.grounding.owners.domains.shape[-1]),
+                ("stable_promised", hsm_types.MAX_CARDS),
+            )
+        }
+    )
     selections = (
         ("subject", prepared.subject),
         (
@@ -144,6 +170,7 @@ def restore_boundary(boundary, state, prepared):
     )
     grounding = views.grounding.replace(
         **values,
+        owners=owners,
         stable_promised=promise_frames.gather_owner(
             owners.stable_promised, prepared.recipient
         ),
@@ -152,6 +179,23 @@ def restore_boundary(boundary, state, prepared):
             jnp.indices(views.outer_observer.shape, dtype=jnp.int32), axis=-1
         ),
     )
+    return boundary._replace(
+        views=_restore_card_facts(views, state, prepared, grounding)
+    )
+
+
+def _restore_card_facts(views, state, prepared, grounding):
+    """Recover cached card facts from retained witnesses and shared literal facts.
+
+    Args:
+        views: Compact original views.
+        state: Unchanged original state.
+        prepared: Original physical boundary and the current subject.
+        grounding: Restored owner witnesses and selected assignments.
+
+    Returns:
+        Complete views with exactly the original identity and response masks.
+    """
     # Conditional responses carry only card pairs. Their identity requirement
     # is the retained obligation's requirement, even before it becomes playable.
     required = conditional_finesse.retained_window(state)[1]
@@ -161,8 +205,31 @@ def restore_boundary(boundary, state, prepared):
             conditional.card_ids >= 0, required[:, None, None], jnp.uint32(0)
         )
     )
-    return boundary._replace(
-        views=views.replace(grounding=grounding, conditional_finesses=conditional)
+    # Rebuild observer visibility from the same witnesses as the original projection.
+    observer_masks = belief_projection.stable_observer_masks(
+        state, grounding.owners.domains, prepared.physical
+    )
+    subject_masks = belief_projection.stable_subject_masks(
+        state, grounding.owners.domains, prepared.physical, prepared.subject
+    )
+    hand_shape = views.card_notes.masks.shape[:-1]
+    return views.replace(
+        grounding=grounding,
+        conditional_finesses=conditional,
+        grounded_masks=views.card_notes.masks[..., hsm_types.CardNoteKind.GROUNDED],
+        gotten=jnp.unpackbits(views.gotten, axis=-1, count=hsm_types.MAX_CARDS).astype(
+            jnp.bool_
+        ),
+        observer_identity_masks=jnp.where(
+            views.variant_live[..., None], observer_masks, 0
+        ),
+        subject_identity_masks=jnp.where(
+            views.variant_active[..., None], subject_masks, 0
+        ),
+        literal_grounded_masks=jnp.broadcast_to(
+            views.literal_grounded_masks, hand_shape
+        ),
+        literal_trash_masks=jnp.broadcast_to(views.literal_trash_masks, hand_shape),
     )
 
 

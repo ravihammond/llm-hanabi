@@ -78,7 +78,11 @@ def test_conditional_wait_skips_a_candidate_removed_by_a_later_clue():
     assert int(emily.evidence.card_note_masks[
         0, 4, 0, int(hsm_types.CardNoteKind.PLAY)
     ]) == 1
-    assert int(jnp.bitwise_or.reduce(emily.evidence.ready_masks[0, 4, 0])) == 1
+    assert emily.evidence.ready_masks[0, 4, 0].tolist() == [1, 0, 0]
+    assert int(emily.evidence.card_note_masks[
+        0, 4, 0, int(hsm_types.CardNoteKind.FINESSE)
+    ]) == 0
+    assert int(focus) not in emily.evidence.required_finesse_card_ids[0].tolist()
     conditions = emily.evidence.conditional_finesses
     assert not bool(jnp.any(
         (conditions.card_ids == focus)

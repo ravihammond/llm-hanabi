@@ -48630,20 +48630,7 @@
                 "prompt": [],
                 "finesse": []
               },
-              "conditions": [
-                {
-                  "meaning": "finesse",
-                  "identities": [
-                    "W1"
-                  ],
-                  "condition": {
-                    "kind": "non_response",
-                    "card_id": 3,
-                    "seat": 0,
-                    "hand_slot": 3
-                  }
-                }
-              ],
+              "conditions": [],
               "known_trash": false,
               "literal_candidates": [
                 "W1",
@@ -50516,9 +50503,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -50528,7 +50515,7 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
-            "delayed_play": [
+            "immediate_play": [
               "Y4"
             ]
           }
@@ -54785,9 +54772,9 @@
           "known_trash": false,
           "chop": false,
           "trash_before_chop": false,
-          "direct_route": false,
+          "direct_route": true,
           "prompt_route": false,
-          "finesse_route": true,
+          "finesse_route": false,
           "good_touch": true,
           "good_touch_playable": false,
           "save_principle": false,
@@ -54797,7 +54784,7 @@
           "critical_save_meaning": false,
           "minimum_value": false,
           "meaning_identities": {
-            "delayed_play": [
+            "immediate_play": [
               "Y4"
             ]
           }
@@ -57860,9 +57847,7 @@
                   "W1"
                 ],
                 "prompt": [],
-                "finesse": [
-                  "W1"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
@@ -57871,11 +57856,11 @@
                 ]
               },
               "ready": {
-                "play": [],
-                "prompt": [],
-                "finesse": [
+                "play": [
                   "W1"
-                ]
+                ],
+                "prompt": [],
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
@@ -76753,20 +76738,7 @@
                 "prompt": [],
                 "finesse": []
               },
-              "conditions": [
-                {
-                  "meaning": "finesse",
-                  "identities": [
-                    "R1"
-                  ],
-                  "condition": {
-                    "kind": "non_response",
-                    "card_id": 24,
-                    "seat": 1,
-                    "hand_slot": 3
-                  }
-                }
-              ],
+              "conditions": [],
               "known_trash": false,
               "literal_candidates": [
                 "R1",
@@ -81389,20 +81361,7 @@
                 "prompt": [],
                 "finesse": []
               },
-              "conditions": [
-                {
-                  "meaning": "finesse",
-                  "identities": [
-                    "R1"
-                  ],
-                  "condition": {
-                    "kind": "non_response",
-                    "card_id": 25,
-                    "seat": 2,
-                    "hand_slot": 3
-                  }
-                }
-              ],
+              "conditions": [],
               "known_trash": false,
               "literal_candidates": [
                 "R1",
@@ -116750,7 +116709,9 @@
                 "trash": []
               },
               "ready": {
-                "play": [],
+                "play": [
+                  "R3"
+                ],
                 "prompt": [],
                 "finesse": []
               },
@@ -126782,20 +126743,7 @@
                 "prompt": [],
                 "finesse": []
               },
-              "conditions": [
-                {
-                  "meaning": "finesse",
-                  "identities": [
-                    "G2"
-                  ],
-                  "condition": {
-                    "kind": "non_response",
-                    "card_id": 32,
-                    "seat": 2,
-                    "hand_slot": 3
-                  }
-                }
-              ],
+              "conditions": [],
               "known_trash": false,
               "literal_candidates": [
                 "G1",
@@ -139389,20 +139337,18 @@
                   "R3"
                 ],
                 "prompt": [],
-                "finesse": [
-                  "R3"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": []
               },
               "ready": {
-                "play": [],
-                "prompt": [],
-                "finesse": [
+                "play": [
                   "R3"
-                ]
+                ],
+                "prompt": [],
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,
@@ -161432,20 +161378,18 @@
                   "R3"
                 ],
                 "prompt": [],
-                "finesse": [
-                  "R3"
-                ],
+                "finesse": [],
                 "five_save": [],
                 "two_save": [],
                 "critical_save": [],
                 "trash": []
               },
               "ready": {
-                "play": [],
-                "prompt": [],
-                "finesse": [
+                "play": [
                   "R3"
-                ]
+                ],
+                "prompt": [],
+                "finesse": []
               },
               "conditions": [],
               "known_trash": false,

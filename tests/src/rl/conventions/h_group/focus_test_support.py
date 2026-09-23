@@ -29,7 +29,12 @@ def _boundary_views() -> SimpleNamespace:
         redundancy_possible_masks=empty_hands,
         redundancy_useful_masks=empty_hands,
     )
+    # These empty conditions have no supplying route or recipient focus.
+    route_state = SimpleNamespace(
+        route_focus_card_id=jnp.full((1, 1), -1, dtype=jnp.int8)
+    )
     return SimpleNamespace(
+        grounding=SimpleNamespace(program=SimpleNamespace(state=route_state)),
         variant_active=jnp.array([[True, True, True, False]]),
         outer_observer=jnp.array([[0, 0, 1, 0]], dtype=jnp.int8),
         subject_player=jnp.zeros((1, 4), dtype=jnp.int8),

@@ -37,6 +37,20 @@ class PendingResponses(NamedTuple):
     required_identity_masks: jax.Array
 
 
+def is_recipient_fallback(card_ids: jax.Array, focus_card_ids: jax.Array) -> jax.Array:
+    """Identify suppliers that are the clue's own focus.
+
+    Args:
+        card_ids: Response card IDs, with negative IDs marking absence.
+        focus_card_ids: Route focus IDs broadcastable to the response IDs.
+
+    Returns:
+        Boolean flags identifying recipient fallbacks.
+    """
+    # The focus supplies its lower identity without becoming a blind responder.
+    return (card_ids >= 0) & (card_ids == focus_card_ids)
+
+
 def retain_supported_conditions(
     state: hsm_types.HSMState,
     conditional: hsm_types.ConditionalFinesseProjection,
@@ -55,9 +69,8 @@ def retain_supported_conditions(
         Supported conditional records with absent entries cleared consistently.
     """
     # A recipient fallback needs both possible interpretations of the focus.
-    recipient = (
-        conditional.card_ids
-        == state.route_focus_card_id[:, None, None, :]
+    recipient = is_recipient_fallback(
+        conditional.card_ids, state.route_focus_card_id[:, None, None, :]
     )
     supported = focus_masks[:, :, None, :]
     lower_supported = (supported & conditional.identity_masks) != 0
@@ -371,20 +384,33 @@ def _frame_required_card(possible, cards, required):
     )
 
 
-def required_hand_masks(
-    state: hsm_types.HSMState, responses: PendingResponses
+def response_hand_masks(
+    state: hsm_types.HSMState, responses: PendingResponses, *, finesse: bool
 ) -> jax.Array:
-    """Place established identities on their current owner hand positions.
+    """Place established response identities in their owner's hand by role.
 
     Args:
         state: Current hands [B, P, H].
         responses: Derived required response records [B, V, P, R].
+        finesse: Whether to select blind responders instead of recipient plays.
 
     Returns:
-        Required finesse identity masks [B, V, P, H].
+        Identity masks for the selected response role [B, V, P, H].
     """
-    # Stable IDs keep the response on its card when lower slots disappear.
-    return required_card_masks(state.hand_card_ids[:, None], responses)
+    # Choose each route's role before combining cards with independent duties.
+    recipient = is_recipient_fallback(
+        responses.required_card_ids, state.route_focus_card_id[:, None, None, :]
+    )
+    eligible = ~recipient if finesse else recipient
+    # MAX_CARDS matches neither a real card ID nor an empty hand slot (-1).
+    selected = responses._replace(
+        required_card_ids=jnp.where(
+            eligible, responses.required_card_ids, jnp.int8(hsm_types.MAX_CARDS)
+        )
+    )
+
+    # Stable IDs keep the selected response on its card through hand movement.
+    return required_card_masks(state.hand_card_ids[:, None], selected)
 
 
 def required_card_masks(cards, responses):
@@ -449,6 +475,8 @@ def advance_waiting(
     advance = jnp.any(waiting, axis=1) & pending & accepted[:, None]
     advance &= first < cards.shape[-1]
     advance &= (candidate >= 0) & (candidate_owner == actor[:, None])
+    # A resolved recipient play survives an unrelated action by its owner.
+    advance &= ~is_recipient_fallback(candidate, state.route_focus_card_id)
     stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     update = advance[..., None] & (stages == state.route_cursor[..., None])
     return state.replace(

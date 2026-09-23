@@ -193,12 +193,13 @@ def condition_card_notes(
             grounded_masks, trash_identity_masks[..., None], possible, useful
         )
     )
+    # Only supported focus plays establish ordinary readiness; reuse is not proof.
+    ready = routes.ready_masks.at[..., 0].set(raw.play_ready_masks)
     return hsm_types.CardNoteProjection(
         masks=reasons,
         ready_masks=jnp.where(
             convention_enabled,
-            routes.ready_masks.at[..., 0].set(raw.play_ready_masks)
-            & semantic_identity_masks[..., None],
+            ready & semantic_identity_masks[..., None],
             jnp.uint32(0),
         ),
         redundancy_possible_masks=possible,
@@ -239,6 +240,7 @@ def project_card_notes(
         convention-dependent duplicate Trash.
     """
     del hand_card_ids  # Unused; retained for the existing call signature.
+    # Combine retained promises with the routes supported by today's identities.
     raw = compile_promises(state, variant_limit)
     routes = route_projection.project_routes(state, semantic_identity_masks)
     return condition_card_notes(

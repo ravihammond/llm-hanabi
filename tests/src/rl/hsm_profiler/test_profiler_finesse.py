@@ -72,18 +72,12 @@ def test_later_clues_resolve_conditional_finesse_beliefs() -> None:
     assert bob["meanings"]["play"] == ["Y2"]
     assert bob["conditions"] == []
 
-    # Donald still waits for Alice's response to her original physical card.
-    blocker_id = snapshots[5]["hands"][0]["cards"][3]["card_id"]
-    assert snapshots[10]["hands"][0]["cards"][3]["card_id"] == blocker_id
+    # Donald's clued focus keeps both Play identities without a blind obligation.
     donald_before = snapshots[10]["hands"][3]["cards"][3]
     assert donald_before["meanings"]["play"] == ["W1", "W2"]
-    assert donald_before["conditions"] == [{
-        "meaning": "finesse", "identities": ["W1"],
-        "condition": {
-            "kind": "non_response", "card_id": blocker_id,
-            "seat": 0, "hand_slot": 3,
-        },
-    }]
+    assert donald_before["meanings"]["finesse"] == []
+    assert donald_before["ready"]["finesse"] == []
+    assert donald_before["conditions"] == []
 
     # Cathy's W2 promise resolves Donald's same card without a finesse response.
     donald_after = snapshots[11]["hands"][3]["cards"][3]
@@ -96,11 +90,14 @@ def test_later_clues_resolve_conditional_finesse_beliefs() -> None:
         not snapshot["required_finesse_cards"] for snapshot in snapshots.values()
     )
 
-    # The terminal must present the same resolved and unresolved conditions.
+    # The terminal keeps recipient possibilities in its existing Play line.
     assert "Conditional Finesse: Y2" not in (
         report_text.render_boundary(reports[5])
     )
-    assert "Conditional Finesse: W1 if Alice does not play Card 3" in (
+    donald_row = next(row for row in reports[10].beliefs
+                      if row["seat"] == 3 and row["hand_slot"] == 3)
+    assert profiler_cases.note(donald_row, "Play")["possibilities"] == "W1,W2"
+    assert "Conditional Finesse: W1 if Alice does not play Card 3" not in (
         report_text.render_boundary(reports[10])
     )
     assert "Conditional Finesse: W1" not in (

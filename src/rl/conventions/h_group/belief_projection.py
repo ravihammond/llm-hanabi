@@ -287,12 +287,11 @@ def _scatter_view_cards(
     return scattered.reshape(result.shape)
 
 
-def _stable_observer_masks(state, grid, identity_masks, physical_domains):
+def stable_observer_masks(state, identity_masks, physical_domains):
     """Retain observer-safe visibility before choosing another modeled hand.
 
     Args:
         state: Current Stable Card IDs and outer-observer variants.
-        grid: Joint assignment frames for each observer and modeled owner.
         identity_masks: Repaired joint support indexed by game/variant/owner.
         physical_domains: Visible physical hand masks from the authority seam.
 
@@ -300,25 +299,22 @@ def _stable_observer_masks(state, grid, identity_masks, physical_domains):
         Stable-card masks with every outer observer's own hand hidden.
     """
     # Visible hands remain visible when switching the modeled player later.
-    outer = state.variant_outer[:, :identity_masks.shape[1]]
-    selected = promise_frames.gather_owner(
-        identity_masks, jnp.maximum(outer, 0)
-    )
-    physical = scatter_hand_values(
-        state.hand_card_ids, physical_domains, fill=0
-    )
-    result = jnp.broadcast_to(
-        physical[:, None], outer.shape + (hsm_types.MAX_CARDS,)
-    )
+    outer = state.variant_outer[:, : identity_masks.shape[1]]
+    selected = promise_frames.gather_owner(identity_masks, jnp.maximum(outer, 0))
+    physical = scatter_hand_values(state.hand_card_ids, physical_domains, fill=0)
+    result = jnp.broadcast_to(physical[:, None], outer.shape + (hsm_types.MAX_CARDS,))
+    cards = state.hand_card_ids[
+        jnp.arange(state.hand_card_ids.shape[0])[:, None], jnp.maximum(outer, 0)
+    ]
     return _scatter_view_cards(
-        result, grid.outer_cards[:, :, 0],
-        selected[..., :state.hand_card_ids.shape[2]],
+        result,
+        cards,
+        selected[..., : state.hand_card_ids.shape[2]],
     )
 
 
-def _stable_subject_masks(
+def stable_subject_masks(
     state: hsm_types.HSMState,
-    grid: promise_frames.AssignmentFrames,
     identity_masks: jax.Array,
     physical_domains: jax.Array,
     subject: jax.Array,
@@ -331,7 +327,6 @@ def _stable_subject_masks(
 
     Args:
         state: Current Stable Card IDs and stored outer-observer coordinates.
-        grid: Joint frames indexed [B, V, modeled_owner].
         identity_masks: Exact joint support shaped [B, V, P, 2H].
         physical_domains: Physical identity masks shaped [B, P, H].
         subject: Valid modeled-subject seat index per game, shaped [B].
@@ -342,24 +337,20 @@ def _stable_subject_masks(
         support.
     """
     # Combine visible cards with supported identities inside the hidden hands.
-    batch_size, variants = state.variant_outer[
-        :, : identity_masks.shape[1]
-    ].shape
+    batch_size, variants = state.variant_outer[:, : identity_masks.shape[1]].shape
     hand_size = state.hand_card_ids.shape[2]
     selected = promise_frames.gather_owner(identity_masks, subject)
-    physical = scatter_hand_values(
-        state.hand_card_ids, physical_domains, fill=0
-    )
+    physical = scatter_hand_values(state.hand_card_ids, physical_domains, fill=0)
     result = jnp.broadcast_to(
         physical[:, None], (batch_size, variants, hsm_types.MAX_CARDS)
     )
-    result = _scatter_view_cards(
-        result, grid.outer_cards[:, :, 0], selected[..., :hand_size]
-    )
+    outer_cards = state.hand_card_ids[
+        jnp.arange(batch_size)[:, None],
+        jnp.maximum(state.variant_outer[:, :variants], 0),
+    ]
+    result = _scatter_view_cards(result, outer_cards, selected[..., :hand_size])
     modeled = state.hand_card_ids[jnp.arange(batch_size), subject]
-    modeled = jnp.broadcast_to(
-        modeled[:, None], grid.outer_cards[:, :, 0].shape
-    )
+    modeled = jnp.broadcast_to(modeled[:, None], outer_cards.shape)
     distinct = state.variant_outer[:, :variants] != subject[:, None]
     return _scatter_view_cards(
         result,
@@ -604,17 +595,19 @@ def _project_owner_beliefs(
         grid, semantic_support.identity_masks, hand_size
     )
     grounded = jnp.where(stored[..., None, None], grounded, jnp.uint32(0))
-    conditioned = jnp.where(
-        semantic_support.feasible[..., None], conditioned, 0
-    )
+    conditioned = jnp.where(semantic_support.feasible[..., None], conditioned, 0)
     observer_feasible = promise_frames.gather_owner(
         semantic_support.feasible, jnp.clip(outer, 0)
     )
     feasible = stored & observer_feasible
     active = feasible[..., None] & semantic_support.feasible
-    routes = _response_routes(state, conditioned, responses, grouped.candidate_bits)
+    routes, recipient_ready = _response_routes(
+        state, conditioned, responses, grouped.candidate_bits)
+    raw = card_notes.retain_supported_focus_notes(state, raw, grouped.focus_masks)
+    # A resolved fallback adds readiness without promoting reused prerequisites.
+    raw = raw.replace(play_ready_masks=raw.play_ready_masks | recipient_ready)
     notes = card_notes.condition_card_notes(
-        card_notes.retain_supported_focus_notes(state, raw, grouped.focus_masks),
+        raw,
         grounded_masks=grounded,
         semantic_identity_masks=conditioned,
         redundancy_masks=redundancy,
@@ -647,30 +640,39 @@ def _response_routes(state, conditioned, responses, candidate_bits):
         candidate_bits: Original candidate support from complete group choices.
 
     Returns:
-        Route projection retaining Finesse meanings with stack-based readiness.
+        Route projection and resolved recipient readiness on current hand slots.
     """
     # Reuse the inferred identity on its current card instead of inferring again.
     routes = route_projection.project_routes(state, conditioned, candidate_bits)
-    required = conditional_finesse.required_hand_masks(state, responses)
-
     # Established meaning can wait; only the public current stage is playable.
     active = conditional_finesse.retained_response_stage(state) == state.route_cursor
     ready_responses = responses._replace(
-        required_identity_masks=jnp.where(
+        required_card_ids=jnp.where(
             active[:, None, None, :],
-            responses.required_identity_masks,
-            jnp.uint32(0),
+            responses.required_card_ids,
+            jnp.int8(hsm_types.MAX_CARDS),
         )
     )
-    ready = conditional_finesse.required_hand_masks(state, ready_responses)
-    return routes._replace(
-        meanings=routes.meanings.at[..., 2].set(
-            routes.meanings[..., 2] | required
-        ),
-        ready_masks=routes.ready_masks.at[..., 2].set(
-            routes.ready_masks[..., 2] | ready
-        ),
-    )
+    # Recipient fallbacks establish ordinary plays; blind suppliers owe finesses.
+    recipient_ready = None
+    for lane, finesse in ((0, False), (2, True)):
+        required = conditional_finesse.response_hand_masks(
+            state, responses, finesse=finesse
+        )
+        ready = conditional_finesse.response_hand_masks(
+            state, ready_responses, finesse=finesse
+        )
+        if not finesse:
+            recipient_ready = ready
+        routes = routes._replace(
+            meanings=routes.meanings.at[..., lane].set(
+                routes.meanings[..., lane] | required
+            ),
+            ready_masks=routes.ready_masks.at[..., lane].set(
+                routes.ready_masks[..., lane] | ready
+            ),
+        )
+    return routes, recipient_ready
 
 
 def _assemble_beliefs(
@@ -711,12 +713,11 @@ def _assemble_beliefs(
     """
     # Attach the supported notes and matching witnesses to one safe result.
     return hsm_types.BeliefProjection(
-        observer_identity_masks=_stable_observer_masks(
-            state, grid, semantic_support.identity_masks, physical_domains
+        observer_identity_masks=stable_observer_masks(
+            state, semantic_support.identity_masks, physical_domains
         ),
-        subject_identity_masks=_stable_subject_masks(
+        subject_identity_masks=stable_subject_masks(
             state,
-            grid,
             semantic_support.identity_masks,
             physical_domains,
             subject,

@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import clue_analysis
+from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import rule_hierarchy
@@ -294,14 +295,14 @@ def profile_card_notes(
 def _profile_conditions(
     views: hsm_types.SafeProjection,
 ) -> hsm_types.ConditionalFinesseProjection:
-    """Retain the actor's conditional identities with their original blockers.
+    """Retain genuine conditional responders with their original blockers.
 
     Args:
         views: Current player-safe projection with game and variant axes.
 
     Returns:
         Paired conditional records on their original [B, V, P, R] axes.
-        Inactive and other-observer records use absent card IDs and zero masks.
+        Recipient, inactive, and foreign records use absent IDs and zero masks.
     """
     # Filter whole records; combining identities and blockers separately loses
     # which earlier response each possible identity depends on.
@@ -309,7 +310,12 @@ def _profile_conditions(
         views.outer_observer == views.subject_player
     )
     condition = views.conditional_finesses
-    active = active[..., None, None]
+    # Recipient uncertainty belongs in Play; only responders need annotations.
+    focus_ids = views.grounding.program.state.route_focus_card_id
+    recipient = conditional_finesse.is_recipient_fallback(
+        condition.card_ids, focus_ids[:, None, None, :]
+    )
+    active = active[..., None, None] & ~recipient
     return hsm_types.ConditionalFinesseProjection(
         card_ids=jnp.where(active, condition.card_ids, -1),
         identity_masks=jnp.where(active, condition.identity_masks, 0),

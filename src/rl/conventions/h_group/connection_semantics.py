@@ -835,7 +835,8 @@ def connection_plan(
     identity, identity_mask, lane_supported = _identity_lanes(recipient_pre)
     conditional_masks = established_connections.candidate_masks(view, recipient_pre)
     gap, planned_gap, required_bits, needed, plan = _plan_focus_prerequisites(
-        view, pre, identity, topology, context, conditional_masks
+        view, pre, identity, topology, context, conditional_masks,
+        recipient_pre.focus_visible_identity_mask,
     )
     recipient, identity_mask = _conditional_focus_masks(
         pre, plan, required_bits[..., 0], identity_mask
@@ -868,7 +869,7 @@ def connection_plan(
 
 
 def _plan_focus_prerequisites(
-    view, pre, identity, topology, context, conditional_masks
+    view, pre, identity, topology, context, conditional_masks, recipient_focus_masks
 ):
     """Plan ordinary dependencies and the recipient's one-rank contingency.
 
@@ -879,14 +880,17 @@ def _plan_focus_prerequisites(
         topology: Static hand and turn-order geometry.
         context: Prepared Good Touch constraints.
         conditional_masks: Recipient-compatible established supplier identities.
+        recipient_focus_masks: Identities still possible for the clued focus.
 
     Returns:
         Original gaps, planned gaps, required identities, needed-stage flags,
         and the resolved prerequisite plan.
     """
-    # A currently playable focus can mean its successor after a prior response.
+    # A prior response can raise the focus only if its successor is still possible.
     gap, _, _ = prerequisite_identities(view, identity)
-    higher = identity + ((gap == 0) & (identity % 5 < 4))
+    successor_bits = jnp.uint32(1) << (identity + 1).astype(jnp.uint32)
+    successor_supported = (recipient_focus_masks[:, None] & successor_bits) != 0
+    higher = identity + ((gap == 0) & (identity % 5 < 4) & successor_supported)
     planned_gap, required, needed = prerequisite_identities(view, higher)
     focus = jnp.broadcast_to(pre.focus_card_id[:, None, None], required.shape)
     target = jnp.broadcast_to(pre.target_player[:, None], identity.shape)

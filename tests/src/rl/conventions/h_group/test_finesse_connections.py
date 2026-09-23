@@ -154,6 +154,30 @@ def _profile_action(machine, state, authority, action):
     )
 
 
+def _assert_resolved_recipient_play(profile, focus, identity_mask, *, slot=3):
+    """Check that Donald's resolved focus is an ordinary playable card.
+
+    Args:
+        profile: Public profile of Donald's selected action.
+        focus: Stable card ID of Donald's original focus.
+        identity_mask: Expected resolved identity from Cathy's response.
+        slot: Current hand slot occupied by the original focus.
+    """
+    # Resolution tells Donald what to play without imposing a blind response.
+    evidence = profile.evidence
+    notes = evidence.card_note_masks[0, 3, slot]
+    assert int(notes[hsm_types.CardNoteKind.PLAY]) == identity_mask
+    assert int(notes[hsm_types.CardNoteKind.FINESSE]) == 0
+    assert evidence.ready_masks[0, 3, slot].tolist() == [identity_mask, 0, 0]
+
+    # The same distinction must reach both response priority and action rules.
+    assert focus not in evidence.required_finesse_card_ids[0].tolist()
+    assert int(evidence.prioritized_finesse_card_id[0]) == -1
+    finesse_rule = int(rule_hierarchy.RuleKind.FINESSE_RESPONSE)
+    assert not bool(evidence.rule_follows[0, 0, finesse_rule])
+    assert not bool(evidence.rule_violations[0, 0, finesse_rule])
+
+
 @pytest.mark.jax
 @pytest.mark.parametrize("cathy_plays", [False, True])
 def test_recipient_identity_resolves_from_the_prior_response(cathy_plays):
@@ -164,7 +188,6 @@ def test_recipient_identity_resolves_from_the_prior_response(cathy_plays):
     """
     # Alice's red clue leaves Donald's own identity dependent on Cathy's turn.
     machine, authority, state = recipient_contingency_boundary()
-    blocker = int(state.hand_card_ids[0, 2, 3])
     focus = int(state.hand_card_ids[0, 3, 3])
     authority, clue = semantic_test_fixtures.selected_turn(
         state, authority, 18, num_players=4
@@ -172,12 +195,9 @@ def test_recipient_identity_resolves_from_the_prior_response(cathy_plays):
     assert clue.follows.tolist() == [True]
     bob = _profile_action(machine, clue.next_state, authority, 0)
     conditional = bob.evidence.conditional_finesses
-    expected = (
-        (conditional.card_ids == focus)
-        & (conditional.identity_masks == 1)
-        & (conditional.blocker_card_ids == blocker)
-    )
-    assert bool(jnp.any(expected))
+    assert not bool(jnp.any(conditional.card_ids == focus))
+    assert int(bob.evidence.card_note_masks[0, 3, 3, hsm_types.CardNoteKind.PLAY]) == 3
+    assert bob.evidence.ready_masks[0, 3, 3].tolist() == [0, 0, 0]
     assert not bool(jnp.any(bob.evidence.ready_masks[0, 2, :, 2]))
 
     # Bob passes normally; Cathy can wait because she sees Donald's actual R1.
@@ -198,9 +218,46 @@ def test_recipient_identity_resolves_from_the_prior_response(cathy_plays):
     # A successful connector means R2; an unanswered opportunity means R1.
     donald = _profile_action(machine, response.next_state, authority, 7)
     assert donald.result.follows.tolist() == [[True]]
-    assert int(
-        donald.evidence.card_note_masks[0, 3, 3, hsm_types.CardNoteKind.PLAY]
-    ) == (2 if cathy_plays else 1)
+    _assert_resolved_recipient_play(donald, focus, 2 if cathy_plays else 1)
+    assert not bool(jnp.any(donald.result.capacity_overflow))
+
+
+@pytest.mark.jax
+def test_resolved_recipient_play_survives_deferral_and_hand_movement():
+    """Keep Donald's ordinary R1 after he discards a different card."""
+    # Cathy's missed response establishes Donald's original focus as R1.
+    machine, authority, state = recipient_contingency_boundary()
+    focus = int(state.hand_card_ids[0, 3, 3])
+    for action in (18, 0, 14):
+        authority, update = semantic_test_fixtures.selected_turn(
+            state, authority, action, num_players=4
+        )
+        state = update.next_state
+
+    # An ordinary play does not prevent Donald from discarding his chop.
+    discard = _profile_action(machine, state, authority, 0)
+    assert discard.result.follows.tolist() == [[True]]
+    _assert_resolved_recipient_play(discard, focus, 1)
+    authority, deferred = semantic_test_fixtures.selected_turn(
+        state, authority, 0, num_players=4
+    )
+    assert deferred.follows.tolist() == [True]
+    state = deferred.next_state
+    assert int(state.hand_card_ids[0, 3, 2]) == focus
+
+    # Unrelated clues bring the turn back without touching Donald's hand.
+    for action in (10, 21, 16):
+        authority, update = semantic_test_fixtures.selected_turn(
+            state, authority, action, num_players=4
+        )
+        assert update.capacity_overflow.tolist() == [False]
+        state = update.next_state
+
+    # The same original card remains ready in its new hand position.
+    donald = _profile_action(machine, state, authority, 6)
+    assert int(state.hand_card_ids[0, 3, 2]) == focus
+    assert donald.result.follows.tolist() == [[True]]
+    _assert_resolved_recipient_play(donald, focus, 1, slot=2)
     assert not bool(jnp.any(donald.result.capacity_overflow))
 
 
@@ -240,6 +297,54 @@ def test_established_conditional_finesse_protects_one_useful_copy():
 
 
 @pytest.mark.jax
+def test_side_touch_literal_clue_preserves_established_finesse():
+    """Keep Donald's R1 finesse when a rank clue focuses his older Y1."""
+    # Donald's older Y1 gives the later rank-one clue an independent focus.
+    hands = {
+        0: (6, 11, 16, 21),
+        1: (7, 12, 17, 0),
+        2: (8, 13, 18, 0),
+        3: (5, 14, 19, 0),
+        4: (1, 22, 23, 24),
+    }
+    authority = semantic_test_fixtures.authority_boundary(
+        5, hands, fireworks=(0, 0, 0, 0, 0)
+    )
+    authority = complete_deck(authority, hands)
+    machine = h_group.HSM(game_topology.Topology.standard(5))
+    state = machine.initialize(authority)
+    original = int(state.hand_card_ids[0, 3, 3])
+
+    # Bob and Cathy wait; Donald refuses by discarding G5 while retaining Y1.
+    for action in (23, 0, 19, 1):
+        authority, update = semantic_test_fixtures.selected_turn(
+            state, authority, action, num_players=5
+        )
+        assert update.capacity_overflow.tolist() == [False]
+        state = update.next_state
+    assert int(state.hand_card_ids[0, 3, 2]) == original
+    emily = _profile_action(machine, state, authority, 43)
+    focuses = emily.evidence.focus_card_ids[0, 0]
+    assert bool(jnp.any(focuses >= 0))
+    assert bool(jnp.all((focuses < 0) | (focuses == state.hand_card_ids[0, 3, 0])))
+    assert int(emily.evidence.card_note_masks[
+        0, 3, 2, hsm_types.CardNoteKind.FINESSE
+    ]) == 1
+
+    # The literal side touch must preserve the duty on the original R1.
+    authority, clarified = semantic_test_fixtures.selected_turn(
+        state, authority, 43, num_players=5
+    )
+    assert int(authority.ranks_revealed[0, 3, 2, 0]) == 1
+    alice = _profile_action(machine, clarified.next_state, authority, 0)
+    assert int(alice.evidence.card_note_masks[
+        0, 3, 2, hsm_types.CardNoteKind.FINESSE
+    ]) == 1
+    assert int(alice.evidence.ready_masks[0, 3, 2, 2]) == 1
+    assert not bool(jnp.any(alice.result.capacity_overflow))
+
+
+@pytest.mark.jax
 def test_other_players_inference_does_not_resolve_the_recipients_own_card():
     """Keep Donald's R1/R2 uncertainty despite Cathy's private R1 inference."""
     # Bob knows his whole hand consists of threes and cannot supply R1.
@@ -249,7 +354,6 @@ def test_other_players_inference_does_not_resolve_the_recipients_own_card():
     )
     state = machine.initialize(authority)
     focus = int(state.hand_card_ids[0, 3, 3])
-    blocker = int(state.hand_card_ids[0, 2, 3])
     authority, clue = semantic_test_fixtures.selected_turn(
         state, authority, 18, num_players=4
     )
@@ -260,13 +364,10 @@ def test_other_players_inference_does_not_resolve_the_recipients_own_card():
     notes = bob.evidence.card_note_masks[0]
     assert int(notes[2, 3, hsm_types.CardNoteKind.FINESSE]) == 1
     assert int(notes[3, 3, hsm_types.CardNoteKind.PLAY]) == 3
+    assert int(notes[3, 3, hsm_types.CardNoteKind.FINESSE]) == 0
+    assert bob.evidence.ready_masks[0, 3, 3].tolist() == [0, 0, 0]
     condition = bob.evidence.conditional_finesses
-    expected = (
-        (condition.card_ids == focus)
-        & (condition.identity_masks == 1)
-        & (condition.blocker_card_ids == blocker)
-    )
-    assert bool(jnp.any(expected))
+    assert not bool(jnp.any(condition.card_ids == focus))
     assert not bool(jnp.any(bob.result.capacity_overflow))
 
 
@@ -290,9 +391,7 @@ def test_literal_rank_clue_removes_unsupported_recipient_condition():
         == 3
     )
     before = bob.evidence.conditional_finesses
-    assert bool(
-        jnp.any((before.card_ids == focus) & (before.identity_masks == 1))
-    )
+    assert not bool(jnp.any(before.card_ids == focus))
 
     # Bob publicly identifies the red focus as rank two before Cathy responds.
     authority, clarified = semantic_test_fixtures.selected_turn(
@@ -303,9 +402,8 @@ def test_literal_rank_clue_removes_unsupported_recipient_condition():
     assert int(notes[3, 3, hsm_types.CardNoteKind.PLAY]) == 2
     assert int(notes[2, 3, hsm_types.CardNoteKind.FINESSE]) == 1
 
-    # Donald's unsupported lower identity disappears from the paired condition.
+    # The lower identity disappears internally without adding a finesse label.
     after = cathy.evidence.conditional_finesses
-    assert not bool(
-        jnp.any((after.card_ids == focus) & ((after.identity_masks & 1) != 0))
-    )
+    assert not bool(jnp.any(after.card_ids == focus))
+    assert int(notes[3, 3, hsm_types.CardNoteKind.FINESSE]) == 0
     assert not bool(jnp.any(cathy.result.capacity_overflow))
