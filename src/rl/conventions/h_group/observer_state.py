@@ -768,32 +768,28 @@ def restrict_variant_guards(
     )
 
 
-def clear_good_touch_cards(
-    state: hsm_types.HSMState, removed_card_id: jax.Array
+def retain_good_touch_identities(
+    state: hsm_types.HSMState, identity_masks: jax.Array
 ) -> hsm_types.HSMState:
-    """Remove Good Touch facts about a removed card.
-
-    Find rows whose Stable Card ID matches a nonnegative removal ID. Set those
-    card IDs to -1 and clear their identity and variant-membership masks so the
-    rows can be used again.
+    """Keep useful Good Touch identities and reclaim disproved facts.
 
     Args:
         state: Batched state containing the compact Good Touch table.
-        removed_card_id: Stable Card IDs shaped [B], or -1 for no removal.
+        identity_masks: Currently possible useful identities shaped [B, F],
+            with zero for cards no longer in a hand.
 
     Returns:
-        A new state with matching fact IDs reset to -1 and identity and
-        membership masks reset to zero. Negative requests change nothing.
+        State with surviving identities narrowed and empty facts cleared.
+        Observer memberships of surviving facts remain unchanged.
     """
 
-    # Find rows whose Stable Card ID matches a nonnegative removal ID.
-    clear = (removed_card_id[:, None] >= 0) & (
-        state.good_touch_card_id == removed_card_id[:, None]
-    )
+    # The same public evidence retires removed, contradicted, and useless cards.
+    masks = state.good_touch_identity_mask & identity_masks
+    clear = (masks == 0) | (state.good_touch_variant_bits == 0)
     return state.replace(
         good_touch_card_id=jnp.where(clear, -1, state.good_touch_card_id),
         good_touch_identity_mask=jnp.where(
-            clear, jnp.uint32(0), state.good_touch_identity_mask
+            clear, jnp.uint32(0), masks
         ),
         good_touch_variant_bits=jnp.where(
             clear, jnp.uint32(0), state.good_touch_variant_bits

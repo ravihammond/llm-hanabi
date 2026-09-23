@@ -419,6 +419,66 @@ def test_independent_groups_jointly_constrain_the_shared_established_supplier(gr
 
 
 @pytest.mark.jax
+def test_later_clue_reclaims_a_route_without_complete_group_support():
+    """Retire W1 after two useful-two groups jointly establish the R1 supplier."""
+    # Preserve the earlier supplier's R1-or-W1 meaning as two equivalent records.
+    machine, state, authority = _shared_connector_boundary(1)
+    supplier = state.hand_card_ids[0, 1, 0]
+    records = {
+        name: getattr(state, name).at[0, 3].set(getattr(state, name)[0, 2])
+        for name in state.__dataclass_fields__ if name.startswith("route_")
+    }
+    records["route_identity_mask"] = records["route_identity_mask"].at[
+        0, 2
+    ].set(1).at[0, 3].set(1 << 15)
+    state = state.replace(**records)
+    before = _profile_actions(
+        state, authority, jnp.asarray([[5]]), jnp.asarray([[True]]), machine.topology,
+    )
+    play = int(hsm_types.CardNoteKind.PLAY)
+    grounded = int(hsm_types.CardNoteKind.GROUNDED)
+    assert int(before.evidence.card_note_masks[0, 1, 0, play]) == 1 | (1 << 15)
+    assert int(before.evidence.card_note_masks[0, 1, 0, grounded]) == 1 | (1 << 15)
+
+    # Alice refocuses the second known two; this adds a promise, not literal facts.
+    authority = authority.replace(cur_player_idx=jax.nn.one_hot(0, 3)[None])
+    after = semantic_test_fixtures.after_clue(
+        authority, target=1, rank=1, next_player=1,
+    )
+    assert jnp.array_equal(after.card_knowledge, authority.card_knowledge)
+    update = _step_selected(
+        machine, state, authority, after, jnp.asarray([21]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert update.follows.tolist() == [True]
+    assert update.capacity_overflow.tolist() == [False]
+
+    # Two useful twos cannot both be Y2, so their shared supplier must be R1.
+    retained = update.next_state
+    result = _profile_actions(
+        retained, after, jnp.asarray([[5]]), jnp.asarray([[True]]), machine.topology,
+    )
+    notes = result.evidence.card_note_masks[0, 1]
+    assert int(notes[0, grounded]) == 1 | (1 << 15)
+    assert int(notes[0, play]) == 1
+    assert int(result.evidence.ready_masks[0, 1, 0, 0]) == 1
+    assert notes[1:3, play].tolist() == [66, 66]
+    assert result.evidence.ready_masks[0, 1, 1:3, 0].tolist() == [64, 64]
+    assert result.result.capacity_overflow.tolist() == [[False]]
+
+    # The disproved W1 alternative leaves storage despite its literal overlap.
+    live = retained.route_variant_bits[0] != 0
+    supplier_routes = live & (retained.route_focus_card_id[0] == supplier)
+    assert bool(jnp.any(supplier_routes & (retained.route_identity_mask[0] == 1)))
+    obsolete = supplier_routes & (
+        (retained.route_identity_mask[0] & (1 << 15)) != 0
+    )
+    assert not bool(jnp.any(obsolete))
+    for focus in state.hand_card_ids[0, 1, 1:3]:
+        assert bool(jnp.any(live & (retained.route_focus_card_id[0] == focus)))
+
+
+@pytest.mark.jax
 def test_complete_choice_exhaustion_reports_overflow_without_partial_meanings():
     """Expose exhausted joint repair in both inspection and selected updates."""
     # Nine independent two-way groups require 512 combinations, beyond the
@@ -447,6 +507,46 @@ def test_complete_choice_exhaustion_reports_overflow_without_partial_meanings():
     assert selected.follows.tolist() == [False]
     assert selected.violations.tolist() == [False]
     assert selected.next_state.capacity_overflow.tolist() == [True]
+
+
+@pytest.mark.jax
+def test_cleanup_overflow_rolls_back_new_clue_meanings():
+    """Keep prior meanings when post-clue support exhausts its complete choices."""
+    # Ordinary clue inspection does not enumerate these old Finesse-only groups.
+    machine, state, before = _shared_connector_boundary(9)
+    pending = jnp.arange(state.route_prerequisite_kinds.shape[-1])[None, None]
+    pending = pending < state.route_prerequisite_count[..., None]
+    state = state.replace(
+        route_prerequisite_kinds=jnp.where(
+            pending, int(hsm_types.RouteKind.FINESSE), state.route_prerequisite_kinds,
+        ).astype(jnp.int8),
+    )
+    before = before.replace(cur_player_idx=jax.nn.one_hot(0, 3)[None])
+    inspected = _profile_actions(
+        state, before, jnp.asarray([[21]]), jnp.asarray([[True]]), machine.topology,
+    )
+    assert inspected.result.follows.tolist() == [[True]]
+    assert inspected.result.capacity_overflow.tolist() == [[False]]
+    assert state.capacity_overflow.tolist() == [False]
+
+    # The accepted rank clue adds meanings before cleanup checks every old group.
+    after = semantic_test_fixtures.after_clue(
+        before, target=1, rank=1, next_player=1,
+    )
+    assert jnp.array_equal(after.card_knowledge, before.card_knowledge)
+    selected = _step_selected(
+        machine, state, before, after, jnp.asarray([21]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert selected.capacity_overflow.tolist() == [True]
+    assert selected.next_state.capacity_overflow.tolist() == [True]
+    assert selected.follows.tolist() == [False]
+    assert selected.violations.tolist() == [False]
+
+    # Incomplete support cannot leave newly accepted records behind a failed result.
+    for name in state.__dataclass_fields__:
+        if name.startswith(("route_", "good_touch_")):
+            assert jnp.array_equal(getattr(selected.next_state, name), getattr(state, name))
 
 
 def _correlated_trash_boundary():
@@ -632,6 +732,57 @@ def test_literal_connector_color_removes_only_incompatible_delayed_play(color, o
     assert int(connector[int(hsm_types.CardNoteKind.PROMPT)]) == 0
     assert int(connector[int(hsm_types.CardNoteKind.FINESSE)]) == 0
     assert reclued.capacity_overflow.tolist() == [False]
+    assert result.result.capacity_overflow.tolist() == [[False]]
+
+
+@pytest.mark.jax
+def test_literal_connector_clue_reclaims_unsupported_delayed_routes():
+    """Remove disproved connections while preserving independently saved identities."""
+    # Bob's unknown one supports three delayed colors beside direct and Save cases.
+    machine, authority = _unknown_established_one_boundary(3)
+    state = machine.initialize(authority)
+    focus_id = state.hand_card_ids[0, 1, 0]
+    after = semantic_test_fixtures.after_clue(
+        authority, target=1, rank=1, next_player=2,
+    )
+    first = _step_selected(
+        machine, state, authority, after, jnp.asarray([21]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert first.follows.tolist() == [True]
+    stored = first.next_state
+    focused = (stored.route_focus_card_id[0] == focus_id) & (stored.route_variant_bits[0] != 0)
+    assert bool(jnp.any(focused & (stored.route_prerequisite_count[0] > 0)))
+
+    # White excludes R1/B1 suppliers and excludes W2 on the untouched old focus.
+    narrowed = semantic_test_fixtures.after_clue(
+        after, target=1, color=3, next_player=1,
+    )
+    second = _step_selected(
+        machine, stored, after, narrowed, jnp.asarray([18]),
+        jnp.asarray([True]), jnp.asarray([False]),
+    )
+    assert second.follows.tolist() == [True]
+    assert second.capacity_overflow.tolist() == [False]
+    retained = second.next_state
+    focused = (retained.route_focus_card_id[0] == focus_id) & (retained.route_variant_bits[0] != 0)
+    assert not bool(jnp.any(focused & (retained.route_prerequisite_count[0] > 0)))
+
+    # R2 and B2 still have independent Save explanations; their identities survive.
+    immediate = (1 << 6) | (1 << 11)
+    saves = (1 << 1) | (1 << 21)
+    kinds = retained.route_final_kind[0] & hsm_types.ROUTE_KIND_MASK
+    for kind, expected in ((hsm_types.RouteKind.PLAY, immediate),
+                           (hsm_types.RouteKind.SAVE, saves)):
+        masks = jnp.where(focused & (kinds == int(kind)), retained.route_identity_mask[0], 0)
+        assert int(jnp.bitwise_or.reduce(masks)) == expected
+    result = _profile_actions(
+        retained, narrowed, jnp.asarray([[5]]), jnp.asarray([[True]]), machine.topology,
+    )
+    notes = result.evidence.card_note_masks[0, 1, 0]
+    assert int(notes[int(hsm_types.CardNoteKind.PLAY)]) == immediate
+    assert int(notes[int(hsm_types.CardNoteKind.TWO_SAVE)]) == saves
+    assert int(result.evidence.ready_masks[0, 1, 0, 0]) == immediate
     assert result.result.capacity_overflow.tolist() == [[False]]
 
 

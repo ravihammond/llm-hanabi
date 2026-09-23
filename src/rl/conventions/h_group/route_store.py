@@ -160,7 +160,7 @@ def _insert_route_fields(
 ) -> hsm_types.HSMState:
     """Merge a matching Route or write a complete new record.
 
-    Look for an unstarted Route with the same clue group and prescription.
+    Look for a Route with the same clue group, prescription, and progress.
     Combine identities when memberships match, or memberships when identities
     match. Otherwise use a free slot, reporting overflow when none remains.
 
@@ -171,16 +171,16 @@ def _insert_route_fields(
             value omits the stored Route axis.
 
     Returns:
-        A new state. Unadvanced Routes with the same remaining fields may merge
+        A new state. Routes with the same progress and other fields may merge
         only when their memberships or identities match exactly. This preserves
         the identity-to-observer relationship. A requested
         allocation without space leaves its Route data unchanged and sets
         sticky capacity_overflow; the caller owns whole-update rollback.
     """
     stored = _route_fields(state)
-    matching = (state.route_variant_bits != 0) & (state.route_cursor == 0)
+    matching = state.route_variant_bits != 0
     for name, value in incoming.items():
-        if name not in {"route_variant_bits", "route_identity_mask", "route_cursor"}:
+        if name not in {"route_variant_bits", "route_identity_mask"}:
             matching &= _equal_field(stored[name], value)
     # Merge only one differing axis; merging both would invent cross-products.
     matching &= (
@@ -366,3 +366,46 @@ def clear_route_membership(
     # Clear the requested membership bits in each game's Route records.
     bits = state.route_variant_bits & ~clear_bits[:, None]
     return clear_route_rows(state.replace(route_variant_bits=bits), bits == 0)
+
+
+def extend_routes(state, extra):
+    """Reserve transient rows while a clue replaces shared current records.
+
+    Args:
+        state: Persistent route bank before accepted clue insertion.
+        extra: Static number of temporary replacement rows.
+
+    Returns:
+        Working state with empty route rows appended, without new state fields.
+    """
+    # Observers release shared rows incrementally, so reserve one incoming group.
+    empty = empty_routes(state.hand_card_ids.shape[0], extra, state.hand_card_ids.shape[2])
+    return state.replace(**{
+        name: jnp.concatenate((values, empty[name]), axis=1)
+        for name, values in _route_fields(state).items()
+    })
+
+
+def fit_routes(state, capacity):
+    """Return reconciled records to the persistent bank's original width.
+
+    Args:
+        state: Working state after replacement and group compaction.
+        capacity: Original static persistent route limit.
+
+    Returns:
+        Original-width state, flagging overflow if its complete result cannot fit.
+    """
+    # Pack live records together without changing their relative ordering.
+    live = state.route_variant_bits != 0
+    order = jnp.argsort(~live, axis=1, stable=True)[:, :capacity]
+    fields = {}
+    for name, values in _route_fields(state).items():
+        indices = order.reshape(order.shape + (1,) * (values.ndim - 2))
+        fields[name] = jnp.take_along_axis(values, indices, axis=1)
+
+    # The selected update restores the original state if any complete result overflows.
+    return state.replace(
+        **fields,
+        capacity_overflow=state.capacity_overflow | (jnp.sum(live, axis=1) > capacity),
+    )

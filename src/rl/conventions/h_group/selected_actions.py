@@ -979,13 +979,17 @@ def _finish_selected(
         hsm,
         state,
         semantic,
+        completed.lifecycle,
         transition,
         completed.actor,
         legal,
         reset_mask,
         authority_after,
     )
-    overflow = completed.result.capacity_overflow[:, 0] | completed.failed
+    overflow = (
+        completed.result.capacity_overflow[:, 0] | completed.failed
+        | next_state.capacity_overflow
+    )
     return hsm_types.HSMUpdate(
         next_state,
         completed.result.follows[:, 0] & ~overflow,

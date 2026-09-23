@@ -1,13 +1,14 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Check literal Trash knowledge without stored convention meanings.
+"""Check literal Trash knowledge and retirement of obsolete useful meanings.
 
 Create a board where red one is already played. Verify both the discard decision
 for an exactly known red one and the Trash note for an otherwise unclued card
 that could still be red one.
 """
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -15,9 +16,104 @@ from rl.conventions import h_group
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import semantic_model
+from tests.src.rl.conventions.h_group.finesse_connection_test_support import (
+    complete_deck,
+)
 from tests.src.rl.conventions.h_group import (
     semantic_test_fixtures as semantic_cases,
 )
+
+_profile_actions = jax.jit(
+    semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+)
+
+
+def _promised_ones_boundary():
+    """Arrange two useful promises and an unpromised duplicate about to play.
+
+    Returns:
+        HSM, authority, and stored promises for Bob's R1 and Cathy's Y1.
+    """
+    # Alice can physically play R1 before Bob uses his independent R1 promise.
+    hands = {
+        0: (0, 6, 11, 16, 21),
+        1: (0, 7, 12, 17, 22),
+        2: (5, 8, 13, 18, 23),
+    }
+    authority = semantic_cases.authority_boundary(
+        3, hands, fireworks=(0, 0, 0, 0, 0)
+    )
+    authority = complete_deck(authority, hands)
+    owners = jnp.asarray([1, 2])
+    identities = jnp.asarray([0, 5])
+    authority = authority.replace(
+        card_knowledge=authority.card_knowledge.at[0, owners, 0].set(
+            jax.nn.one_hot(identities, 25)
+        ),
+        ranks_revealed=authority.ranks_revealed.at[0, owners, 0, 0].set(1),
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(3))
+    state = machine.initialize(authority)
+
+    # Keep both promises independent and shared by every observer.
+    card_ids = state.hand_card_ids[0, owners, 0]
+    masks = jnp.asarray([1, 32], dtype=jnp.uint32)
+    state = state.replace(
+        route_variant_bits=state.route_variant_bits.at[0, :2].set(7),
+        route_group_id=state.route_group_id.at[0, :2].set(jnp.arange(2, dtype=jnp.int8)),
+        route_focus_card_id=state.route_focus_card_id.at[0, :2].set(card_ids),
+        route_identity_mask=state.route_identity_mask.at[0, :2].set(masks),
+        route_final_kind=state.route_final_kind.at[0, :2].set(
+            int(hsm_types.RouteKind.PLAY)
+        ),
+        good_touch_card_id=state.good_touch_card_id.at[0, :2].set(card_ids),
+        good_touch_identity_mask=state.good_touch_identity_mask.at[0, :2].set(masks),
+        good_touch_variant_bits=state.good_touch_variant_bits.at[0, :2].set(7),
+    )
+    return machine, authority, state
+
+
+@pytest.mark.jax
+def test_played_identity_reclaims_obsolete_promises_and_preserves_other_cards():
+    """Retire a publicly useless promise without losing literal Trash knowledge."""
+    # Play the unpromised duplicate through a real transition, keeping both
+    # promised cards in their original owners' hands.
+    machine, authority, state = _promised_ones_boundary()
+    red_card = state.hand_card_ids[0, 1, 0]
+    yellow_card = state.hand_card_ids[0, 2, 0]
+    after, update = semantic_cases.selected_turn(
+        state, authority, 5, num_players=3
+    )
+    assert int(jnp.sum(after.fireworks[0, 0])) == 1
+    assert update.capacity_overflow.tolist() == [False]
+    result = _profile_actions(
+        update.next_state, after, jnp.asarray([[0]]),
+        jnp.asarray([[True]]), machine.topology,
+    )
+    assert result.result.follows.tolist() == [[True]]
+    assert result.result.capacity_overflow.tolist() == [[False]]
+
+    # Bob retains the true identity and its Trash consequence, but neither
+    # the obsolete display meanings nor their stored records survive.
+    red = result.evidence.card_note_masks[0, 1, 0]
+    yellow = result.evidence.card_note_masks[0, 2, 0]
+    assert int(red[int(hsm_types.CardNoteKind.GROUNDED)]) == 1
+    assert int(red[int(hsm_types.CardNoteKind.TRASH)]) == 1
+    for kind in (hsm_types.CardNoteKind.PLAY, hsm_types.CardNoteKind.GOOD_TOUCH):
+        assert int(red[int(kind)]) == 0
+        assert int(yellow[int(kind)]) == 32
+    next_state = update.next_state
+    assert not bool(jnp.any(next_state.route_focus_card_id == red_card))
+    assert not bool(jnp.any(next_state.good_touch_card_id == red_card))
+
+    # Cathy's independent useful promise remains stored for every observer.
+    route = next_state.route_focus_card_id == yellow_card
+    promise = next_state.good_touch_card_id == yellow_card
+    assert next_state.route_identity_mask[route].tolist() == [32]
+    assert next_state.route_variant_bits[route].tolist() == [7]
+    assert next_state.good_touch_identity_mask[promise].tolist() == [32]
+    assert next_state.good_touch_variant_bits[promise].tolist() == [7]
 
 
 @pytest.mark.jax

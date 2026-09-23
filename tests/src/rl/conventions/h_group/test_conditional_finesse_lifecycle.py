@@ -15,6 +15,77 @@ from tests.src.rl.conventions.h_group import semantic_test_fixtures
 from tests.src.rl.conventions.h_group import test_finesse_connections
 
 
+def _conditional_window_with_yellow_candidate():
+    """Arrange a response window whose middle candidate receives a yellow clue.
+
+    Returns:
+        The five-player HSM, complete authority boundary, and initial state.
+    """
+    # Emily's actual R1 permits the original red clue's direct interpretation.
+    # Bob and Donald hold the two other R1 copies around Cathy's hidden Y1.
+    hands = {
+        0: (6, 11, 16, 21),
+        1: (7, 12, 17, 0),
+        2: (8, 13, 18, 5),
+        3: (9, 14, 19, 0),
+        4: (0, 22, 23, 24),
+    }
+    authority = semantic_test_fixtures.authority_boundary(
+        5, hands, fireworks=(0, 0, 0, 0, 0)
+    )
+    authority = test_finesse_connections.complete_deck(authority, hands)
+    machine = h_group.HSM(game_topology.Topology.standard(5))
+    return machine, authority, machine.initialize(authority)
+
+
+@pytest.mark.jax
+def test_conditional_wait_skips_a_candidate_removed_by_a_later_clue():
+    """Resolve Emily's R1 after the remaining original responders wait."""
+    # Alice's red clue creates a possible R2 connection. Bob's yellow clue
+    # rules Cathy's middle candidate out while leaving Donald's position intact.
+    machine, authority, state = _conditional_window_with_yellow_candidate()
+    focus = state.hand_card_ids[0, 4, 0]
+    donald_card = state.hand_card_ids[0, 3, 3]
+    for action in (23, 9):
+        authority, update = semantic_test_fixtures.selected_turn(
+            state, authority, action, num_players=5
+        )
+        assert update.capacity_overflow.tolist() == [False]
+        state = update.next_state
+    delayed = (
+        (state.route_focus_card_id == focus)
+        & ((state.route_variant_bits & 16) != 0)
+        & ((state.route_identity_mask & 2) != 0)
+    )
+    assert bool(jnp.any(
+        delayed & (state.route_candidate_card_ids[:, :, 0, 1] == -1)
+        & (state.route_candidate_card_ids[:, :, 0, 2] == donald_card)
+    ))
+
+    # Cathy and Donald give unrelated legal clues. Donald's missed response
+    # must resolve the old connection despite the empty position before him.
+    for action in (19, 17):
+        authority, update = semantic_test_fixtures.selected_turn(
+            state, authority, action, num_players=5
+        )
+        assert update.capacity_overflow.tolist() == [False]
+        state = update.next_state
+    emily = test_finesse_connections.profile_actions(
+        state, authority, jnp.asarray([[4]]), jnp.asarray([[True]]), machine.topology
+    )
+    assert emily.result.capacity_overflow.tolist() == [[False]]
+    assert emily.result.follows.tolist() == [[True]]
+    assert int(emily.evidence.card_note_masks[
+        0, 4, 0, int(hsm_types.CardNoteKind.PLAY)
+    ]) == 1
+    assert int(jnp.bitwise_or.reduce(emily.evidence.ready_masks[0, 4, 0])) == 1
+    conditions = emily.evidence.conditional_finesses
+    assert not bool(jnp.any(
+        (conditions.card_ids == focus)
+        & (conditions.blocker_card_ids == donald_card)
+    ))
+
+
 def _established_alternative_after_wait():
     """Retain recipient alternatives after an earlier responder has waited.
 

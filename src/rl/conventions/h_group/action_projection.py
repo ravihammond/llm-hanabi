@@ -636,6 +636,7 @@ def prepare_action_clues(
         topology,
         context,
         recipient_grounding.interpretation_pre(pre, recipient, masks),
+        grounding,
     )
     value = rule_hierarchy.all_actor_variants(
         early_game_semantics.minimum_clue_value(pre, analysis), pre, shape

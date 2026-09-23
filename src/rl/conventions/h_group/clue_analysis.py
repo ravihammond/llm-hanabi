@@ -23,6 +23,7 @@ from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import play_semantics
+from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import save_semantics
 
@@ -391,6 +392,7 @@ def _clue_capacity_available(
     plan: connection_semantics.ConnectionPlan,
     good_touch: good_touch_semantics.GoodTouchProjection,
     save: save_semantics.SaveProjection,
+    grounding: hsm_types.GroundingContext,
 ) -> jax.Array:
     """Check whether the proposed clue records fit in storage.
 
@@ -405,6 +407,7 @@ def _clue_capacity_available(
         plan: Compact connections used to count distinct new Routes.
         good_touch: Selected-clue evidence used to count newly useful touches.
         save: Five, Two, and Critical Save support for these rows.
+        grounding: Original shared records used to account for reclaimed slots.
 
     Returns:
         Boolean [N] requiring enough slots for one direct Route when applicable,
@@ -422,7 +425,10 @@ def _clue_capacity_available(
         + save_slots
     )
     required_facts = _good_touch_fact_count(view, pre, good_touch)
-    return (required_slots <= view.route_slots_available) & (
+    routes_fit = prospective_groups.replacement_capacity(
+        pre, grounding, direct, plan, save, required_slots <= view.route_slots_available
+    )
+    return routes_fit & (
         required_facts <= view.good_touch_slots_available
     )
 
@@ -520,6 +526,7 @@ def analyze_clue(
     topology: game_topology.Topology,
     context: good_touch_semantics.GoodTouchContext,
     recipient_pre: hsm_types.PreAction,
+    grounding: hsm_types.GroundingContext,
 ) -> ClueAnalysis:
     """Calculate the meanings and storage needs of a clue.
 
@@ -535,6 +542,7 @@ def analyze_clue(
         topology: Static player order and action geometry matching view.
         context: Good Touch and copy-availability context prepared from view.
         recipient_pre: Prepared complete recipient view of the selected clue.
+        grounding: Original shared records and candidate matching coordinates.
 
     Returns:
         ClueAnalysis with N rows, including supported focus identities, Routes,
@@ -563,16 +571,11 @@ def analyze_clue(
         sibling_pre,
     )
     side_override = _side_bad_save_override(
-        pre,
-        sibling_pre,
-        exact_focus,
-        save,
-        sibling_save,
-        good_touch,
-        sibling_good_touch,
+        pre, sibling_pre, exact_focus, save, sibling_save,
+        good_touch, sibling_good_touch,
     )
     capacity_ok = _clue_capacity_available(
-        view, pre, direct, plan, good_touch, save
+        view, pre, direct, plan, good_touch, save, grounding
     ) & ~context.capacity_overflow
     return ClueAnalysis(
         direct_play_lanes=direct,

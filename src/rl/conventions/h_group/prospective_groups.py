@@ -8,12 +8,93 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import clue_routes
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import route_replacement
+from rl.conventions.h_group import route_store
 from rl.conventions.h_group import semantic_queries
+
+
+def _replacement_fits(pre, grounding, meanings, available, row):
+    """Count a tight clue's current records using the committed insertion policy.
+
+    Args:
+        pre: Flattened candidate facts identifying the focus and active rows.
+        grounding: Original shared route bank and candidate coordinates.
+        meanings: Direct, connected, and Save alternatives for these candidates.
+        available: Globally unused route slots for each candidate.
+        row: Candidate and observer coordinate being checked.
+
+    Returns:
+        Whether this observer's net additional records fit the available space.
+    """
+    # Inspect one observer bank; never replicate storage across the catalogue.
+    game, variant = grounding.query_coordinates[row]
+    bank = grouped_grounding._frame_bank(grounding.program.state, game, variant)
+    original_count = jnp.sum(bank.route_variant_bits != 0)
+    working = route_store.extend_routes(bank, hsm_types.MAX_CONNECTION_LANES + 4)
+    incoming = jax.tree.map(lambda value: value[row][None], meanings)
+    all_identities = jnp.full((1,), (1 << hsm_types.NUM_IDENTITIES) - 1, jnp.uint32)
+    working = clue_routes.insert_group(
+        working, pre.focus_card_id[row][None], incoming,
+        jnp.ones((1,), jnp.bool_), jnp.ones((1,), jnp.uint32),
+        all_identities, all_identities, route_store.available_group_id(bank),
+    )
+    additional = jnp.sum(working.route_variant_bits != 0) - original_count
+    return ~working.capacity_overflow[0] & (additional <= available[row])
+
+
+def replacement_capacity(pre, grounding, direct, plan, save, ordinary):
+    """Check replacement storage when a clue may reclaim or split old records.
+
+    Args:
+        pre: Candidate facts identifying the focus and active rows.
+        grounding: Original shared route bank and candidate coordinates.
+        direct: Proposed immediate Play identities.
+        plan: Proposed complete connection prescriptions.
+        save: Proposed protective meanings.
+        ordinary: Existing free-slot admission result for each candidate.
+
+    Returns:
+        Admission flags accounting for replacement and equivalent-group reuse.
+    """
+    # Query a small card lookup instead of expanding records across the catalogue.
+    if grounding.program is None:
+        return ordinary
+    splits = route_replacement.candidate_split_memberships(grounding.program.state)
+    game, variant = grounding.query_coordinates.T
+    focus = jnp.clip(pre.focus_card_id, 0, hsm_types.MAX_CARDS - 1)
+    observer_bit = jnp.left_shift(jnp.uint32(1), variant.astype(jnp.uint32))
+    may_split = (splits[game, focus] & observer_bit) != 0
+    needed = (~ordinary | may_split) & pre.active & (pre.action_kind >= 2)
+    meanings = clue_routes.FocusMeanings(direct, plan, save)
+
+    def inspect(row):
+        """Inspect only a candidate that needs to reclaim existing records.
+
+        Args:
+            row: Flattened candidate and observer coordinate.
+
+        Returns:
+            This candidate's capacity result without mutating persistent state.
+        """
+        # Both paths return a Boolean; the temporary bank never escapes.
+        return jax.lax.cond(
+            needed[row],
+            lambda: _replacement_fits(
+                pre, grounding, meanings, pre.view.route_slots_available, row
+            ),
+            lambda: ordinary[row],
+        )
+
+    return jax.lax.cond(
+        jnp.any(needed), lambda: jax.lax.map(inspect, jnp.arange(ordinary.size)),
+        lambda: ordinary,
+    )
 
 
 def _write_touches(bank, cards, masks):

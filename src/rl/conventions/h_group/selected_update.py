@@ -24,7 +24,10 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
+from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
+from rl.conventions.h_group import route_support
+from rl.conventions.h_group import trash_semantics
 
 if TYPE_CHECKING:
     from rl.conventions.h_group import semantic_model
@@ -220,6 +223,25 @@ def _apply_clue_group(
     )
 
 
+def _insert_allocated_groups(state, ordered, candidate_count, apply):
+    """Insert allocated meanings before returning to the persistent row limit.
+
+    Args:
+        state: Prepared state with allocated observer memberships.
+        ordered: Sorted nonempty membership coordinates followed by sentinels.
+        candidate_count: Sentinel identifying unused membership coordinates.
+        apply: Function inserting one allocated group's accepted meanings.
+
+    Returns:
+        Original-width state, with overflow if the complete result cannot fit.
+    """
+    # Shared rows can be freed only after their last observer is updated.
+    working = route_store.extend_routes(state, hsm_types.MAX_CONNECTION_LANES + 4)
+    allocated_count = jnp.max(jnp.sum(ordered < candidate_count, axis=1))
+    updated = jax.lax.fori_loop(0, allocated_count, apply, working)
+    return route_store.fit_routes(updated, state.route_variant_bits.shape[1])
+
+
 def _apply_following_views(
     state: hsm_types.HSMState,
     work: semantic_model.ClassificationWork,
@@ -290,15 +312,52 @@ def _apply_following_views(
         ordered=ordered,
         clue_group_id=route_store.available_group_id(prepared),
     )
-    # Sorted empty entries cannot insert facts, so stop after the last real one.
-    allocated_count = jnp.max(jnp.sum(ordered < candidate_count, axis=1))
-    return jax.lax.fori_loop(0, allocated_count, apply, prepared)
+    return _insert_allocated_groups(prepared, ordered, candidate_count, apply)
+
+
+def _advance_public_registry(state, transition, actor):
+    """Advance public facts and retire disproved positive meanings.
+
+    Args:
+        state: Semantic state or its lifecycle-only rollback boundary.
+        transition: Accepted public event and resulting literal hand knowledge.
+        actor: Acting seats shaped [B].
+
+    Returns:
+        State with current stable cards and only publicly useful relationships.
+    """
+    # Both successful updates and rollbacks retain the same real card movement.
+    advanced = observer_state.advance_variant_hands(
+        state,
+        actor=actor,
+        removed_slot=transition.removed_slot,
+        drew=transition.drawn_card_id >= 0,
+        accepted=transition.accepted,
+    ).replace(hand_card_ids=transition.next_hand_card_ids)
+    advanced = observer_state.restrict_variant_guards(
+        advanced, transition.owner_identity_masks
+    )
+    # Keep literal Trash identities in guards, but remove obsolete useful claims.
+    unreachable = trash_semantics.unreachable_identity_mask(
+        transition.public_fireworks, transition.public_discards
+    )
+    useful = transition.owner_identity_masks & ~unreachable[:, None, None]
+    fact_masks = route_state.gather_card_values(
+        advanced.hand_card_ids, useful, advanced.good_touch_card_id
+    )
+    advanced = observer_state.retain_good_touch_identities(
+        advanced, fact_masks
+    )
+    return relationship_lifecycle.retract_impossible_routes(
+        advanced, useful
+    )
 
 
 def advance_selected_registry(
     machine: semantic_model.HSM,
     state: hsm_types.HSMState,
     semantic: hsm_types.HSMState,
+    lifecycle: hsm_types.HSMState,
     transition: object,
     actor: jax.Array,
     selected_legal: jax.Array,
@@ -316,6 +375,7 @@ def advance_selected_registry(
         machine: HSM supplying static topology and Route capacity for resets.
         state: Original pre-transition state, retained for illegal selections.
         semantic: State after selected semantic and public lifecycle updates.
+        lifecycle: Public lifecycle state before accepting new clue meanings.
         transition: Public transition with next hand IDs and owner knowledge.
         actor: Acting seats shaped [B].
         selected_legal: Boolean [B] flags accepting the advanced state.
@@ -329,21 +389,24 @@ def advance_selected_registry(
         Illegal lanes keep state; reset lanes override either outcome with a
         fresh initialize_state projection from authority_after.
     """
-    # Update stable card locations only for accepted public actions.
-    advanced = observer_state.advance_variant_hands(
-        semantic,
-        actor=actor,
-        removed_slot=transition.removed_slot,
-        drew=transition.drawn_card_id >= 0,
-        accepted=transition.accepted,
-    ).replace(hand_card_ids=transition.next_hand_card_ids)
-    advanced = observer_state.restrict_variant_guards(
-        advanced, transition.owner_identity_masks
+    # Check complete support only after the real public boundary is available.
+    advanced = _advance_public_registry(semantic, transition, actor)
+    prepared = authority.prepare_action_boundary(
+        advanced, authority_after, jnp.zeros((actor.shape[0], 1), jnp.int32),
+        machine.topology,
     )
-    advanced = observer_state.clear_good_touch_cards(
-        advanced, transition.removed_card_id
+    advanced = route_support.retain_supported_routes(advanced, prepared)
+    failed = advanced.capacity_overflow & ~semantic.capacity_overflow
+    overflow = advanced.capacity_overflow
+    # A new traversal failure rolls back the whole clue, retaining public facts.
+    rollback = jax.lax.cond(
+        jnp.any(failed),
+        lambda: _advance_public_registry(lifecycle, transition, actor),
+        lambda: advanced,
     )
-    advanced = relationship_lifecycle.retract_impossible_routes(advanced)
+    advanced = batching.select_lanes(failed, rollback, advanced).replace(
+        capacity_overflow=overflow
+    )
     advanced = observer_state.merge_variants(
         advanced, hsm_types.MAX_OBSERVER_VARIANTS
     )

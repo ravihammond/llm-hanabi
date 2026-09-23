@@ -589,7 +589,9 @@ def _advance_variant_routes(
     return _finish_variant_routes(changed, route_bits, transition)
 
 
-def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
+def _remaining_candidate_exists(
+    state: hsm_types.HSMState, owner_masks: jax.Array | None = None,
+) -> jax.Array:
     """Check whether each required step still has an available card.
 
     Look up the current owner of every stored candidate card. Keep candidates at
@@ -600,6 +602,7 @@ def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
     Args:
         state: Batched state containing current hand IDs, candidate lists,
             prerequisite owners, and retained candidate indices.
+        owner_masks: Optional public literal identity masks for current hands.
 
     Returns:
         Boolean [B, R, K] flags indicating at least one nonnegative candidate
@@ -625,27 +628,34 @@ def _remaining_candidate_exists(state: hsm_types.HSMState) -> jax.Array:
     retained = candidate < state.route_candidate_counts[..., None]
     # A pending response keeps its original live cards without naming an owner.
     valid = (cards >= 0) & owner_matches & not_tried & retained
+    if owner_masks is not None:
+        # A later clue can rule out the supplier without moving its card.
+        literal = route_state.gather_card_values(state.hand_card_ids, owner_masks, cards)
+        valid &= (literal & state.route_prerequisite_identity_masks[..., None]) != 0
     return jnp.any(valid, axis=3)
 
 
 def retract_impossible_routes(
     state: hsm_types.HSMState,
+    owner_masks: jax.Array | None = None,
 ) -> hsm_types.HSMState:
-    """Remove Routes whose focus or required cards are no longer held.
+    """Remove Routes disproved by card removal or public literal knowledge.
 
     Check whether each Route's focus card is still in a hand. For every
     unfinished required step, check whether an untried candidate is still held
-    by its owner. Clear an active Route if either its focus or a needed supplier
-    is missing.
+    by its owner and compatible with public clues. Clear an active Route if
+    either its focus or a needed supplier can no longer explain the connection.
 
     Args:
         state: Batched state with the hand registry already advanced after the
             public transition and existing Route cursors retained.
+        owner_masks: Optional public literal identity masks for current hands.
 
     Returns:
         A new state with each occupied Route cleared when its focus is absent
         or any unfinished stage has no untried candidate still held by its
-        prescribed owner. Other Routes and non-Route fields are retained.
+        prescribed owner with compatible literal knowledge. Surviving focus
+        identities retain only their literal possibilities.
     """
     # Retire relationships whose focus or required original cards are gone.
     owner, _ = route_state.card_owner_and_slot(state.hand_card_ids)
@@ -654,10 +664,17 @@ def retract_impossible_routes(
     )
     batch = jnp.arange(state.hand_card_ids.shape[0], dtype=jnp.int32)[:, None]
     focus_live = owner[batch, safe_focus] >= 0
+    if owner_masks is not None:
+        # Narrow only public identity facts; independent alternative roles survive.
+        literal = route_state.gather_card_values(
+            state.hand_card_ids, owner_masks, state.route_focus_card_id
+        )
+        state = state.replace(route_identity_mask=state.route_identity_mask & literal)
+        focus_live &= state.route_identity_mask != 0
     positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     remaining = (positions >= state.route_cursor[..., None]) & (
         positions < state.route_prerequisite_count[..., None]
     )
-    missing = jnp.any(remaining & ~_remaining_candidate_exists(state), axis=2)
+    missing = jnp.any(remaining & ~_remaining_candidate_exists(state, owner_masks), axis=2)
     impossible = (state.route_variant_bits != 0) & (~focus_live | missing)
     return route_store.clear_route_rows(state, impossible)

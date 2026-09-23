@@ -421,11 +421,15 @@ def advance_waiting(
         variant_active: Usable observer variants [B, V].
 
     Returns:
-        State with ordinary waiting advanced within each observer's own rows.
+        State with waiting advanced across removed candidates while preserving
+        each observer's original candidate order.
     """
+    # Later clues can remove candidates without changing the remaining order.
     cards, _, retained, pending = current_window(state)
     positions = jnp.arange(cards.shape[-1], dtype=jnp.int8)
-    first = jnp.min(jnp.where(retained, positions, cards.shape[-1]), axis=-1)
+    first = jnp.min(
+        jnp.where(retained & (cards >= 0), positions, cards.shape[-1]), axis=-1
+    )
     candidate = jnp.take_along_axis(
         cards, jnp.minimum(first, cards.shape[-1] - 1)[..., None], axis=-1
     )[..., 0]
@@ -443,13 +447,14 @@ def advance_waiting(
     )
     waiting = membership & variant_active[..., None] & ~required
     advance = jnp.any(waiting, axis=1) & pending & accepted[:, None]
+    advance &= first < cards.shape[-1]
     advance &= (candidate >= 0) & (candidate_owner == actor[:, None])
     stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     update = advance[..., None] & (stages == state.route_cursor[..., None])
     return state.replace(
         route_candidate_indices=jnp.where(
             update,
-            state.route_candidate_indices + 1,
+            first[..., None] + 1,
             state.route_candidate_indices,
         ).astype(jnp.int8)
     )
