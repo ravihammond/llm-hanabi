@@ -46,7 +46,7 @@ def _observer_support(state, prepared, game, variant):
     """
     # A role can remain valid in another owner's model even when its own
     # owner's displayed notes omit it. Keep every complete explanation.
-    bank = grouped_grounding._frame_bank(state, game, variant)
+    bank = grouped_grounding.select_query_bank(state, game, variant)
     outer = state.variant_outer[game, variant]
     forced = _dependent_groups(bank)
     empty = (

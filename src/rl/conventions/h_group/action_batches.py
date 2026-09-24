@@ -136,6 +136,44 @@ def _merge_work(work, views, shape, context):
     )
 
 
+def _map_legal_candidates(classify_candidate, candidates):
+    """Classify enabled columns while retaining inactive public result slots.
+
+    Args:
+        classify_candidate: Shared classifier returning packed action-local work.
+        candidates: Action-major decoded facts, canonical IDs, and legality.
+
+    Returns:
+        Stacked packed work in the requested order, including disabled columns.
+    """
+    # Obtain the ordinary result shape without executing a second clue proof.
+    template = jax.eval_shape(
+        classify_candidate, jax.tree.map(lambda value: value[0], candidates)
+    )
+    disabled = jax.tree.map(
+        lambda value: jnp.zeros(value.shape, value.dtype), template
+    )
+
+    def inspect(candidate):
+        """Skip columns whose games are all excluded from public action evidence.
+
+        Args:
+            candidate: Decoded facts, canonical IDs, and legality for one column.
+
+        Returns:
+            Packed local work with inactive rows for wholly disabled columns.
+        """
+        # Inactive action rows contribute no facts. The merge restores shared
+        # boundary reports, and public projection supplies absent-card sentinels.
+        return jax.lax.cond(
+            jnp.any(candidate[2]),
+            lambda: classify_candidate(candidate),
+            lambda: disabled,
+        )
+
+    return jax.lax.map(inspect, candidates)
+
+
 def classify_actions(
     classify: Callable[..., semantic_model.ClassificationWork],
     views: hsm_types.SafeProjection,
@@ -174,7 +212,7 @@ def classify_actions(
             actor_only=actor_only,
         )
 
-    def inspect(candidate):
+    def classify_candidate(candidate):
         """Classify one action per game against the unchanged shared boundary.
 
         Args:
@@ -185,14 +223,8 @@ def classify_actions(
         """
         # Restore the column expected by the same selected-action classifier.
         facts, ids, legal = jax.tree.map(lambda value: value[:, None], candidate)
-        # Keep derived boundary intermediates within this candidate's lifetime.
-        # Include the changing action so the barrier itself cannot be hoisted;
-        # retaining every derived array defeats the bounded action schedule.
-        candidate_views, candidate_context, facts, ids, legal = (
-            jax.lax.optimization_barrier((views, context, facts, ids, legal))
-        )
         work = classify(
-            candidate_views, facts, ids, legal, topology, candidate_context,
+            views, facts, ids, legal, topology, context,
             actor_only=actor_only,
         )
         # Both references describe the unchanged boundary. Restore them after
@@ -208,6 +240,6 @@ def classify_actions(
     candidates = jax.tree.map(
         lambda value: jnp.moveaxis(value, 1, 0), (actions, action_ids, legal_mask)
     )
-    work = jax.lax.map(inspect, candidates)
+    work = _map_legal_candidates(classify_candidate, candidates)
     shape = action_ids.shape + (views.variant_active.shape[1],)
     return _merge_work(work, views, shape, context)

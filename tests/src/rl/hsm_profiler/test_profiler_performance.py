@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,13 +17,17 @@ from rl.hsm_profiler.runtime import BoundaryRuntime
 
 
 @pytest.mark.jax
-def test_complete_seed_nine_rollout_meets_timing_and_state_gates(
-    tmp_path: Path,
+@pytest.mark.parametrize("seed", range(10))
+def test_complete_rollout_meets_performance_gates(
+    tmp_path: Path, seed: int,
 ) -> None:
-    """Measure every selected HSM turn in the complete five-player seed-9 game.
+    """Enforce all four hard gates for each complete five-player seed 0 through 9.
+
+    Run these cases sequentially without concurrent heavy workloads.
 
     Args:
         tmp_path: Temporary destination for the CLI's timing report.
+        seed: Game seed measured independently in a fresh CLI process.
     """
     # The installed command owns compiler setup and the complete saved history.
     output = tmp_path / "timing.json"
@@ -34,28 +39,37 @@ def test_complete_seed_nine_rollout_meets_timing_and_state_gates(
             "--num-games",
             "1",
             "--seed",
-            "9",
+            str(seed),
             "--json-output",
             str(output),
         ],
         capture_output=True,
         text=True,
         check=False,
+        # Keep caching enabled; an empty cache requires a real cold compilation.
+        env={
+            **os.environ,
+            "JAX_ENABLE_COMPILATION_CACHE": "true",
+            "JAX_COMPILATION_CACHE_DIR": str(tmp_path / "compilation-cache"),
+        },
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     result = json.loads(output.read_text())["result"]
 
-    # Require all real calls, so a short prefix cannot satisfy the mean gate.
+    # Require all real calls, so a short prefix cannot hide a slow turn.
     turns = result["timed_turns"]
     assert result["hsm_enabled"] is True
-    assert result["game_seeds"] == [9]
-    assert len(turns) == result["hsm_call_count"] == 54
+    assert result["game_seeds"] == [seed]
+    assert len(turns) == result["hsm_call_count"] > 0
     assert "terminal: yes" in completed.stdout
-    assert result["games"][0]["action_count"] == 54
-    mean_seconds = sum(turn["duration_seconds"] for turn in turns) / len(turns)
-    assert mean_seconds < 0.030
+    assert result["games"][0]["action_count"] == len(turns)
+    if seed == 9:
+        assert len(turns) == 54
+    maximum_seconds = max(turn["duration_seconds"] for turn in turns)
+    assert maximum_seconds < 0.030, maximum_seconds
     assert result["capacity_overflow_count"] == 0
     assert result["hsm_state_bytes_per_game"] < 6_000
+    assert result["compilation_seconds"] < 25.0, result["compilation_seconds"]
 
     # Require the executable's measured allocation rather than assuming a bound.
     temporary = re.search(
@@ -63,7 +77,7 @@ def test_complete_seed_nine_rollout_meets_timing_and_state_gates(
         completed.stdout,
     )
     assert temporary is not None
-    assert int(temporary.group(1).replace(",", "")) < 700_000
+    assert int(temporary.group(1).replace(",", "")) < 600_000
 
 
 def _boundary_report() -> report_lib.BoundaryReport:

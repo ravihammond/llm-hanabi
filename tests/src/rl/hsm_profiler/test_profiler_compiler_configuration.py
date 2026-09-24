@@ -13,6 +13,9 @@ from rl.hsm_profiler import compiler_configuration
 from rl.hsm_profiler.configuration import parse_args
 
 _DEFAULT_PASS = "--xla_disable_hlo_passes=while-loop-invariant-code-motion"
+_DEFAULT_SPLIT = "--xla_cpu_parallel_codegen_split_count=2"
+_DEFAULT_BACKEND = "--xla_backend_extra_options=--enable-misched=false"
+_DEFAULT_FLAGS = f"{_DEFAULT_PASS} {_DEFAULT_SPLIT} {_DEFAULT_BACKEND}"
 
 
 @pytest.mark.parametrize("existing", (None, "", "--xla_cpu_enable_fast_math=false"))
@@ -30,7 +33,7 @@ def test_default_preserves_flags_and_is_idempotent(monkeypatch, existing):
         monkeypatch.setenv("XLA_FLAGS", existing)
     compiler_configuration.configure_compiler()
     configured = os.environ["XLA_FLAGS"]
-    assert configured == (f"{existing} {_DEFAULT_PASS}" if existing else _DEFAULT_PASS)
+    assert configured == (f"{existing} {_DEFAULT_FLAGS}" if existing else _DEFAULT_FLAGS)
     compiler_configuration.configure_compiler()
     assert os.environ["XLA_FLAGS"] == configured
 
@@ -61,18 +64,65 @@ def test_explicit_pass_selection_is_preserved(monkeypatch, explicit):
     assert os.environ["XLA_FLAGS"] == original
 
 
-def test_pass_name_inside_an_unrelated_value_does_not_override(monkeypatch):
+@pytest.mark.parametrize(
+    "name",
+    (
+        "--xla_disable_hlo_passes",
+        "--xla_cpu_parallel_codegen_split_count",
+        "--xla_backend_extra_options",
+    ),
+)
+def test_flag_name_inside_an_unrelated_value_does_not_override(monkeypatch, name):
     """Recognize whole flag names while retaining quoted unrelated values.
 
     Args:
         monkeypatch: Isolated process-environment changes for this test.
+        name: Compiler flag name appearing only inside a quoted diagnostic path.
     """
     # A diagnostic path containing a pass-flag name is still just a path.
-    existing = '--xla_dump_to="/tmp/--xla_disable_hlo_passes=trace output"'
+    existing = f'--xla_dump_to="/tmp/{name}=trace output"'
     monkeypatch.setenv("XLA_FLAGS", existing)
     compiler_configuration.configure_compiler()
-    assert os.environ["XLA_FLAGS"] == f"{existing} {_DEFAULT_PASS}"
+    assert os.environ["XLA_FLAGS"] == f"{existing} {_DEFAULT_FLAGS}"
     assert shlex.split(os.environ["XLA_FLAGS"])[0].endswith("trace output")
+
+
+@pytest.mark.parametrize(
+    "name, value, missing",
+    (
+        (
+            "--xla_cpu_parallel_codegen_split_count", "7",
+            f"{_DEFAULT_PASS} {_DEFAULT_BACKEND}",
+        ),
+        (
+            "--xla_backend_extra_options", "--enable-misched=true",
+            f"{_DEFAULT_PASS} {_DEFAULT_SPLIT}",
+        ),
+    ),
+)
+@pytest.mark.parametrize("form", ("equals", "space", "empty"))
+def test_explicit_compiler_setting_preserves_value_and_adds_missing_defaults(
+    monkeypatch, name, value, missing, form
+):
+    """Retain each compiler override while applying unrelated missing defaults.
+
+    Args:
+        monkeypatch: Isolated compiler environment for this test.
+        name: Explicit split-count or complete backend-options flag name.
+        value: User-owned value, including an entire backend option map.
+        missing: Other defaults expected to accompany this user-owned flag.
+        form: Equals, space-separated, or explicitly empty value syntax.
+    """
+    # Preserve the complete inherited text rather than reconstructing its tokens.
+    suffix = {"equals": f"={value}", "space": f" {value}", "empty": "="}[form]
+    original = f'--xla_dump_to="/tmp/profiler compile" {name}{suffix} '
+    monkeypatch.setenv("XLA_FLAGS", original)
+    compiler_configuration.configure_compiler()
+    assert os.environ["XLA_FLAGS"] == f"{original} {missing}"
+
+    # Repeated startup sees the installed pass policy and preserves every flag.
+    compiler_configuration.configure_compiler()
+    assert os.environ["XLA_FLAGS"] == f"{original} {missing}"
 
 
 @pytest.mark.parametrize("mode", ("timing", "inspection", "serve", "capture"))
@@ -117,22 +167,58 @@ def test_each_computation_branch_configures_before_loading_work(monkeypatch, mod
     )
     monkeypatch.setattr("rl.hsm_profiler.command.run", workload)
     assert command.main([]) == 19
-    assert observed == [_DEFAULT_PASS]
+    assert observed == [_DEFAULT_FLAGS]
 
 
 @pytest.fixture(autouse=True)
-def _restore_cache_directory(monkeypatch):
-    """Restore the inherited cache setting even when configuration creates it.
+def _restore_configuration_environment(monkeypatch):
+    """Restore inherited settings even when configuration creates defaults.
 
     Args:
         monkeypatch: Test-local environment restoration.
     """
-    # Register an undo entry even when this process initially has no cache setting.
-    name = "JAX_COMPILATION_CACHE_DIR"
-    original = os.environ.get(name)
-    monkeypatch.setenv(name, original if original is not None else "")
-    if original is None:
-        monkeypatch.delenv(name)
+    # Every test owns its mutations, including defaults created by the function itself.
+    for name in ("JAX_COMPILATION_CACHE_DIR", "XLA_FLAGS", "PJRT_NPROC", "NPROC"):
+        original = os.environ.get(name)
+        monkeypatch.setenv(name, original if original is not None else "")
+        if original is None:
+            monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize(
+    "existing, expected",
+    (
+        ({}, {"PJRT_NPROC": "1"}),
+        ({"PJRT_NPROC": "3"}, {"PJRT_NPROC": "3"}),
+        ({"NPROC": "5"}, {"NPROC": "5"}),
+        ({"PJRT_NPROC": "3", "NPROC": "5"}, {"PJRT_NPROC": "3", "NPROC": "5"}),
+        ({"PJRT_NPROC": ""}, {"PJRT_NPROC": ""}),
+        ({"NPROC": ""}, {"NPROC": ""}),
+    ),
+)
+def test_cpu_worker_default_preserves_explicit_settings(monkeypatch, existing, expected):
+    """Default CPU workers once while preserving either inherited override.
+
+    Args:
+        monkeypatch: Isolated process-environment changes for this test.
+        existing: Explicit thread settings, including intentionally empty values.
+        expected: Complete worker environment after repeated configuration.
+    """
+    # An explicit compiler pass returns early but must not suppress worker defaults.
+    names = ("PJRT_NPROC", "NPROC")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in existing.items():
+        monkeypatch.setenv(name, value)
+    passes = "--xla_enable_hlo_passes_only=algsimp"
+    monkeypatch.setenv("XLA_FLAGS", passes)
+
+    # User worker settings remain byte-for-byte intact on every startup call.
+    compiler_configuration.configure_compiler()
+    assert {name: os.environ[name] for name in names if name in os.environ} == expected
+    compiler_configuration.configure_compiler()
+    assert {name: os.environ[name] for name in names if name in os.environ} == expected
+    assert os.environ["XLA_FLAGS"] == passes
 
 
 @pytest.mark.parametrize("location", ("xdg", "home", "empty_xdg"))

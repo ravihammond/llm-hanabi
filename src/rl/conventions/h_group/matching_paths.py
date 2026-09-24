@@ -9,7 +9,7 @@ space, checking physical and useful-copy limits at every replacement. Apply the
 chosen changes and update both copy-count arrays.
 
 Handle one set of N card positions, which must fit in a uint32 card mask, and 25
-identity counts. Use JAX loops with fixed bounds and return new arrays. Keep the
+identity counts. Use bounded JAX loops and return new arrays. Keep the
 input assignment and counts when a search is disabled.
 """
 
@@ -202,9 +202,34 @@ def _find_augmenting_path(
     neighbors, free = _search_tables(problem, matching, loads, promise_loads, card_bits)
     expand = functools.partial(_expand_frontier, neighbors, free, card_bits, active)
 
-    _, _, endpoint, end_depth, layers, found = lax.fori_loop(
-        0, card_count, expand, initial
-    )
+    def searching(carry):
+        """Continue while an unvisited layer can still find an assignment.
+
+        Args:
+            carry: Current depth and the six-element search state.
+
+        Returns:
+            Whether another bounded search layer can change the result.
+        """
+        # Finished searches have no remaining path entries to record.
+        depth, state = carry
+        return (depth < card_count) & (state[0] != 0) & ~state[-1]
+
+    def visit(carry):
+        """Record the next layer before testing whether the search is done.
+
+        Args:
+            carry: Current depth and the six-element search state.
+
+        Returns:
+            Next depth and the updated search state.
+        """
+        # Keep the original breadth-first order and endpoint selection.
+        depth, state = carry
+        return depth + 1, expand(depth, state)
+
+    _, result = lax.while_loop(searching, visit, (jnp.int32(0), initial))
+    _, _, endpoint, end_depth, layers, found = result
     return endpoint, end_depth, layers, found
 
 
@@ -405,9 +430,11 @@ def _apply_augmenting_path(
         found,
     )
 
+    # Only the discovered path changes assignments; the original tail is idle.
+    steps = jnp.minimum(card_count, jnp.where(found, end_depth + 1, 0))
     updated, _, _ = lax.fori_loop(
         0,
-        card_count,
+        steps,
         flip,
         (matching, endpoint, jnp.asarray(False)),
     )

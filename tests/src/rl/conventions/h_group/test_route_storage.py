@@ -13,6 +13,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import jaxmarl
+import numpy as np
 import pytest
 
 from rl.conventions import h_group
@@ -23,6 +24,40 @@ from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import relationship_lifecycle
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    "trailing_shape, dtype", [((), np.int8), ((4,), np.uint32), ((4, 5), np.bool_)]
+)
+@pytest.mark.parametrize(
+    "enabled", [(False, False, False), (True, False, True), (True, True, True)]
+)
+def test_write_slot_preserves_disabled_games_and_casts(trailing_shape, dtype, enabled):
+    """Match ordinary indexed writes across scalar and complete Route fields.
+
+    Args:
+        trailing_shape: Scalar, prerequisite, or candidate-card field dimensions.
+        dtype: Stored Route field type receiving cast replacement values.
+        enabled: Three independent game write flags.
+    """
+    # Exercise first, last, and interior slots with distinct existing values.
+    shape = (3, 70) + trailing_shape
+    stored = np.arange(np.prod(shape)).reshape(shape).astype(dtype)
+    slots = np.asarray([0, 69, 35], dtype=np.int32)
+    values = np.full((3,) + trailing_shape, 257, dtype=np.int32)
+    expected = stored.copy()
+    for game, active in enumerate(enabled):
+        if active:
+            expected[game, slots[game]] = values[game].astype(dtype)
+
+    # NumPy updates only enabled games; production must preserve every other byte.
+    actual = jax.jit(route_store._write_slot)(
+        jnp.asarray(stored), jnp.asarray(slots),
+        jnp.asarray(enabled), jnp.asarray(values)
+    )
+    np.testing.assert_array_equal(np.asarray(actual), expected)
+    assert actual.dtype == stored.dtype
 
 
 def _state() -> object:

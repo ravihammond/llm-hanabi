@@ -260,7 +260,10 @@ def _ordered_candidates(
     word = mask_reductions.union(jnp.where(present, bits, jnp.uint32(0)), axis=-1)
     positions, valid = mask_reductions.lowest_positions(word, hand_size)
     indices = order[positions]
-    cards = jnp.take_along_axis(hands.reshape(flat_shape), indices, axis=-1)
+    # Packed positions select original hand slots; padding selects the valid first slot.
+    cards = jnp.take_along_axis(
+        hands.reshape(flat_shape), indices, axis=-1, mode="clip"
+    )
     counts = jnp.minimum(jax.lax.population_count(word), hand_size).astype(jnp.int8)
     return jnp.where(valid, cards, -1).astype(jnp.int8), counts
 
@@ -397,8 +400,8 @@ def finesse_positions(
     slots = jnp.arange(hands.shape[2])
     position = jnp.max(jnp.where(valid & ~gotten, slots, -1), axis=-1)
     safe_position = jnp.clip(position, 0, hands.shape[2] - 1)[..., None]
-    cards = jnp.take_along_axis(hands, safe_position, axis=-1)[..., 0]
-    domains = jnp.take_along_axis(domains, safe_position, axis=-1)[..., 0]
+    cards = jnp.take_along_axis(hands, safe_position, axis=-1, mode="clip")[..., 0]
+    domains = jnp.take_along_axis(domains, safe_position, axis=-1, mode="clip")[..., 0]
     meanings = view.card_notes.masks[..., int(hsm_types.CardNoteKind.FINESSE)]
     blocked = jnp.any(valid & (meanings != 0), axis=-1)
     return cards, domains, (position >= 0) & ~blocked
@@ -424,8 +427,9 @@ def _ordered_finesse_positions(
     # Sort the original positions before any later draw can change the hands.
     order = jnp.argsort(jnp.where(eligible, distances, cards.shape[-1]), axis=-1)
     order = order[..., :hand_size]
-    ordered = jnp.take_along_axis(cards, order, axis=-1)
-    present = jnp.take_along_axis(eligible, order, axis=-1)
+    # Sorting returns valid original positions, including every inactive placeholder.
+    ordered = jnp.take_along_axis(cards, order, axis=-1, mode="clip")
+    present = jnp.take_along_axis(eligible, order, axis=-1, mode="clip")
     padding = [(0, 0)] * (cards.ndim - 1) + [(0, max(hand_size - cards.shape[-1], 0))]
     ordered = jnp.pad(ordered, padding, constant_values=-1)
     present = jnp.pad(present, padding, constant_values=False)
@@ -523,10 +527,13 @@ def _first_finesse_candidate(cards, qualifies):
     """
     # Unique-owner connections use this card; conditional ones keep the window.
     owner = jnp.argmax(qualifies, axis=-1)
+    # Argmax selects an in-range owner even when no candidate qualifies.
     expanded = jnp.broadcast_to(
         _expand_queries(cards, qualifies[..., 0]), qualifies.shape
     )
-    selected = jnp.take_along_axis(expanded, owner[..., None], axis=-1)[..., 0]
+    selected = jnp.take_along_axis(
+        expanded, owner[..., None], axis=-1, mode="clip"
+    )[..., 0]
     return owner, selected, expanded
 
 
@@ -594,13 +601,14 @@ def _established_dependencies(
         carrying retained Play evidence for the queried identity.
     """
     # Read each prerequisite from the proof prepared before supplier selection.
+    # Owners come from the bounded argmax in the shared prerequisite selection.
     proven = (_expand_queries(owner_masks, required_bits) & required_bits[..., None]) != 0
     eligible = (
         _expand_queries(card_masks, required_bits)
         & required_bits[..., None, None]
     ) != 0
     return (
-        jnp.take_along_axis(proven, owners[..., None], axis=-1)[..., 0],
+        jnp.take_along_axis(proven, owners[..., None], axis=-1, mode="clip")[..., 0],
         eligible,
     )
 
@@ -678,8 +686,13 @@ def _finesse_prerequisite(
     # Preserve the complete chain while locating its only unestablished rank.
     missing = finesse_stage_eligibility(needed, established) & ~established
     stage = jnp.argmax(missing, axis=-1)
-    required = jnp.take_along_axis(required_bits, stage[..., None], axis=-1)[..., 0]
-    clued_owners = jnp.take_along_axis(owner_count, stage[..., None], axis=-1)[..., 0]
+    # Argmax keeps the gathered stage valid when no prerequisite is missing.
+    required = jnp.take_along_axis(
+        required_bits, stage[..., None], axis=-1, mode="clip"
+    )[..., 0]
+    clued_owners = jnp.take_along_axis(
+        owner_count, stage[..., None], axis=-1, mode="clip"
+    )[..., 0]
     found, owner, cards, counts, conditional = _finesse_candidate(
         view, pre, required, target_players, clued_owners, topology,
         recipient_fallback,
@@ -787,11 +800,12 @@ def prerequisite_identities(
     """
     # Read the board to list only ranks below this focus.
     colors = focus_identity // 5
+    # Normalized focus identities keep every color within the five firework stacks.
     firework_shape = (
         (focus_identity.shape[0],) + (1,) * (focus_identity.ndim - 2) + (5,)
     )
     heights = jnp.take_along_axis(
-        view.public_fireworks.reshape(firework_shape), colors, axis=-1
+        view.public_fireworks.reshape(firework_shape), colors, axis=-1, mode="clip"
     )
     gap = focus_identity % 5 - heights
     position = jnp.arange(hsm_types.MAX_PREREQUISITES)
@@ -842,10 +856,11 @@ def connection_plan(
         pre, plan, required_bits[..., 0], identity_mask
     )
     all_found = jnp.all(~needed | plan.found, axis=-1)
+    # Identity lanes normalize absent entries to a valid identity before gathering.
     trash = jnp.take_along_axis(
         trash_semantics.trash_identity_membership(view, pre.focus_card_id),
         identity,
-        axis=1,
+        axis=1, mode="clip",
     )
     valid = (
         lane_supported
@@ -932,11 +947,11 @@ def _conditional_focus_masks(pre, plan, lower, identity_mask):
 def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
     """Mark every identity that has a valid connection plan.
 
-    Compare each valid plan's focus identity with the full list of card
+    Compare each valid plan's retained focus mask with the full list of card
     identities. Combine matching plans into one true-or-false flag per identity.
 
     Args:
-        plan: Connection plan with identity and valid shaped [T, L].
+        plan: Connection plan with identity_mask and valid shaped [T, L].
 
     Returns:
         Boolean supported-identity membership shaped [T, 25].
@@ -945,8 +960,7 @@ def expand_connection_lanes(plan: ConnectionPlan) -> jax.Array:
     return jnp.any(
         plan.valid[:, :, None]
         & (
-            plan.identity[:, :, None]
-            == hsm_types.IDENTITY_INDEX.astype(jnp.int8)[None, None]
+            (plan.identity_mask[:, :, None] & hsm_types.IDENTITY_BITS) != 0
         ),
         axis=1,
     )

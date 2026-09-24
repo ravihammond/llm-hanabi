@@ -1,5 +1,7 @@
 """Exercise displayed requested measurements through the real selected-rollout API."""
 
+import re
+
 import pytest
 
 from rl.hsm_profiler.configuration import parse_args
@@ -23,7 +25,9 @@ def test_rollout_displays_guard_metrics_without_changing_saved_measurements():
     assert "Persistent state memory:" not in text
     assert "Cold compilation time:" in text
     assert "Cold readiness time:" in text
-    assert "Temporary buffers memory: selected 650,952 bytes" in text
+    temporary = re.search(r"Temporary buffers memory: selected ([\d,]+) bytes", text)
+    assert temporary is not None
+    assert int(temporary.group(1).replace(",", "")) < 600_000
     assert "Arguments:" not in text and "generated code:" not in text
     assert "performance" not in result["result"]
     assert result["result"]["hsm_call_count"] == 54

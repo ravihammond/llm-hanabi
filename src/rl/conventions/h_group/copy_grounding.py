@@ -58,6 +58,32 @@ class GroundedDomains(NamedTuple):
     duplicate_identity_masks: jax.Array | None = None
 
 
+def literal_support_is_complete(domains, promised, minimums, valid, literal_masks):
+    """Prove that unchanged literal domains need no convention matching repair.
+
+    The query must retain its literal physical limits and nonnegative useful-copy
+    maxima. These are the existing convention-query bounds.
+
+    Args:
+        domains: Query identity masks on joint frame-card coordinates.
+        promised: Useful-copy flags on the same coordinates.
+        minimums: Required useful copies for each identity.
+        valid: Occupied positions in the original literal assignment frames.
+        literal_masks: Exact literal support with the same physical-copy bounds.
+
+    Returns:
+        Per-frame proof that ordinary support and its literal witness remain
+        valid. Callers must also require literal and visible-query feasibility.
+    """
+    # Every retained value already has a literal witness. With no hidden useful
+    # promises or minimums, retention keeps all assignments in that same witness.
+    same_domains = jnp.all(~valid | (domains == literal_masks), axis=-1)
+    return (
+        same_domains & ~jnp.any(valid & promised, axis=-1)
+        & jnp.all(minimums == 0, axis=-1)
+    )
+
+
 def public_copy_capacities(
     fireworks: jax.Array,
     discards: jax.Array,
@@ -149,96 +175,6 @@ def _positive_domains(
     return problem._replace(domains=domains)
 
 
-def _complete_matching(
-    problem: matching_paths.MatchingProblem,
-    initial: tuple[jax.Array, ...],
-    *,
-    project_duplicate_trash: bool = False,
-) -> GroundedDomains:
-    """Assign the remaining cards and return all supported identities.
-
-    Remove identities with no copies, then visit each card in order. For an
-    unassigned present card, look for room by rearranging assignments if needed;
-    mark failure when it cannot fit, then calculate the final supported masks.
-
-    Args:
-        problem: One MatchingProblem with N card positions and 25 identities.
-        initial: Tuple (matching, loads, promise_loads, feasible), with shapes
-            [N], [25], [25], and scalar. Seed assignments must satisfy lower
-            bounds.
-        project_duplicate_trash: Whether to derive duplicate masks; requires
-            zero-or-one maximum useful copies.
-
-    Returns:
-        GroundedDomains after at most one assignment attempt per card. A failed
-        required assignment attempt marks the frame infeasible. Empty frames
-        preserve the seed's feasibility and return empty card arrays.
-    """
-    # Fill missing assignments while preserving each successful earlier choice.
-    card_count = problem.domains.shape[0]
-    if card_count == 0:
-        return GroundedDomains(
-            problem.domains,
-            initial[-1],
-            jnp.zeros((0,), jnp.int8),
-            problem.domains if project_duplicate_trash else None,
-        )
-    problem = _positive_domains(problem)
-
-    def assign(
-        card: jax.Array, state: tuple[jax.Array, ...]
-    ) -> tuple[jax.Array, ...]:
-        """Try to assign the current present card if it has no identity.
-
-        Check whether the loop's card is present and still unassigned. Ask the
-        shared path search to fit it while respecting copy limits, and keep
-        failure recorded if a required assignment cannot be made.
-
-        Args:
-            card: Scalar card index visited in fixed order.
-            state: Tuple (matching, loads, promise_loads, feasible) for the
-                captured problem, with shapes [N], [25], [25], and scalar.
-
-        Returns:
-            The updated tuple, retaining failed feasibility and skipping absent
-            or already-matched cards.
-        """
-        # Try the next missing card without disturbing completed assignments.
-        current, loads, promise_loads, feasible = state
-        needed = problem.card_valid[card] & (current[card] < 0)
-        current, loads, promise_loads, found = matching_paths.augment_matching(
-            problem, current, loads, promise_loads, card, feasible & needed
-        )
-        return current, loads, promise_loads, feasible & (~needed | found)
-
-    assigned = lax.fori_loop(0, card_count, assign, initial)
-    return _project_matching(
-        problem, assigned, project_duplicate_trash=project_duplicate_trash
-    )
-
-
-def _minimum_seed(
-    problem: matching_paths.MatchingProblem,
-) -> tuple[jax.Array, ...]:
-    """Reserve required useful copies before assigning the remaining cards.
-
-    Args:
-        problem: One MatchingProblem with 1 <= N <= 25 card positions.
-
-    Returns:
-        Matching [N], physical and useful loads [25], and scalar feasibility.
-        Final support projection also checks demand exceeding the card count.
-    """
-    # Both fresh grounding and repair use the same demand representation.
-    demand_problem, identities = matching_minimums.demand_problem(problem)
-    demand = _complete_matching(
-        demand_problem, _empty_matching(problem.domains.shape[0])
-    )
-    return matching_minimums.restore_matching(
-        problem, identities, demand.matching, demand.feasible
-    )
-
-
 def _empty_matching(card_count: int) -> tuple[jax.Array, ...]:
     """Create unassigned cards and zero copy counts.
 
@@ -260,66 +196,6 @@ def _empty_matching(card_count: int) -> tuple[jax.Array, ...]:
         zero_loads,
         zero_loads,
         jnp.asarray(True),
-    )
-
-
-def _ground_frame(
-    domains: jax.Array,
-    card_valid: jax.Array,
-    capacities: jax.Array,
-    promised: jax.Array,
-    promise_capacities: jax.Array,
-    promise_minimums: jax.Array,
-    *,
-    seed_minimums: bool,
-    project_duplicate_trash: bool = False,
-) -> GroundedDomains:
-    """Assign one set of cards under physical and useful-copy limits.
-
-    Put the card masks and copy limits into a MatchingProblem. Assign required
-    minimum copies first when requested, or start with empty assignments, then
-    fit the remaining cards and calculate their supported identities.
-
-    Args:
-        domains: Uint32 allowed identity masks shaped [N].
-        card_valid: Present-card flags shaped [N].
-        capacities: Maximum physical copies shaped [25].
-        promised: Useful-copy flags shaped [N].
-        promise_capacities: Maximum useful copies shaped [25].
-        promise_minimums: Minimum useful copies shaped [25].
-        seed_minimums: Whether to seed lower bounds; false requires zero minima.
-        project_duplicate_trash: Whether to derive duplicate masks; requires
-            zero-or-one maximum useful copies.
-
-    Returns:
-        GroundedDomains for this frame. Empty frames return feasible empty
-        support; otherwise every present card must be matched to publish nonzero
-        support.
-    """
-    # Build one matching problem before assigning its available cards.
-    problem = matching_paths.MatchingProblem(
-        domains,
-        card_valid,
-        capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-    )
-    card_count = domains.shape[0]
-    if card_count == 0:
-        return GroundedDomains(
-            domains,
-            jnp.asarray(True),
-            jnp.zeros((0,), jnp.int8),
-            domains if project_duplicate_trash else None,
-        )
-    initial = (
-        _minimum_seed(problem)
-        if seed_minimums
-        else _empty_matching(card_count)
-    )
-    return _complete_matching(
-        problem, initial, project_duplicate_trash=project_duplicate_trash
     )
 
 
@@ -409,9 +285,9 @@ def _repair_unmatched(
 ) -> tuple[jax.Array, ...]:
     """Try to assign missing cards within the allowed repair count.
 
-    Run the supplied number of repair attempts, each starting with the first
-    unassigned present card. After the attempts finish, report failure if any
-    present card still lacks an assignment.
+    Repair the first unassigned present card until all cards fit, an attempt
+    fails, or the supplied budget is exhausted. Report failure if any present
+    card still lacks an assignment.
 
     Args:
         problem: One MatchingProblem with N card positions and 25 identities.
@@ -452,7 +328,34 @@ def _repair_unmatched(
         )
         return current, loads, promise_loads, feasible & (~present | found)
 
-    result = lax.fori_loop(0, max_repairs, repair, initial)
+    def needs_repair(carry):
+        """Stop when the budget ends or no successful repair remains possible.
+
+        Args:
+            carry: Attempt count and the matching, loads, and feasibility state.
+
+        Returns:
+            Whether another permitted attempt can assign a missing card.
+        """
+        # Failed and fully matched frames would only repeat disabled searches.
+        attempt, state = carry
+        missing = jnp.any(problem.card_valid & (state[0] < 0))
+        return (attempt < max_repairs) & state[-1] & missing
+
+    def attempt_repair(carry):
+        """Spend one repair attempt on the same first missing card as before.
+
+        Args:
+            carry: Attempt count and the matching, loads, and feasibility state.
+
+        Returns:
+            Incremented attempt count and the repaired state.
+        """
+        # Preserve the ordered search and every resulting assignment.
+        attempt, state = carry
+        return attempt + 1, repair(attempt, state)
+
+    _, result = lax.while_loop(needs_repair, attempt_repair, (jnp.int32(0), initial))
     feasible = result[-1] & ~jnp.any(problem.card_valid & (result[0] < 0))
     return (*result[:3], feasible)
 
@@ -500,7 +403,9 @@ def _repair_batch(problems, initial, max_repairs):
     )
 
 
-def _repair_seeded_frame(problem, base_feasible, base_matching, max_repairs):
+def _repair_seeded_frame(
+    problem, base_feasible, base_matching, max_repairs, first_phase
+):
     """Share one assignment loop between minimum demands and real card repair.
 
     Args:
@@ -508,6 +413,8 @@ def _repair_seeded_frame(problem, base_feasible, base_matching, max_repairs):
         base_feasible: Scalar previous feasibility, which cannot become true.
         base_matching: Previous assignments [N], with -1 for unmatched cards.
         max_repairs: Real-card repair budget; minimum reservation is separate.
+        first_phase: Shared starting phase, skipping reservation only when every
+            batched frame has no required useful copies.
 
     Returns:
         Matching [N], both copy-load vectors [25], and scalar feasibility.
@@ -518,6 +425,11 @@ def _repair_seeded_frame(problem, base_feasible, base_matching, max_repairs):
     empty = _empty_matching(base_matching.shape[-1])
     # Match retention's dtype promotion before either phase enters the loop.
     empty = (empty[0].astype(jnp.result_type(base_matching, jnp.int8)), *empty[1:])
+    # No reservation can rescue a failed witness or a card with no usable copy.
+    possible = base_feasible & jnp.all(
+        ~problem.card_valid | (problem.domains != 0)
+    )
+    empty = (*empty[:3], possible)
 
     def repair_phase(phase, assigned):
         """Reserve useful copies, then repair the remaining original cards.
@@ -555,15 +467,18 @@ def _repair_seeded_frame(problem, base_feasible, base_matching, max_repairs):
         # Extra attempts after this frame finishes would only leave it unchanged.
         return _repair_unmatched(current, initial, attempts)
 
-    return lax.fori_loop(0, 2, repair_phase, empty)
+    return lax.fori_loop(first_phase, 2, repair_phase, empty)
 
 
+@functools.partial(
+    jax.jit, static_argnames=("seed_minimums", "project_duplicate_trash")
+)
 def _repair_frames(
     problems: matching_paths.MatchingProblem,
     base_feasible: jax.Array,
     base_matching: jax.Array,
     *,
-    max_repairs: int,
+    max_repairs: int | jax.Array,
     seed_minimums: bool,
     project_duplicate_trash: bool,
 ) -> GroundedDomains:
@@ -579,7 +494,7 @@ def _repair_frames(
             and identity-count fields [F, 25].
         base_feasible: Previous feasibility flags [F].
         base_matching: Previous card assignments [F, N], -1 if unmatched.
-        max_repairs: Nonnegative static limit on assignment attempts per frame.
+        max_repairs: Nonnegative scalar limit on assignment attempts per frame.
         seed_minimums: Whether to seed required useful copies before retaining
             compatible old assignments.
         project_duplicate_trash: Whether to calculate duplicate masks; useful
@@ -599,8 +514,10 @@ def _repair_frames(
             problems.domains if project_duplicate_trash else None,
         )
     if seed_minimums:
-        repaired = jax.vmap(_repair_seeded_frame, in_axes=(0, 0, 0, None))(
-            problems, base_feasible, base_matching, max_repairs
+        # Keep phases aligned so batching preserves the scalar reservation branch.
+        first_phase = jnp.where(jnp.any(problems.promise_minimums > 0), 0, 1)
+        repaired = jax.vmap(_repair_seeded_frame, in_axes=(0, 0, 0, None, None))(
+            problems, base_feasible, base_matching, max_repairs, first_phase
         )
     else:
         problems = jax.vmap(_positive_domains)(problems)
@@ -793,27 +710,19 @@ def ground_domains(
         Duplicate masks are None unless requested; when present they identify
         ordinary support unable to provide another useful copy.
     """
-    # Normalize the copy constraints before solving each independent card set.
-    seed_minimums = promise_minimums is not None
-    promised, promise_capacities, promise_minimums = _normalize_promises(
-        domains, capacities, promised, promise_capacities, promise_minimums
-    )
-    flattened = _flatten_inputs(
+    # With no saved assignments, complete repair starts the same ordered search.
+    return repair_grounding(
         domains,
         card_valid,
         capacities,
-        promised,
-        promise_capacities,
-        promise_minimums,
-    )
-    leading, card_count, *arrays = flattened
-    frame = functools.partial(
-        _ground_frame,
-        seed_minimums=seed_minimums,
+        jnp.ones(domains.shape[:-1], dtype=jnp.bool_),
+        jnp.full(domains.shape, -1, dtype=jnp.int8),
+        max_repairs=domains.shape[-1],
+        promised=promised,
+        promise_capacities=promise_capacities,
+        promise_minimums=promise_minimums,
         project_duplicate_trash=project_duplicate_trash,
     )
-    result = jax.vmap(frame)(*arrays)
-    return _reshape_result(result, leading, card_count)
 
 
 @functools.partial(

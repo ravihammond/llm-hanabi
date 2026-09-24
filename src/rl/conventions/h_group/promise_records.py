@@ -304,10 +304,12 @@ def stage_candidate(state: hsm_types.HSMState, position: int) -> jax.Array:
     # Select the candidate list for the requested prerequisite position.
     candidates = state.route_candidate_card_ids[:, :, position]
     index = state.route_candidate_indices[:, :, position]
+    # Explicit clipping keeps every index valid, so missing-index fill is unnecessary.
     return jnp.take_along_axis(
         candidates,
         jnp.clip(index, 0, candidates.shape[2] - 1)[..., None],
         axis=2,
+        mode="clip",
     )[..., 0]
 
 

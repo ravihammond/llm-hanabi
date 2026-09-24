@@ -60,10 +60,10 @@ def run_capture(config: ProfilerConfig) -> int:
         if previous is not None and not confirm_replacement(f"Replace {previous}?"):
             print("Capture cancelled; files unchanged.")
             return 0
-        from .cache_diagnostics import compilation_diagnostics
+        from .computation import computation
 
         # Calculation finishes before saving to approved storage or an export path.
-        with compilation_diagnostics():
+        with computation():
             from rl.hsm_profiler.capture import capture_game
 
             return write_capture(capture_game(config), target)
@@ -93,9 +93,9 @@ def _run_all_captures(config: ProfilerConfig) -> int:
         return 0
 
     # Share compilation across games without consulting old semantic evidence.
-    from .cache_diagnostics import compilation_diagnostics
+    from .computation import computation
 
-    with compilation_diagnostics():
+    with computation():
         from .capture import capture_game
 
         runtimes = {}
@@ -142,10 +142,10 @@ def main(argv: list[str] | tuple[str, ...] | None = None) -> int:
         )
         status = publish(request_report(config, address), config.json_output)
     else:
-        from .cache_diagnostics import compilation_diagnostics
+        from .computation import computation
 
-        # Observe real cache events only in the process performing calculation.
-        with compilation_diagnostics():
+        # Configure and observe only the process performing the calculation.
+        with computation():
             status = run(config)
 
     # Print outside the finished panels so the same game can be copied directly.

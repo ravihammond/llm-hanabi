@@ -522,7 +522,7 @@ def _scan_actions_available(
         # A found witness completes this game's availability check.
         outstanding = enabled & ~available
         found = jax.lax.cond(
-            jnp.any(outstanding),
+            jnp.any(tile_legal & outstanding[:, None]),
             lambda: early_game_semantics.actions_available(
                 _classify_projected_actions(
                     views,

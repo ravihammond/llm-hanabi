@@ -155,9 +155,13 @@ same bounded semantic calculation described above.
 Selected Rollout Timing steps authority outside the timer and measures one
 compiled HSM call per synchronized turn. Compilation remains separate.
 
-The CPU acceptance gate requires every measured warmed HSM call to take less
-than 100 milliseconds. Measure both selected-action and catalogue calls with
-all inputs ready before starting and all outputs ready before stopping.
+The CPU acceptance gate requires the maximum HSM turn time in each complete
+five-player game for seeds 0 through 9 to remain strictly below 30 milliseconds:
+no individual turn in any of these games may reach or exceed that limit.
+Verify seeds 0 through 9 separately with
+`uv run hsm-profiler --num-players 5 --num-games 1 --seed X`, sequentially and
+without concurrent heavy workloads. Measure both selected-action and catalogue
+calls with all inputs ready before starting and all outputs ready before stopping.
 Compilation, raw authority advancement, and host report formatting are
 separate measurements. Include the fixed corpus workloads and focused cases
 for conditional responses, recipient inference, refusals, and simultaneous
@@ -165,17 +169,21 @@ obligations. Report the maximum call duration; a mean over turns or games
 cannot conceal a failing turn. Ten-game corpus throughput remains a useful
 comparison, using only actual actions in its denominator.
 
-Persistent state must remain on the KB scale per game, and compiled runtime
-buffers must remain within the KB/MB range. Report actual persistent bytes and
+Persistent HSM state must remain strictly below 6,000 bytes per game, and each
+selected-action and catalogue executable's temporary runtime buffers must
+remain strictly below 600,000 bytes per game. Report actual persistent bytes and
 compiled argument, output, temporary, and alias buffer bytes separately from
 Python and compiler process memory. Compare identical workloads against the
 fixed baseline. Optimizations preserve fixed-shape parallel JAX execution
 without per-game early exits. These are acceptance requirements, not a claim
 that unmeasured changes satisfy them.
 
-The user deferred the runtime gate for the finesse changes after measured
-calls exceeded 100 milliseconds. The target remains; this change's completion
-does not claim it passed. Memory and behavioral checks still apply.
+Cold HSM compilation must remain strictly below 25 seconds, measured with
+caching enabled and a fresh empty cache directory so no cached executable can
+satisfy the gate. Normal runs retain their shared compilation cache.
+All four limits apply independently to every seed from
+0 through 9. Timing and memory limits are hard gates for every code change and
+refactor; the previous runtime-gate deferral no longer applies.
 
 Committed profiler corpora map entry `N` to Game Seed `N` for each topology.
 They must match plain Hanabi.live Deck Order, initial hands, Seat Order, and

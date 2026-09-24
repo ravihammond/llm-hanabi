@@ -1,7 +1,7 @@
 # Copyright (c) 2025 Ravi Hammond
 # SPDX-License-Identifier: MIT
 
-"""Check tight subset support against independent complete-card assignments."""
+"""Check grounded support against independent complete-card assignments."""
 
 import functools
 import itertools
@@ -13,11 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from rl.conventions.h_group import matching_subsets
+from rl.conventions.h_group import copy_grounding
 
 
 class _Problem(NamedTuple):
-    """Describe a four-card, three-identity exhaustive assignment case."""
+    """Describe a small-card, three-identity assignment case."""
 
     domains: tuple[int, ...]
     valid: tuple[bool, ...]
@@ -165,10 +165,10 @@ def _problems(binary: bool) -> list[_Problem]:
 def _project_cases(
     cases: list[_Problem], duplicates: bool, feasible: jax.Array,
 ) -> tuple[jax.Array, jax.Array | None]:
-    """Run all small cases through one compiled bounded-subset projector.
+    """Run all small cases through the public complete matching repair.
 
     Args:
-        cases: Four-card cases with three explicit identity bounds.
+        cases: Card cases with three explicit identity bounds.
         duplicates: Static optional duplicate projection flag.
         feasible: Input complete-witness feasibility flags aligned with cases.
 
@@ -182,15 +182,22 @@ def _project_cases(
     for index in (3, 4, 5):
         arrays[index] = jnp.pad(arrays[index], ((0, 0), (0, 22))).astype(jnp.int8)
     domains, valid, promised, capacities, maximums, minimums = arrays
-    project = jax.jit(jax.vmap(functools.partial(
-        matching_subsets.project_support, project_duplicate_trash=duplicates
-    )))
-    return project(domains, valid, capacities, promised, maximums, minimums, feasible)
+    project = jax.jit(functools.partial(
+        copy_grounding.repair_grounding,
+        max_repairs=domains.shape[-1], project_duplicate_trash=duplicates,
+    ))
+    result = project(
+        domains, valid, capacities, feasible,
+        jnp.full(domains.shape, -1, dtype=jnp.int8),
+        promised=promised, promise_capacities=maximums,
+        promise_minimums=minimums,
+    )
+    return result.identity_masks, result.duplicate_identity_masks
 
 
 @pytest.mark.jax
 @pytest.mark.parametrize("duplicates", (False, True), ids=("ordinary", "duplicates"))
-def test_subset_support_matches_complete_assignments(duplicates: bool) -> None:
+def test_grounded_support_matches_complete_assignments(duplicates: bool) -> None:
     """Compare every edge with complete assignments, including useful promotion.
 
     Args:
@@ -204,16 +211,70 @@ def test_subset_support_matches_complete_assignments(duplicates: bool) -> None:
     )
     np.testing.assert_array_equal(supported, [values[0] for values in expected])
     if duplicates:
-        np.testing.assert_array_equal(duplicate_masks, [values[1] for values in expected])
+        np.testing.assert_array_equal(
+            duplicate_masks, [values[1] for values in expected]
+        )
 
 
 @pytest.mark.jax
-def test_failed_witness_cannot_publish_subset_support() -> None:
+def test_failed_witness_cannot_publish_grounded_support() -> None:
     """Keep failed earlier matching work from publishing any otherwise valid edge."""
-    # Exact subset feasibility must not override the caller's bounded-repair gate.
+    # Exact feasibility must not override the caller's bounded-repair gate.
     cases = _problems(True)
     supported, duplicates = _project_cases(
         cases, True, jnp.zeros(len(cases), dtype=jnp.bool_)
     )
     np.testing.assert_array_equal(supported, np.zeros((len(cases), 4), dtype=np.uint32))
-    np.testing.assert_array_equal(duplicates, np.zeros((len(cases), 4), dtype=np.uint32))
+    np.testing.assert_array_equal(
+        duplicates, np.zeros((len(cases), 4), dtype=np.uint32)
+    )
+
+
+def _place_cards(values, positions, fill=0):
+    """Place four original card values into a padded eight-slot frame.
+
+    Args:
+        values: Original values in four-card order.
+        positions: Distinct destination slots for those values.
+        fill: Value assigned to every absent destination slot.
+
+    Returns:
+        Eight values retaining the original card order at the requested slots.
+    """
+    # Moving card coordinates must not change any physical or useful-copy rule.
+    padded = [fill] * 8
+    for position, value in zip(positions, values):
+        padded[position] = value
+    return tuple(padded)
+
+
+@pytest.mark.jax
+def test_padded_frames_preserve_complete_assignment_support() -> None:
+    """Check sparse eight-slot frames against independent four-card assignments."""
+    # Include empty frames with and without impossible useful-copy minimums;
+    # The latter must still fail even when every card position is absent.
+    cases = _problems(True) + [
+        _Problem((0,) * 4, (False,) * 4, (False,) * 4,
+                 (1, 1, 1), (1, 1, 1), minimums)
+        for minimums in ((0, 0, 0), (1, 0, 0))
+    ]
+    expanded, expected = [], []
+    for positions in ((0, 1, 2, 3), (0, 2, 5, 7), (4, 5, 6, 7)):
+        for problem in cases:
+            expanded.append(_Problem(
+                _place_cards(problem.domains, positions),
+                _place_cards(problem.valid, positions, False),
+                _place_cards(problem.promised, positions, False),
+                problem.capacities, problem.maximums, problem.minimums,
+            ))
+            expected.append(tuple(
+                _place_cards(masks, positions)
+                for masks in _expected_support(problem)
+            ))
+
+    # Mixed occupancy patterns exercise independent rows of the shared repair.
+    supported, duplicates = _project_cases(
+        expanded, True, jnp.ones(len(expanded), dtype=jnp.bool_)
+    )
+    np.testing.assert_array_equal(supported, [values[0] for values in expected])
+    np.testing.assert_array_equal(duplicates, [values[1] for values in expected])

@@ -117,7 +117,7 @@ def test_worker_prints_performance_after_finished_startup(monkeypatch, capsys):
     from rl.hsm_profiler.configuration import parse_args
 
     # Report identity is irrelevant here; startup must preserve and display it.
-    monkeypatch.setattr(startup, "compilation_diagnostics", _diagnostics)
+    monkeypatch.setattr(startup, "computation", _diagnostics)
     monkeypatch.setitem(
         sys.modules,
         "rl.hsm_profiler.runtime",

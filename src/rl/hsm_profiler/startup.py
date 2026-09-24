@@ -7,7 +7,7 @@ import threading
 
 from rl.cli.cli_progress import ProgressReporter, ProgressTask
 
-from .cache_diagnostics import compilation_diagnostics
+from .computation import computation
 from .configuration import ProfilerConfig
 from .performance import render_performance
 from .terminal import present
@@ -60,7 +60,7 @@ class WorkerStartup:
                 self._reporter.update("load", "running")
                 with redirect_stdout(self._imports):
                     # Capture JAX's import notices before observing compilation.
-                    contexts.enter_context(compilation_diagnostics())
+                    contexts.enter_context(computation())
                     from rl.hsm_profiler.presentation import (
                         boundary_result,
                     )

@@ -17,6 +17,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
+from rl.conventions.h_group import promise_records
 from rl.conventions.h_group import route_state
 
 
@@ -194,7 +195,8 @@ def _stage_meanings(
             result[1] | jnp.where(ready[..., None] & lane, mask, jnp.uint32(0)),
         )
 
-    return jax.lax.fori_loop(0, cards.shape[1], collect, (empty, empty))
+    # Nonmembers add only zero masks; preserve original indices for live rows.
+    return promise_records.apply_active_records(applies, collect, (empty, empty))
 
 
 def project_routes(

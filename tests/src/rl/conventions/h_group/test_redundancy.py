@@ -301,3 +301,57 @@ def test_target_support_matches_independent_assignments() -> None:
 
     assert result.shape == (2, 64, 2)
     assert result.reshape(-1, 2).tolist() == expected
+
+
+def _literal_support_cases() -> list[_AssignmentCase]:
+    """Separate safe literal reuse from remaining convention restrictions.
+
+    Returns:
+        Eight cases covering eligibility, visible useful copies, required copies,
+        promised cards, narrowed domains, absent slots, and infeasible hands.
+    """
+    # Start with three unconstrained cards whose complete literal support is known.
+    base = _AssignmentCase(
+        (3, 3, 3, 0), (True, True, True, False),
+        (False, False, False, False), (2, 2, 0), (1, 1, 0), (0, 0, 0), 2, 3,
+    )
+    return [
+        base,
+        dataclasses.replace(base, useful_eligible=1),
+        dataclasses.replace(base, promise_capacities=(0, 1, 0)),
+        dataclasses.replace(base, minimums=(1, 0, 0), useful_eligible=2),
+        dataclasses.replace(base, promised=(True, False, False, False)),
+        dataclasses.replace(base, domains=(3, 3, 1, 0)),
+        dataclasses.replace(base, promised=(False, False, False, True)),
+        dataclasses.replace(base, capacities=(1, 1, 0)),
+    ]
+
+
+@pytest.mark.jax
+def test_literal_support_reuse_preserves_target_comparisons() -> None:
+    """Check literal reuse and its fallbacks against complete assignments."""
+    # Ground the broad literal hands independently of each omitted query's promises.
+    cases = _literal_support_cases()
+    domains, valid, promised, capacities, upper, minimums, target, eligible = (
+        _case_arrays(cases)
+    )
+    literal = copy_grounding.ground_domains(
+        jnp.where(valid, jnp.uint32(3), jnp.uint32(0)), valid, capacities
+    )
+    proven = copy_grounding.literal_support_is_complete(
+        domains, promised, minimums, valid, literal.identity_masks
+    )
+    assert proven.reshape(-1).tolist() == [
+        True, True, True, False, False, False, True, False
+    ]
+
+    # Even reused domains must respect this target's eligibility and visible copies.
+    actual = jax.jit(convention_trash._target_support)(
+        domains, promised, target, eligible, valid, capacities, upper, minimums,
+        literal.feasible, literal.matching, literal_support_complete=proven,
+    )
+    expected = [
+        [_oracle_target_support(case, useful) for useful in (False, True)]
+        for case in cases
+    ]
+    assert actual.reshape(-1, 2).tolist() == expected

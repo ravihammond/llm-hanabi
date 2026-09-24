@@ -252,10 +252,10 @@ def _feasible_children(
         expand(grounding.observer_feasible) & selected[..., None],
         expand(grounding.observer_matching),
     )
-    repaired, overflow = semantic_queries.repair_queries(
-        views.grounding.program, query, repaired
+    feasible, overflow = semantic_queries.repair_queries(
+        views.grounding.program, query, repaired, feasibility_only=True
     )
-    return hsm_types.ClueMeaningValidity(repaired.feasible, overflow)
+    return hsm_types.ClueMeaningValidity(feasible, overflow)
 
 
 def _ambiguous_predicates(

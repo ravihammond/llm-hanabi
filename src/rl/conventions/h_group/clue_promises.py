@@ -239,6 +239,58 @@ def _repair_prospective_promises(
     return repaired
 
 
+def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional):
+    """Check new ordinary promises, reusing feasibility when no promise is added.
+
+    Args:
+        pre: Flattened focus and recipient geometry.
+        grounding: Shared original constraints and matching geometry.
+        recipient: Exact literal recipient support and its existing witness.
+        touches: Actual trusted useful-touch masks shaped [N, H].
+        unconditional: Packed immediate Play and Save meanings shaped [N].
+
+    Returns:
+        Supported unconditional identities and independent touch feasibility.
+    """
+
+    def repair():
+        """Repair the unconditional union and the independent useful touches.
+
+        Returns:
+            Supported focus identities and feasibility from the two exact groups.
+        """
+        # Keep focus protection separate from the independent Good Touch proof.
+        filters = jnp.stack((unconditional, jnp.zeros_like(unconditional)), axis=1)
+        touch_groups = jnp.broadcast_to(
+            touches[:, None], (touches.shape[0], 2, touches.shape[1])
+        )
+        target_local, target_promised = _target_promise_masks(
+            pre, touch_groups, filters,
+        )
+        local, promised, _, minimums, capacities = _recipient_promise_frame(
+            pre, grounding, target_local, target_promised
+        )
+        repaired = _repair_prospective_promises(
+            grounding, recipient, local, promised, capacities, minimums
+        )
+        rows = jnp.arange(pre.active.size)
+        owners = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
+        cards = pre.view.hand_card_ids[rows, owners]
+        slots = jnp.argmax(cards == pre.focus_card_id[:, None], axis=-1)
+        slots += jnp.where(owners == pre.view.outer_observer, 0, cards.shape[-1])
+        supported = repaired.identity_masks[rows, 0, slots] & unconditional
+        return (
+            jnp.where(repaired.feasible[:, 0], supported, 0), repaired.feasible[:, 1]
+        )
+
+    # With no added obligation, even positive minima retain the proven feasibility.
+    # Actual touches decide this guard; retained trust can outlive action activity.
+    changed = jnp.any(unconditional != 0) | jnp.any(touches != 0)
+    return jax.lax.cond(
+        changed, repair, lambda: (jnp.zeros_like(unconditional), recipient.feasible)
+    )
+
+
 def _accepted_meanings(pre, analysis, grounding, recipient, touches):
     """Validate each meaning with its own complete assignment support.
 
@@ -252,34 +304,17 @@ def _accepted_meanings(pre, analysis, grounding, recipient, touches):
     Returns:
         Unconditional masks, connection masks, touch feasibility, and overflow.
     """
-    # The ordinary path has only two checks: a union of unconditional meanings
-    # and useful touches alone. Conditional rows rebuild from the original bank.
+    # Ordinary and conditional meanings keep their own complete support checks.
     lanes = (analysis.direct_play_lanes | analysis.save.five_save
              | analysis.save.two_save | analysis.save.critical_save)
     unconditional = mask_reductions.union(
         jnp.where(lanes, hsm_types.IDENTITY_BITS, 0), axis=-1
     )
-    filters = jnp.stack((unconditional, jnp.zeros_like(unconditional)), axis=1)
-    target_local, target_promised = _target_promise_masks(
-        pre, jnp.broadcast_to(touches[:, None], (touches.shape[0], 2, touches.shape[1])),
-        filters,
+    baseline = _ordinary_meaning_support(
+        pre, grounding, recipient, touches, unconditional
     )
-    local, promised, _, minimums, capacities = _recipient_promise_frame(
-        pre, grounding, target_local, target_promised
-    )
-    repaired = _repair_prospective_promises(
-        grounding, recipient, local, promised, capacities, minimums
-    )
-    rows = jnp.arange(pre.active.size)
-    owners = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
-    cards = pre.view.hand_card_ids[rows, owners]
-    slots = jnp.argmax(cards == pre.focus_card_id[:, None], axis=-1)
-    slots += jnp.where(owners == pre.view.outer_observer, 0, cards.shape[-1])
-    supported = repaired.identity_masks[rows, 0, slots] & unconditional
-    supported = jnp.where(repaired.feasible[:, 0], supported, 0)
     return prospective_groups.accepted_meanings(
-        pre, analysis, grounding, recipient, touches, unconditional,
-        (supported, repaired.feasible[:, 1]),
+        pre, analysis, grounding, recipient, touches, unconditional, baseline,
     )
 
 
@@ -370,6 +405,35 @@ def project_clue_promises(
     )
 
 
+def _reject_unsafe_connections(
+    analysis: clue_analysis.ClueAnalysis,
+) -> clue_analysis.ClueAnalysis:
+    """Report unsafe connectors after independent meanings have been checked.
+
+    Args:
+        analysis: Conditioned meanings retaining original focus possibilities
+            and connection rejection evidence.
+
+    Returns:
+        Analysis with a Good Touch violation when no safe meaning rescues an
+        originally supported identity rejected for its new connector.
+    """
+    # A genuinely feasible independent meaning may still justify the clue.
+    recognized = clue_analysis.giver_recognized_lanes(analysis)
+    rejected = (
+        analysis.connection_bad_touch_mask[:, None] & hsm_types.IDENTITY_BITS
+    ) != 0
+
+    # Original support keeps removed connections visible to the final verdict.
+    connection_bad = jnp.any(
+        rejected & analysis.supported_focus_lanes & ~recognized, axis=-1
+    )
+    return analysis.replace(
+        good_touch_follow=analysis.good_touch_follow & ~connection_bad,
+        good_touch_violation=analysis.good_touch_violation | connection_bad,
+    )
+
+
 def condition_clue_analysis(
     analysis: clue_analysis.ClueAnalysis,
     projection: hsm_types.CluePromiseProjection,
@@ -419,7 +483,7 @@ def condition_clue_analysis(
     good_touch_failed = (
         analysis.good_touch_follow & ~projection.good_touch_feasible
     )
-    return analysis.replace(
+    conditioned = analysis.replace(
         capacity_ok=analysis.capacity_ok & ~projection.capacity_overflow,
         direct_play_lanes=analysis.direct_play_lanes & allowed,
         connection_plan=plan,
@@ -432,3 +496,4 @@ def condition_clue_analysis(
             analysis.good_touch_violation | good_touch_failed
         ),
     )
+    return _reject_unsafe_connections(conditioned)

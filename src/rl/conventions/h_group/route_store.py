@@ -71,9 +71,8 @@ def _write_slot(
 ) -> jax.Array:
     """Replace one selected array entry in each enabled game.
 
-    Read the current value at each game's selected slot. Cast the incoming value
-    to the array's type and write it only where the game is enabled, leaving the
-    other selected entries as they were.
+    Flatten game and Route coordinates to one index per write. Cast incoming
+    values to the stored type and drop disabled writes beyond the array boundary.
 
     Args:
         array: Stored values shaped [B, R, ...].
@@ -85,13 +84,18 @@ def _write_slot(
         An array of the same shape with disabled lanes unchanged.
     """
 
-    # Read the current value at each game's selected slot.
-    batch = jnp.arange(array.shape[0], dtype=jnp.int32)
-    current = array[batch, slot]
-    mask = enabled.reshape((enabled.shape[0],) + (1,) * (current.ndim - 1))
-    return array.at[batch, slot].set(
-        jnp.where(mask, value.astype(array.dtype), current)
+    # Separate game banks make valid indices unique without reading old values.
+    games, capacity = array.shape[:2]
+    batch = jnp.arange(games, dtype=jnp.int32)
+    rows = games * capacity
+    indices = jnp.where(enabled, batch * capacity + slot, rows + batch)
+    flattened = array.reshape((rows,) + array.shape[2:])
+
+    # Distinct disabled sentinels preserve uniqueness and cannot modify any row.
+    written = flattened.at[indices].set(
+        value.astype(array.dtype), mode="drop", unique_indices=True
     )
+    return written.reshape(array.shape)
 
 
 def _equal_field(stored: jax.Array, incoming: jax.Array) -> jax.Array:
@@ -402,7 +406,8 @@ def fit_routes(state, capacity):
     fields = {}
     for name, values in _route_fields(state).items():
         indices = order.reshape(order.shape + (1,) * (values.ndim - 2))
-        fields[name] = jnp.take_along_axis(values, indices, axis=1)
+        # Sorting supplies valid original indices, so no missing-index fill is needed.
+        fields[name] = jnp.take_along_axis(values, indices, axis=1, mode="clip")
 
     # The selected update restores the original state if any complete result overflows.
     return state.replace(

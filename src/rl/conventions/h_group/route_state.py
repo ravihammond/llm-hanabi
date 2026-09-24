@@ -124,18 +124,18 @@ def _current_stage_card(
     """
     # Read the candidate at the current prerequisite and candidate cursor.
     candidates = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2, mode="clip"
     )[..., 0, :]
     indices = jnp.take_along_axis(
-        state.route_candidate_indices, cursor[..., None], axis=2
+        state.route_candidate_indices, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     candidate = jnp.take_along_axis(
         candidates,
         jnp.clip(indices, 0, candidates.shape[2] - 1)[..., None],
-        axis=2,
+        axis=2, mode="clip",
     )[..., 0]
     required = jnp.take_along_axis(
-        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     return candidate, required
 
@@ -171,10 +171,10 @@ def current_routes(
     )
     stage = state.route_cursor < state.route_prerequisite_count
     kind = jnp.take_along_axis(
-        state.route_prerequisite_kinds, cursor[..., None], axis=2
+        state.route_prerequisite_kinds, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     owner = jnp.take_along_axis(
-        state.route_prerequisite_owners, cursor[..., None], axis=2
+        state.route_prerequisite_owners, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     candidate, required = _current_stage_card(state, cursor)
     card_owner, _ = card_owner_and_slot(state.hand_card_ids)
@@ -223,6 +223,32 @@ def remaining_prerequisites(state: hsm_types.HSMState) -> jax.Array:
     )
 
 
+def _mark_gotten(gotten, cards, active):
+    """Mark active card references without expanding multidimensional indices.
+
+    Args:
+        gotten: Existing Boolean flags shaped [games, variants, cards].
+        cards: Stable Card IDs broadcastable to the active references.
+        active: Boolean references with leading game and variant dimensions.
+
+    Returns:
+        Flags including every active valid reference on its original coordinates.
+    """
+    # One linear offset identifies each observer's card bank. Invalid references
+    # use the complete array's sentinel so they cannot spill into the next bank.
+    games, variants, card_count = gotten.shape
+    offsets = jnp.arange(games * variants, dtype=jnp.int32).reshape(
+        (games, variants) + (1,) * (active.ndim - 2)
+    ) * card_count
+    valid = active & (cards >= 0) & (cards < card_count)
+    indices = jnp.where(valid, offsets + cards, gotten.size)
+    # Duplicate references all add the same True fact; none can erase a prior one.
+    marked = gotten.reshape(-1).at[indices.reshape(-1)].max(
+        valid.reshape(-1), mode="drop"
+    )
+    return marked.reshape(gotten.shape)
+
+
 def effective_gotten(
     state: hsm_types.HSMState,
     literal_gotten: jax.Array,
@@ -258,28 +284,22 @@ def effective_gotten(
         jnp.clip(state.route_candidate_indices, 0, candidate_count - 1)[
             ..., None
         ],
-        axis=-1,
+        axis=-1, mode="clip",
     )[..., 0]
     active = (
         membership[..., None] & finesse[:, None] & (candidates[:, None] >= 0)
     )
-    cards = jnp.where(active, candidates[:, None], hsm_types.MAX_CARDS)
-    batch = jnp.arange(state.hand_card_ids.shape[0])[:, None, None, None]
-    variant = variants[None, :, None, None]
     obligated = jnp.zeros(
         (state.hand_card_ids.shape[0], variant_limit, hsm_types.MAX_CARDS),
         dtype=jnp.bool_,
     )
-    obligated = obligated.at[batch, variant, cards].set(active, mode="drop")
+    obligated = _mark_gotten(obligated, candidates[:, None], active)
     # Current self-inferences count as gotten without sharing another frame's
     # private useful-copy constraints.
     if inferred_finesses is not None:
         inferred = inferred_finesses != 0
-        cards = jnp.where(
-            inferred, state.hand_card_ids[:, None], hsm_types.MAX_CARDS
-        )
-        obligated = obligated.at[batch, variant, cards].max(
-            inferred, mode="drop"
+        obligated = _mark_gotten(
+            obligated, state.hand_card_ids[:, None], inferred
         )
     return literal_gotten[:, None] | obligated
 

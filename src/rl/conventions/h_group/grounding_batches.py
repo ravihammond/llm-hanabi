@@ -14,6 +14,25 @@ import jax.numpy as jnp
 _REPAIR_BATCH_SIZE = 8
 
 
+def _active_row_indices(feasible: jax.Array) -> jax.Array:
+    """Pack feasible frame indices in original order with trailing sentinels.
+
+    Args:
+        feasible: One-dimensional Boolean flags for the original matching frames.
+
+    Returns:
+        Int32 indices with the input length; unused entries equal that length.
+    """
+    # Every live row receives a unique consecutive slot in its original order.
+    frames = feasible.size
+    positions = jnp.cumsum(feasible, dtype=jnp.int32) - 1
+    slots = jnp.where(feasible, positions, frames)
+    indices = jnp.full((frames,), frames, dtype=jnp.int32)
+
+    # Inactive rows write only to the dropped sentinel, leaving padding intact.
+    return indices.at[slots].set(jnp.arange(frames, dtype=jnp.int32), mode="drop")
+
+
 def _repair_batch(
     batch, result, *, repair, problems, feasible, matching, indices, width
 ):
@@ -72,7 +91,7 @@ def repair_frames(repair, problems, feasible, matching, failed):
         return repair(problems, feasible, matching)
 
     # Pack row IDs, not input banks, and visit every feasible row in stable order.
-    indices = jnp.nonzero(feasible, size=frames, fill_value=frames)[0]
+    indices = _active_row_indices(feasible)
     count = jnp.count_nonzero(feasible)
     batches = (count + _REPAIR_BATCH_SIZE - 1) // _REPAIR_BATCH_SIZE
     visit = functools.partial(

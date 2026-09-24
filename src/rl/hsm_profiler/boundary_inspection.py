@@ -336,9 +336,9 @@ def inspect_boundary(
 ) -> report.BoundaryReport:
     """Replay the configured actions and inspect the resulting game.
 
-    Create a runtime from the requested seed and player count. Advance it
-    through every preset action, then inspect the resulting state once and
-    return that report.
+    Create a runtime from the requested seed and player count. Prepare both
+    required operations together, advance through every preset action, then
+    inspect the resulting state once and return that report.
 
     Args:
         config: Profiler configuration supplying the initial Game Seed,
@@ -353,8 +353,11 @@ def inspect_boundary(
         ValueError: The topology is unsupported, a prefix action is illegal,
             or the prefix continues after terminal.
     """
-    # Reach the requested real boundary before making its one catalogue call.
+    # A real prefix needs both operations. Share interactive preparation so
+    # their compilers overlap before replay and the single catalogue call.
     runtime = runtime_lib.BoundaryRuntime(config)
+    if config.preset_actions:
+        runtime.warmup()
     for action_id in config.preset_actions:
         runtime.advance(action_id)
     return runtime.inspect()

@@ -27,6 +27,45 @@ def union(masks: jax.Array, axis: int = 0) -> jax.Array:
     )
 
 
+def prefix_union(masks: jax.Array) -> jax.Array:
+    """Combine each packed set with all preceding sets on the final axis.
+
+    Args:
+        masks: Packed sets with arbitrary leading batch dimensions.
+
+    Returns:
+        Inclusive packed unions with the same shape and dtype as the input.
+        Empty sequences remain empty.
+    """
+    # Empty and singleton sequences already contain their complete prefixes.
+    width = masks.shape[-1]
+    if width < 2:
+        return masks
+    positions = jnp.arange(width, dtype=jnp.int32)
+    rounds = jnp.where(jnp.any(masks != 0), (width - 1).bit_length(), 0)
+
+    def extend(index: jax.Array, prefixes: jax.Array) -> jax.Array:
+        """Double the number of preceding sets represented by each prefix.
+
+        Args:
+            index: Current doubling round, beginning at zero.
+            prefixes: Unions of the preceding blocks collected so far.
+
+        Returns:
+            Prefixes extended by the adjacent preceding block where present.
+        """
+        # Read from the previous round so every position advances together.
+        distance = jnp.left_shift(jnp.int32(1), index)
+        preceding = jnp.take(prefixes, jnp.maximum(positions - distance, 0), axis=-1)
+        preceding = jnp.where(
+            positions >= distance, preceding, jnp.zeros_like(preceding)
+        )
+        return prefixes | preceding
+
+    # Keep one bounded loop body instead of expanding a recursive scan tree.
+    return jax.lax.fori_loop(0, rounds, extend, masks)
+
+
 def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
     """Union masks with matching keys using bounded temporary storage.
 
@@ -47,6 +86,10 @@ def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
     keys, masks = jnp.pad(keys, pad), jnp.pad(masks, pad)
     shape = jnp.broadcast_shapes(keys.shape[:-1], queries.shape[:-1])
     result = jnp.zeros(shape + queries.shape[-1:], dtype=masks.dtype)
+    # Zero masks cannot contribute for any key; retain holes before the last one.
+    active = jnp.any(masks != 0, axis=tuple(range(masks.ndim - 1)))
+    last = jnp.max(jnp.where(active, jnp.arange(active.size) + 1, 0), initial=0)
+    slices = (last + width - 1) // width
 
     def collect(index: jax.Array, accumulated: jax.Array) -> jax.Array:
         """Add the current slice's matching masks to the accumulated result.
@@ -66,7 +109,7 @@ def lookup(keys: jax.Array, masks: jax.Array, queries: jax.Array) -> jax.Array:
             jnp.where(matches, selected_masks[..., None, :], 0), axis=-1
         )
 
-    return jax.lax.fori_loop(0, keys.shape[-1] // width, collect, result)
+    return jax.lax.fori_loop(0, slices, collect, result)
 
 
 def first_set_bit(mask: jax.Array) -> jax.Array:

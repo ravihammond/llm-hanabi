@@ -11,6 +11,8 @@ dependencies = [
     "editables~=0.3",
     "jax==0.4.33",
     "jaxlib==0.4.33",
+    # JAX uses this supported codec to reduce persistent-cache preparation time.
+    "zstandard==0.23.0",
     "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@hanabi-seat-order-v1",
     "flax==0.8.5",
     "safetensors",

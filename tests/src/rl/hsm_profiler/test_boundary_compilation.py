@@ -25,6 +25,7 @@ class PreparedOperation:
         self.selected_started = selected_started
         self.catalogue_started = catalogue_started
         self.result = object()
+        self.owner_thread = threading.get_ident()
 
     def lower(self, *args, **kwargs):
         """Represent the external compiler's ordinary lowering boundary.
@@ -36,7 +37,8 @@ class PreparedOperation:
         Returns:
             This prepared operation, ready for backend compilation.
         """
-        # Backend coordination begins only when the caller requests compilation.
+        # Lowering stays on the owner; only native compilation may use the worker.
+        assert threading.get_ident() == self.owner_thread
         return self
 
     def compile(self):
@@ -65,10 +67,25 @@ def test_boundary_compilation_overlaps_and_returns_both(monkeypatch):
     selected_started, catalogue_started = threading.Event(), threading.Event()
     selected = PreparedOperation("selected", selected_started, catalogue_started)
     catalogue = PreparedOperation("catalogue", selected_started, catalogue_started)
-    prepared = iter((selected, catalogue))
-    monkeypatch.setattr(compilation.jax, "jit", lambda operation: next(prepared))
     topology = SimpleNamespace(noop_action_id=30, action_count=31)
     machine = SimpleNamespace(topology=topology, step_selected=object())
+
+    def prepare(operation):
+        """Identify each real operation independently of its preparation order.
+
+        Args:
+            operation: Selected callable or topology-bound catalogue callable.
+
+        Returns:
+            Matching external compiler double.
+        """
+        # Keep operation identity observable without prescribing a schedule.
+        if operation is machine.step_selected:
+            return selected
+        assert operation.func is compilation._profile_catalogue
+        return catalogue
+
+    monkeypatch.setattr(compilation.jax, "jit", prepare)
     state = SimpleNamespace(hand_card_ids=np.zeros((1, 2, 5), dtype=np.int16))
     events = []
     caller = threading.get_ident()

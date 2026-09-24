@@ -513,11 +513,43 @@ def project_prepared_actions(
     Returns:
         Fresh observer-safe views and the unchanged decoded action facts.
     """
+    # Ordinary callers keep their existing pair without retaining solver results.
+    _, result = project_prepared_actions_with_cache(
+        state, prepared, all_outer=all_outer, variant_limit=variant_limit,
+        prepared_promises=prepared_promises,
+    )
+    return result
+
+
+def project_prepared_actions_with_cache(
+    state: hsm_types.HSMState,
+    prepared: _PreparedActionBoundary,
+    *,
+    all_outer: bool = False,
+    variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
+    prepared_promises: promise_preparation.PreparedPromises | None = None,
+    query_cache=None,
+):
+    """Project current convention interpretations at a prepared boundary.
+
+    Args:
+        state: Current guards, memberships, row mapping, and retained meanings.
+        prepared: Opaque boundary with unchanged hands, literal clues, board,
+            actor, and requested actions from prepare_action_boundary.
+        all_outer: Whether to retain every observer or only subject observers.
+        variant_limit: Number V of leading stored variants to project.
+        prepared_promises: Optional guard-only bank; memberships, cursors,
+            contents, hand IDs, row mapping, and variant width must still match.
+        query_cache: Complete previous owner queries at this unchanged boundary.
+
+    Returns:
+        Updated owner-query cache and the existing (views, action facts) pair.
+    """
     # Literal assignments are reusable, but semantic support belongs to state.
-    beliefs = belief_projection.project_prepared_beliefs(
+    query_cache, beliefs = belief_projection.project_prepared_beliefs_with_cache(
         state, prepared.literal, prepared.physical, prepared.subject,
         prepared.recipient, variant_limit,
-        prepared_promises=prepared_promises,
+        prepared_promises=prepared_promises, query_cache=query_cache,
     )
     gotten = route_state.effective_gotten(
         state,
@@ -540,7 +572,7 @@ def project_prepared_actions(
     ).replace(
         capacity_overflow=beliefs.capacity_overflow | state.capacity_overflow[:, None]
     )
-    return views, prepared.actions
+    return query_cache, (views, prepared.actions)
 
 
 def project_safe_actions(

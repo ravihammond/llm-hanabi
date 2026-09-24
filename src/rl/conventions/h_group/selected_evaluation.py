@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 from typing import NamedTuple
 
@@ -14,14 +13,9 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import action_projection
 from rl.conventions.h_group import authority as authority_lib
-from rl.conventions.h_group import belief_projection
 from rl.conventions.h_group import clue_promises
-from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
-from rl.conventions.h_group import good_touch_semantics
-from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import semantic_model
 from rl.conventions.h_group import trash_semantics
 
@@ -42,17 +36,19 @@ class Evaluation(NamedTuple):
     minimum_value: object
     good_touch: object
     actions_available: object
+    query_cache: object
 
 
-class BoundaryCache(NamedTuple):
-    """Retain original views and Good Touch context while scanning alternatives."""
+class BoundaryFacts(NamedTuple):
+    """Share exact views and Good Touch context within one semantic query."""
 
     views: object
     context: object
+    query_cache: object
 
 
 @jax.jit
-def prepare_boundary(state, prepared, legal, initial, actor_only):
+def prepare_boundary(state, prepared, legal, initial, query_cache=None):
     """Solve one exact query boundary and its Good Touch context.
 
     Args:
@@ -60,237 +56,235 @@ def prepare_boundary(state, prepared, legal, initial, actor_only):
         prepared: Shared literal and physical action boundary.
         legal: Enabled actions for each game.
         initial: Whether to establish context for the original decision.
-        actor_only: Whether only giver rows participate in action analysis.
+        query_cache: Previous complete owner results at this physical boundary.
 
     Returns:
         Full views and the context computed for exactly these restrictions.
     """
-    # This stable helper also supplies cache shapes without retracing its body.
-    views, actions = authority_lib.project_prepared_actions(
-        state, prepared, all_outer=True, prepared_promises=None
+    # Original and refined requests use this same complete projection callsite.
+    query_cache, (views, _) = authority_lib.project_prepared_actions_with_cache(
+        state, prepared, all_outer=True, prepared_promises=None,
+        query_cache=query_cache,
     )
-    pre = action_projection.build_pre(views, actions, legal[:, None])
-    pre = pre.replace(
-        active=pre.active
-        & (~actor_only | (pre.view.outer_observer == pre.view.subject_player))
+    # Context needs the actor's boundary facts, independently of the selected target.
+    context = action_projection.boundary_context(
+        views, active=views.variant_active & (initial | legal[:, None])
     )
-    grounding = action_projection.action_grounding(views, pre, legal[:, None].shape)
-    context_pre = pre.replace(
-        active=jnp.where(initial, views.variant_active.reshape(-1), pre.active)
-    )
-    context = good_touch_semantics.good_touch_context(
-        pre.view.replace(grounding=grounding),
-        context_pre,
-        variant_count=views.variant_active.shape[1],
-    )
-    return BoundaryCache(views, context)
+    # Selected actions consume Trash notes, while only profiler reports read the
+    # underlying comparisons. Action queries retain their conclusions only.
+    views = action_projection.without_report_details(views)
+    return BoundaryFacts(views, context, query_cache)
 
 
-def compact_boundary(boundary):
-    """Keep compact owner witnesses and hidden-card facts in cached views.
+class ActionQuery(NamedTuple):
+    """Keep decoded facts, canonical IDs and enabled games for action columns."""
+
+    facts: object
+    ids: object
+    legal: object
+
+
+class ActionEvidence(NamedTuple):
+    """Retain action-local meanings without copying the shared boundary views."""
+
+    pre: object
+    analysis: object
+    projection: object
+    minimum_value: object
+
+
+class ActionProgress(NamedTuple):
+    """Visit alternatives before returning the original action's exact evidence."""
+
+    cursor: object
+    available: object
+    done: object
+    evidence: ActionEvidence
+
+
+@functools.partial(jax.jit, static_argnames=("topology",))
+def _evaluate_action(boundary, query, original_trust, initial, alternative, topology):
+    """Interpret one action against the unchanged projected boundary.
 
     Args:
-        boundary: Original boundary views and their exact Good Touch context.
+        boundary: Complete views and context shared by this boundary's queries.
+        query: Decoded action facts, canonical IDs and enabled games.
+        original_trust: Giver agreement retained from the original decision.
+        initial: Whether this boundary establishes the original action decision.
+        alternative: Whether only actor interpretations decide availability.
+        topology: Static game geometry.
 
     Returns:
-        Same record with reconstructible fields omitted and Boolean flags packed.
+        Action-local evidence without a second copy of its shared player views.
     """
-    # All selected witnesses come from owners; the program belongs to the caller.
-    views = boundary.views
-    grounding = views.grounding
-    owners = grounding.owners._replace(
-        **{
-            name: jnp.packbits(getattr(grounding.owners, name), axis=-1)
-            for name in ("valid", "promised", "stable_promised")
-        }
+    # Every alternative and original action reaches the same clue-analysis callsite.
+    pre, analysis, projection, value = action_projection.prepare_action_clues(
+        boundary.views, query.facts, query.legal, topology, boundary.context,
+        alternative, semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
+        original_giver_trust=original_trust, establish_giver_trust=initial,
+        include_context_overflow=~initial,
     )
-    cleared = {
-        field.name: None
-        for field in dataclasses.fields(grounding)
-        if field.name != "owners"
-    }
-    conditional = views.conditional_finesses.replace(identity_masks=None)
-    # Owner witnesses and the Grounded note already retain these identity facts.
-    return boundary._replace(
-        views=views.replace(
-            grounding=grounding.replace(**cleared, owners=owners),
-            conditional_finesses=conditional,
-            observer_identity_masks=None,
-            subject_identity_masks=None,
-            grounded_masks=None,
-            gotten=jnp.packbits(views.gotten, axis=-1),
-            literal_grounded_masks=views.literal_grounded_masks[:, :1],
-            literal_trash_masks=views.literal_trash_masks[:, :1],
-        )
-    )
+    return ActionEvidence(pre.replace(view=None), analysis, projection, value)
 
 
-def restore_boundary(boundary, state, prepared):
-    """Restore exact cached references using original state and owner selections.
+def _restore_evaluation(evidence, boundary, flat_view, available):
+    """Attach immutable boundary references to freshly calculated action evidence.
 
     Args:
-        boundary: Compact original-boundary cache.
-        state: The unchanged original state; refined requests cannot use cache.
-        prepared: Original physical/literal boundary, with current action facts.
+        evidence: Action-local result with its player-view reference omitted.
+        boundary: Complete views and context shared by this query.
+        flat_view: The boundary views flattened for one action column.
+        available: Alternative availability already established for each game.
 
     Returns:
-        Complete original views and context without projecting or matching again.
+        Complete evaluation for ordinary classification or selected-state updates.
     """
-    # The three selected assignments are deterministic gathers of the same bank.
-    views = boundary.views
-    owners = views.grounding.owners._replace(
-        **{
-            name: jnp.unpackbits(
-                getattr(views.grounding.owners, name), axis=-1, count=count
-            ).astype(jnp.bool_)
-            for name, count in (
-                ("valid", views.grounding.owners.domains.shape[-1]),
-                ("promised", views.grounding.owners.domains.shape[-1]),
-                ("stable_promised", hsm_types.MAX_CARDS),
+    # Reattach references instead of carrying owner witnesses through the action loop.
+    pre = evidence.pre.replace(view=flat_view)
+    return Evaluation(
+        ClueEvidence(boundary.views, pre, evidence.analysis, evidence.projection),
+        evidence.minimum_value, boundary.context, available, boundary.query_cache,
+    )
+
+
+def _next_action(progress, original, candidates, enabled):
+    """Choose the next useful alternative or the original action after scanning.
+
+    Args:
+        progress: Current candidate cursor and per-game availability.
+        original: Selected action to evaluate after the availability search.
+        candidates: Ordered play and clue alternatives with authority legality.
+        enabled: Games whose original chop requires an availability search.
+
+    Returns:
+        Current action, its candidate position, and whether it is an alternative.
+    """
+    # Skip illegal columns and games already served by an earlier following action.
+    outstanding = enabled & ~progress.available
+    eligible = jnp.any(candidates.legal & outstanding[:, None], axis=0)
+    positions = jnp.arange(eligible.size)
+    cursor = jnp.min(jnp.where(
+        eligible & (positions >= progress.cursor), positions, eligible.size
+    ))
+    alternative = cursor < eligible.size
+    candidate = jax.tree.map(
+        lambda value: jax.lax.dynamic_slice_in_dim(
+            value, jnp.minimum(cursor, eligible.size - 1), 1, axis=1
+        ), candidates,
+    )
+    query = jax.tree.map(
+        lambda other, selected: jnp.where(alternative, other, selected),
+        candidate, original,
+    )
+    legal = query.legal & jnp.where(alternative, outstanding[:, None], True)
+    return query._replace(legal=legal), cursor, alternative
+
+
+def _visit_action(progress, original, candidates, enabled, calculate, restore):
+    """Consume one alternative or finish with the original action's evidence.
+
+    Args:
+        progress: Current cursor, availability and last action-local result.
+        original: Selected action awaiting its ordinary classification.
+        candidates: Complete ordered alternative actions and legality.
+        enabled: Games requiring an availability search.
+        calculate: Shared action evaluator closing over the immutable boundary.
+        restore: Reattach boundary facts for ordinary classification.
+
+    Returns:
+        Updated search whose evidence is replaced by this action's result.
+    """
+    # The previous action's evidence is never read, so its buffers can be reused.
+    query, cursor, alternative = _next_action(progress, original, candidates, enabled)
+    evidence = calculate(query, alternative=alternative)
+    available = jax.lax.cond(
+        alternative,
+        lambda: progress.available | early_game_semantics.actions_available(
+            complete_ordinary(
+                restore(evidence, available=progress.available), query.ids, query.legal
             )
-        }
-    )
-    selections = (
-        ("subject", prepared.subject),
-        (
-            "observer",
-            jnp.clip(
-                views.outer_observer.astype(jnp.int32), 0, owners.domains.shape[2] - 1
-            ),
         ),
-        ("recipient", prepared.recipient),
+        lambda: progress.available,
     )
-    values = {
-        f"{role}_{field}": promise_frames.gather_owner(getattr(owners, field), selected)
-        for role, selected in selections
-        for field in owners._fields[:-1]
-    }
-    program = hsm_types.GroundingProgram(
-        state, prepared.physical, prepared.literal.unreachable
-    )
-    grounding = views.grounding.replace(
-        **values,
-        owners=owners,
-        stable_promised=promise_frames.gather_owner(
-            owners.stable_promised, prepared.recipient
-        ),
-        program=program,
-        query_coordinates=jnp.stack(
-            jnp.indices(views.outer_observer.shape, dtype=jnp.int32), axis=-1
-        ),
-    )
-    return boundary._replace(
-        views=_restore_card_facts(views, state, prepared, grounding)
-    )
+    return ActionProgress(cursor + 1, available, ~alternative, evidence)
 
 
-def _restore_card_facts(views, state, prepared, grounding):
-    """Recover cached card facts from retained witnesses and shared literal facts.
+def _evaluate_actions(
+    boundary, original, candidates, original_trust, initial, topology
+):
+    """Share one boundary while finding alternatives and interpreting the selection.
 
     Args:
-        views: Compact original views.
-        state: Unchanged original state.
-        prepared: Original physical boundary and the current subject.
-        grounding: Restored owner witnesses and selected assignments.
+        boundary: Complete projection used unchanged throughout this action loop.
+        original: Selected action and its enabled games.
+        candidates: Complete ordered legal alternatives.
+        original_trust: Giver proof retained during later guard refinement.
+        initial: Whether this query establishes the original selected decision.
+        topology: Static game geometry.
 
     Returns:
-        Complete views with exactly the original identity and response masks.
+        Exact original-action evaluation with completed alternative availability.
     """
-    # Conditional responses carry only card pairs. Their identity requirement
-    # is the retained obligation's requirement, even before it becomes playable.
-    required = conditional_finesse.retained_window(state)[1]
-    conditional = views.conditional_finesses
-    conditional = conditional.replace(
-        identity_masks=jnp.where(
-            conditional.card_ids >= 0, required[:, None, None], jnp.uint32(0)
-        )
+    # Discard geometry alone decides whether alternatives must precede the selection.
+    enabled = initial & scan_needed(boundary.views, original.ids, original.legal)
+    calculate = functools.partial(
+        _evaluate_action, boundary, original_trust=original_trust,
+        initial=initial, topology=topology,
     )
-    # Rebuild observer visibility from the same witnesses as the original projection.
-    observer_masks = belief_projection.stable_observer_masks(
-        state, grounding.owners.domains, prepared.physical
+    restore = functools.partial(
+        _restore_evaluation, boundary=boundary,
+        flat_view=action_projection._flatten_views(boundary.views, 1),
     )
-    subject_masks = belief_projection.stable_subject_masks(
-        state, grounding.owners.domains, prepared.physical, prepared.subject
+    template = jax.eval_shape(calculate, original, alternative=jnp.bool_(False))
+    empty = jax.tree.map(lambda value: jnp.zeros(value.shape, value.dtype), template)
+    progress = ActionProgress(
+        jnp.int32(0), jnp.zeros_like(enabled), jnp.bool_(False), empty
     )
-    hand_shape = views.card_notes.masks.shape[:-1]
-    return views.replace(
-        grounding=grounding,
-        conditional_finesses=conditional,
-        grounded_masks=views.card_notes.masks[..., hsm_types.CardNoteKind.GROUNDED],
-        gotten=jnp.unpackbits(views.gotten, axis=-1, count=hsm_types.MAX_CARDS).astype(
-            jnp.bool_
+    completed = jax.lax.while_loop(
+        lambda current: ~current.done,
+        lambda current: _visit_action(
+            current, original, candidates, enabled, calculate, restore
         ),
-        observer_identity_masks=jnp.where(
-            views.variant_live[..., None], observer_masks, 0
-        ),
-        subject_identity_masks=jnp.where(
-            views.variant_active[..., None], subject_masks, 0
-        ),
-        literal_grounded_masks=jnp.broadcast_to(
-            views.literal_grounded_masks, hand_shape
-        ),
-        literal_trash_masks=jnp.broadcast_to(views.literal_trash_masks, hand_shape),
+        progress,
     )
+    return restore(completed.evidence, available=completed.available)
 
 
 @functools.partial(jax.jit, static_argnames=("topology",))
 def evaluate_query(
-    state,
-    prepared,
-    original_trust,
-    legal,
-    initial,
-    actor_only,
-    available,
-    cached,
-    use_cached,
-    *,
-    topology,
+    state, prepared, original_trust, action_ids, legal, initial, candidates, *,
+    topology, query_cache=None,
 ):
-    """Evaluate one action or restriction through the shared clue calculation.
+    """Project one semantic boundary and evaluate its selected action exactly once.
 
     Args:
-        state: Exact state whose meanings are being tested.
-        prepared: Original boundary with this request's action facts.
+        state: Exact original or refined state being evaluated.
+        prepared: Literal and physical boundary with the original action facts.
         original_trust: Original giver agreement retained during refinement.
-        legal: Enabled actions for each game.
+        action_ids: Original canonical IDs shaped [games, 1].
+        legal: Enabled original actions shaped [games].
         initial: Whether to establish original trust and boundary overflow.
-        actor_only: Whether this is an alternative-action availability query.
-        available: Availability already established by the scheduler.
-        cached: Compact original boundary; refined requests never reuse it.
-        use_cached: Whether this request uses the unchanged original state.
+        candidates: Ordered alternative facts, IDs and legality for availability.
         topology: Static geometry of the selected operation.
+        query_cache: Previous complete owner results at this physical boundary.
 
     Returns:
-        Fresh action meanings and small inputs for completing ordinary rules.
+        Fresh original-action meanings and completed alternative availability.
     """
-    # Reconstruct cached references cheaply; restrictions always project afresh.
-    views, context = jax.lax.cond(
-        use_cached,
-        lambda: restore_boundary(cached, state, prepared),
-        lambda: prepare_boundary(state, prepared, legal, initial, actor_only),
+    # The full boundary stays local to this request, including every alternative.
+    boundary = prepare_boundary(state, prepared, legal, initial, query_cache)
+    overflow = initial & boundary.context.capacity_overflow
+    boundary = boundary._replace(views=boundary.views.replace(
+        capacity_overflow=boundary.views.capacity_overflow
+        | overflow.reshape(boundary.views.variant_active.shape)
+    ))
+    original = ActionQuery(prepared.actions, action_ids, legal[:, None])
+    # Only the next boundary query reads cached solver results; action rules do not.
+    evaluation = _evaluate_actions(
+        boundary._replace(query_cache=None), original, candidates,
+        original_trust, initial, topology,
     )
-    overflow = initial & context.capacity_overflow
-    views = views.replace(
-        capacity_overflow=(
-            views.capacity_overflow | overflow.reshape(views.variant_active.shape)
-        )
-    )
-    pre, analysis, projection, value = action_projection.prepare_action_clues(
-        views,
-        prepared.actions,
-        legal[:, None],
-        topology,
-        context,
-        actor_only,
-        semantic_group_limit=clue_promises.MAX_SEMANTIC_GROUPS,
-        original_giver_trust=original_trust,
-        establish_giver_trust=initial,
-        include_context_overflow=~initial,
-    )
-    return Evaluation(
-        ClueEvidence(views, pre, analysis, projection), value, context, available
-    )
+    return evaluation._replace(query_cache=boundary.query_cache)
 
 
 def complete_ordinary(evaluation, action_ids, legal):
@@ -319,11 +313,11 @@ def complete_ordinary(evaluation, action_ids, legal):
     )
 
 
-def scan_needed(evaluation, action_ids, legal):
+def scan_needed(views, action_ids, legal):
     """Check whether the selected non-trash chop needs an alternative search.
 
     Args:
-        evaluation: Original selected evidence before any refinement.
+        views: Original projected boundary before any action interpretation.
         action_ids: Canonical selected IDs shaped [B, 1].
         legal: Original selected legality shaped [B, 1].
 
@@ -331,7 +325,6 @@ def scan_needed(evaluation, action_ids, legal):
         Boolean flags for games requiring an Early Game availability search.
     """
     # Read the same discard trigger used by general action queries.
-    views = evaluation.evidence.views
     known = trash_semantics.known_trash_for_subject(views)
     discard = discard_semantics.discard_facts(views, action_ids, legal, known)
     return semantic_model._needs_discard_alternatives(views, discard)

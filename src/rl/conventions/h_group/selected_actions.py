@@ -21,14 +21,13 @@ from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import clue_partitions
-from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group import selected_evaluation
 from rl.conventions.h_group import selected_update
 from rl.conventions.h_group import semantic_model
 
 INITIAL, PHYSICAL, STREAMED, PACKED, FINAL, DONE = range(6)
-PROBE, ALTERNATIVES, SELECTED = range(3)
 
 
 class PlanningViews(NamedTuple):
@@ -67,6 +66,7 @@ class SelectedCarry(NamedTuple):
     baseline_failed: object
     failed: object
     actor: object
+    query_cache: object
 
 
 def _planning_views(views):
@@ -268,6 +268,7 @@ def _initialize_carry(
         baseline_failed,
         baseline_failed,
         actor,
+        evaluation.query_cache,
     )
 
 
@@ -449,6 +450,41 @@ def _resume(carry, meaning):
     )
 
 
+def _finish_unchanged_packed(before, after, evidence, state, transition, topology):
+    """Reuse a packed proof when committing its children changes no state array.
+
+    Args:
+        before: Scheduler whose packed query supplied the current evidence.
+        after: Scheduler after validating and allocating those packed children.
+        evidence: Complete proof for the exact query state in before.
+        state: Original state used for atomic rollback.
+        transition: Accepted public action shared by packed and final queries.
+        topology: Static game geometry for the existing final consumer.
+
+    Returns:
+        Updated scheduler and whether the current evidence also completed final proof.
+    """
+    # Packed and final requests share action facts, trust, and proof mode. Only
+    # the committed state can differ; compare every array before reusing proof.
+    eligible = (before.phase == PACKED) & (after.phase == FINAL)
+    identical = jax.lax.cond(
+        eligible,
+        lambda: jnp.all(jnp.stack([
+            jnp.array_equal(old, new)
+            for old, new in zip(
+                jax.tree.leaves(before.query_state), jax.tree.leaves(after.query_state)
+            )
+        ])),
+        lambda: jnp.bool_(False),
+    )
+    completed = jax.lax.cond(
+        identical,
+        lambda: _finish_final(after, evidence, state, transition, topology),
+        lambda: after,
+    )
+    return completed, identical
+
+
 def _consume_evaluation(
     carry, evaluation, state, authority_before, action_ids, legal, transition, topology
 ):
@@ -493,8 +529,11 @@ def _consume_evaluation(
     )
     first, final = carry.phase == INITIAL, carry.phase == FINAL
     consumed = jax.lax.switch(carry.phase, handlers)
+    consumed, reused = _finish_unchanged_packed(
+        carry, consumed, evidence, state, transition, topology
+    )
     return _advance_meanings_if_needed(
-        consumed, evidence, transition, topology, first, final
+        consumed, evidence, transition, topology, first, final | reused
     )
 
 
@@ -561,18 +600,6 @@ def _advance_meanings_if_needed(carry, evidence, transition, topology, first, fi
     )
 
 
-class AvailabilityCarry(NamedTuple):
-    """Retain the availability cursor and one compact original-boundary cache."""
-
-    selected: SelectedCarry
-    stage: object
-    cursor: object
-    enabled: object
-    available: object
-    cache: selected_evaluation.BoundaryCache
-    cache_ready: object
-
-
 class QueryInputs(NamedTuple):
     """Keep immutable selected geometry and the complete alternative catalogue."""
 
@@ -585,66 +612,6 @@ class QueryInputs(NamedTuple):
     candidates: object
     facts: object
     candidate_legal: object
-
-
-def _advance_prelude(current, evaluation, action_ids, legal, width):
-    """Inspect the original trigger or consume one alternative's ordinary rules.
-
-    Args:
-        current: Availability cursor and compact selected progress.
-        evaluation: Fresh evidence for the current action query.
-        action_ids: Canonical IDs for that query.
-        legal: Enabled query mask with one entry per game.
-        width: Complete number of play and clue alternatives.
-
-    Returns:
-        Updated progress and whether to consume the original selected decision.
-    """
-
-    # Finish alternatives before retaining the selected decision and its trust.
-    def probe():
-        """Enable scanning only for games whose chop needs alternatives.
-
-        Returns:
-            Updated planning state and whether all games can skip the alternative scan.
-        """
-        # Other games wait without changing their own original decision.
-        enabled = selected_evaluation.scan_needed(
-            evaluation, action_ids, legal[:, None]
-        )
-        stage = jnp.where(
-            jnp.any(enabled), jnp.int32(ALTERNATIVES), jnp.int32(SELECTED)
-        )
-        return current._replace(stage=stage, enabled=enabled), ~jnp.any(enabled)
-
-    def alternative():
-        """Stop each game once an eligible play or clue has been found.
-
-        Returns:
-            Updated alternative-search state and a false loop-stop flag.
-        """
-        # Actor-only evidence preserves the original unsplit giver meaning.
-        work = selected_evaluation.complete_ordinary(
-            evaluation, action_ids, legal[:, None]
-        )
-        found = current.available | early_game_semantics.actions_available(work)
-        cursor = current.cursor + 1
-        finished = (cursor >= width) | ~jnp.any(current.enabled & ~found)
-        return current._replace(
-            stage=jnp.where(finished, jnp.int32(SELECTED), jnp.int32(ALTERNATIVES)),
-            cursor=cursor,
-            available=found,
-        ), jnp.bool_(False)
-
-    return jax.lax.cond(
-        current.stage == PROBE,
-        probe,
-        lambda: jax.lax.cond(
-            current.stage == ALTERNATIVES,
-            alternative,
-            lambda: (current, jnp.bool_(True)),
-        ),
-    )
 
 
 def _empty_tree(template):
@@ -661,242 +628,101 @@ def _empty_tree(template):
 
 
 def _initial_schedule(inputs, topology):
-    """Allocate only the compact carry required by the common evaluator loop.
+    """Allocate only the compact refinement carry required by selected updates.
 
     Args:
         inputs: Immutable selected action and complete alternative geometry.
         topology: Static game geometry for this selected operation.
 
     Returns:
-        Initial availability stage with shaped, empty search and cache storage.
+        Initial selected scheduler with shaped, empty refinement progress.
     """
     # Abstract templates establish shapes without executing an extra proof.
+    # Solver results belong only to this immutable action boundary.
+    query_cache = grouped_query_cache.empty_cache(inputs.state)
     trust = jnp.zeros((inputs.state.variant_outer.size,), dtype=jnp.bool_)
-    available = jnp.zeros((inputs.actions.shape[0],), dtype=jnp.bool_)
-    cache_shape = jax.eval_shape(
-        _prepare_original_cache,
-        inputs.state,
-        inputs.prepared,
-        inputs.legal,
+    candidates = selected_evaluation.ActionQuery(
+        inputs.facts, inputs.candidates, inputs.candidate_legal
     )
-    cache = _empty_tree(cache_shape)
     abstract = jax.eval_shape(
         functools.partial(selected_evaluation.evaluate_query, topology=topology),
-        inputs.state,
-        inputs.prepared,
-        trust,
-        inputs.legal[:, 0],
-        jnp.bool_(True),
-        jnp.bool_(False),
-        available,
-        cache,
-        jnp.bool_(False),
+        inputs.state, inputs.prepared, trust, inputs.actions, inputs.legal[:, 0],
+        jnp.bool_(True), candidates, query_cache=query_cache,
     )
     template = jax.eval_shape(
         functools.partial(_initialize_carry, topology=topology),
-        abstract,
-        inputs.state,
-        inputs.authority,
-        inputs.actions,
-        inputs.legal,
-        inputs.transition,
+        abstract._replace(query_cache=None), inputs.state, inputs.authority,
+        inputs.actions, inputs.legal, inputs.transition,
     )
-    initial = _empty_tree(template)._replace(
-        phase=jnp.int32(INITIAL), query_state=inputs.state, trust=trust
-    )
-    return AvailabilityCarry(
-        initial,
-        jnp.int32(PROBE),
-        jnp.int32(0),
-        available,
-        available,
-        cache,
-        jnp.bool_(False),
-    )
-
-
-def _query_geometry(current, inputs):
-    """Select alternative or original geometry without changing literal facts.
-
-    Args:
-        current: Current availability stage and candidate cursor.
-        inputs: Original selected boundary and complete alternative facts.
-
-    Returns:
-        Prepared boundary, canonical IDs, enabled games, and query-mode flags.
-    """
-    # Preserve the original recipient witness even when an alternative targets
-    # another seat; action preparation selects that recipient from the owner bank.
-    alternative = current.stage == ALTERNATIVES
-    first = (current.stage != SELECTED) | (current.selected.phase == INITIAL)
-    width = inputs.candidates.shape[1]
-
-    def choose(candidate, original):
-        """Read one bounded candidate column or the original selected values.
-
-        Args:
-            candidate: Bounded array of alternative values to read by cursor.
-            original: Previously selected values retained outside an alternative.
-
-        Returns:
-            The current alternative column or the original selected values.
-        """
-        # Clip the exhausted cursor because both conditional branches are traced.
-        item = jax.lax.dynamic_slice_in_dim(
-            candidate, jnp.minimum(current.cursor, width - 1), 1, axis=1
-        )
-        return jnp.where(alternative, item, original)
-
-    facts = jax.tree.map(choose, inputs.facts, inputs.prepared.actions)
-    action_ids = choose(inputs.candidates, inputs.actions)
-    allowed = choose(inputs.candidate_legal, inputs.legal)[:, 0]
-    allowed = jnp.where(
-        alternative,
-        allowed & current.enabled & ~current.available,
-        jnp.where(first, inputs.legal[:, 0], inputs.transition.accepted),
-    )
-    return (
-        inputs.prepared._replace(actions=facts),
-        action_ids,
-        allowed,
-        first,
-        alternative,
+    return _empty_tree(template)._replace(
+        phase=jnp.int32(INITIAL), query_state=inputs.state, trust=trust,
+        query_cache=query_cache,
     )
 
 
 def _evaluate_visit(current, inputs, topology):
-    """Evaluate and immediately consume one exact semantic request.
+    """Evaluate and immediately consume one exact semantic boundary request.
 
     Args:
-        current: Compact search, availability, and original-boundary cache.
+        current: Compact selected refinement progress and original giver trust.
         inputs: Original selected geometry and alternative facts.
         topology: Static game geometry.
 
     Returns:
         Updated progress with rich proof evidence already consumed.
     """
-    # Every semantic phase reaches this one evaluator callsite.
-    prepared, action_ids, allowed, first, alternative = _query_geometry(current, inputs)
+    # Alternatives share this request's boundary inside the evaluator itself.
+    initial = current.phase == INITIAL
+    legal = jnp.where(initial, inputs.legal[:, 0], inputs.transition.accepted)
+    candidates = selected_evaluation.ActionQuery(
+        inputs.facts, inputs.candidates, inputs.candidate_legal
+    )
     evaluation = selected_evaluation.evaluate_query(
-        current.selected.query_state,
-        prepared,
-        current.selected.trust,
-        allowed,
-        first,
-        alternative,
-        current.available,
-        current.cache,
-        current.cache_ready & first,
-        topology=topology,
+        current.query_state, inputs.prepared, current.trust, inputs.actions,
+        legal, initial, candidates, topology=topology,
+        query_cache=current.query_cache,
     )
-    updated, consume = _advance_prelude(
-        current, evaluation, action_ids, allowed, inputs.candidates.shape[1]
+    # Meaning consumers change planning state without reading the solver cache.
+    updated = _consume_evaluation(
+        current._replace(query_cache=None), evaluation._replace(query_cache=None),
+        inputs.state, inputs.authority, inputs.actions, inputs.legal,
+        inputs.transition, topology,
     )
-    selected = jax.lax.cond(
-        consume,
-        lambda: _consume_evaluation(
-            current.selected,
-            evaluation,
-            inputs.state,
-            inputs.authority,
-            inputs.actions,
-            inputs.legal,
-            inputs.transition,
-            topology,
-        ),
-        lambda: current.selected,
-    )
-    saved = jax.lax.cond(
-        current.stage == PROBE,
-        lambda: selected_evaluation.compact_boundary(
-            selected_evaluation.BoundaryCache(
-                evaluation.evidence.views, evaluation.good_touch
-            )
-        ),
-        lambda: current.cache,
-    )
-    return updated._replace(
-        selected=selected,
-        cache=saved,
-        cache_ready=current.cache_ready | (current.stage == PROBE),
-    )
+
+    # Each subsequent phase may reuse these exact queries, never its rich views.
+    return updated._replace(query_cache=evaluation.query_cache)
 
 
 def _visit_schedule(current, inputs, topology):
     """Consume one physical leaf or semantic proof before seeking the next.
 
     Args:
-        current: Compact scheduler progress for this visit.
+        current: Compact selected scheduler progress for this visit.
         inputs: Original selected action and immutable boundary facts.
         topology: Static game geometry.
 
     Returns:
         Progress ready for another query or final completion.
     """
-
-    # Physical planning accepts feasible leaves without inventing clue evidence.
+    # Physical leaves need only their existing feasible-guard acceptance.
     def physical():
-        """Keep the exact existing physical-only planner acceptance.
+        """Resume the physical planner without inventing new semantic evidence.
 
         Returns:
-            Planning state with the selected physical planner resumed using the accepted meaning.
+            Selected scheduler with its current physical request accepted.
         """
         # Semantic validation follows after independent children are allocated.
-        valid = current.selected.request.selected
+        valid = current.request.selected
         meaning = hsm_types.ClueMeaningValidity(valid, jnp.zeros_like(valid))
-        return current._replace(selected=_resume(current.selected, meaning))
+        return _resume(current, meaning)
 
-    physical_only = (current.stage == SELECTED) & (current.selected.phase == PHYSICAL)
     updated = jax.lax.cond(
-        physical_only, physical, lambda: _evaluate_visit(current, inputs, topology)
+        current.phase == PHYSICAL, physical,
+        lambda: _evaluate_visit(current, inputs, topology),
     )
-    selected = jax.lax.cond(
-        updated.stage == SELECTED,
-        lambda: _seek_query(updated.selected, inputs.state),
-        lambda: updated.selected,
-    )
-    return updated._replace(selected=selected)
-
-
-def _visit_cached_schedule(current, inputs, cache, topology):
-    """Reuse the original boundary without carrying it as mutable loop state.
-
-    Args:
-        current: Query progress with cache fields omitted.
-        inputs: Original selected action and immutable boundary facts.
-        cache: Exact original boundary prepared before the first probe.
-        topology: Static game geometry.
-
-    Returns:
-        Updated progress with the immutable cache omitted again.
-    """
-    # The original boundary is prepared once and stays fixed through every visit.
-    restored = current._replace(cache=cache, cache_ready=jnp.bool_(True))
-    updated = _visit_schedule(restored, inputs, topology)
-
-    # Only search progress changes; keeping the cache outside avoids loop copies.
-    return updated._replace(cache=None, cache_ready=None)
-
-
-def _prepare_original_cache(state, prepared, legal):
-    """Capture the exact original boundary before evaluating the first action.
-
-    Args:
-        state: Original convention state.
-        prepared: Original action facts and shared physical boundary.
-        legal: Original authority legality shaped [B, 1].
-
-    Returns:
-        Compact views and context with the original probe's overflow included.
-    """
-    # This replaces the first probe's preparation without adding a matching pass.
-    boundary = selected_evaluation.prepare_boundary(
-        state, prepared, legal[:, 0], jnp.bool_(True), jnp.bool_(False)
-    )
-    views = boundary.views
-    overflow = boundary.context.capacity_overflow.reshape(views.variant_active.shape)
-    views = views.replace(capacity_overflow=views.capacity_overflow | overflow)
-    return selected_evaluation.compact_boundary(boundary._replace(views=views))
+    # Physical search leaves the cache unchanged, so keep it outside its loop.
+    sought = _seek_query(updated._replace(query_cache=None), inputs.state)
+    return sought._replace(query_cache=updated.query_cache)
 
 
 def _run_selected(
@@ -931,15 +757,13 @@ def _run_selected(
         facts,
         candidate_legal,
     )
-    # Keep the original boundary fixed without duplicating the action evaluator.
+    # Each semantic visit projects once and handles its own action alternatives.
     initial = _initial_schedule(inputs, topology)
-    cache = _prepare_original_cache(state, prepared, legal)
-    completed = jax.lax.while_loop(
-        lambda current: (current.stage != SELECTED) | (current.selected.phase != DONE),
-        lambda current: _visit_cached_schedule(current, inputs, cache, topology),
-        initial._replace(cache=None, cache_ready=None),
+    return jax.lax.while_loop(
+        lambda current: current.phase != DONE,
+        lambda current: _visit_schedule(current, inputs, topology),
+        initial,
     )
-    return completed.selected
 
 
 def step_selected(

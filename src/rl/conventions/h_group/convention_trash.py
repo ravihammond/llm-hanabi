@@ -24,6 +24,26 @@ from rl.conventions.h_group import promise_frames
 from rl.conventions.h_group import promise_preparation
 
 
+def _target_masks(identity_masks, duplicate_masks, target, useful_eligible):
+    """Select ordinary and useful target support from exact card masks.
+
+    Args:
+        identity_masks: Supported identities on joint frame-card coordinates.
+        duplicate_masks: Identities unable to supply another useful copy.
+        target: Occupied matching positions containing the queried card.
+        useful_eligible: Identities this target may supply as useful.
+
+    Returns:
+        Packed ordinary and useful masks with a final size-two axis.
+    """
+    # Target selection and eligibility are identical for repaired and reused support.
+    ordinary = mask_reductions.union(jnp.where(target, identity_masks, 0), axis=-1)
+    useful = mask_reductions.union(
+        jnp.where(target, identity_masks & ~duplicate_masks, 0), axis=-1
+    ) & useful_eligible
+    return jnp.stack((ordinary, useful), axis=-1)
+
+
 def _target_support(
     domains: jax.Array,
     promised: jax.Array,
@@ -35,6 +55,7 @@ def _target_support(
     minimums: jax.Array,
     feasible: jax.Array,
     matching: jax.Array,
+    literal_support_complete: jax.Array | bool = False,
 ) -> jax.Array:
     """Find the target identities that remain possible and useful.
 
@@ -57,6 +78,9 @@ def _target_support(
         minimums: Useful-copy lower bounds shaped [..., 25].
         feasible: Literal witness feasibility per leading frame coordinate.
         matching: Literal matched identities shaped [..., frame_cards].
+        literal_support_complete: Optional proof from
+            copy_grounding.literal_support_is_complete that these domains
+            already have complete ordinary support.
 
     Returns:
         Uint32 masks shaped [..., 2], ordered ordinary then additional-useful
@@ -69,11 +93,12 @@ def _target_support(
     # compile_promises excludes remaining positive-minimum identities from
     # useful_eligible. Promotion therefore cannot rescue an infeasible ordinary
     # frame; exact nonduplicate support gives the useful counterfactual.
+    reused = feasible & literal_support_complete
     result = copy_grounding.repair_grounding(
         domains,
         valid,
         capacities,
-        feasible,
+        feasible & ~reused,
         matching,
         # Removing a meaning can reopen every card's assignment alternatives.
         max_repairs=domains.shape[-1],
@@ -82,21 +107,17 @@ def _target_support(
         promise_minimums=minimums,
         project_duplicate_trash=True,
     )
-    ordinary = mask_reductions.union(
-        jnp.where(target, result.identity_masks, jnp.uint32(0)), axis=-1
+    # Without hidden useful promises, promotion only needs a remaining useful
+    # slot. Visible promised copies still close their identities through the caps.
+    available_useful = mask_reductions.union(
+        jnp.where(promise_capacities > 0, hsm_types.IDENTITY_BITS, 0), axis=-1
     )
-    useful = (
-        mask_reductions.union(
-            jnp.where(
-                target,
-                result.identity_masks & ~result.duplicate_identity_masks,
-                jnp.uint32(0),
-            ),
-            axis=-1,
-        )
-        & useful_eligible
+    support = jnp.where(reused[..., None], domains, result.identity_masks)
+    duplicates = jnp.where(
+        reused[..., None], domains & ~available_useful[..., None],
+        result.duplicate_identity_masks,
     )
-    return jnp.stack((ordinary, useful), axis=-1)
+    return _target_masks(support, duplicates, target, useful_eligible)
 
 
 def _prepare_omitted_owner(
@@ -157,6 +178,10 @@ def _prepare_omitted_owner(
     )
     feasible = literal.feasible[:, :, 0] & visible[:, :, 0]
     feasible &= state.variant_outer[:, : grid.owner_cards.shape[1]] >= 0
+    # Reuse only already-proven physical support with no remaining hidden promises.
+    literal_support_complete = copy_grounding.literal_support_is_complete(
+        domains, promised, minimums, grid.valid, literal.identity_masks
+    )
     return (
         domains[:, :, 0],
         promised[:, :, 0],
@@ -168,6 +193,7 @@ def _prepare_omitted_owner(
         minimums[:, :, 0],
         feasible,
         literal.matching[:, :, 0],
+        literal_support_complete[:, :, 0],
     )
 
 

@@ -101,6 +101,45 @@ def literal_observer_guards(
     return guards, feasible, applies
 
 
+def _repair_literal_witness(pre, grounding, domains, applies):
+    """Reuse exact non-clue witnesses when no useful minimum needs reseeding.
+
+    Args:
+        pre: Active action facts and hand geometry for the current queries.
+        grounding: Exact saved recipient support and matching constraints.
+        domains: Recipient domains after any literal clue restriction.
+        applies: Rows receiving an active literal clue restriction.
+
+    Returns:
+        Repaired recipient support with the ordinary deterministic matching.
+    """
+    # A non-clue leaves exact support unchanged. Positive useful minimums still
+    # use the normal repair because seeding can choose a different valid witness.
+    feasible = pre.active & grounding.recipient_feasible
+    reused = feasible & ~applies & jnp.all(
+        grounding.recipient_promise_minimums == 0, axis=-1
+    )
+    repaired = copy_grounding.repair_grounding(
+        domains, grounding.recipient_valid, grounding.recipient_capacities,
+        feasible & ~reused, grounding.recipient_matching,
+        max_repairs=pre.view.hand_card_ids.shape[-1],
+        promised=grounding.recipient_promised,
+        promise_capacities=grounding.recipient_promise_capacities,
+        promise_minimums=grounding.recipient_promise_minimums,
+    )
+
+    # Disabled or infeasible rows retain the repair's zero and unmatched sentinels.
+    return repaired._replace(
+        identity_masks=jnp.where(
+            reused[:, None], grounding.recipient_domains, repaired.identity_masks
+        ),
+        feasible=repaired.feasible | reused,
+        matching=jnp.where(
+            reused[:, None], grounding.recipient_matching, repaired.matching
+        ),
+    )
+
+
 def prepare_literal_recipient(
     pre: hsm_types.PreAction,
     grounding: hsm_types.GroundingContext,
@@ -144,18 +183,8 @@ def prepare_literal_recipient(
         (applies & ~same)[:, None], restriction, hsm_types.FULL_IDENTITY_MASK
     )
     domains = jnp.concatenate((first, second), axis=-1)
-    # Repair the saved witness once and carry its support into interpretation.
-    repaired = copy_grounding.repair_grounding(
-        domains,
-        grounding.recipient_valid,
-        grounding.recipient_capacities,
-        pre.active & grounding.recipient_feasible,
-        grounding.recipient_matching,
-        max_repairs=hand_size,
-        promised=grounding.recipient_promised,
-        promise_capacities=grounding.recipient_promise_capacities,
-        promise_minimums=grounding.recipient_promise_minimums,
-    )
+    # Repair changed clues while reusing complete witnesses for unchanged actions.
+    repaired = _repair_literal_witness(pre, grounding, domains, applies)
     # Literal information must narrow complete retained explanations together.
     repaired, overflow = semantic_queries.repair_recipient(
         grounding, target, domains, applies, repaired

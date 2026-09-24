@@ -94,6 +94,32 @@ def _known_playable(
     return (masks != 0) & ((masks & ~playable) == 0)
 
 
+def _play_reasons_from_masks(view, beliefs, notes, ready):
+    """Interpret aligned beliefs and notes without resolving card references.
+
+    Args:
+        view: Observer views supplying the public firework heights.
+        beliefs: Supported identity masks on arbitrary card coordinates.
+        notes: CardNoteKind identity masks on those coordinates.
+        ready: Ready Play, Prompt, and Finesse masks on those coordinates.
+
+    Returns:
+        PlayReasons with Boolean flags on the supplied card coordinates.
+    """
+    # An ordinary reason cannot discard a surviving unplayable alternative.
+    all_playable = _known_playable(view, beliefs)
+    return PlayReasons(
+        known_playable=all_playable
+        & ((beliefs & notes[..., int(hsm_types.CardNoteKind.TRASH)]) == 0),
+        direct=(ready[..., 0] != 0) & all_playable,
+        prompt=ready[..., 1] != 0,
+        finesse=ready[..., 2] != 0,
+        good_touch_playable=_known_playable(
+            view, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
+        ) & all_playable,
+    )
+
+
 def play_reasons(
     view: hsm_types.SafeProjection, card_ids: jax.Array
 ) -> PlayReasons:
@@ -124,18 +150,7 @@ def play_reasons(
     ready = route_state.gather_card_values(
         view.hand_card_ids, view.card_notes.ready_masks, card_ids
     )
-    # An ordinary reason cannot discard a surviving unplayable alternative.
-    all_playable = _known_playable(view, beliefs)
-    return PlayReasons(
-        known_playable=all_playable
-        & ((beliefs & notes[..., int(hsm_types.CardNoteKind.TRASH)]) == 0),
-        direct=(ready[..., 0] != 0) & all_playable,
-        prompt=ready[..., 1] != 0,
-        finesse=ready[..., 2] != 0,
-        good_touch_playable=_known_playable(
-            view, notes[..., int(hsm_types.CardNoteKind.GOOD_TOUCH)]
-        ) & all_playable,
-    )
+    return _play_reasons_from_masks(view, beliefs, notes, ready)
 
 
 def leftmost_required_card(
@@ -371,6 +386,34 @@ def _owner_play_membership(
     )
 
 
+def _established_hand_masks(view):
+    """Read ready and retained Play eligibility directly in current hand order.
+
+    Args:
+        view: Pre-clue observer evidence aligned to current hand slots.
+
+    Returns:
+        Ready and retained identity masks, both shaped like the current hands.
+        Absent cards have zero masks even if their stored note arrays are nonzero.
+    """
+    # Hand slots already identify these cards; only absent-slot sentinels need care.
+    present = view.hand_card_ids >= 0
+    beliefs = jnp.where(present, view.semantic_identity_masks, jnp.uint32(0))
+    notes = jnp.where(present[..., None], view.card_notes.masks, jnp.uint32(0))
+    ready = jnp.where(present[..., None], view.card_notes.ready_masks, jnp.uint32(0))
+    playable = ordinary_play_supported(
+        _play_reasons_from_masks(view, beliefs, notes, ready)
+    )
+    ready_masks = jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
+
+    # Waiting Play and Finesse duties remain established before they become ready.
+    retained = (
+        notes[..., int(hsm_types.CardNoteKind.PLAY)]
+        | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
+    )
+    return ready_masks, jnp.where(playable, hsm_types.FULL_IDENTITY_MASK, retained)
+
+
 def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
     """Read pre-clue established play eligibility for every current card.
 
@@ -383,18 +426,7 @@ def established_card_masks(view: hsm_types.SafeProjection) -> jax.Array:
         notes allow only retained identities. Eligibility alone proves no copy.
     """
     # A clue may use an existing play, but cannot establish its own connector.
-    cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
-    ready = ordinary_play_supported(play_reasons(view, cards))
-    notes = route_state.gather_card_values(
-        view.hand_card_ids, view.card_notes.masks, cards
-    )
-    # An earlier blind duty remains established while lower ranks are waiting.
-    retained = (
-        notes[..., int(hsm_types.CardNoteKind.PLAY)]
-        | notes[..., int(hsm_types.CardNoteKind.FINESSE)]
-    )
-    masks = jnp.where(ready, hsm_types.FULL_IDENTITY_MASK, retained)
-    return masks.reshape(view.hand_card_ids.shape)
+    return _established_hand_masks(view)[1]
 
 
 def established_play_membership(
@@ -422,9 +454,7 @@ def established_play_membership(
     """
     # Combine current play evidence with retained future dependencies.
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
-    ready = ordinary_play_supported(play_reasons(view, cards))
-    ready = jnp.where(ready, hsm_types.FULL_IDENTITY_MASK, jnp.uint32(0))
-    masks = established_card_masks(view)
+    ready, masks = _established_hand_masks(view)
 
     # A new blind duty cannot first resolve the condition that would justify it.
     conditional = view.conditional_finesses
@@ -433,7 +463,7 @@ def established_play_membership(
     )
     independent = masks & ~pending
     return EstablishedPlayProof(
-        ready=_owner_play_membership(view, pre, context, ready),
+        ready=_owner_play_membership(view, pre, context, ready.reshape(cards.shape)),
         retained=_owner_play_membership(
             view, pre, context, masks.reshape(cards.shape)
         ),

@@ -10,9 +10,11 @@ array sizes; reuse it for later calls with the same shapes and dtypes.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import functools
+import gc
 from typing import Any, NamedTuple
 
 import jax
@@ -22,6 +24,36 @@ from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import profiler_evidence
 from rl.conventions.h_group import semantic_model
+
+
+@contextmanager
+def _coalesce_compiler_collections() -> Iterator[None]:
+    """Collect compiler cycles once before the owning preparation call returns.
+
+    Preserve an already disabled collector, including a surrounding combined
+    compilation scope. Reference-count cleanup continues during preparation;
+    the owner performs one full cyclic collection before restoring automatic
+    collection. Existing preparation timers therefore include final cleanup.
+
+    Yields:
+        None while the caller prepares its required compiler operations.
+    """
+    # A caller that already disabled collection retains ownership of its policy.
+    if not gc.isenabled():
+        yield
+        return
+
+    # Avoid repeatedly scanning the compiler's growing graph while it is live.
+    gc.disable()
+    try:
+        yield
+    finally:
+        # Cleanup stays inside preparation, even after compilation fails. Restore
+        # automatic collection even when the final sweep itself raises an error.
+        try:
+            gc.collect()
+        finally:
+            gc.enable()
 
 
 def _disabled_step(
@@ -107,7 +139,8 @@ def compile_selected_step(machine, state, authority, *, enabled=True):
         Executable accepting the ordinary selected-step arguments.
     """
     # Standalone callers use exactly the same preparation as worker startup.
-    return lower_selected_step(machine, state, authority, enabled=enabled).compile()
+    with _coalesce_compiler_collections():
+        return lower_selected_step(machine, state, authority, enabled=enabled).compile()
 
 
 def _profile_catalogue(
@@ -190,7 +223,8 @@ def compile_catalogue(topology, state, authority, legal_mask):
         Executable returning classifications and their shared evidence.
     """
     # Keep one catalogue preparation contract across every compilation caller.
-    return lower_catalogue(topology, state, authority, legal_mask).compile()
+    with _coalesce_compiler_collections():
+        return lower_catalogue(topology, state, authority, legal_mask).compile()
 
 
 class BoundaryCompilation(NamedTuple):
@@ -224,35 +258,37 @@ def compile_boundary(machine, state, authority, legal_mask, *, clock, progress=N
         Both completed executables and individual overlapping durations. Their
         sum is not the combined wall time; measure this call for that duration.
     """
-    # Trace on the owner thread, then overlap independent native compiler work.
-    started = clock()
-    if progress:
-        progress("selected", "running")
-    selected = lower_selected_step(machine, state, authority)
-
-    def compile_selected():
-        """Return the finished selected operation and its actual completion time.
-
-        Returns:
-            Executable and completion timestamp from the supplied clock.
-        """
-        # No runtime mutation or progress callback crosses into this worker.
-        executable = selected.compile()
-        return executable, clock()
-
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = executor.submit(compile_selected)
-        catalogue_started = clock()
+    # One owner collects after both native compilers finish, including failures.
+    with _coalesce_compiler_collections():
+        # Trace on the owner thread, then overlap independent native compiler work.
+        started = clock()
         if progress:
-            progress("catalogue", "running")
-        catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
-        catalogue_finished = clock()
-        selected, selected_finished = pending.result()
-    # Joining also happens on failure; readiness can never precede either result.
-    if progress:
-        progress("selected", "done")
-        progress("catalogue", "done")
-    return BoundaryCompilation(
-        selected, catalogue, selected_finished - started,
-        catalogue_finished - catalogue_started,
-    )
+            progress("selected", "running")
+        selected = lower_selected_step(machine, state, authority)
+
+        def compile_selected():
+            """Return the finished selected operation and its actual completion time.
+
+            Returns:
+                Executable and completion timestamp from the supplied clock.
+            """
+            # No runtime mutation or progress callback crosses into this worker.
+            executable = selected.compile()
+            return executable, clock()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(compile_selected)
+            catalogue_started = clock()
+            if progress:
+                progress("catalogue", "running")
+            catalogue = compile_catalogue(machine.topology, state, authority, legal_mask)
+            catalogue_finished = clock()
+            selected, selected_finished = pending.result()
+        # Joining also happens on failure; readiness can never precede either result.
+        if progress:
+            progress("selected", "done")
+            progress("catalogue", "done")
+        return BoundaryCompilation(
+            selected, catalogue, selected_finished - started,
+            catalogue_finished - catalogue_started,
+        )

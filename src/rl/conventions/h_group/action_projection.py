@@ -15,6 +15,7 @@ B * A * V rows for rule inputs. Return new values without changing input arrays.
 
 from __future__ import annotations
 
+import functools
 
 import jax
 import jax.numpy as jnp
@@ -49,6 +50,21 @@ def _empty_last_axis(value: jax.Array) -> jax.Array:
     return value[..., :0]
 
 
+def without_report_details(views: hsm_types.SafeProjection) -> hsm_types.SafeProjection:
+    """Keep semantic notes without the comparisons used only for reporting.
+
+    Args:
+        views: Full boundary views or an already reduced semantic projection.
+
+    Returns:
+        Views retaining derived Trash notes and all action interpretation facts.
+    """
+    # Reports read the original boundary; action queries need only its conclusions.
+    return views.replace(card_notes=views.card_notes.replace(
+        redundancy_possible_masks=None, redundancy_useful_masks=None
+    ))
+
+
 def _without_matching_buffers(
     views: hsm_types.SafeProjection,
 ) -> hsm_types.SafeProjection:
@@ -66,10 +82,11 @@ def _without_matching_buffers(
         A new projection with the saved assignments for every owner set to None,
         matching domains and related stored assignment arrays sliced to empty
         final axes, and effective Route indices emptied. Feasibility and
-        semantic display fields remain. Keep the original views for
-        action_grounding.
+        semantic notes remain. Keep the original views for action_grounding
+        and report-only comparison details.
     """
     # Keep reusable facts while removing assignments that actions never read.
+    views = without_report_details(views)
     grounding = views.grounding
 
     return views.replace(
@@ -195,7 +212,7 @@ def _focus_identity_mask(
     focus_mask = jnp.take_along_axis(
         identity,
         jnp.clip(focus_card, 0, hsm_types.MAX_CARDS - 1)[..., None],
-        axis=3,
+        axis=3, mode="clip",
     )[..., 0]
     clue_mask = identity_masks.pack_membership(
         identity_masks.clue_membership(actions.clue_is_color, actions.clue_value)
@@ -241,7 +258,7 @@ def _action_variant_arrays(
         views.gotten[:, None],
         (batch_size, action_width, variants, hsm_types.MAX_CARDS),
     )
-    hand_gotten = jnp.take_along_axis(gotten, safe_cards, axis=3)
+    hand_gotten = jnp.take_along_axis(gotten, safe_cards, axis=3, mode="clip")
     touched = jnp.broadcast_to(actions.touched_slots[:, :, None, :], target_cards.shape)
     valid = target_cards >= 0
     batch = jnp.arange(batch_size)[:, None, None]
@@ -252,7 +269,7 @@ def _action_variant_arrays(
     focus_card = jnp.take_along_axis(
         target_cards,
         jnp.clip(focus_slot, 0, target_cards.shape[-1] - 1)[..., None],
-        axis=3,
+        axis=3, mode="clip",
     )[..., 0]
     focus_card = jnp.where(focus_slot >= 0, focus_card, -1).astype(jnp.int8)
     focus_mask = _focus_identity_mask(views, actions, focus_card)
@@ -513,6 +530,7 @@ def action_grounding(
 
 def boundary_context(
     views: hsm_types.SafeProjection,
+    active: jax.Array | None = None,
 ) -> good_touch_semantics.GoodTouchContext:
     """Calculate Good Touch facts shared by all requested actions.
 
@@ -523,6 +541,8 @@ def boundary_context(
     Args:
         views: Original boundary projection with leading game/variant axes [B,
             V] and its retained subject and observer card assignments.
+        active: Optional enabled context rows [B, V]. This overrides query
+            activity without changing which observer alternatives remain live.
 
     Returns:
         GoodTouchContext with B*V rows in game/variant order. It computes the
@@ -532,6 +552,9 @@ def boundary_context(
     # Prepare the boundary's Good Touch facts once for all requested actions.
     boundary = flatten_boundary_views(views)
     pre = _boundary_pre(boundary, views.subject_player.reshape(-1))
+    # Refined selected queries can be disabled without deleting observer alternatives.
+    if active is not None:
+        pre = pre.replace(active=active.reshape(-1))
     return good_touch_semantics.good_touch_context(
         boundary, pre, variant_count=views.variant_active.shape[1]
     )
@@ -586,6 +609,7 @@ def expand_action_context(
     return jax.tree.map(expand, context)
 
 
+@functools.partial(jax.jit, static_argnames=("topology", "semantic_group_limit"))
 def prepare_action_clues(
     views,
     actions,
@@ -631,10 +655,7 @@ def prepare_action_clues(
         pre, grounding
     )
     analysis = clue_analysis.analyze_clue(
-        pre.view,
-        pre,
-        topology,
-        context,
+        pre.view, pre, topology, context,
         recipient_grounding.interpretation_pre(pre, recipient, masks),
         grounding,
     )

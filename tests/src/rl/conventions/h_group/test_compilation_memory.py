@@ -32,7 +32,7 @@ _EXPECTED_STATE_BYTES = {2: 5_420, 3: 5_425, 4: 5_042, 5: 5_046}
 @pytest.mark.jax
 @pytest.mark.parametrize("catalogue", [False, True], ids=["selected", "catalogue"])
 def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> None:
-    """Keep one game's compiled temporary storage below 700 decimal kilobytes.
+    """Keep one game's compiled temporary storage below 600 decimal kilobytes.
 
     Compile the production HSM operation and inspect the compiler's
     argument, output, and temporary buffers separately from executable code.
@@ -64,7 +64,7 @@ def test_single_game_runtime_buffers_remain_in_kilobytes(catalogue: bool) -> Non
         "generated_code": memory.generated_code_size_in_bytes,
     }
     assert sizes["arguments"] < 1_000_000 and sizes["outputs"] < 1_000_000, sizes
-    assert memory.temp_size_in_bytes < 700_000, sizes
+    assert memory.temp_size_in_bytes < 600_000, sizes
     assert _bytes_per_game(state) < 6_000
 
 

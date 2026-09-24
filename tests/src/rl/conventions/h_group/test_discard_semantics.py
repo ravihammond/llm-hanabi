@@ -790,6 +790,53 @@ def test_valuable_save_principle_play_clue_blocks_early_chop(
 
 
 @pytest.mark.jax
+def test_selected_chop_checks_alternatives_independently_in_a_batch():
+    """Find one game's useful clue while exhausting the other game's alternatives."""
+    # Both chops are useful and unclued; only the first game can clue the ready R1.
+    original = semantic_cases.authority_boundary(
+        2, {0: (3, 8, 13, 18, 23), 1: (0, 9, 14, 19, 24)},
+        fireworks=(0, 0, 0, 0, 0),
+    )
+    authority = jax.tree.map(lambda value: jnp.concatenate((value, value)), original)
+    authority = authority.replace(
+        info_tokens=jnp.zeros_like(authority.info_tokens).at[0, 0].set(1)
+    )
+    machine = h_group.HSM(game_topology.Topology.standard(2))
+    state = machine.initialize(authority)
+    actions = jnp.zeros((2, 1), dtype=jnp.int32)
+    legal = jnp.ones_like(actions, dtype=jnp.bool_)
+    profiled = _discard_catalogue(2)(state, authority, actions, legal)
+    candidate = jax.jit(machine.evaluate_actions)(state, authority, actions, legal)
+
+    # The public candidate path provides the classification oracle before either move.
+    assert profiled.evidence.known_trash.tolist() == [[False], [False]]
+    assert profiled.evidence.chop.tolist() == [[True], [True]]
+    assert profiled.evidence.actions_available.tolist() == [True, False]
+    assert candidate.follows.tolist() == [[False], [True]]
+    assert candidate.violations.tolist() == [[True], [False]]
+    for observed, expected in zip(
+        jax.tree.leaves(candidate), jax.tree.leaves(profiled.result)
+    ):
+        assert jnp.array_equal(observed, expected)
+
+    # Accepted real discards advance both games even when one violates Early Game.
+    after, selected = semantic_cases.selected_turn(state, authority, 0, num_players=2)
+    for field in ("follows", "violations", "capacity_overflow"):
+        assert jnp.array_equal(
+            getattr(selected, field), getattr(candidate, field)[:, 0]
+        )
+    assert selected.capacity_overflow.tolist() == [False, False]
+    assert selected.next_state.early_game_active.tolist() == [False, False]
+    assert state.early_game_active.tolist() == [True, True]
+    gained = after.info_tokens.sum(axis=-1) - authority.info_tokens.sum(axis=-1)
+    assert gained.tolist() == [1, 1]
+    removed = state.hand_card_ids[:, 0, 0]
+    assert not bool(jnp.any(
+        selected.next_state.hand_card_ids == removed[:, None, None]
+    ))
+
+
+@pytest.mark.jax
 @pytest.mark.parametrize(
     "action_ids, expected_follows",
     [

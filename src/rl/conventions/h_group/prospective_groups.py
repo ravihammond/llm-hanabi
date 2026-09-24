@@ -34,7 +34,7 @@ def _replacement_fits(pre, grounding, meanings, available, row):
     """
     # Inspect one observer bank; never replicate storage across the catalogue.
     game, variant = grounding.query_coordinates[row]
-    bank = grouped_grounding._frame_bank(grounding.program.state, game, variant)
+    bank = grouped_grounding.select_query_bank(grounding.program.state, game, variant)
     original_count = jnp.sum(bank.route_variant_bits != 0)
     working = route_store.extend_routes(bank, hsm_types.MAX_CONNECTION_LANES + 4)
     incoming = jax.tree.map(lambda value: value[row][None], meanings)
@@ -315,6 +315,10 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         recipient.feasible & pre.active & (pre.action_kind >= 2)
         & (pre.target_player >= 0), recipient.matching,
     )
+    games, variants = queries.coordinates.T
+    required = queries.feasible & (
+        conditional[games, variants] | jnp.any(analysis.connection_plan.valid, axis=-1)
+    )
 
     def repair(row):
         """Validate one incoming group without expanding the shared bank.
@@ -330,9 +334,8 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         query = jax.tree.map(lambda value: value[row], queries)
         plan = jax.tree.map(lambda value: value[row], analysis.connection_plan)
         game, variant = query.coordinates
-        enabled = query.feasible & (conditional[game, variant] | jnp.any(plan.valid))
         return jax.lax.cond(
-            enabled,
+            required[row],
             lambda: _repair_incoming(
                 program, query, cards[row], touches[row], pre.focus_card_id[row],
                 unconditional[row], plan, baseline[1][row], conditional[game, variant],
@@ -341,4 +344,10 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
                      baseline[1][row], jnp.asarray(False)),
         )
 
-    return jax.lax.map(repair, jnp.arange(pre.active.size))
+    # With no required query, every original row would return this same baseline.
+    return jax.lax.cond(
+        jnp.any(required),
+        lambda: jax.lax.map(repair, jnp.arange(pre.active.size)),
+        lambda: (baseline[0], jnp.zeros_like(analysis.connection_plan.identity_mask),
+                 baseline[1], jnp.zeros_like(pre.active)),
+    )

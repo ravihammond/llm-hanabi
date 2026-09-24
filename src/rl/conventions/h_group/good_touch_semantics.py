@@ -491,9 +491,10 @@ def _required_actor_identities(
     """Find identities that must occur among the actor's clued cards.
 
     Take distinct identities from the current assignment to clued actor cards.
-    For each identity, remove it from every clued actor card and try to repair
-    the assignment under the same copy limits. Keep identities whose removal
-    makes a previously feasible assignment impossible.
+    For each identity, remove it from every clued actor card. An empty occupied
+    domain already proves impossibility; otherwise try to repair the assignment
+    under the same copy limits. Keep identities whose removal makes a previously
+    feasible assignment impossible.
 
     Args:
         grounding: Feasible actor-first joint witness with masks [T, 2H].
@@ -531,24 +532,30 @@ def _required_actor_identities(
             value[:, None], query_domains.shape[:2] + value.shape[1:]
         )
 
+    # No complete explanation can restore an identity after its exclusion leaves
+    # an occupied card empty. Reserve matching work for the remaining questions.
+    enabled = query_valid & grounding.feasible[:, None]
+    impossible = jnp.any(
+        expand(grounding.card_valid) & (query_domains == 0), axis=-1
+    )
+    needs_search = enabled & ~impossible
     repaired = copy_grounding.repair_grounding(
         query_domains,
         expand(grounding.card_valid),
         expand(grounding.copy_capacities),
-        expand(grounding.feasible),
+        needs_search,
         expand(grounding.matching),
         max_repairs=3,
         promised=expand(grounding.promised),
         promise_capacities=expand(grounding.promise_capacities),
         promise_minimums=expand(grounding.promise_minimums),
     )
-    enabled = query_valid & grounding.feasible[:, None]
     feasible, overflow = semantic_queries.actor_exclusions(
         view.grounding, pre.actor, view.outer_observer,
-        query_domains, enabled, repaired,
+        query_domains, needs_search, repaired,
     )
     # An incomplete search can never prove that an identity must be present.
-    proven = enabled & ~feasible & ~overflow
+    proven = enabled & (impossible | (~feasible & ~overflow))
     required = mask_reductions.union(
         jnp.where(proven, query_bits, jnp.uint32(0)), axis=-1
     )
@@ -841,6 +848,31 @@ def _redundant_clue_sides(
     return side & accepted[..., None]
 
 
+def useful_card_masks(
+    domains: jax.Array,
+    newly_useful: jax.Array,
+    existing_counts: jax.Array,
+    trash_masks: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Separate useful identities from redundant or Trash promises.
+
+    Args:
+        domains: Packed proposed card identities shaped [rows, ..., cards].
+        newly_useful: Cards introducing a new promise, shaped like domains.
+        existing_counts: Pre-clue protected-card counts shaped [rows, 25].
+        trash_masks: Known Trash identities broadcastable to domains.
+
+    Returns:
+        Bad identities and remaining useful identities, both shaped like domains.
+    """
+    # Count each new card once alongside the promises established before this clue.
+    duplicates = identity_masks.pack_membership(
+        _duplicate_membership(domains, newly_useful, existing_counts)
+    )
+    bad_masks = domains & (trash_masks | duplicates)
+    return bad_masks, domains & ~bad_masks
+
+
 def _good_touch_domains(
     geometry: GoodTouchClueGeometry,
     context: GoodTouchContext,
@@ -871,12 +903,11 @@ def _good_touch_domains(
     existing_counts = context.existing_gotten_counts
     source_domains = geometry.source_identity_masks
     recipient_domains = geometry.recipient_identity_masks
-    source_duplicates = identity_masks.pack_membership(
-        _duplicate_membership(
-            source_domains,
-            geometry.newly_touched & ~known_trash,
-            existing_counts,
-        )
+    bad_masks, outside_useful = useful_card_masks(
+        source_domains,
+        geometry.newly_touched & ~known_trash,
+        existing_counts,
+        trash,
     )
     lead_dims = source_domains.ndim - 2
     existing = existing_counts.reshape(
@@ -884,8 +915,6 @@ def _good_touch_domains(
         + (1,) * lead_dims
         + (hsm_types.NUM_IDENTITIES,)
     )
-    bad_masks = source_domains & (trash | source_duplicates)
-    outside_useful = source_domains & ~trash & ~source_duplicates
     recipient_support = (
         recipient_domains[..., None] & hsm_types.IDENTITY_BITS
     ) != 0

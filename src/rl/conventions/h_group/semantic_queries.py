@@ -69,19 +69,20 @@ class MatchingQuery(NamedTuple):
     matching: jax.Array
 
 
-def _repair_query(program, query):
+def _repair_query(program, query, *, feasibility_only=False):
     """Repair one restricted frame through every retained explanation.
 
     Args:
         program: Shared original Route, fact, and visible-card bank.
         query: One scalar matching query in canonical frame order.
+        feasibility_only: Static request for existence without a support union.
 
     Returns:
-        Scalar-frame grounded support and explicit traversal overflow.
+        Grounded support or Boolean feasibility, followed by traversal overflow.
     """
     # All retained groups see the additional restriction in the same matching.
     game, variant = query.coordinates
-    bank = grouped_grounding.prepare_query_bank(program.state, game, variant)
+    bank = grouped_grounding.select_query_bank(program.state, game, variant)
     frame = _query_frame(
         bank, query.owner, query.domains, query.valid, query.capacities
     )
@@ -93,31 +94,35 @@ def _repair_query(program, query):
     result = grouped_grounding.repair_query_frame(
         bank, frame, literal, program.physical[game][None],
         program.unreachable[game][None], query.owner,
+        feasibility_only=feasibility_only,
     )
-    return result.grounding, result.overflow
+    return result if feasibility_only else (result.grounding, result.overflow)
 
 
-def repair_queries(program, query, baseline):
+def repair_queries(program, query, baseline, *, feasibility_only=False):
     """Repair restricted original frames while keeping the Route bank shared.
 
     Args:
         program: Original constraint bank, or None for plain standalone frames.
         query: MatchingQuery on any consistent leading query coordinates.
         baseline: Inexpensive ordinary matching for those same restrictions.
+        feasibility_only: Static request for existence without a support union.
 
     Returns:
-        GroundedDomains and overflow with the original query leading axes.
+        GroundedDomains and overflow by default. With feasibility_only true,
+        Boolean feasibility and overflow on the original query leading axes.
     """
     # Unconditional frames reuse their inexpensive matching result unchanged.
+    ordinary = baseline.feasible if feasibility_only else baseline
     if program is None:
-        return baseline, jnp.zeros_like(baseline.feasible)
+        return ordinary, jnp.zeros_like(baseline.feasible)
     shape = query.feasible.shape
     size = query.feasible.size
     flattened = jax.tree.map(
         lambda value: value.reshape((size,) + value.shape[len(shape):]), query
     )
     ordinary = jax.tree.map(
-        lambda value: value.reshape((size,) + value.shape[len(shape):]), baseline
+        lambda value: value.reshape((size,) + value.shape[len(shape):]), ordinary
     )
     memberships = observer_state.variant_membership(
         program.state.route_variant_bits, program.state.variant_outer.shape[1]
@@ -141,7 +146,7 @@ def repair_queries(program, query, baseline):
         unchanged = jax.tree.map(lambda value: value[row], ordinary)
         return jax.lax.cond(
             conditional[game, variant] & selected.feasible,
-            lambda: _repair_query(program, selected),
+            lambda: _repair_query(program, selected, feasibility_only=feasibility_only),
             lambda: (unchanged, jnp.asarray(False)),
         )
 
@@ -237,5 +242,6 @@ def actor_exclusions(grounding, actor, outer, domains, active, baseline):
         _outer_first(baseline.identity_masks, distinct), baseline.feasible,
         _outer_first(baseline.matching, distinct),
     )
-    repaired, overflow = repair_queries(grounding.program, query, ordinary)
-    return repaired.feasible, overflow
+    return repair_queries(
+        grounding.program, query, ordinary, feasibility_only=True
+    )

@@ -92,8 +92,9 @@ def retain_supported_focus_notes(state, projection, focus_masks):
         playable |= jnp.where((complete & is_play)[:, None, None, None], masks, 0)
         return notes, playable
 
-    reasons, ready = jax.lax.fori_loop(
-        0, focus_masks.shape[-1], collect, (reasons, ready)
+    # Unsupported focuses add no identities, including across observer holes.
+    reasons, ready = promise_records.apply_active_records(
+        focus_masks != 0, collect, (reasons, ready)
     )
     return projection.replace(reason_masks=reasons, play_ready_masks=ready)
 

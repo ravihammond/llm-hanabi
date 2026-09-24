@@ -3,10 +3,9 @@
 
 """Find all possible identities from one complete card assignment.
 
-Use tight subset bounds for small frames and replacement chains for larger
-frames to find every supported identity through supported_identity_masks. Use
-the optional duplicate check to ask whether each possibility can supply another
-useful copy.
+Use replacement chains to find every supported identity through
+supported_identity_masks. Use the optional duplicate check to ask whether each
+possibility can supply another useful copy.
 
 Use N <= 32 card positions and 25 identity counts to read the array shapes.
 Represent card positions with packed card bits and colors and ranks with
@@ -26,7 +25,6 @@ import jax.numpy as jnp
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
 from rl.conventions.h_group import mask_reductions
-from rl.conventions.h_group import matching_subsets
 
 
 def replacement_allowed(
@@ -141,8 +139,7 @@ def _terminating_card_bits(
         identity that has capacity for their useful flag.
     """
 
-    # Calculate which identities have room for an ordinary card and for a promised useful
-    # card.
+    # Find identities with room for an ordinary card or a promised useful card.
     all_identities = hsm_types.FULL_IDENTITY_MASK
     unpromised_free = terminal_identities(
         all_identities,
@@ -239,8 +236,8 @@ def _alternating_reach(
     """Find every card reachable through allowed replacements.
 
     Start each present card's row with itself and its direct replacement
-    choices. Visit each card in order and add destinations reachable through
-    that card, so the final rows include complete replacement chains.
+    choices. Repeatedly join reachable rows, doubling the represented path
+    length until every possible replacement chain is included.
 
     Args:
         domains: Allowed identity masks shaped [N].
@@ -254,8 +251,7 @@ def _alternating_reach(
 
     Returns:
         Packed reachable-card masks shaped [N], including each valid source
-        itself. Invalid incoming rows begin empty; closure uses fixed-order
-        pivots.
+        itself. Invalid incoming rows remain empty.
     """
 
     # Start each present card's row with itself and its direct replacement choices.
@@ -271,26 +267,26 @@ def _alternating_reach(
     )
     reach = jnp.where(card_valid, card_bits | edges, jnp.uint32(0))
 
-    def close(pivot, current):
-        """Add replacement chains that pass through the current card.
-
-        Find rows that already reach the chosen pivot card. Add that card's
-        reachable destinations to those rows and leave the other rows unchanged.
+    def close(_, current):
+        """Join pairs of represented paths without changing their endpoints.
 
         Args:
-            pivot: Scalar card index visited by the fixed-bound closure loop.
+            _: Unused index of the current path-doubling round.
             current: Current packed reachability rows shaped [N].
 
         Returns:
-            New packed rows including paths through pivot, with the same [N]
-            shape.
+            Packed rows representing paths up to twice the previous length.
         """
+        # Read every destination from the previous round before extending rows.
+        reachable = (current[:, None] & card_bits[None]) != 0
+        added = mask_reductions.union(
+            jnp.where(reachable, current[None], jnp.uint32(0)), axis=1
+        )
+        return current | added
 
-        # Find rows that already reach the chosen pivot card.
-        through_pivot = (current & card_bits[pivot]) != 0
-        return jnp.where(through_pivot, current | current[pivot], current)
-
-    return lax.fori_loop(0, card_count, close, reach)
+    # Every reachable endpoint has a simple path of at most N - 1 edges.
+    rounds = (max(card_count - 1, 1) - 1).bit_length()
+    return lax.fori_loop(0, rounds, close, reach)
 
 
 def _displaceable_cards(
@@ -385,8 +381,7 @@ def _card_support(
         caller for ordinary support; this helper does not publish feasibility.
     """
 
-    # Find assigned cards that can be displaced and check the useful-copy limits for each
-    # requested incoming flag.
+    # Find replaceable cards and check useful-copy limits for each incoming flag.
     safe_matching = jnp.clip(
         matching.astype(jnp.int32), 0, hsm_types.NUM_IDENTITIES - 1
     )
@@ -653,9 +648,8 @@ def supported_identity_masks(
 ) -> tuple[jax.Array, jax.Array | None]:
     """Return all supported card identities from a complete assignment.
 
-    Project small frames through exact subset bounds without changing their
-    witness. Larger frames retain the replacement-chain projection, including
-    the same optional check for identities unable to supply another useful copy.
+    Project replacement chains without changing their witness. Optionally check
+    which identities cannot supply another useful copy under the same bounds.
 
     Args:
         domains: Allowed identity masks shaped [N], with N <= 32.
@@ -682,13 +676,7 @@ def supported_identity_masks(
     card_count = domains.shape[0]
     if card_count == 0:
         return domains, domains if project_duplicate_trash else None
-    # Bound subset enumeration while preserving the full public card capacity.
-    if card_count <= matching_subsets.MAX_SUBSET_CARDS:
-        return matching_subsets.project_support(
-            domains, card_valid, capacities, promised, promise_capacities,
-            promise_minimums, feasible,
-            project_duplicate_trash=project_duplicate_trash,
-        )
+    # Every frame uses the same replacement proof and optional useful-copy check.
     witness = _SupportWitness(
         domains,
         card_valid,

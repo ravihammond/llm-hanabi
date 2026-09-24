@@ -12,16 +12,20 @@ of identities.
 
 from __future__ import annotations
 
+import functools
+
 from flax import struct
 import jax
 import jax.numpy as jnp
 
+from rl.conventions.h_group import connection_good_touch
 from rl.conventions.h_group import connection_semantics
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
+from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import route_state
@@ -46,6 +50,8 @@ class ClueAnalysis:
             candidate focus identity, with leading axis N.
         connection_lanes: Boolean [N, 25] focus identities with complete Play
             connections.
+        connection_bad_touch_mask: Packed uint32 [N] giver-supported focus
+            identities rejected for unsafe new connection promises.
         good_touch: Selected-clue Good Touch evidence for giver and recipient.
         save: Save Principle evidence by row and focus identity.
         side_bad_save_override: Boolean [N] Save exceptions for bad side
@@ -62,6 +68,7 @@ class ClueAnalysis:
     supported_focus_lanes: jax.Array
     connection_plan: connection_semantics.ConnectionPlan
     connection_lanes: jax.Array
+    connection_bad_touch_mask: jax.Array
     good_touch: good_touch_semantics.GoodTouchProjection
     save: save_semantics.SaveProjection
     side_bad_save_override: jax.Array
@@ -268,7 +275,7 @@ def _sibling_clue_pre(
         sibling_is_color,
         int(hsm_types.ActionKind.REVEAL_COLOR),
         int(hsm_types.ActionKind.REVEAL_RANK),
-    ).astype(jnp.uint8)
+    ).astype(pre.action_kind.dtype)
     sibling = pre.replace(
         action_kind=action_kind,
         clue_value=sibling_value.astype(jnp.int8),
@@ -332,6 +339,48 @@ def _projection_at(
     return jax.tree.map(lambda value: value[:, candidate], projection)
 
 
+def _safe_connections(
+    view: hsm_types.SafeProjection,
+    pre: hsm_types.PreAction,
+    plan: connection_semantics.ConnectionPlan,
+    context: good_touch_semantics.GoodTouchContext,
+    good_touch: good_touch_semantics.GoodTouchProjection,
+) -> tuple[connection_semantics.ConnectionPlan, jax.Array]:
+    """Keep safe connection identities and remember rejected giver meanings.
+
+    Args:
+        view: Original observer-safe information before the clue.
+        pre: Proposed clue facts aligned with the view.
+        plan: Complete candidate connections before prospective conditioning.
+        context: Existing useful promises and public trash information.
+        good_touch: Literal-touch evidence for this proposed clue.
+
+    Returns:
+        The filtered plan and packed rejected giver-supported focus identities.
+    """
+    # A proposed promise cannot narrow away the uncertainty that makes it unsafe.
+    safe_masks = connection_good_touch.safe_focus_masks(
+        view, pre, plan, context, good_touch
+    )
+    rejected = mask_reductions.union(
+        jnp.where(
+            plan.valid & plan.giver_valid,
+            plan.identity_mask & ~safe_masks,
+            jnp.uint32(0),
+        ),
+        axis=-1,
+    )
+
+    # Keep safe alternatives without forgetting why the other meanings failed.
+    masks = plan.identity_mask & safe_masks
+    return plan.replace(
+        identity_mask=masks,
+        valid=plan.valid & (masks != 0),
+        giver_valid=plan.giver_valid & (masks != 0),
+    ), rejected
+
+
+@functools.partial(jax.jit, static_argnames=("topology",))
 def _clue_meanings(
     view: hsm_types.SafeProjection,
     pre: hsm_types.PreAction,
@@ -344,6 +393,7 @@ def _clue_meanings(
     jax.Array,
     jax.Array,
     connection_semantics.ConnectionPlan,
+    jax.Array,
     jax.Array,
     save_semantics.SaveProjection,
 ]:
@@ -366,14 +416,17 @@ def _clue_meanings(
 
     Returns:
         A tuple containing direct Play lanes [N, 25], safe focus support [N,
-        25], the compact ConnectionPlan, connected Play lanes [N, 25], and the
-        SaveProjection. Lane arrays are boolean.
+        25], the compact ConnectionPlan, connected Play lanes [N, 25], rejected
+        connection identity masks [N], and the SaveProjection.
     """
     # Meaning follows recipient knowledge; classification retains giver evidence.
     direct, _, _ = direct_clue_routes(recipient_pre.view, recipient_pre)
     supported = (pre.focus_visible_identity_mask[:, None] & hsm_types.IDENTITY_BITS) != 0
     plan = connection_semantics.connection_plan(
         view, pre, topology, context, recipient_pre
+    )
+    plan, connection_bad_touch = _safe_connections(
+        view, pre, plan, context, good_touch
     )
     connections = connection_semantics.expand_connection_lanes(plan)
     # The lower focus shares its conditional connection instead of a ready Play.
@@ -382,7 +435,106 @@ def _clue_meanings(
         recipient_pre.view, recipient_pre, direct | connections, good_touch,
         delayed_play_lanes,
     )
-    return direct, supported, plan, connections, save
+    return direct, supported, plan, connections, connection_bad_touch, save
+
+
+def _side_save_override_eligible(exact_focus, save, good_touch):
+    """Identify clues whose bad side touches may need the Save exception.
+
+    Args:
+        exact_focus: Rows whose original focus identity is known exactly.
+        save: Accepted original protective meanings.
+        good_touch: Original focus and side-touch evidence.
+
+    Returns:
+        Eligibility before comparing the alternative clue's protection.
+    """
+    # Only an urgent Save with a useful focus can excuse a bad neighboring touch.
+    return (
+        exact_focus & jnp.any(save.valid, axis=1)
+        & jnp.any(good_touch.side_bad_by_card, axis=1) & ~good_touch.focus_bad
+    )
+
+
+def _paired_clue_meanings(
+    view, pre, sibling_pre, topology, context, good_touch, sibling_good_touch,
+    delayed_play_lanes, recipient_pre, exact_focus,
+):
+    """Share one meaning calculation between the selected and alternative clues.
+
+    Args:
+        view: Original observer-safe information for both clues.
+        pre: Original clue facts.
+        sibling_pre: Alternative color-or-rank clue facts.
+        topology: Static player and action geometry.
+        context: Shared boundary usefulness and copy-availability evidence.
+        good_touch: Original clue's Good Touch projection.
+        sibling_good_touch: Alternative clue's Good Touch projection.
+        delayed_play_lanes: Established delayed Two Play support.
+        recipient_pre: Complete recipient interpretation of the original clue.
+        exact_focus: Whether each original focus identity is exact.
+
+    Returns:
+        Complete original meanings and only the alternative's protective lanes.
+        Alternative lanes remain empty when no Save exception can use them.
+        Batches with no active clue retain empty meanings throughout.
+    """
+    # Abstract shapes allocate the original result without executing a third query.
+    calculate = functools.partial(
+        _clue_meanings, view, topology=topology, context=context,
+        delayed_play_lanes=delayed_play_lanes,
+    )
+    template = jax.eval_shape(
+        calculate, pre=pre, good_touch=good_touch, recipient_pre=recipient_pre
+    )
+    empty = jax.tree.map(lambda value: jnp.zeros(value.shape, value.dtype), template)
+    active_clue = jnp.any(
+        pre.active & (pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
+    )
+
+    def pending(carry):
+        """Visit the alternative only when its protection can change the result.
+
+        Args:
+            carry: Current index, original meanings, and alternative protection.
+
+        Returns:
+            Whether the original or necessary alternative calculation remains.
+        """
+        # Card actions add no clue meanings; an active clue's Save decides continuation.
+        index, selected, _ = carry
+        needed = _side_save_override_eligible(exact_focus, selected[-1], good_touch)
+        return active_clue & (index < 2) & ((index == 0) | jnp.any(needed))
+
+    def visit(carry):
+        """Consume one clue's meanings without retaining a second connection bank.
+
+        Args:
+            carry: Current index, original meanings, and alternative protection.
+
+        Returns:
+            The original meanings plus only alternative lanes needed by the exception.
+        """
+        # Select the matching recipient interpretation before the shared callsite.
+        index, selected, sibling_valid = carry
+        first = index == 0
+        current_pre, current_touch, current_recipient = jax.lax.cond(
+            first,
+            lambda: (pre, good_touch, recipient_pre),
+            lambda: (sibling_pre, sibling_good_touch, sibling_pre),
+        )
+        result = calculate(
+            pre=current_pre, good_touch=current_touch, recipient_pre=current_recipient
+        )
+        selected = jax.tree.map(
+            lambda old, new: jnp.where(first, new, old), selected, result
+        )
+        return index + 1, selected, jnp.where(first, sibling_valid, result[-1].valid)
+
+    _, selected, sibling_valid = jax.lax.while_loop(
+        pending, visit, (jnp.int32(0), empty, jnp.zeros_like(empty[-1].valid))
+    )
+    return selected, sibling_valid
 
 
 def _clue_capacity_available(
@@ -438,7 +590,7 @@ def _side_bad_save_override(
     sibling_pre: hsm_types.PreAction,
     exact_focus: jax.Array,
     save: save_semantics.SaveProjection,
-    sibling_save: save_semantics.SaveProjection,
+    sibling_save_lanes: jax.Array,
     good_touch: good_touch_semantics.GoodTouchProjection,
     sibling_good_touch: good_touch_semantics.GoodTouchProjection,
 ) -> jax.Array:
@@ -453,7 +605,7 @@ def _side_bad_save_override(
         sibling_pre: Opposite color/rank clue facts through the same identity.
         exact_focus: Boolean [N] confirming singleton original focus support.
         save: Original clue's Save support by focus identity.
-        sibling_save: Sibling clue's Save support by focus identity.
+        sibling_save_lanes: Sibling clue's protective support by focus identity.
         good_touch: Original clue's Good Touch evidence.
         sibling_good_touch: Sibling clue's Good Touch evidence.
 
@@ -463,22 +615,13 @@ def _side_bad_save_override(
         same focus under a shared Save identity.
     """
     # Compare protective meanings before forgiving an otherwise bad side touch.
-    urgent_save = jnp.any(save.valid, axis=1)
-    same_protection = jnp.any(save.valid & sibling_save.valid, axis=1)
+    same_protection = jnp.any(save.valid & sibling_save_lanes, axis=1)
     clean_sibling = (
         (sibling_pre.focus_card_id == pre.focus_card_id)
         & same_protection
         & sibling_good_touch.follow
     )
-    side_bad = jnp.any(good_touch.side_bad_by_card, axis=1)
-    side_override = (
-        exact_focus
-        & urgent_save
-        & side_bad
-        & ~good_touch.focus_bad
-        & ~clean_sibling
-    )
-    return side_override
+    return _side_save_override_eligible(exact_focus, save, good_touch) & ~clean_sibling
 
 
 def _paired_good_touch(
@@ -555,23 +698,23 @@ def analyze_clue(
     good_touch, sibling_good_touch = _paired_good_touch(
         view, pre, sibling_pre, context
     )
-    delayed_play_lanes = play_semantics.established_two_play_lanes(
-        view, pre, context, recipient_pre.view
+    # Only clue meanings consume the established-play proof for a possible Two Save.
+    delayed_play_lanes = jax.lax.cond(
+        jnp.any(
+            pre.active & (pre.action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR))
+        ),
+        lambda: play_semantics.established_two_play_lanes(
+            view, pre, context, recipient_pre.view
+        ),
+        lambda: jnp.zeros((pre.active.size, hsm_types.NUM_IDENTITIES), jnp.bool_),
     )
-    direct, supported, plan, connections, save = _clue_meanings(
-        view, pre, topology, context, good_touch, delayed_play_lanes, recipient_pre
+    selected, sibling_save_lanes = _paired_clue_meanings(
+        view, pre, sibling_pre, topology, context, good_touch, sibling_good_touch,
+        delayed_play_lanes, recipient_pre, exact_focus,
     )
-    _, _, _, _, sibling_save = _clue_meanings(
-        view,
-        sibling_pre,
-        topology,
-        context,
-        sibling_good_touch,
-        delayed_play_lanes,
-        sibling_pre,
-    )
+    direct, supported, plan, connections, connection_bad_touch, save = selected
     side_override = _side_bad_save_override(
-        pre, sibling_pre, exact_focus, save, sibling_save,
+        pre, sibling_pre, exact_focus, save, sibling_save_lanes,
         good_touch, sibling_good_touch,
     )
     capacity_ok = _clue_capacity_available(
@@ -582,6 +725,7 @@ def analyze_clue(
         supported_focus_lanes=supported,
         connection_plan=plan,
         connection_lanes=connections,
+        connection_bad_touch_mask=connection_bad_touch,
         good_touch=good_touch,
         save=save,
         side_bad_save_override=side_override,

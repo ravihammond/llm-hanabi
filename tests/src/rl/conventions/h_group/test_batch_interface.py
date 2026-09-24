@@ -18,6 +18,12 @@ import pytest
 from rl.conventions import h_group
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import semantic_model
+
+
+_PROFILE_ACTIONS = jax.jit(
+    semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
+)
 
 
 def _reset_batch(num_players: int, batch_size: int):
@@ -122,6 +128,55 @@ def test_catalogue_preserves_game_order_repeated_queries_and_masks() -> None:
     assert result.follows.tolist() == [[False] * 3, [False] * 3]
     assert result.violations.tolist() == [[True, False, True], [False, True, True]]
     assert result.capacity_overflow.tolist() == [[False] * 3, [False] * 3]
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "mixed"])
+def test_profiled_catalogue_matches_individual_queries_with_disabled_columns(
+    enabled: bool,
+) -> None:
+    """Preserve all public evidence when disabled columns bypass clue work.
+
+    Args:
+        enabled: Whether some queries remain legal in the reordered catalogue.
+    """
+    # Mix real clues and plays across games, retaining duplicates and overflow.
+    topology = game_topology.Topology.standard(2)
+    environment, authority = _reset_batch(2, 2)
+    state = h_group.HSM(topology).initialize(authority).replace(
+        capacity_overflow=jnp.asarray([False, True])
+    )
+    available = jax.vmap(environment.get_legal_moves)(authority)["agent_0"]
+    action_axis = jnp.arange(topology.action_count)
+    clue_axis = (action_axis >= 2 * topology.hand_size) & (
+        action_axis < topology.noop_action_id
+    )
+    clues = jnp.argmax(available.astype(jnp.bool_) & clue_axis, axis=-1)
+    play = topology.hand_size
+    actions = jnp.asarray([
+        [play, clues[0], play, clues[0]],
+        [clues[1], play, clues[1], play],
+    ], dtype=jnp.int32)
+    legal = jnp.asarray([
+        [True, False, True, False], [False, False, True, True]
+    ]) & enabled
+    actual = _PROFILE_ACTIONS(state, authority, actions, legal, topology)
+
+    # Single-column queries use the ordinary path and serve as the public oracle.
+    for column in range(actions.shape[1]):
+        expected = _PROFILE_ACTIONS(
+            state, authority, actions[:, column:column + 1],
+            legal[:, column:column + 1], topology,
+        )
+        for observed, wanted in zip(
+            jax.tree.leaves(actual), jax.tree.leaves(expected)
+        ):
+            # Shared boundary facts retain their shape; action facts select one column.
+            selected = (
+                observed if observed.shape == wanted.shape
+                else observed[:, column:column + 1]
+            )
+            assert jnp.array_equal(selected, wanted)
 
 
 @pytest.mark.jax

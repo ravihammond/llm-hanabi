@@ -27,8 +27,11 @@ from rl.conventions.h_group import (
     conditional_finesse,
     convention_trash,
     copy_grounding,
+    group_choices,
     grouped_grounding,
+    grouped_query_cache,
     hsm_types,
+    observer_state,
     promise_frames,
     promise_preparation,
     route_projection,
@@ -518,35 +521,37 @@ def _repair_semantic_support(
         choice. Unused variants and impossible visible promises are infeasible.
     """
     # Repair the joint assignments using the shared established promises.
-    (
-        domains,
-        promised,
-        capacities,
-        minimums,
-        visible,
-        responses,
-        stable,
-    ) = promise_frames.conditioned_frames(
-        state,
-        grid,
-        literal,
-        raw,
-        unreachable[:, None, None],
-        physical_domains,
-        unreachable,
+    domains, promised, capacities, minimums, visible, responses, stable = (
+        promise_frames.conditioned_frames(
+            state, grid, literal, raw, unreachable[:, None, None],
+            physical_domains, unreachable,
+        )
     )
     stored = outer >= 0
     base_feasible = literal.feasible & stored[..., None] & visible
+    reused = base_feasible & copy_grounding.literal_support_is_complete(
+        domains, promised, minimums, grid.valid, literal.identity_masks
+    )
     semantic_support = copy_grounding.repair_grounding(
         domains,
         grid.valid,
         grid.capacities,
-        base_feasible,
+        base_feasible & ~reused,
         literal.matching,
         max_repairs=domains.shape[-1],
         promised=promised,
         promise_capacities=capacities,
         promise_minimums=minimums,
+    )
+    # Unchanged literal frames keep the exact witness that repair would retain.
+    semantic_support = semantic_support._replace(
+        identity_masks=jnp.where(
+            reused[..., None], literal.identity_masks, semantic_support.identity_masks
+        ),
+        feasible=semantic_support.feasible | reused,
+        matching=jnp.where(
+            reused[..., None], literal.matching, semantic_support.matching
+        ),
     )
     constraints = (promised, capacities, minimums, stable)
     return semantic_support, constraints, responses
@@ -743,6 +748,26 @@ def _assemble_beliefs(
     )
 
 
+def _ordinary_literal(state, literal):
+    """Enable ordinary repairs only where grouped queries will not replace them.
+
+    Args:
+        state: Current observer memberships and retained group prerequisites.
+        literal: Full literal support and witnesses for each observer-owner frame.
+
+    Returns:
+        The same literal facts with conditional observers' baseline repairs disabled.
+    """
+    # Complete grouped queries start from the original literal witness and replace
+    # both normal support and every present target's comparison for these observers.
+    variants = literal.feasible.shape[1]
+    membership = observer_state.variant_membership(state.route_variant_bits, variants)
+    conditional = jnp.any(
+        group_choices.conditional_membership(state, membership), axis=-1
+    ) & (state.variant_outer[:, :variants] >= 0)
+    return literal._replace(feasible=literal.feasible & ~conditional[..., None])
+
+
 @jax.jit
 def _project_convention_beliefs(
     state: hsm_types.HSMState,
@@ -751,11 +776,8 @@ def _project_convention_beliefs(
     physical_domains: jax.Array,
     unreachable: jax.Array,
     prepared_promises: promise_preparation.PreparedPromises | None,
-) -> tuple[
-    copy_grounding.GroundedDomains,
-    tuple[jax.Array, ...],
-    _OwnerBeliefs,
-]:
+    query_cache: grouped_query_cache.GroupedQueryCache | None,
+):
     """Check kept promises and calculate convention card notes.
 
     Read or prepare the current promises, then repair the literal assignments
@@ -770,11 +792,11 @@ def _project_convention_beliefs(
         unreachable: Packed public Trash identities shaped [B].
         prepared_promises: Optional bank with unchanged hands, memberships,
             Route cursors, and variant width; guard-only changes are allowed.
+        query_cache: Previous completed owner queries at this physical boundary.
 
     Returns:
-        A tuple (support, constraints, owner): repaired semantic grounding,
-        the (promised, capacities, minimums) constraint
-        tuple plus frame-specific stable promises, and projected owner beliefs.
+        Updated query cache and (support, constraints, owner): grounding, useful-copy
+        constraints and current projected owner beliefs.
         Redundancy comparisons do not prune variants.
     """
     # Prepare promises once before solving their support and redundancy.
@@ -785,20 +807,22 @@ def _project_convention_beliefs(
     raw = promise_preparation.current_promises(
         state, variant_limit, prepared_promises
     )
+    ordinary_literal = _ordinary_literal(state, literal)
     baseline, constraints, responses = _repair_semantic_support(
-        state, grid, literal, raw, physical_domains, unreachable, outer
+        state, grid, ordinary_literal, raw, physical_domains, unreachable, outer
     )
     comparisons = convention_trash.prepare_redundancy_baseline(
         state,
         grid,
-        literal,
+        ordinary_literal,
         physical_domains,
         unreachable,
         prepared_promises=prepared_promises,
     )
     # One scalar traversal keeps normal meanings separate from target omissions.
     grouped, comparisons = grouped_grounding.repair_owner_queries(
-        state, grid, literal, physical_domains, unreachable, baseline, comparisons
+        state, grid, literal, physical_domains, unreachable, baseline, comparisons,
+        cache=query_cache,
     )
     semantic_support = grouped.grounding
     owner = _project_owner_beliefs(
@@ -813,7 +837,8 @@ def _project_convention_beliefs(
         responses,
         grouped,
     )
-    return semantic_support, constraints, owner
+    cache = grouped_query_cache.capture(state, grouped, comparisons)
+    return cache, (semantic_support, constraints, owner)
 
 
 def prepare_literal_boundary(
@@ -926,6 +951,41 @@ def project_prepared_beliefs(
     Returns:
         Fresh support, notes, feasibility, and grounding program for state.
     """
+    # Ordinary projection keeps its established result and discards transient reuse.
+    _, beliefs = project_prepared_beliefs_with_cache(
+        state, prepared, physical_domains, subject, recipient, variant_limit,
+        prepared_promises=prepared_promises,
+    )
+    return beliefs
+
+
+def project_prepared_beliefs_with_cache(
+    state: hsm_types.HSMState,
+    prepared: _PreparedLiteralBoundary,
+    physical_domains: jax.Array,
+    subject: jax.Array,
+    recipient: jax.Array,
+    variant_limit: int,
+    *,
+    prepared_promises: promise_preparation.PreparedPromises | None = None,
+    query_cache: grouped_query_cache.GroupedQueryCache | None = None,
+):
+    """Rebuild current convention beliefs from unchanged literal assignments.
+
+    Args:
+        state: Current guards, memberships, row mapping, and retained meanings.
+        prepared: Literal boundary whose hands, clues, and board still match.
+        physical_domains: Unchanged physical identity masks shaped [B, P, H].
+        subject: Acting-subject seat index per game, shaped [B].
+        recipient: Recipient seat index per game, shaped [B].
+        variant_limit: Number of leading stored observer variants to project.
+        prepared_promises: Optional guard-only bank; memberships, cursors,
+            contents, hand IDs, row mapping, and variant width must still match.
+        query_cache: Previous complete queries at this unchanged physical boundary.
+
+    Returns:
+        Updated owner-query cache and fresh complete beliefs for the current state.
+    """
     # New children gather literal facts by their current physical observer seat.
     frames, literal_distinct, unreachable = prepared
     outer = state.variant_outer[:, :variant_limit]
@@ -934,13 +994,14 @@ def project_prepared_beliefs(
         lambda value: _gather_outer(value, outer), literal_distinct
     )
     # Every convention-dependent result uses the supplied scratch state.
-    semantic_support, constraints, owner = _project_convention_beliefs(
-        state, grid, literal, physical_domains, unreachable, prepared_promises
+    query_cache, (semantic_support, constraints, owner) = _project_convention_beliefs(
+        state, grid, literal, physical_domains, unreachable, prepared_promises,
+        query_cache,
     )
     fallback = _literal_fallback(
         state, frames, literal_distinct, unreachable, subject
     )
-    return _assemble_beliefs(
+    beliefs = _assemble_beliefs(
         state,
         grid,
         semantic_support,
@@ -952,3 +1013,5 @@ def project_prepared_beliefs(
         recipient,
         hsm_types.GroundingProgram(state, physical_domains, unreachable),
     )
+
+    return query_cache, beliefs

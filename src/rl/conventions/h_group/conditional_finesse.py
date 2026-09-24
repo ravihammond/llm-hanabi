@@ -152,19 +152,19 @@ def _response_window(
     # Clip only for safe gathering; an absent stage remains inactive below.
     cursor = jnp.clip(stage, 0, hsm_types.MAX_PREREQUISITES - 1)
     cards = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2, mode="clip"
     )[..., 0, :]
     required = jnp.take_along_axis(
-        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     kind = jnp.take_along_axis(
-        state.route_prerequisite_kinds, cursor[..., None], axis=2
+        state.route_prerequisite_kinds, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     count = jnp.take_along_axis(
-        state.route_candidate_counts, cursor[..., None], axis=2
+        state.route_candidate_counts, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     index = jnp.take_along_axis(
-        state.route_candidate_indices, cursor[..., None], axis=2
+        state.route_candidate_indices, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
 
     # Passed positions stay passed, even if a new card enters that hand slot.
@@ -189,7 +189,7 @@ def _supports_window_position(stable, query):
     # Keep only one position's identity lookup live before storing its Boolean.
     cards, required = query
     indices = jnp.clip(cards[:, None, None], 0, hsm_types.MAX_CARDS - 1)
-    support = jnp.take_along_axis(stable, indices, axis=-1)
+    support = jnp.take_along_axis(stable, indices, axis=-1, mode="clip")
     return (cards[:, None, None] >= 0) & (
         (support & required[:, None, None]) != 0
     )
@@ -300,6 +300,47 @@ def project_pending(
     omitted_card_ids: jax.Array | None = None,
 ) -> PendingResponses:
     """Infer each modeled owner's response from the remaining turn window.
+
+    Args:
+        state: Original candidates, current progress, and variant memberships.
+        grid: Joint observer-owner assignment frames.
+        domains: Current permitted frame identities [B, V, P, 2H].
+        physical_domains: Exact identities outside the joint hidden hands.
+        omitted_card_ids: Optional targets exempt from their own focus meaning.
+
+    Returns:
+        Conditional notes and established requirements [B, V, P, R].
+    """
+    # No response can survive without an unfinished conditional stage in one
+    # of these observers. Keep the exact absent-record sentinels in that case.
+    membership = observer_state.variant_membership(
+        state.route_variant_bits, domains.shape[1]
+    )
+    pending = jnp.any(
+        route_state.remaining_prerequisites(state)
+        & (
+            state.route_prerequisite_kinds
+            == int(hsm_types.RouteKind.CONDITIONAL_FINESSE)
+        ),
+        axis=-1,
+    )
+    shape = domains.shape[:-1] + (state.route_variant_bits.shape[-1],)
+    cards = jnp.full(shape, -1, dtype=state.route_candidate_card_ids.dtype)
+    masks = jnp.zeros(shape, dtype=state.route_prerequisite_identity_masks.dtype)
+    empty = PendingResponses(
+        hsm_types.ConditionalFinesseProjection(cards, masks, cards), cards, masks
+    )
+    return jax.lax.cond(
+        jnp.any(membership & pending[:, None]),
+        lambda: _project_active_responses(
+            state, grid, domains, physical_domains, omitted_card_ids
+        ),
+        lambda: empty,
+    )
+
+
+def _project_active_responses(state, grid, domains, physical_domains, omitted_card_ids):
+    """Infer conditional responses when at least one observer retains a window.
 
     Args:
         state: Original candidates, current progress, and variant memberships.
@@ -457,7 +498,7 @@ def advance_waiting(
         jnp.where(retained & (cards >= 0), positions, cards.shape[-1]), axis=-1
     )
     candidate = jnp.take_along_axis(
-        cards, jnp.minimum(first, cards.shape[-1] - 1)[..., None], axis=-1
+        cards, jnp.minimum(first, cards.shape[-1] - 1)[..., None], axis=-1, mode="clip"
     )[..., 0]
     owners, _ = route_state.card_owner_and_slot(state.hand_card_ids)
     batch = jnp.arange(cards.shape[0])[:, None]

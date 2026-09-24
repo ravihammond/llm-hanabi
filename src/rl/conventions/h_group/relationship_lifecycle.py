@@ -94,7 +94,7 @@ def _required_identity(state: hsm_types.HSMState) -> jax.Array:
         hsm_types.MAX_PREREQUISITES - 1,
     )
     return jnp.take_along_axis(
-        state.route_prerequisite_identity_masks, cursor[..., None], axis=2
+        state.route_prerequisite_identity_masks, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
 
 
@@ -145,10 +145,10 @@ def _candidate_progress(
         hsm_types.MAX_PREREQUISITES - 1,
     )
     index = jnp.take_along_axis(
-        state.route_candidate_indices, cursor[..., None], axis=2
+        state.route_candidate_indices, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     count = jnp.take_along_axis(
-        state.route_candidate_counts, cursor[..., None], axis=2
+        state.route_candidate_counts, cursor[..., None], axis=2, mode="clip"
     )[..., 0]
     advance = wrong & (index + 1 < count)
     positions = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int32)
@@ -360,7 +360,7 @@ def _effective_candidate_cards(
         hsm_types.MAX_PREREQUISITES - 1,
     )
     candidates = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2
+        state.route_candidate_card_ids, cursor[..., None, None], axis=2, mode="clip"
     )[..., 0, :]
     candidates = jnp.broadcast_to(
         candidates[:, None], effective_indices.shape + (candidates.shape[2],)
@@ -368,7 +368,7 @@ def _effective_candidate_cards(
     selected = jnp.take_along_axis(
         candidates,
         jnp.clip(effective_indices, 0, candidates.shape[3] - 1)[..., None],
-        axis=3,
+        axis=3, mode="clip",
     )[..., 0]
     pending = state.route_cursor < state.route_prerequisite_count
     return jnp.where(
@@ -433,7 +433,7 @@ def _variant_route_events(
         jnp.clip(state.route_cursor, 0, hsm_types.MAX_PREREQUISITES - 1)[
             ..., None
         ],
-        axis=2,
+        axis=2, mode="clip",
     )[..., 0]
     advance = wrong & ~matches & (effective_indices + 1 < count[:, None])
     ended = _ended_routes(

@@ -17,6 +17,7 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import promise_records
 from rl.conventions.h_group import route_state
 
 MAX_COMBINATIONS = 256
@@ -178,25 +179,32 @@ def _group_counts(keys, membership, conditional, weights):
     Returns:
         First-row flags and group choice counts, both [R].
     """
-    # Scan rows without materializing a frame-by-route-by-route comparison bank.
+    # Each active Route contributes to every row with its group key, including
+    # inactive rows. This preserves the full count bank without scanning padding.
     rows = jnp.arange(keys.shape[0])
 
-    def count(row):
-        """Read one group's total and whether this is its first active row.
+    def add_member(row, carry):
+        """Add one active member and exclude later representatives of its group.
 
         Args:
-            row: Current Route index.
+            row: Original index of an active Route.
+            carry: Representative flags and accumulated per-group counts [R].
 
         Returns:
-            Its representative flag and bounded group choice count.
+            Updated flags and counts on every original Route coordinate.
         """
-        # An impossible group retains a representative with zero choices.
-        same = membership & (keys == keys[row])
-        first = conditional[row] & ~jnp.any(same & (rows < row))
-        total = jnp.sum(jnp.where(same, weights, 0), dtype=jnp.int32)
-        return first, jnp.minimum(total, MAX_COMBINATIONS + 1)
+        # Any earlier active member prevents a later row leading this group,
+        # even when that earlier member is not itself conditional.
+        first, totals = carry
+        same = keys == keys[row]
+        totals += jnp.where(same, weights[row], 0)
+        return first & ~(same & (rows > row)), totals
 
-    return jax.lax.map(count, rows)
+    first, totals = promise_records.apply_active_records(
+        membership, add_member,
+        (conditional, jnp.zeros(keys.shape, dtype=jnp.int32)),
+    )
+    return first, jnp.minimum(totals, MAX_COMBINATIONS + 1)
 
 
 def prepare_choices(
@@ -237,20 +245,22 @@ def prepare_choices(
     )
 
     def multiply(total, factor):
-        """Multiply the next group's radix without integer overflow.
+        """Combine bounded group counts without integer overflow.
 
         Args:
-            total: Bounded count for earlier groups.
-            factor: Choice count for the next group, or one for a nonleader.
+            total: Bounded count for one collection of groups.
+            factor: Bounded count for another collection of groups.
 
         Returns:
-            The bounded new count and an unused scan output.
+            The combined count, saturated just above traversal capacity.
         """
-        # Saturation records incomplete traversal instead of truncating support.
-        return jnp.minimum(total * factor, MAX_COMBINATIONS + 1), None
+        # Nonnegative capped products are associative, including impossible groups
+        # with zero choices. Both operands stay small enough for exact int32 math.
+        return jnp.minimum(total * factor, MAX_COMBINATIONS + 1)
 
-    count, _ = jax.lax.scan(
-        multiply, jnp.int32(1), jnp.where(representatives, totals, 1)
+    count = jax.lax.reduce(
+        jnp.where(representatives, totals, 1), jnp.int32(1), multiply,
+        dimensions=(0,),
     )
     return ChoicePlan(
         keys,
@@ -329,9 +339,11 @@ def decode_choice(state, plan, index):
         ends = jnp.cumsum(weights)
         route = jnp.argmax(ends > ordinal)
         candidate_index = ordinal - (ends[route] - weights[route])
-        _, narrowed = jax.lax.fori_loop(
-            0,
-            plan.stage_counts.shape[-1],
+        # Visible and omitted stages have radix one and no hidden restriction.
+        # Only original hidden candidates can change the remaining choice.
+        stages = jnp.any(plan.candidates[route], axis=-1)
+        _, narrowed = promise_records.apply_active_records(
+            stages,
             lambda stage, values: _choose_stage(
                 stage, values, state, plan, route
             ),
@@ -341,15 +353,7 @@ def decode_choice(state, plan, index):
 
     # Most Route rows are not group representatives. Skip their entire stage
     # decoder instead of calculating and then discarding the same restrictions.
-    _, selected, local = jax.lax.fori_loop(
-        0,
-        plan.keys.shape[0],
-        lambda row, carry: jax.lax.cond(
-            plan.representatives[row],
-            lambda values: choose(row, values),
-            lambda values: values,
-            carry,
-        ),
-        (index, selected, local),
+    _, selected, local = promise_records.apply_active_records(
+        plan.representatives, choose, (index, selected, local)
     )
     return selected, local

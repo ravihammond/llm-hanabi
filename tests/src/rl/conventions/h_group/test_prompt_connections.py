@@ -470,51 +470,43 @@ def test_later_promise_redirects_the_current_prompt_candidate() -> None:
 
 @pytest.mark.jax
 def test_future_prompt_is_not_charged_twice_by_a_prospective_clue() -> None:
-    """Check that a new clue can reuse an already-promised Prompt.
-
-    Read the waiting R2 supplier and its consumed useful-copy capacity in
-    Cathy's view. Classify the proposed R3 connection and check that it follows
-    with valid support and no overflow.
-    """
-
-    # Inspect a prospective clue reusing the promised Prompt and require no duplicate
-    # cost.
+    """Reuse a waiting R2 Prompt through inspection and a real selected clue."""
+    # Paired Prompts charge useful copies within complete choices, so their
+    # supported notes need not appear in unconditional baseline promise flags.
     state, authority, topology = semantic_cases.future_prompt_reuse_case()
     action = jnp.asarray([[15]], dtype=jnp.int32)
     legal = jnp.asarray([[True]])
     views, _ = authority_lib.project_safe_actions(
-        state,
-        authority,
-        action,
-        topology,
-        all_outer=True,
-        variant_limit=3,
+        state, authority, action, topology, all_outer=True, variant_limit=3,
     )
     bob_r2 = int(state.hand_card_ids[0, 1, 1])
-
     assert (
         int(views.card_notes.masks[0, 2, 1, 1, hsm_types.CardNoteKind.PROMPT])
         == 2
     )
-    assert bool(views.grounding.stable_promised[0, 2, bob_r2])
-    assert int(views.grounding.recipient_promise_capacities[0, 2, 1]) == 0
 
-    work = semantic_model._classify_action_matrix(
-        state,
-        authority,
-        action,
-        legal,
-        topology,
-        all_outer=True,
-        variant_limit=3,
+    # Reusing that supplier must support the actual delayed R3 without a new copy.
+    profile = _profile_actions(state, authority, action, legal, topology)
+    assert profile.result.follows.tolist() == [[True]]
+    assert profile.result.violations.tolist() == [[False]]
+    assert profile.result.capacity_overflow.tolist() == [[False]]
+    assert int(profile.evidence.meaning_identities.delayed_play[0, 0]) & (1 << 2)
+
+    # The same real clue keeps the original waiting supplier in Cathy's view.
+    after, selected = semantic_cases.selected_turn(
+        state, authority, 15, num_players=3,
     )
-    plan = work.variants.analysis.connection_plan
-    cathy_supports_r3 = plan.valid[2] & (plan.identity_mask[2] == 1 << 2)
-
-    assert work.result.follows.tolist() == [[True]]
-    assert work.result.violations.tolist() == [[False]]
-    assert work.result.capacity_overflow.tolist() == [[False]]
-    assert bool(jnp.any(cathy_supports_r3))
+    assert selected.follows.tolist() == [True]
+    assert selected.violations.tolist() == [False]
+    assert selected.capacity_overflow.tolist() == [False]
+    assert int(selected.next_state.hand_card_ids[0, 1, 1]) == bob_r2
+    retained, _ = authority_lib.project_safe_actions(
+        selected.next_state, after, jnp.asarray([[0]]), topology,
+        all_outer=True, variant_limit=selected.next_state.variant_outer.shape[1],
+    )
+    notes, _ = semantic_cases.observer_card_notes(retained, observer=2)
+    assert int(notes[1, 1, hsm_types.CardNoteKind.PROMPT]) == 2
+    assert not bool(jnp.any(retained.capacity_overflow))
 
 
 @pytest.mark.jax

@@ -8,14 +8,70 @@ import jax.numpy as jnp
 import pytest
 
 from rl.conventions import h_group
+from rl.conventions.h_group import action_projection
+from rl.conventions.h_group import authority as authority_lib
+from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import semantic_model
 from tests.src.rl.conventions.h_group import semantic_test_fixtures
 
 _profile_actions = jax.jit(
     semantic_model.evaluate_actions_profiled, static_argnames=("topology",)
 )
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("active", [False, True], ids=["inactive", "active"])
+@pytest.mark.parametrize("minimum", [0, 1], ids=["no-minimum", "required-copy"])
+def test_nonclue_recipient_witness_matches_the_complete_repair(active, minimum):
+    """Keep exact recipient support and witness when a card action adds no clue.
+
+    Args:
+        active: Whether the action is enabled for each observer's query.
+        minimum: Useful-copy lower bound requiring the ordinary seeded repair.
+    """
+    # All three observers include both shared-owner and distinct-owner frames.
+    machine, authority = _immediate_two_boundary()
+    views, actions = authority_lib.project_safe_actions(
+        machine.initialize(authority), authority, jnp.asarray([[5]]),
+        machine.topology, all_outer=True, variant_limit=3,
+    )
+    pre = action_projection.build_pre(views, actions, jnp.asarray([[active]]))
+    grounding = action_projection.action_grounding(views, pre, (1, 1))
+    rows = jnp.arange(pre.active.size)
+    identity = grounding.recipient_matching[:, 0].astype(jnp.int32)
+    grounding = grounding.replace(
+        recipient_promised=grounding.recipient_promised.at[:, 0].set(bool(minimum)),
+        recipient_promise_minimums=grounding.recipient_promise_minimums.at[
+            rows, identity
+        ].set(minimum),
+    )
+
+    # The unoptimized matcher is the oracle, including inactive sentinels and
+    # the deterministic witness chosen when a useful-copy minimum needs seeding.
+    hand_size = machine.topology.hand_size
+    expected = copy_grounding.repair_grounding(
+        grounding.recipient_domains, grounding.recipient_valid,
+        grounding.recipient_capacities, pre.active & grounding.recipient_feasible,
+        grounding.recipient_matching, max_repairs=hand_size,
+        promised=grounding.recipient_promised,
+        promise_capacities=grounding.recipient_promise_capacities,
+        promise_minimums=grounding.recipient_promise_minimums,
+    )
+    actual, masks, overflow = jax.jit(recipient_grounding.prepare_literal_recipient)(
+        pre, grounding
+    )
+    assert all(jnp.array_equal(left, right) for left, right in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected)
+    ))
+    same = pre.target_player == pre.view.outer_observer
+    assert jnp.array_equal(masks, jnp.where(
+        same[:, None], expected.identity_masks[:, :hand_size],
+        expected.identity_masks[:, hand_size:],
+    ))
+    assert not bool(jnp.any(overflow))
 
 
 def _immediate_two_boundary():

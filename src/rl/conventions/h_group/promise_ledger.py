@@ -30,7 +30,8 @@ class PromiseLedger(NamedTuple):
     Attributes:
         raw: Direct card meanings before supplier eligibility is intersected.
         hand_card_ids: Stable hand IDs [B, P, H], including absent slots.
-        candidate_bits: Packed candidate hand positions [B, stage, Route].
+        candidate_bits: Packed candidate hand positions [B, stage, Route], zero
+            for stages with no remaining applicable prerequisites.
         candidate_cards: Original supplier IDs [B, stage, Route, candidate].
         candidate_valid: Retained entries on the original supplier coordinates.
         required_masks: Required identities [B, stage, Route].
@@ -126,7 +127,31 @@ def _finesse_promises(state, memberships, remaining, position, projection):
     )
 
 
-def _supplier_stage(state, membership, remaining, position, raw, absent_promised):
+def _supplier_candidates(state, membership, position):
+    """Pack candidate hand positions independently of supplier activation.
+
+    Args:
+        state: Current Route bank and hands.
+        membership: Prerequisite membership supplying game and observer geometry.
+        position: Original prerequisite stage.
+
+    Returns:
+        Packed candidate hand positions [B, R], including retained absent IDs.
+    """
+    # Retained absent IDs preserve the original candidate-to-hand equality.
+    cards, retained, _, _ = promise_records.supplier_frame(
+        state, membership, position, None
+    )
+    hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
+    candidates = jnp.any(
+        (hands[:, None, :, None] == cards[:, :, None, :]) & retained[:, :, None, :], -1
+    )
+    return _pack_hand_flags(candidates)
+
+
+def _supplier_stage(
+    state, membership, remaining, position, raw, absent_promised, candidate_bits
+):
     """Record both normal and absent-direct supplier activation exactly.
 
     Args:
@@ -136,29 +161,24 @@ def _supplier_stage(state, membership, remaining, position, raw, absent_promised
         position: Current prerequisite position.
         raw: Projection after all Finesses at this stage.
         absent_promised: Packed prior promises when direct records skip -1 slots.
+        candidate_bits: Prepared candidate hand positions [B, R] for this stage.
 
     Returns:
         Updated raw promises, absent-mode bits, and compact stage ledger arrays.
     """
     # Only Prompt adds new promises, so both modes share its ordered prefix.
-    cards, retained, frame, _ = promise_records.supplier_frame(
-        state, membership, position, None
-    )
     hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
-    candidates = jnp.any(
-        (hands[:, None, :, None] == cards[:, :, None, :]) & retained[:, :, None, :], -1
-    )
-    candidate_bits = _pack_hand_flags(candidates)
-    initial = _pack_hand_flags(raw.promised.reshape(frame.shape))
+    shape = membership.shape[:2] + (hands.shape[-1],)
+    initial = _pack_hand_flags(raw.promised.reshape(shape))
     occupied = _pack_hand_flags(hands >= 0)[:, None]
     absent_promised = (absent_promised & ~occupied) | (initial & occupied)
     active = membership & remaining[:, None, :, position]
     kinds = state.route_prerequisite_kinds[:, None, :, position]
     if membership.shape[-1] == 0:
-        return raw, absent_promised, (candidate_bits, active, active)
+        return raw, absent_promised, (active, active)
     prompt = active & (kinds == int(hsm_types.RouteKind.PROMPT))
     additions = jnp.where(prompt, candidate_bits[:, None], jnp.uint32(0))
-    inclusive = jax.lax.associative_scan(jnp.bitwise_or, additions, axis=-1)
+    inclusive = mask_reductions.prefix_union(additions)
     prefix = jnp.concatenate(
         (jnp.zeros_like(inclusive[..., :1]), inclusive[..., :-1]), -1
     )
@@ -172,7 +192,64 @@ def _supplier_stage(state, membership, remaining, position, raw, absent_promised
     bits = jnp.uint32(1) << jnp.arange(hands.shape[-1], dtype=jnp.uint32)
     promised = ((initial | inclusive[..., -1])[..., None] & bits) != 0
     raw = raw.replace(promised=promised.reshape(raw.promised.shape))
-    return raw, absent_promised | inclusive[..., -1], (candidate_bits, normal, absent)
+    return raw, absent_promised | inclusive[..., -1], (normal, absent)
+
+
+def _activate_supplier_stages(state, membership, remaining, raw):
+    """Prepare geometry and apply promises only for contributing stages.
+
+    Args:
+        state: Current Route records and physical hands.
+        membership: Prerequisite memberships after conditional deferral.
+        remaining: Unfinished prerequisite flags [B, R, K].
+        raw: Direct meanings before any prerequisite stage is visited.
+
+    Returns:
+        Final raw meanings, absent-mode promises, candidate bits [K, B, R],
+        and normal and absent supplier activation [B, V, K, R].
+    """
+    # Inactive stages have no supplier obligations, so their geometry stays empty.
+    hands = state.hand_card_ids.reshape(state.hand_card_ids.shape[0], -1)
+    stages = remaining.shape[-1]
+    candidates = jnp.zeros(
+        (stages, membership.shape[0], membership.shape[-1]), jnp.uint32
+    )
+    absent = _pack_hand_flags(raw.promised.reshape(raw.promised.shape[:2] + (-1,)))
+    absent &= _pack_hand_flags(hands >= 0)[:, None]
+    records = jnp.zeros(
+        membership.shape[:2] + (stages, membership.shape[-1]), jnp.bool_
+    )
+    active_stages = jnp.any(
+        membership[..., None] & remaining[:, None], axis=(0, 1, 2)
+    )
+
+    def visit(position, carry):
+        """Apply one original stage before recording its supplier activation.
+
+        Args:
+            position: Active prerequisite stage in original ascending order.
+            carry: Raw meanings, absent-mode promises, geometry, and activity banks.
+
+        Returns:
+            Updated carry with this stage's activation at its original position.
+        """
+        # Finesses protect their cards before this stage's suppliers are evaluated.
+        current, shadow, geometry, active, absent_active = carry
+        packed = _supplier_candidates(state, membership, position)
+        current = _finesse_promises(state, membership, remaining, position, current)
+        current, shadow, values = _supplier_stage(
+            state, membership, remaining, position, current, shadow, packed,
+        )
+        return (
+            current, shadow, geometry.at[position].set(packed),
+            active.at[:, :, position].set(values[0]),
+            absent_active.at[:, :, position].set(values[1]),
+        )
+
+    # Idle stages add no promises; occupied shadow bits already agree with raw.
+    return promise_records.apply_active_records(
+        active_stages, visit, (raw, absent, candidates, records, records)
+    )
 
 
 @functools.partial(jax.jit, static_argnames=("variants", "defer_conditional"))
@@ -198,33 +275,9 @@ def build_ledger(state, variants, *, defer_conditional=True):
     if defer_conditional:
         membership &= ~group_choices.conditional_membership(state, membership)
     remaining = route_state.remaining_prerequisites(state)
-    absent = _pack_hand_flags(raw.promised.reshape(raw.promised.shape[:2] + (-1,)))
-    absent &= _pack_hand_flags(hands >= 0)[:, None]
-
-    def visit(carry, position):
-        """Apply all direct stage meanings before storing supplier obligations.
-
-        Args:
-            carry: Raw projection and packed absent-direct promises.
-            position: Current prerequisite stage.
-
-        Returns:
-            Updated carry and this stage's compact candidate/activation arrays.
-        """
-
-        # Apply all direct stage meanings before storing supplier obligations.
-        current, shadow = carry
-        current = _finesse_promises(state, membership, remaining, position, current)
-        current, shadow, records = _supplier_stage(
-            state, membership, remaining, position, current, shadow
-        )
-        return (current, shadow), records
-
-    # This keeps full stage ordering while emitting only compact supplier facts.
-    (raw, absent), records = jax.lax.scan(
-        visit, (raw, absent), jnp.arange(remaining.shape[-1], dtype=jnp.int32)
+    raw, absent, candidates, active, absent_active = _activate_supplier_stages(
+        state, membership, remaining, raw
     )
-    candidates, active, absent_active = records
     cards = jnp.swapaxes(state.route_candidate_card_ids, 1, 2)
     indices = jnp.swapaxes(state.route_candidate_indices, 1, 2)
     counts = jnp.swapaxes(state.route_candidate_counts, 1, 2)
@@ -237,8 +290,8 @@ def build_ledger(state, variants, *, defer_conditional=True):
         cards,
         valid,
         jnp.swapaxes(state.route_prerequisite_identity_masks, 1, 2),
-        jnp.moveaxis(active, 0, 2),
-        jnp.moveaxis(absent_active, 0, 2),
+        active,
+        absent_active,
         absent,
     )
 
