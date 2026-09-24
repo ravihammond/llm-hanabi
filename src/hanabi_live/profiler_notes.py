@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from rl.hsm_profiler import snapshot_display
+
 
 def format_card_note(card: dict[str, Any]) -> str:
     """Format reported candidates without interpreting convention meanings.
@@ -10,26 +12,30 @@ def format_card_note(card: dict[str, Any]) -> str:
         card: One card from the canonical semantic snapshot.
 
     Returns:
-        Exact compact candidates, optionally carrying the finesse marker.
+        Compact displayed candidates with the existing finesse marker.
     """
     # A definite trash verdict already supplies the complete ordinary note.
     if card["known_trash"]:
         return "trash"
 
-    # Established meanings supply candidates; separate conditions stay explanatory.
-    meanings = card["meanings"]
+    # Both viewers use the same paired presentation evidence from the report.
+    notes = [
+        note
+        for note in snapshot_display.card_notes(card)
+        if note["label"] not in {"Grounded", "Trash"}
+    ]
     identities = {
         identity
-        for meaning, candidates in meanings.items()
-        if meaning != "trash"
-        for identity in candidates
+        for note in notes
+        for identity in note["possibilities"].split(",")
     }
 
-    # Export the remaining established meanings through the existing syntax.
+    # One candidate group preserves alternatives in the existing live parser.
     candidates = format_identities(identities)
     if not candidates:
         return ""
-    return f"[f] [{candidates}]" if meanings.get("finesse") else candidates
+    finesse = any(note["label"] == "Finesse" for note in notes)
+    return f"[f][{candidates}]" if finesse else candidates
 
 
 def format_identities(identities: set[str]) -> str:

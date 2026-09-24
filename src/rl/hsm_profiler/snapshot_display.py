@@ -1,6 +1,6 @@
-"""Arrange canonical snapshot values for the existing terminal presentation."""
+"""Arrange canonical snapshot values for terminal and live presentation."""
 
-from rl.hsm_profiler import snapshot as semantic
+from rl.hsm_profiler import snapshot_vocabulary as vocabulary
 
 
 def _note(label: str, identities: list[str], **extra) -> dict:
@@ -16,7 +16,7 @@ def _note(label: str, identities: list[str], **extra) -> dict:
     """
     # Keep the old renderer's packed convenience field out of serialized data.
     mask = sum(
-        1 << (semantic.COLORS.index(code[0]) * 5 + int(code[1]) - 1)
+        1 << (vocabulary.COLORS.index(code[0]) * 5 + int(code[1]) - 1)
         for code in identities
     )
     return {
@@ -40,21 +40,6 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
     rows = []
     for hand in snapshot["hands"]:
         for card in hand["cards"]:
-            notes = [_note("Grounded", card["grounded"])]
-            for name, label in zip(
-                semantic.MEANINGS, semantic.NOTE_LABELS[1:]
-            ):
-                if card["meanings"][name]:
-                    notes.append(_note(label, card["meanings"][name]))
-                if name == "finesse":
-                    notes.extend(
-                        _note(
-                            "Conditional Finesse",
-                            entry["identities"],
-                            condition=entry["condition"],
-                        )
-                        for entry in card["conditions"]
-                    )
             rows.append(
                 {
                     "seat": hand["seat"],
@@ -64,10 +49,53 @@ def belief_rows(snapshot: dict) -> tuple[dict, ...]:
                     "known_trash": card["known_trash"],
                     "literal_clued": card["literal_clued"],
                     "ready": card["ready"],
-                    "notes": tuple(notes),
+                    "notes": card_notes(card),
                 }
             )
     return tuple(rows)
+
+
+def card_notes(card: dict) -> tuple[dict, ...]:
+    """Arrange canonical card meanings for terminal and live presentation.
+
+    Args:
+        card: Canonical card facts, including paired conditional identities.
+
+    Returns:
+        Display notes that retain each finesse identity's response condition.
+    """
+    # Keep the familiar order while allowing consumers to show future meanings.
+    notes = [_note("Grounded", card.get("grounded", []))]
+    labels = dict(zip(vocabulary.MEANINGS, vocabulary.NOTE_LABELS[1:]))
+    for name in dict.fromkeys((*labels, *card["meanings"])):
+        identities = card["meanings"].get(name, [])
+        if identities:
+            label = labels.get(name, name.replace("_", " ").title())
+            notes.append(_note(label, identities))
+
+        # A visible finesse keeps its condition, never unconditional knowledge.
+        if name == "finesse":
+            notes.extend(
+                _note("Finesse", entry["identities"], condition=entry["condition"])
+                for entry in card.get("conditions", [])
+            )
+    return tuple(notes)
+
+
+def finesse_condition_text(condition: dict, names_by_seat: tuple[str, ...]) -> str:
+    """Name the current blocking card associated with a displayed finesse.
+
+    Args:
+        condition: Original blocker's stable reference and current coordinates.
+        names_by_seat: Physical-seat display names, or empty when unavailable.
+
+    Returns:
+        A separate explanation of the response needed to establish the finesse.
+    """
+    # Coordinates were resolved from the original card before presentation.
+    seat = condition["seat"]
+    name = names_by_seat[seat] if names_by_seat else f"Player {seat}"
+    return f"Finesse condition: {name} does not play card {condition['hand_slot']}"
 
 
 def card_reference(card: dict) -> str:
@@ -154,7 +182,7 @@ def _literal_text(card: dict) -> str:
     if len(candidates) > 1:
         colors = "".join(
             color
-            for color in semantic.COLORS
+            for color in vocabulary.COLORS
             if any(code[0] == color for code in candidates)
         )
         ranks = "".join(

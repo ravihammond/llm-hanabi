@@ -76,9 +76,7 @@ def _assert_bobs_reported_play(report) -> None:
     row = next(row for row in report.beliefs
                if row["seat"] == 1 and row["hand_slot"] == 0)
     assert profiler_test_support.note(row, "Play")["possibilities"] == "R3"
-    assert not {"Finesse", "Conditional Finesse"}.intersection(
-        note["label"] for note in row["notes"]
-    )
+    assert all(note["label"] != "Finesse" for note in row["notes"])
 
 
 def _assert_yellow_clue_stays_direct(report, observer: int, action_id: int) -> None:

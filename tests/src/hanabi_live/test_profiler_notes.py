@@ -11,7 +11,7 @@ import pytest
         ({"good_touch": ["R1", "Y1", "W1", "B1"]}, "rypb1"),
         ({"good_touch": ["R1", "Y2"]}, "r1,y2"),
         ({"trash": ["G1"]}, ""),
-        ({"finesse": ["R1", "Y1"]}, "[f] [ry1]"),
+        ({"finesse": ["R1", "Y1"]}, "[f][ry1]"),
         (
             {"good_touch": ["R1", "Y1"], "play": ["R1"]},
             "ry1",
@@ -54,17 +54,17 @@ def test_known_trash_overrides_candidates_and_finesse() -> None:
 
 
 @pytest.mark.parametrize("established", [[], ["Y2"]])
-def test_conditional_finesse_does_not_become_an_ordinary_note(
+def test_conditional_finesse_exports_only_the_marker_and_candidates(
     established: list[str],
 ) -> None:
-    """Keep waiting explanations out of ordinary card candidates.
+    """Keep response-condition prose out of ordinary Hanabi.live card notes.
 
     Args:
         established: An independent established Play identity, if present.
     """
     from hanabi_live.profiler_notes import format_card_note
 
-    # R1 remains conditional on another card's response and is not a promise.
+    # R1 remains conditional even though the viewer marks the finesse position.
     conditions = [
         {
             "meaning": "finesse",
@@ -84,4 +84,41 @@ def test_conditional_finesse_does_not_become_an_ordinary_note(
         "conditions": conditions,
         "known_trash": False,
     }
-    assert format_card_note(card) == ("y2" if established else "")
+    expected = "[f][r1,y2]" if established else "[f][r1]"
+    assert format_card_note(card) == expected
+
+
+def test_multiple_finesse_conditions_export_only_their_candidates() -> None:
+    """Keep every candidate while omitting explanatory prose from the live note."""
+    from hanabi_live.profiler_notes import format_card_note
+
+    # Independent Play evidence must not acquire either finesse condition.
+    card = {
+        "meanings": {"play": ["Y2"]},
+        "known_trash": False,
+        "conditions": [
+            {
+                "meaning": "finesse",
+                "identities": ["R1"],
+                "condition": {
+                    "kind": "non_response",
+                    "card_id": 17,
+                    "seat": 2,
+                    "hand_slot": 3,
+                },
+            },
+            {
+                "meaning": "finesse",
+                "identities": ["W1"],
+                "condition": {
+                    "kind": "non_response",
+                    "card_id": 18,
+                    "seat": 3,
+                    "hand_slot": 2,
+                },
+            },
+        ],
+    }
+
+    # One bracketed union feeds the viewer without exporting condition details.
+    assert format_card_note(card) == "[f][rp1,y2]"

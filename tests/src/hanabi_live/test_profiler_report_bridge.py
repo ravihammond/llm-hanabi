@@ -38,6 +38,53 @@ def create_game(client, unified, num_players=5) -> None:
     )
 
 
+def test_conditional_finesse_reaches_live_notes_without_condition_text(unified) -> None:
+    """Deliver only the finesse marker and candidates through the ordinary API.
+
+    Args:
+        unified: Whether the live game uses the unified session interface.
+    """
+    # The report retains conditional evidence without an unconditional meaning.
+    emily_card = card(4, 3)
+    emily_card["conditions"] = [
+        {
+            "meaning": "finesse",
+            "identities": ["W1"],
+            "condition": {
+                "kind": "non_response",
+                "card_id": 18,
+                "seat": 3,
+                "hand_slot": 3,
+            },
+        },
+    ]
+    response = report(0, [emily_card])
+    response["document"]["result"]["player_names_by_seat"] = [
+        "Alice", "Bob", "Cathy", "Donald", "Emily"
+    ]
+
+    # Complete the queued report and observe the real outgoing note batch.
+    with profiler_socket() as worker, note_authority() as authority:
+        with ProfilerReportBridge() as bridge:
+            client = profiler_control_client_factory(
+                ResearchControlClient,
+                ProfilerTerminal(worker.address),
+                report_bridge=bridge,
+            )(base_url=authority.url, admin_token="test-token")
+            create_game(client, unified)
+            worker.requests.get(timeout=2)
+            worker.responses.put(response)
+            notes = authority.updates.get(timeout=2)[2]["notes"]
+
+    assert notes == [
+        {
+            "order": 19,
+            "note": "[f][p1]",
+        },
+    ]
+    assert emily_card["meanings"]["finesse"] == []
+
+
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
 def test_live_report_writes_all_hands_only_after_completion(
     capsys, num_players, unified
@@ -277,7 +324,7 @@ def expected_initial_report(num_players):
         "observer_seat": 0,
         "notes": [
             {"order": 0, "note": ""},
-            {"order": 7 if num_players <= 3 else 6, "note": "[f] [ry1]"},
+            {"order": 7 if num_players <= 3 else 6, "note": "[f][ry1]"},
         ],
         "action_snapshot": {
             "boundary": 0,

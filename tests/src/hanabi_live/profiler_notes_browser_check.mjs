@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
+const conditionalFinesse = "[f][p1]";
 
 /** Return a required setting without exposing its value in diagnostics. */
 function requiredEnvironment(name) {
@@ -155,8 +156,12 @@ async function verifyInitialMarkings(page, orders) {
   assert.deepEqual(candidates.suitPipsVisible, ["Red", "Yellow"]);
   assert.deepEqual(candidates.rankPipsVisible, [1, 2]);
   assert(candidates.noteIndicatorVisible, "Candidate note indicator is hidden.");
+  // The compact note supplies the ordinary purple-one candidate and border.
   const finesse = await cardMarkings(page, orders.finesse);
-  assert.equal(finesse.possibilities.length, 5);
+  assert.equal(finesse.text, conditionalFinesse);
+  assert.deepEqual(finesse.possibilities, [[3, 1]]);
+  assert.deepEqual(finesse.candidateSuits, ["Purple"]);
+  assert.deepEqual(finesse.rankPipsVisible, [1]);
   assert(finesse.finesseVisible, "Finesse border did not render.");
   assert(finesse.noteIndicatorVisible, "Finesse note indicator is hidden.");
   const trash = await cardMarkings(page, orders.trash);
@@ -287,7 +292,7 @@ try {
   };
   const entries = [
     { order: orders.candidates, note: "r1,y2" },
-    { order: orders.finesse, note: "[f] [rygpb1]" },
+    { order: orders.finesse, note: conditionalFinesse },
     { order: orders.trash, note: "trash" },
     { order: orders.otherHand, note: "p1" },
   ];

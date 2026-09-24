@@ -16,6 +16,7 @@ B * A * V rows for rule inputs. Return new values without changing input arrays.
 from __future__ import annotations
 
 import functools
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -23,14 +24,111 @@ import jax.numpy as jnp
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import clue_promises
+from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hand_geometry
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import identity_masks
+from rl.conventions.h_group import play_semantics
+from rl.conventions.h_group import route_state
 
 from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import rule_hierarchy
+
+
+class ClueContext(NamedTuple):
+    """Share compact resolved responses and Good Touch facts between clue queries.
+
+    Attributes:
+        responses: Existing conditions settled by passing the actor's opportunity.
+        good_touch: Good Touch facts calculated with those resolved connections.
+    """
+
+    responses: conditional_finesse.ClueResponses
+    good_touch: good_touch_semantics.GoodTouchContext
+
+
+def apply_clue_responses(views, responses):
+    """Apply settled connections without changing current response readiness.
+
+    Args:
+        views: Original boundary views with their shared assignment bank.
+        responses: Compact response identities and remaining conditional masks.
+
+    Returns:
+        Clue-only views with consistent Finesse and gotten meanings. Canonical
+        condition records stay untouched; the clue context carries their masks.
+    """
+    # A resolved connection protects its original card through slot movement.
+    finesse = int(hsm_types.CardNoteKind.FINESSE)
+    notes = views.card_notes.replace(masks=views.card_notes.masks.at[..., finesse].set(
+        views.card_notes.masks[..., finesse] | responses.finesse_masks
+    ))
+    gotten = route_state._mark_gotten(
+        views.gotten, views.hand_card_ids, responses.finesse_masks != 0
+    )
+    return views.replace(card_notes=notes, gotten=gotten)
+
+
+def action_views(views, context, action_kind, action_width):
+    """Restore shared boundary references with clue-only response consequences.
+
+    Args:
+        views: Original unflattened boundary views.
+        context: Compact shared clue context.
+        action_kind: Action kinds in flattened game/action/variant order.
+        action_width: Number of requested action columns.
+
+    Returns:
+        Flattened views preserving original play and discard knowledge.
+    """
+    # Only the two altered fields need selecting; assignment arrays stay shared.
+    base = _flatten_views(views, action_width)
+    clues = _flatten_views(apply_clue_responses(views, context.responses), action_width)
+    is_clue = action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
+
+    def select(original, planned):
+        """Select clue facts while preserving each non-clue row's original facts.
+
+        Args:
+            original: Original field in flattened action order.
+            planned: Field after resolving the actor's response opportunity.
+
+        Returns:
+            One field aligned with the requested actions.
+        """
+        # Extend only the row selector across this field's trailing coordinates.
+        selector = is_clue.reshape(is_clue.shape + (1,) * (original.ndim - 1))
+        return jnp.where(selector, planned, original)
+
+    return base.replace(
+        card_notes=jax.tree.map(select, base.card_notes, clues.card_notes),
+        gotten=select(base.gotten, clues.gotten),
+    )
+
+
+def build_clue_pre(views, context, actions, legal_mask, actor_only):
+    """Prepare clue focus while keeping non-clue rows on the original boundary.
+
+    Args:
+        views: Original boundary with its shared assignment bank.
+        context: Resolved response and Good Touch facts for that boundary.
+        actions: Decoded action facts with game and action axes.
+        legal_mask: Authority legality and request enablement.
+        actor_only: Whether only acting-observer interpretations are requested.
+
+    Returns:
+        Action facts whose focus and views share the same clue consequences.
+    """
+    # Focus must see protected connections before choosing a newly touched card.
+    clue_views = apply_clue_responses(views, context.responses)
+    pre = build_pre(clue_views, actions, legal_mask)
+    pre = pre.replace(view=action_views(
+        views, context, pre.action_kind, legal_mask.shape[1]
+    ))
+    giver = pre.view.outer_observer == pre.view.subject_player
+    return pre.replace(active=pre.active & (~jnp.asarray(actor_only) | giver))
 
 
 def _empty_last_axis(value: jax.Array) -> jax.Array:
@@ -531,8 +629,8 @@ def action_grounding(
 def boundary_context(
     views: hsm_types.SafeProjection,
     active: jax.Array | None = None,
-) -> good_touch_semantics.GoodTouchContext:
-    """Calculate Good Touch facts shared by all requested actions.
+) -> ClueContext:
+    """Calculate resolved responses and Good Touch facts shared by all clues.
 
     Flatten the current game and variant axes and wrap them in a PreAction with
     no selected action. Use that input to calculate the Good Touch context once
@@ -545,19 +643,25 @@ def boundary_context(
             activity without changing which observer alternatives remain live.
 
     Returns:
-        GoodTouchContext with B*V rows in game/variant order. It computes the
-        shared across actions semantic context without creating an action axis;
-        use expand_action_context to reuse it for a requested action set.
+        Compact response masks on original boundary axes, and GoodTouchContext
+        with B*V rows. The original boundary and assignment bank remain intact.
     """
-    # Prepare the boundary's Good Touch facts once for all requested actions.
-    boundary = flatten_boundary_views(views)
+    # Resolve passable conditions before either focus or Good Touch reads gotten.
+    required = play_semantics.response_priority(views, views.subject_player[:, 0])
+    responses = conditional_finesse.resolved_clue_responses(
+        views, required.required_finesse_card_ids
+    )
+    boundary = flatten_boundary_views(apply_clue_responses(views, responses))
     pre = _boundary_pre(boundary, views.subject_player.reshape(-1))
     # Refined selected queries can be disabled without deleting observer alternatives.
     if active is not None:
         pre = pre.replace(active=active.reshape(-1))
-    return good_touch_semantics.good_touch_context(
+    good_touch = good_touch_semantics.good_touch_context(
         boundary, pre, variant_count=views.variant_active.shape[1]
     )
+    # Carry hand-sized pending masks instead of copying the full condition bank.
+    pending = responses.unresolved_masks.reshape(boundary.hand_card_ids.shape)
+    return ClueContext(responses, good_touch.replace(unresolved_response_masks=pending))
 
 
 def expand_action_context(
@@ -630,7 +734,7 @@ def prepare_action_clues(
         actions: Decoded public action facts with game and action axes.
         legal_mask: Authority legality and request enablement.
         topology: Static game geometry.
-        context: Good Touch facts for these exact views.
+        context: Shared response and Good Touch facts for these exact views.
         actor_only: Static or dynamic request for acting-observer rows only.
         semantic_group_limit: Static retained group width for this caller.
         original_giver_trust: Optional original decision for restricted states.
@@ -644,12 +748,10 @@ def prepare_action_clues(
     """
     # Keep unchanged boundary facts separate from the action's fresh proof.
     shape = legal_mask.shape + (views.variant_active.shape[1],)
+    pre = build_clue_pre(views, context, actions, legal_mask, actor_only)
     context = expand_action_context(
-        context, views.variant_active.shape, legal_mask.shape[1]
+        context.good_touch, views.variant_active.shape, legal_mask.shape[1]
     )
-    pre = build_pre(views, actions, legal_mask)
-    giver = pre.view.outer_observer == pre.view.subject_player
-    pre = pre.replace(active=pre.active & (~jnp.asarray(actor_only) | giver))
     grounding = action_grounding(views, pre, legal_mask.shape)
     recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(
         pre, grounding

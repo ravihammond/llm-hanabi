@@ -24,7 +24,6 @@ from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
 from rl.conventions.h_group import game_topology
-from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import profiler_evidence
@@ -41,12 +40,12 @@ class _BoundaryFacts(NamedTuple):
     instead of calculating them again.
 
     Attributes:
-        good_touch: Reusable Good Touch context with B * V flattened rows.
+        clue_context: Resolved responses and reusable clue Good Touch context.
         known_trash_by_card: Boolean [B, P, H] actor-established Known Trash.
         response: Observer-established response priority shaped [B, V].
     """
 
-    good_touch: good_touch_semantics.GoodTouchContext
+    clue_context: action_projection.ClueContext
     known_trash_by_card: jax.Array
     response: play_semantics.ResponsePriority
 
@@ -328,19 +327,19 @@ def _reduce_variants(
     )
 
 
-def _boundary_facts(views, good_touch):
+def _boundary_facts(views, clue_context):
     """Complete reusable original-boundary facts for catalogue and selected rules.
 
     Args:
         views: Solved boundary projections with their original observer rows.
-        good_touch: Good Touch context already calculated for these views.
+        clue_context: Clue response and Good Touch facts calculated for these views.
 
     Returns:
         Shared context, subject-established trash, and original response rows.
     """
     # Every caller uses the same subject and response interpretation.
     return _BoundaryFacts(
-        good_touch,
+        clue_context,
         trash_semantics.known_trash_for_subject(views),
         play_semantics.response_priority(views, views.subject_player[:, 0]),
     )
@@ -385,7 +384,7 @@ def _classify_projected_actions(
         actions,
         legal_mask,
         topology,
-        context.good_touch,
+        context.clue_context,
         actor_only,
         semantic_group_limit=(1 if actor_only else clue_promises.MAX_SEMANTIC_GROUPS),
     )
@@ -735,10 +734,10 @@ def _classify_action_matrix(
     )
     context = _boundary_facts(views, action_projection.boundary_context(views))
     # A failed boundary proof cannot authorize any action from partial support.
-    views = views.replace(
-        capacity_overflow=views.capacity_overflow
-        | context.good_touch.capacity_overflow.reshape(views.variant_active.shape)
-    )
+    overflow = context.clue_context.good_touch.capacity_overflow
+    views = views.replace(capacity_overflow=(
+        views.capacity_overflow | overflow.reshape(views.variant_active.shape)
+    ))
     work = action_batches.classify_actions(
         _classify_projected_actions,
         views,

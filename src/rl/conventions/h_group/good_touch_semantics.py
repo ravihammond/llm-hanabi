@@ -20,6 +20,7 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import copy_grounding
+from rl.conventions.h_group import conditional_finesse
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import identity_masks
@@ -123,6 +124,8 @@ class GoodTouchContext:
             visibility, shaped [T, P, H], unioned over compatible observer
             alternatives.
         capacity_overflow: Incomplete necessary-identity proofs, shaped [T].
+        unresolved_response_masks: Conditional identities unavailable as
+            independent connectors, shaped [T, P, H].
         variant_count: Static grouping width V for contiguous flattened rows;
             excluded from the pytree leaves and defaulting to one.
     """
@@ -133,6 +136,7 @@ class GoodTouchContext:
     existing_gotten_counts: jax.Array
     receiver_useful_masks: jax.Array
     capacity_overflow: jax.Array
+    unresolved_response_masks: jax.Array
     variant_count: int = struct.field(pytree_node=False, default=1)
 
 
@@ -724,6 +728,9 @@ def good_touch_context(
         base_feasible=grounding.feasible,
         actor_required_identity_mask=required,
         capacity_overflow=overflow,
+        unresolved_response_masks=conditional_finesse.unresolved_response_masks(
+            view.conditional_finesses, view.hand_card_ids
+        ),
         existing_gotten_counts=_existing_gotten_counts(view, pre, grounding),
         receiver_useful_masks=_reduce_observer_variants(
             view,

@@ -8,29 +8,8 @@ import numpy as np
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import rule_hierarchy
+from rl.hsm_profiler.snapshot_vocabulary import COLORS, MEANINGS, NOTE_LABELS
 
-COLORS = "RYGWB"
-MEANINGS = (
-    "good_touch",
-    "play",
-    "prompt",
-    "finesse",
-    "five_save",
-    "two_save",
-    "critical_save",
-    "trash",
-)
-NOTE_LABELS = (
-    "Grounded",
-    "Good Touch",
-    "Play",
-    "Prompt",
-    "Finesse",
-    "5 Save",
-    "2 Save",
-    "Critical Save",
-    "Trash",
-)
 ACTION_FACTS = (
     "known_playable",
     "focus_good_touch",

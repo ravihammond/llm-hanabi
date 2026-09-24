@@ -37,6 +37,36 @@ class PendingResponses(NamedTuple):
     required_identity_masks: jax.Array
 
 
+class ClueResponses(NamedTuple):
+    """Keep only the response facts settled by passing the actor's opportunity.
+
+    Attributes:
+        finesse_masks: Established identities on current hands [B, V, P, H].
+        unresolved_masks: Identities still waiting on another card [B, V, P, H].
+    """
+
+    finesse_masks: jax.Array
+    unresolved_masks: jax.Array
+
+
+def unresolved_response_masks(conditional, hand_card_ids, resolved=None):
+    """Read unresolved conditional identities directly in current hand order.
+
+    Args:
+        conditional: Original paired conditional response records.
+        hand_card_ids: Stable Card IDs in each modeled owner's current hand.
+        resolved: Optional flags identifying records settled by a proposed clue.
+
+    Returns:
+        Identity masks on current hands, retaining every unresolved alternative.
+    """
+    # Remove settled records before combining identities on the same card.
+    masks = conditional.identity_masks
+    if resolved is not None:
+        masks = jnp.where(resolved, jnp.uint32(0), masks)
+    return mask_reductions.lookup(conditional.card_ids, masks, hand_card_ids)
+
+
 def is_recipient_fallback(card_ids: jax.Array, focus_card_ids: jax.Array) -> jax.Array:
     """Identify suppliers that are the clue's own focus.
 
@@ -197,7 +227,8 @@ def _supports_window_position(stable, query):
 
 def _supports_required_identities(
     state: hsm_types.HSMState,
-    grid: promise_frames.AssignmentFrames,
+    frame_cards: jax.Array,
+    frame_valid: jax.Array,
     domains: jax.Array,
     physical_domains: jax.Array,
     cards: jax.Array,
@@ -207,7 +238,8 @@ def _supports_required_identities(
 
     Args:
         state: Current Stable Card IDs.
-        grid: Observer-owner joint frames [B, V, P, 2H].
+        frame_cards: Joint observer-owner Stable Card IDs [B, V, P, 2H].
+        frame_valid: Present positions on those same hidden hands.
         domains: Allowed identities on those frame positions.
         physical_domains: Exact visible card masks [B, P, H].
         cards: Queried Stable Card IDs [B, R, W], including the focus position.
@@ -230,10 +262,7 @@ def _supports_required_identities(
         visible[:, None, None],
         (batch, variants, owners, hsm_types.MAX_CARDS),
     )
-    frame_cards = jnp.concatenate(
-        (grid.outer_cards, grid.owner_cards), axis=-1
-    )
-    slots = jnp.where(grid.valid, frame_cards, hsm_types.MAX_CARDS)
+    slots = jnp.where(frame_valid, frame_cards, hsm_types.MAX_CARDS)
     stable = stable.at[
         jnp.arange(batch)[:, None, None, None],
         jnp.arange(variants)[None, :, None, None],
@@ -251,12 +280,15 @@ def _supports_required_identities(
     return jnp.moveaxis(supported, 0, -1)
 
 
-def _supported_window(state, grid, domains, physical_domains, omitted_card_ids):
+def _supported_window(
+    state, frame_cards, frame_valid, domains, physical_domains, omitted_card_ids
+):
     """Keep response candidates only where their focus meaning is possible.
 
     Args:
         state: Original candidates, current progress, and variant memberships.
-        grid: Joint observer-owner assignment frames.
+        frame_cards: Joint observer-owner Stable Card IDs.
+        frame_valid: Present positions on those same hidden hands.
         domains: Current permitted frame identities [B, V, P, 2H].
         physical_domains: Exact identities outside the joint hidden hands.
         omitted_card_ids: Optional targets exempt from their own focus meaning.
@@ -273,7 +305,8 @@ def _supported_window(state, grid, domains, physical_domains, omitted_card_ids):
          state.route_identity_mask[..., None]), axis=-1
     )
     supported = _supports_required_identities(
-        state, grid, domains, physical_domains, queries, requirements
+        state, frame_cards, frame_valid, domains, physical_domains, queries,
+        requirements,
     )
     compatible = supported[..., -1]
     if omitted_card_ids is not None:
@@ -354,7 +387,8 @@ def _project_active_responses(state, grid, domains, physical_domains, omitted_ca
     """
     # Only supported meanings can contribute to this frame's response window.
     cards, required, possible = _supported_window(
-        state, grid, domains, physical_domains, omitted_card_ids
+        state, jnp.concatenate((grid.outer_cards, grid.owner_cards), axis=-1),
+        grid.valid, domains, physical_domains, omitted_card_ids,
     )
 
     # A player expects a later surviving supplier before inferring their own.
@@ -470,26 +504,23 @@ def required_card_masks(cards, responses):
     )
 
 
-def advance_waiting(
+def response_opportunity(
     state: hsm_types.HSMState,
     actor: jax.Array,
-    accepted: jax.Array,
     required_card_ids: jax.Array,
     variant_active: jax.Array,
-) -> hsm_types.HSMState:
-    """Pass an original candidate only when that card is not required.
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Find original candidates whose response opportunity the actor may pass.
 
     Args:
         state: Original candidate windows before the public action.
         actor: Acting seats [B].
-        accepted: Publicly accepted actions [B].
         required_card_ids: All cached observer-established required IDs
             [B, V, H], including obligations deferred by the leftmost card.
         variant_active: Usable observer variants [B, V].
 
     Returns:
-        State with waiting advanced across removed candidates while preserving
-        each observer's original candidate order.
+        First positions and Stable Card IDs [B, R], and passable flags [B, V, R].
     """
     # Later clues can remove candidates without changing the remaining order.
     cards, _, retained, pending = current_window(state)
@@ -513,11 +544,118 @@ def advance_waiting(
         candidate[:, None, :, None] == required_card_ids[:, :, None], axis=-1
     )
     waiting = membership & variant_active[..., None] & ~required
-    advance = jnp.any(waiting, axis=1) & pending & accepted[:, None]
-    advance &= first < cards.shape[-1]
-    advance &= (candidate >= 0) & (candidate_owner == actor[:, None])
+    opportunity = pending & (first < cards.shape[-1])
+    opportunity &= (candidate >= 0) & (candidate_owner == actor[:, None])
     # A resolved recipient play survives an unrelated action by its owner.
-    advance &= ~is_recipient_fallback(candidate, state.route_focus_card_id)
+    opportunity &= ~is_recipient_fallback(candidate, state.route_focus_card_id)
+    return first, candidate, waiting & opportunity[:, None]
+
+
+def _resolved_clue_window(views, candidate, eligible):
+    """Prove a sole surviving response using the complete safe original window.
+
+    Args:
+        views: Original boundary with reusable owner assignment support.
+        candidate: Original actor candidate at the current opportunity [B, R].
+        eligible: Paired conditions whose current blocker may pass [B, V, P, R].
+
+    Returns:
+        Compact established identities and remaining conditional hand masks.
+    """
+    # Reconstruct card coordinates only; the existing bank supplies every domain.
+    grounding = views.grounding
+    state = grounding.program.state
+    outer = jnp.clip(views.outer_observer, 0, state.hand_card_ids.shape[1] - 1)
+    outer_cards = state.hand_card_ids[jnp.arange(outer.shape[0])[:, None], outer]
+    owners = views.hand_card_ids
+    frame_cards = jnp.concatenate(
+        (jnp.broadcast_to(outer_cards[:, :, None], owners.shape), owners), axis=-1
+    )
+    cards, required, possible = _supported_window(
+        state, frame_cards, grounding.owners.valid, grounding.owners.domains,
+        grounding.program.physical, None,
+    )
+
+    # Removing one opportunity never removes another player's unresolved choice.
+    possible &= cards[:, None, None] != candidate[:, None, None, :, None]
+    remaining, masks = _frame_required_card(
+        possible, cards[:, None, None], required
+    )
+    conditional = views.conditional_finesses
+    resolved = eligible & (remaining == conditional.card_ids)
+    resolved &= (masks & conditional.identity_masks) == conditional.identity_masks
+    responses = PendingResponses(
+        conditional,
+        jnp.where(resolved, remaining, jnp.int8(-1)),
+        jnp.where(resolved, masks, jnp.uint32(0)),
+    )
+    return ClueResponses(
+        response_hand_masks(state, responses, finesse=True),
+        unresolved_response_masks(conditional, views.hand_card_ids, resolved),
+    )
+
+
+def resolved_clue_responses(views, required_card_ids) -> ClueResponses:
+    """Find conditional finesses established when the acting player gives a clue.
+
+    Args:
+        views: Original boundary with paired conditions and safe owner support.
+        required_card_ids: Original observer-established actor duties [B, V, H].
+
+    Returns:
+        Temporary finesse and unresolved identities, without readiness
+        changes, new assignments, or persistent convention state.
+    """
+    # Planning and real transitions pass precisely the same current opportunity.
+    state = views.grounding.program.state
+    _, candidate, passing = response_opportunity(
+        state, views.subject_player[:, 0], required_card_ids, views.variant_active
+    )
+    conditional = views.conditional_finesses
+    current = retained_response_stage(state) == state.route_cursor
+    eligible = (
+        passing[:, :, None] & current[:, None, None]
+        & (conditional.blocker_card_ids == candidate[:, None, None])
+        & (conditional.card_ids >= 0) & views.variant_active[..., None, None]
+        & ~is_recipient_fallback(
+            conditional.card_ids, state.route_focus_card_id[:, None, None]
+        )
+    )
+    empty = ClueResponses(
+        jnp.zeros_like(views.semantic_identity_masks),
+        unresolved_response_masks(conditional, views.hand_card_ids),
+    )
+    return jax.lax.cond(
+        jnp.any(eligible),
+        lambda: _resolved_clue_window(views, candidate, eligible),
+        lambda: empty,
+    )
+
+
+def advance_waiting(
+    state: hsm_types.HSMState,
+    actor: jax.Array,
+    accepted: jax.Array,
+    required_card_ids: jax.Array,
+    variant_active: jax.Array,
+) -> hsm_types.HSMState:
+    """Pass an original candidate only when that card is not required.
+
+    Args:
+        state: Original candidate windows before the public action.
+        actor: Acting seats [B].
+        accepted: Publicly accepted actions [B].
+        required_card_ids: All observer-established duties [B, V, H].
+        variant_active: Usable observer variants [B, V].
+
+    Returns:
+        State advancing only the accepted action's original response opportunity.
+    """
+    # Apply the same opportunity predicate used by read-only clue planning.
+    first, _, advance = response_opportunity(
+        state, actor, required_card_ids, variant_active
+    )
+    advance = jnp.any(advance, axis=1) & accepted[:, None]
     stages = jnp.arange(hsm_types.MAX_PREREQUISITES, dtype=jnp.int8)
     update = advance[..., None] & (stages == state.route_cursor[..., None])
     return state.replace(

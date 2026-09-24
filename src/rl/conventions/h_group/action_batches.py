@@ -121,7 +121,9 @@ def _merge_work(work, views, shape, context):
     )
     variants = variants._replace(
         pre=variants.pre.replace(
-            view=action_projection._flatten_views(views, shape[1])
+            view=action_projection.action_views(
+                views, context.clue_context, variants.pre.action_kind, shape[1]
+            )
         )
     )
     return work._replace(

@@ -3,6 +3,8 @@
 
 """Render finesse explanations and resolve conditional cards in current hands."""
 
+import dataclasses
+
 import pytest
 from rl.conventions.h_group import rule_hierarchy
 from rl.hsm_profiler import report as report_lib
@@ -52,6 +54,33 @@ FINESSE_BOUNDARY_PREFIX = (
 
 
 @pytest.mark.jax
+def test_seed_one_finesse_displays_its_separate_response_condition() -> None:
+    """Show Emily's finesse and Donald's condition without changing knowledge."""
+    # Replay the reported clue through the same public runtime as the profiler.
+    config = dataclasses.replace(profiler_cases.boundary_config(), seed=1)
+    runtime = BoundaryRuntime(config)
+    for action_id in (28, 4, 21):
+        runtime.advance(action_id)
+    report = runtime.inspect()
+
+    # Emily's displayed finesse keeps Donald's uncertainty attached to it.
+    output = report_text.render_boundary(report)
+    emily_hand = output.split("Hand: Emily\n", 1)[1].split("Hand: Alice", 1)[0]
+    assert "  Finesse: W1\n" in emily_hand
+    assert "  Finesse condition: Donald does not play card 3\n" in emily_hand
+    assert "Conditional Finesse:" not in emily_hand
+
+    # Presentation must not create unconditional knowledge or a required play.
+    emily = report.snapshot["hands"][4]["cards"][3]
+    assert emily["meanings"]["finesse"] == []
+    assert emily["ready"]["finesse"] == []
+    assert emily["conditions"][0]["identities"] == ["W1"]
+    assert emily["conditions"][0]["condition"]["seat"] == 3
+    assert report.snapshot["required_finesse_cards"] == []
+    assert report.hsm_call_count == 1
+
+
+@pytest.mark.jax
 def test_later_clues_resolve_conditional_finesse_beliefs() -> None:
     """Remove resolved conditions while retaining recipient ambiguity."""
     runtime = BoundaryRuntime(profiler_cases.boundary_config())
@@ -91,16 +120,16 @@ def test_later_clues_resolve_conditional_finesse_beliefs() -> None:
     )
 
     # The terminal keeps recipient possibilities in its existing Play line.
-    assert "Conditional Finesse: Y2" not in (
+    assert "Finesse: Y2" not in (
         report_text.render_boundary(reports[5])
     )
     donald_row = next(row for row in reports[10].beliefs
                       if row["seat"] == 3 and row["hand_slot"] == 3)
     assert profiler_cases.note(donald_row, "Play")["possibilities"] == "W1,W2"
-    assert "Conditional Finesse: W1 if Alice does not play Card 3" not in (
+    assert "Finesse condition: Alice does not play card 3" not in (
         report_text.render_boundary(reports[10])
     )
-    assert "Conditional Finesse: W1" not in (
+    assert "Finesse: W1" not in (
         report_text.render_boundary(reports[11])
     )
 
@@ -197,7 +226,7 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
         "hand_slot": 2,
     }
     note = {
-        "label": "Conditional Finesse",
+        "label": "Finesse",
         "identity_mask": 1,
         "possibilities": "R1",
         "condition": condition,
@@ -214,7 +243,7 @@ def test_conditional_finesse_renders_its_structured_response_condition() -> (
 
     # Text explains the wait; JSON keeps the identity and condition paired.
     output = report_text.render_boundary(report)
-    assert "Conditional Finesse: R1 if Cathy does not play Card 2" in output
+    assert "  Finesse: R1\n  Finesse condition: Cathy does not play card 2" in output
     document = report_lib.structured_boundary(report)
     assert document["schema"] == "hsm-profiler-boundary-v11"
     card = document["result"]["snapshot"]["hands"][0]["cards"][0]
@@ -281,7 +310,8 @@ def test_conditional_report_resolves_original_ids_in_current_slots() -> None:
     by_slot = {
         row["hand_slot"]: row for row in report.beliefs if row["seat"] == 3
     }
-    conditional = profiler_cases.note(by_slot[0], "Conditional Finesse")
+    conditional = next(note for note in by_slot[0]["notes"] if "condition" in note)
+    assert conditional["label"] == "Finesse"
     assert conditional["identity_mask"] == 1
     assert conditional["condition"] == {
         "kind": "non_response",
@@ -289,10 +319,8 @@ def test_conditional_report_resolves_original_ids_in_current_slots() -> None:
         "seat": 2,
         "hand_slot": 2,
     }
-    assert "Conditional Finesse" not in {
-        note["label"] for note in by_slot[3]["notes"]
-    }
-    assert "Conditional Finesse: R1 if Cathy does not play Card 2" in (
+    assert not any("condition" in note for note in by_slot[3]["notes"])
+    assert "  Finesse: R1\n  Finesse condition: Cathy does not play card 2" in (
         report_text.render_boundary(report)
     )
     snapshot = report_lib.structured_boundary(report)["result"]["snapshot"]

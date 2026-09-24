@@ -73,8 +73,11 @@ outside the semantic snapshot. Training's narrow interfaces are unchanged.
 
 Conditional Finesse is a structured profiler annotation from the shared
 response projection. It preserves a possible identity together with the Stable
-Card ID whose nonresponse would establish the obligation. For example, the
-text is `Conditional Finesse: R1 if Cathy does not play Card x`. The annotation
+Card ID whose nonresponse would establish the obligation. The terminal displays
+`Finesse: R1` followed by `Finesse condition: Cathy does not play card x`.
+The live viewer uses only its existing finesse marker and identity notation,
+such as `[f][p1]`, without condition prose. Both consumers use shared host-side
+presentation records that retain each identity's associated condition. The annotation
 resolves `x` and the player name from the referenced card's current hand
 position and the report's seat mapping. Real transitions resolve conditions
 from their original card references before removal; presentation must never
@@ -84,8 +87,10 @@ The canonical card's `conditions` list retains `meaning: finesse`, explicit
 `identities`, and a `condition` object containing `kind: non_response`,
 `card_id`, `seat`, and `hand_slot`. Projection and deduplication preserve each
 identity/condition association across observer variants. Independently unioned
-identity masks and blocker IDs cannot represent this meaning. Existing consumers must not
-export conditional annotations as unconditional identity knowledge.
+identity masks and blocker IDs cannot represent this meaning. The display marker
+does not establish unconditional identity knowledge, readiness, or a required
+response: those canonical semantic fields remain unchanged. Multiple displayed
+alternatives retain their separate identity/condition associations.
 
 This annotation adds no identity-only CardNoteKind channel, stored note
 string, ownership enumeration, or public training mask. The same bounded

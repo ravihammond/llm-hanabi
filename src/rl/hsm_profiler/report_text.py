@@ -108,7 +108,7 @@ def _action_group(report: report_lib.BoundaryReport, action_id: int) -> int:
     return 2 + (action_id - base) // 5
 
 
-def _note_text(note: dict[str, Any], names_by_seat: tuple[str, ...]) -> str:
+def _note_lines(note: dict[str, Any], names_by_seat: tuple[str, ...]) -> list[str]:
     """Format a card meaning together with its optional response condition.
 
     Args:
@@ -116,16 +116,15 @@ def _note_text(note: dict[str, Any], names_by_seat: tuple[str, ...]) -> str:
         names_by_seat: Display names indexed by physical seat.
 
     Returns:
-        The meaning and identities, followed by a named current blocking card
+        The meaning and identities, followed by a separate response condition
         when the note is conditional.
     """
     # Keep identities separate until presentation supplies the waiting text.
-    text = f"{note['label']}: {note['possibilities']}"
+    lines = [f"{note['label']}: {note['possibilities']}"]
     condition = note.get("condition")
     if condition is not None:
-        name = names_by_seat[condition["seat"]]
-        text += f" if {name} does not play Card {condition['hand_slot']}"
-    return text
+        lines.append(snapshot_display.finesse_condition_text(condition, names_by_seat))
+    return lines
 
 
 def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
@@ -155,8 +154,9 @@ def _belief_lines(report: report_lib.BoundaryReport) -> list[str]:
                 continue
             lines.append(f"Card {belief['hand_slot']} ({belief['physical']}):")
             lines.extend(
-                f"  {_note_text(note, report.player_names_by_seat)}"
+                f"  {line}"
                 for note in belief["notes"]
+                for line in _note_lines(note, report.player_names_by_seat)
             )
             lines.extend(_card_state_lines(belief))
     return lines

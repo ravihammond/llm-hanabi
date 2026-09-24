@@ -53,8 +53,12 @@ def _hand_evidence_fixture(recipient):
             identity_masks=jnp.full((2, 2, 2), 2, jnp.uint32),
         ),
     )
+    # Keep the compact context literal so the old ID lookup stays an independent oracle.
     return view, SimpleNamespace(actor=jnp.asarray([0, 1])), SimpleNamespace(
-        actor_required_identity_mask=jnp.asarray([3, 33], jnp.uint32)
+        actor_required_identity_mask=jnp.asarray([3, 33], jnp.uint32),
+        unresolved_response_masks=jnp.asarray(
+            [[[2, 2, 0], [2, 2, 0]], [[2, 0, 0], [2, 2, 0]]], jnp.uint32
+        ),
     )
 
 

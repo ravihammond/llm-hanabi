@@ -34,7 +34,7 @@ class Evaluation(NamedTuple):
 
     evidence: ClueEvidence
     minimum_value: object
-    good_touch: object
+    clue_context: object
     actions_available: object
     query_cache: object
 
@@ -127,20 +127,21 @@ def _evaluate_action(boundary, query, original_trust, initial, alternative, topo
     return ActionEvidence(pre.replace(view=None), analysis, projection, value)
 
 
-def _restore_evaluation(evidence, boundary, flat_view, available):
+def _restore_evaluation(evidence, boundary, available):
     """Attach immutable boundary references to freshly calculated action evidence.
 
     Args:
         evidence: Action-local result with its player-view reference omitted.
         boundary: Complete views and context shared by this query.
-        flat_view: The boundary views flattened for one action column.
         available: Alternative availability already established for each game.
 
     Returns:
         Complete evaluation for ordinary classification or selected-state updates.
     """
     # Reattach references instead of carrying owner witnesses through the action loop.
-    pre = evidence.pre.replace(view=flat_view)
+    pre = evidence.pre.replace(view=action_projection.action_views(
+        boundary.views, boundary.context, evidence.pre.action_kind, 1
+    ))
     return Evaluation(
         ClueEvidence(boundary.views, pre, evidence.analysis, evidence.projection),
         evidence.minimum_value, boundary.context, available, boundary.query_cache,
@@ -233,7 +234,6 @@ def _evaluate_actions(
     )
     restore = functools.partial(
         _restore_evaluation, boundary=boundary,
-        flat_view=action_projection._flatten_views(boundary.views, 1),
     )
     template = jax.eval_shape(calculate, original, alternative=jnp.bool_(False))
     empty = jax.tree.map(lambda value: jnp.zeros(value.shape, value.dtype), template)
@@ -273,7 +273,7 @@ def evaluate_query(
     """
     # The full boundary stays local to this request, including every alternative.
     boundary = prepare_boundary(state, prepared, legal, initial, query_cache)
-    overflow = initial & boundary.context.capacity_overflow
+    overflow = initial & boundary.context.good_touch.capacity_overflow
     boundary = boundary._replace(views=boundary.views.replace(
         capacity_overflow=boundary.views.capacity_overflow
         | overflow.reshape(boundary.views.variant_active.shape)
@@ -300,7 +300,7 @@ def complete_ordinary(evaluation, action_ids, legal):
     """
     # Catalogue and selected execution share the same rule completion helper.
     evidence = evaluation.evidence
-    context = semantic_model._boundary_facts(evidence.views, evaluation.good_touch)
+    context = semantic_model._boundary_facts(evidence.views, evaluation.clue_context)
     return semantic_model._complete_action_classification(
         evidence.views,
         evidence.pre,

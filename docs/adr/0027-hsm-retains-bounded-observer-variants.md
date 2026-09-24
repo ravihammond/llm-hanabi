@@ -47,6 +47,24 @@ Minimum Value, including Save Principle clues.
 Successful intermediate dependencies advance the Route rather than completing
 its focus. This adds no persistent state or public note kind.
 
+Clue planning can reuse a conditional response when giving the clue passes the
+actor's current response opportunity and leaves exactly one supported supplier
+in the complete original window. Planning and real advancement share the same
+opportunity predicate. Stable card references, observer membership, owner-safe
+support, and other remaining candidates are preserved. A future prerequisite
+cannot lose its opportunity early, and recipient self-fallback remains Play.
+
+One compact, temporary clue context carries these resolved finesse identities
+and remaining conditional identities in current hand order. Focus, gotten
+status, Good Touch, Minimum Value, and established connector checks consume
+the same clue-only projection.
+Resolved records cease to exclude independent connector reuse only there;
+canonical paired condition records remain unchanged.
+The projection reuses the existing assignment bank; it performs no hypothetical
+transition or additional matching solve. Original boundary notes, readiness,
+required responses, play/discard classification, and real lifecycle advancement
+remain authoritative. Evaluating a clue creates no persistent obligation.
+
 Candidate classification reduces per-variant evidence with universal Follow
 and any established Violation. A selected transition advances public facts and
 existing lifecycle state regardless of classification, but creates new

@@ -229,6 +229,7 @@ def report(observer, cards, actions=(), turn=None):
             "result": {
                 "acting_seat": observer,
                 "turn": boundary,
+                "player_names_by_seat": ["Alice", "Bob", "Cathy", "Donald", "Emily"],
                 "snapshot": {
                     "boundary": boundary,
                     "observer_seat": observer,

@@ -9,6 +9,9 @@ import pytest
 from rl.conventions.h_group import hsm_types
 from tests.src.rl.conventions.h_group import semantic_test_fixtures
 from tests.src.rl.conventions.h_group.test_finesse_connections import profile_actions
+from tests.src.rl.conventions.h_group.finesse_connection_test_support import (
+    three_responder_boundary,
+)
 from tests.src.rl.conventions.h_group.test_waiting_conditional_finesse import (
     _waiting_boundary,
 )
@@ -105,3 +108,43 @@ def test_unresolved_conditional_finesse_cannot_supply_an_established_chain():
     assert selected.follows.tolist() == [False]
     assert selected.violations.tolist() == [True]
     assert not bool(jnp.any(selected.capacity_overflow))
+
+
+@pytest.mark.jax
+def test_clue_does_not_skip_another_original_response_candidate():
+    """Keep Donald's R1 unresolved when Bob clues before Cathy's opportunity."""
+    # Give Donald another one without changing any physical copy counts.
+    machine, authority, _ = three_responder_boundary(bob_has_red=False)
+    replacement = 20 + int(jnp.argmax(authority.deck[0, 20:].reshape(-1, 25)[:, 10]))
+    white_five = authority.player_hands[0, 3, 2]
+    green_one = authority.deck[0, replacement]
+    assert int(jnp.argmax(green_one)) == 10
+    authority = authority.replace(
+        player_hands=authority.player_hands.at[0, 3, 2].set(green_one),
+        deck=authority.deck.at[0, replacement].set(white_five),
+    )
+    state = machine.initialize(authority)
+    cathy_card = int(state.hand_card_ids[0, 2, 3])
+    donald_card = int(state.hand_card_ids[0, 3, 3])
+    authority, clue = semantic_test_fixtures.selected_turn(
+        state, authority, 23, num_players=5
+    )
+    assert clue.follows.tolist() == [True]
+
+    # Bob's rank-one clue passes only Bob, leaving Cathy before Donald's R1.
+    result = profile_actions(
+        clue.next_state, authority, jnp.asarray([[33]]), jnp.asarray([[True]]),
+        machine.topology,
+    )
+    conditions = result.evidence.conditional_finesses
+    assert bool(jnp.any(
+        (conditions.card_ids == donald_card)
+        & (conditions.blocker_card_ids == cathy_card)
+    ))
+    focuses = result.evidence.focus_card_ids[0, 0]
+    assert bool(jnp.any(focuses == donald_card))
+    assert bool(jnp.all((focuses < 0) | (focuses == donald_card)))
+    assert int(result.evidence.card_note_masks[
+        0, 3, 3, hsm_types.CardNoteKind.FINESSE
+    ]) == 0
+    assert not bool(jnp.any(result.result.capacity_overflow))

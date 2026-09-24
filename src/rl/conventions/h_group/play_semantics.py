@@ -456,12 +456,8 @@ def established_play_membership(
     cards = view.hand_card_ids.reshape(view.hand_card_ids.shape[0], -1)
     ready, masks = _established_hand_masks(view)
 
-    # A new blind duty cannot first resolve the condition that would justify it.
-    conditional = view.conditional_finesses
-    pending = mask_reductions.lookup(
-        conditional.card_ids, conditional.identity_masks, view.hand_card_ids
-    )
-    independent = masks & ~pending
+    # Only conditions still pending after this clue exclude independent support.
+    independent = masks & ~context.unresolved_response_masks
     return EstablishedPlayProof(
         ready=_owner_play_membership(view, pre, context, ready.reshape(cards.shape)),
         retained=_owner_play_membership(

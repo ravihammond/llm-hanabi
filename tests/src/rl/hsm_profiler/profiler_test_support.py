@@ -48,7 +48,6 @@ CARD_NOTE_ORDER = (
     "Play",
     "Prompt",
     "Finesse",
-    "Conditional Finesse",
     "5 Save",
     "2 Save",
     "Critical Save",
