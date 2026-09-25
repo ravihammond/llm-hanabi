@@ -72,7 +72,7 @@ def group_keys(state):
 
 
 def conditional_membership(state, membership):
-    """Find alternatives sharing an unfinished established or response dependency.
+    """Find complete alternative groups containing an unfinished dependency.
 
     Args:
         state: Current Route roles, cursors, and group identifiers.
@@ -81,13 +81,9 @@ def conditional_membership(state, membership):
     Returns:
         Boolean flags with the membership shape for complete conditional groups.
     """
-    # A paired chain stays paired until all its suppliers finish. Completing
-    # an earlier Play must not detach a later Finesse from its focus meaning.
-    pending = route_state.remaining_prerequisites(state)
-    paired = (state.route_prerequisite_kinds == int(hsm_types.RouteKind.PLAY)) | (
-        state.route_prerequisite_kinds == int(hsm_types.RouteKind.PROMPT)
-    )
-    supplier = jnp.any(pending, axis=-1) & jnp.any(paired, axis=-1)
+    # A ready Play remains an alternative to its sibling's pending Finesse.
+    # Once every supplier finishes, ordinary focus unions suffice again.
+    supplier = jnp.any(route_state.remaining_prerequisites(state), axis=-1)
     shape = (
         (state.route_group_id.shape[0],) + (1,) * (membership.ndim - 2) + (-1,)
     )

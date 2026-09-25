@@ -174,10 +174,11 @@ def _prompt_options(
 ) -> tuple[jax.Array, ...]:
     """Find gotten cards that could supply a required identity.
 
-    Read the current cards and the identities the actor can consider, then
-    exclude the focus card. Check which owners are known to hold the required
-    identity, using the actor's hidden-hand proof for their own cards. Prefer
-    exactly known matching cards when any are available.
+    Read the current cards and intersect actor-visible identities with each
+    owner's supported possibilities, then exclude the focus card. Check which
+    owners are known to hold the required identity, using the actor's
+    hidden-hand proof for their own cards. Prefer exactly known matching cards
+    when any are available.
 
     Args:
         view: Observer-safe hand and card facts for T rows.
@@ -193,8 +194,11 @@ def _prompt_options(
         *query_axes, P] and records supplier guarantees before exact-candidate
         preference.
     """
-    # Start with already gotten suppliers before considering a finesse.
+    # A gotten card can answer a Prompt only with an identity its owner still
+    # considers. Literal uncertainty in the actor's frame must not repurpose
+    # an already established response as a different connecting card.
     hands, valid, gotten, domains = _hand_facts(view)
+    domains &= view.semantic_identity_masks
     players = jnp.arange(hands.shape[1])
     actor_owner = players[None, :] == pre.actor[:, None]
     domains = jnp.where(

@@ -10,6 +10,14 @@ from typing import Any
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import rule_hierarchy
 from rl.hsm_profiler import snapshot_display
+from rl.hsm_profiler.snapshot_vocabulary import (
+    CLUE_CHECKS,
+    CLUE_MEANINGS,
+    DISCARD_CHECKS,
+    DISCARD_TARGETS,
+    PLAY_CHECKS,
+    PLAY_ROUTES,
+)
 
 __all__ = ["action_display_order", "action_rows"]
 
@@ -43,16 +51,12 @@ def _action_description(
     rank_start = color_start + 5 * (topology.num_players - 1)
     is_color = action_id < rank_start
     clue_index = action_id - (color_start if is_color else rank_start)
-    clue = (
-        _COLOR_NAMES[clue_index % 5] if is_color else str(clue_index % 5 + 1)
-    )
+    clue = _COLOR_NAMES[clue_index % 5] if is_color else str(clue_index % 5 + 1)
     recipient = (acting_seat + clue_index // 5 + 1) % topology.num_players
     return f"Clue {clue} to {names_by_seat[recipient]}"
 
 
-def _facts(
-    source: dict, fields: tuple[tuple[str, str], ...]
-) -> tuple[dict, ...]:
+def _facts(source: dict, fields: tuple[tuple[str, str], ...]) -> tuple[dict, ...]:
     """Pair human labels with the snapshot's established Boolean facts.
 
     Args:
@@ -64,8 +68,7 @@ def _facts(
     """
     # Presentation copies each verdict without reinterpreting its meaning.
     return tuple(
-        {"label": label, "established": source[field]}
-        for label, field in fields
+        {"label": label, "established": source[field]} for label, field in fields
     )
 
 
@@ -83,15 +86,11 @@ def _discard_explanations(action: dict, snapshot: dict) -> tuple[dict, ...]:
     return (
         {
             "heading": "Target",
-            "facts": _facts(
-                action, (("Known trash", "known_trash"), ("Chop", "chop"))
-            ),
+            "facts": _facts(action, DISCARD_TARGETS),
         },
         {
             "heading": "Checks",
-            "facts": _facts(
-                action, (("Trash discard order", "trash_before_chop"),)
-            )
+            "facts": _facts(action, DISCARD_CHECKS)
             + _facts(
                 snapshot,
                 (
@@ -152,7 +151,7 @@ def _play_explanations(
         },
         {
             "heading": "Checks",
-            "facts": _facts(action, (("Known playable", "known_playable"),)),
+            "facts": _facts(action, PLAY_CHECKS),
         },
     )
 
@@ -172,9 +171,7 @@ def _focus_facts(action: dict, snapshot: dict) -> tuple[dict, ...]:
     for focus in action["focus"]:
         card = _hand_card(snapshot, focus["seat"], focus["hand_slot"])
         facts.append(
-            {
-                "label": f"Card {focus['hand_slot']} ({card['physical_identity']})"
-            }
+            {"label": f"Card {focus['hand_slot']} ({card['physical_identity']})"}
         )
     return tuple(facts) or ({"label": "None"},)
 
@@ -192,16 +189,12 @@ def _clue_meaning_facts(action):
     identities = action.get("meaning_identities", {})
     immediate = ",".join(identities.get("immediate_play", ()))
     delayed = ",".join(identities.get("delayed_play", ()))
-    play = "; ".join(part for part in (
-        immediate, f"delayed {delayed}" if delayed else ""
-    ) if part)
+    play = "; ".join(
+        part for part in (immediate, f"delayed {delayed}" if delayed else "") if part
+    )
     facts = []
-    for label, name, detail in (
-        ("Play", "play", play),
-        ("5 Save", "five_save", ",".join(identities.get("five_save", ()))),
-        ("2 Save", "two_save", ",".join(identities.get("two_save", ()))),
-        ("Critical Save", "critical_save", ",".join(identities.get("critical_save", ()))),
-    ):
+    for label, name, identity_key in CLUE_MEANINGS:
+        detail = play if name == "play" else ",".join(identities.get(identity_key, ()))
         fact = {"label": label, "established": action[f"{name}_meaning"]}
         if fact["established"] and detail:
             fact["detail"] = detail
@@ -222,25 +215,18 @@ def _clue_explanations(
         Explanation groups and their shared connection fact rows.
     """
     # Build connection labels once and reuse them in the existing display fields.
-    relationships = _facts(
-        action,
-        (
-            ("Direct", "direct_route"),
-            ("Prompt", "prompt_route"),
-            ("Finesse", "finesse_route"),
-        ),
-    )
-    checks = (
+    relationships = _facts(action, PLAY_ROUTES)
+    checks = tuple(
         {
-            "label": "Good Touch",
-            "established": action["rules"]["good_touch"]["follows"],
-        },
-        *_facts(action, (("Good Touch Focus", "focus_good_touch"),)),
-        {
-            "label": "Save Principle",
-            "established": action["rules"]["save_principle"]["follows"],
-        },
-        *_facts(action, (("Minimum Value", "minimum_value"),)),
+            "label": label,
+            "established": (
+                action["rules"][field]["follows"]
+                if field in ("good_touch", "save_principle")
+                else action[field]
+            ),
+        }
+        for label, field in CLUE_CHECKS
+        if field != "necessary_save_exception"
     )
     explanations = (
         {"heading": "Focus", "facts": _focus_facts(action, snapshot)},
@@ -292,9 +278,7 @@ def _action_row(
     Returns:
         A transient display row with labels and reduced rule tuples.
     """
-    explanations, relationships = _action_explanations(
-        action, snapshot, topology
-    )
+    explanations, relationships = _action_explanations(action, snapshot, topology)
     blocked = action["rules"]["finesse_response"]["violations"]
     # A competing action keeps its factual meaning while showing finesse priority.
     if blocked:
@@ -346,9 +330,7 @@ def action_display_order(topology: game_topology.Topology) -> tuple[int, ...]:
     action_ids = list(range(color_start))
     for recipient in range(topology.num_players - 1):
         action_ids.extend(
-            range(
-                color_start + 5 * recipient, color_start + 5 * (recipient + 1)
-            )
+            range(color_start + 5 * recipient, color_start + 5 * (recipient + 1))
         )
         action_ids.extend(
             range(rank_start + 5 * recipient, rank_start + 5 * (recipient + 1))

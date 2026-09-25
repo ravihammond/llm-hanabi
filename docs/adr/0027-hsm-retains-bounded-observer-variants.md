@@ -58,8 +58,13 @@ One compact, temporary clue context carries these resolved finesse identities
 and remaining conditional identities in current hand order. Focus, gotten
 status, Good Touch, Minimum Value, and established connector checks consume
 the same clue-only projection.
-Resolved records cease to exclude independent connector reuse only there;
-canonical paired condition records remain unchanged.
+During candidate inspection, resolved records cease to exclude independent
+connector reuse only in this projection; stored paired records remain unchanged.
+After a real selected transition resolves responses, checks support, and handles
+overflow rollback, fully completed connections retain their focus, final meaning,
+clue group, and observer membership with empty prerequisites and a reset cursor.
+Partially completed chains retain their pending stages. Cleanup precedes variant
+merging and adds no persistent history or state fields.
 The projection reuses the existing assignment bank; it performs no hypothetical
 transition or additional matching solve. Original boundary notes, readiness,
 required responses, play/discard classification, and real lifecycle advancement

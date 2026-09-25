@@ -28,8 +28,8 @@ def minimum_clue_value(
     """Check whether a clue gets a new useful card or Finesse step.
 
     Find newly touched recipient cards that can be useful and are not known
-    Trash. Also look for a Finesse step in the clue's valid connection plans.
-    Mark a valid clue as meeting Minimum Value when either check succeeds.
+    Trash. Also look for a Finesse step compatible with the giver's focus
+    knowledge. Mark a valid clue as meeting Minimum Value when either succeeds.
 
     Args:
         pre: Flattened safe action inputs, one row per action interpretation.
@@ -52,8 +52,13 @@ def minimum_clue_value(
     plan = analysis.connection_plan
     positions = jnp.arange(plan.prerequisite_kinds.shape[-1])
     remaining = positions < plan.prerequisite_count[..., None]
+    # A recipient's hypothetical connection adds no new card when the giver
+    # can already see that its focus identity is impossible.
+    compatible = (
+        plan.identity_mask & pre.focus_visible_identity_mask[:, None]
+    ) != 0
     finesse = (
-        plan.valid[..., None]
+        (plan.valid & compatible)[..., None]
         & remaining
         & (plan.prerequisite_kinds == int(hsm_types.RouteKind.FINESSE))
     )

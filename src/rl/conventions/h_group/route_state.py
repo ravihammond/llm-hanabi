@@ -17,6 +17,45 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
+from rl.conventions.h_group import route_store
+
+
+def retire_completed_connections(state: hsm_types.HSMState) -> hsm_types.HSMState:
+    """Retain focus meanings without completed connection requirements.
+
+    Args:
+        state: Convention state after response resolution and support cleanup.
+
+    Returns:
+        State with fully completed prerequisites reset to their empty values.
+    """
+    # A partial chain still needs its remaining suppliers; only finished live
+    # routes can use the same empty dependency representation as a direct Play.
+    completed = (
+        (state.route_variant_bits != 0)
+        & (state.route_prerequisite_count > 0)
+        & (state.route_cursor >= state.route_prerequisite_count)
+    )
+    empty = route_store.empty_routes(
+        state.hand_card_ids.shape[0], state.route_variant_bits.shape[1],
+        state.hand_card_ids.shape[2],
+    )
+
+    # Keep the focus, final meaning, clue group, and observer membership intact.
+    fields = (
+        "route_prerequisite_identity_masks", "route_candidate_card_ids",
+        "route_candidate_counts", "route_candidate_indices",
+        "route_prerequisite_kinds", "route_prerequisite_owners",
+        "route_prerequisite_count", "route_cursor",
+    )
+    changes = {}
+    for name in fields:
+        values = getattr(state, name)
+        mask = completed.reshape(
+            completed.shape + (1,) * (values.ndim - completed.ndim)
+        )
+        changes[name] = jnp.where(mask, empty[name], values)
+    return state.replace(**changes)
 
 
 def grouped_focus_masks(
@@ -252,55 +291,27 @@ def _mark_gotten(gotten, cards, active):
 def effective_gotten(
     state: hsm_types.HSMState,
     literal_gotten: jax.Array,
-    variant_limit: int = hsm_types.MAX_OBSERVER_VARIANTS,
-    inferred_finesses: jax.Array | None = None,
+    inferred_finesses: jax.Array,
 ) -> jax.Array:
-    """Add retained Finesse cards to the literally gotten cards.
-
-    Find each observer view's remaining Finesse steps and read their current
-    candidate cards. Mark those cards as gotten in that view and combine the
-    flags with the cards that have positive literal clues.
+    """Combine literal clues with owner-supported current and waiting finesses.
 
     Args:
-        state: Batched state containing observer-tagged Route candidates.
+        state: Batched state containing current stable hand IDs.
         literal_gotten: Boolean public clue flags shaped [B, C].
-        variant_limit: Number V of leading observer variants to project.
-        inferred_finesses: Optional owner-established Finesse masks [B, V, P, H].
+        inferred_finesses: Owner-established Finesse masks [B, V, P, H].
 
     Returns:
-        Boolean flags shaped [B, V, C]. Every retained current candidate of an
-        unfinished Finesse prerequisite is marked in its Route's variants,
-        alongside the same literal clue flags in every variant.
+        Boolean flags [B, V, C] for clued cards and supported finesse cards.
     """
-    variants = jnp.arange(variant_limit, dtype=jnp.int32)
-    bits = jnp.left_shift(jnp.uint32(1), variants.astype(jnp.uint32))
-    membership = (state.route_variant_bits[:, None] & bits[None, :, None]) != 0
-    finesse = remaining_prerequisites(state) & (
-        state.route_prerequisite_kinds == int(hsm_types.RouteKind.FINESSE)
-    )
-    candidate_count = state.route_candidate_card_ids.shape[-1]
-    candidates = jnp.take_along_axis(
-        state.route_candidate_card_ids,
-        jnp.clip(state.route_candidate_indices, 0, candidate_count - 1)[
-            ..., None
-        ],
-        axis=-1, mode="clip",
-    )[..., 0]
-    active = (
-        membership[..., None] & finesse[:, None] & (candidates[:, None] >= 0)
-    )
+    # The shared owner projection already covers every remaining stage. Reusing
+    # it keeps a recipient's unsupported hypothesis out of clue calculations.
     obligated = jnp.zeros(
-        (state.hand_card_ids.shape[0], variant_limit, hsm_types.MAX_CARDS),
+        inferred_finesses.shape[:2] + (hsm_types.MAX_CARDS,),
         dtype=jnp.bool_,
     )
-    obligated = _mark_gotten(obligated, candidates[:, None], active)
-    # Current self-inferences count as gotten without sharing another frame's
-    # private useful-copy constraints.
-    if inferred_finesses is not None:
-        inferred = inferred_finesses != 0
-        obligated = _mark_gotten(
-            obligated, state.hand_card_ids[:, None], inferred
-        )
+    obligated = _mark_gotten(
+        obligated, state.hand_card_ids[:, None], inferred_finesses != 0
+    )
     return literal_gotten[:, None] | obligated
 
 

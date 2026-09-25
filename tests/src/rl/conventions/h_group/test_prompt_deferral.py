@@ -65,5 +65,7 @@ def test_other_actions_defer_a_prompt_until_a_later_turn(action, prompt_action):
     assert answered.violations.tolist() == [False]
     assert not bool(jnp.any(answered.capacity_overflow))
     assert int(answered.next_state.route_variant_bits[0, 0]) != 0
-    assert int(answered.next_state.route_cursor[0, 0]) == 1
+    # The optional response finishes the connection without retaining its history.
+    assert int(answered.next_state.route_cursor[0, 0]) == 0
+    assert int(answered.next_state.route_prerequisite_count[0, 0]) == 0
     assert int(answered.next_state.route_focus_card_id[0, 0]) == 9

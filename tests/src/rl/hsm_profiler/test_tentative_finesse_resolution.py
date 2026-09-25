@@ -43,6 +43,29 @@ def runtime(compiled_runtime: BoundaryRuntime) -> BoundaryRuntime:
 
 
 @pytest.mark.jax
+def test_tentative_supplier_does_not_count_as_an_established_card(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Keep a recipient's hypothetical finesse out of other clue calculations.
+
+    Args:
+        runtime: Fresh seed-one game using the real profiler boundary interface.
+    """
+    # Cathy can consider R3, but Alice has not acquired an R2 instruction.
+    for action in (28, 4, 21, 45):
+        runtime.advance(action)
+    report = runtime.inspect()
+    actions = {row["action_id"]: row for row in report.snapshot["actions"]}
+
+    # Cluing Alice's two still gets a new card. Her hypothetical R2 neither
+    # supplies a Prompt nor moves her finesse position to an older card.
+    assert actions[29]["minimum_value"] is True
+    assert actions[39]["minimum_value"] is False
+    assert actions[40]["prompt_route"] is False
+    assert actions[40]["minimum_value"] is False
+
+
+@pytest.mark.jax
 def test_donalds_three_keeps_both_initial_explanations(
     runtime: BoundaryRuntime,
 ) -> None:
@@ -168,6 +191,99 @@ def test_alice_response_resolves_cathys_three(
     play = next(row for row in report.actions if row["action_id"] == 6)
     assert play["follows"] is True
     assert play["violations"] is False
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("boundary", "identities", "ready"),
+    [(4, ["R3", "W3"], []), (5, ["W3"], []),
+     (6, ["W3"], ["W3"]), (7, ["W3"], ["W3"]),
+     (8, ["W3"], ["W3"])],
+)
+def test_each_observer_keeps_cathys_current_play(
+    runtime: BoundaryRuntime, boundary: int, identities: list[str], ready: list[str]
+) -> None:
+    """Resolve the clue consistently without creating an imagined Alice duty.
+
+    Args:
+        runtime: Fresh seed-one game using the real boundary interface.
+        boundary: Number of accepted actions before inspecting the current actor.
+        identities: Cathy's supported conventional identities at this boundary.
+        ready: Supported identities Cathy can currently play.
+    """
+    # Let each real actor observe the same opening and Alice's ordinary W2 play.
+    actions = (28, 4, 21, 45, 7, 6, 5, 33)
+    for action in actions[:boundary]:
+        runtime.advance(action)
+    snapshot = runtime.inspect().snapshot
+
+    # The modeled recipient keeps both explanations only until Alice responds.
+    focus = snapshot["hands"][2]["cards"][2]
+    assert focus["meanings"]["good_touch"] == identities
+    assert focus["meanings"]["play"] == identities
+    assert focus["ready"]["play"] == ready
+
+    # A recipient's hypothesis never gives Alice a duty she cannot infer herself.
+    assert all(
+        not card["meanings"]["finesse"]
+        for card in snapshot["hands"][0]["cards"]
+    )
+    assert any(
+        action["follows"] or action["violations"]
+        for action in snapshot["actions"] if action["legal"]
+    )
+    if boundary == 6:
+        # Bob's unrelated clued ones remain useful after the white connection ends.
+        for slot in (1, 2):
+            assert snapshot["hands"][1]["cards"][slot]["meanings"]["good_touch"]
+
+
+@pytest.mark.jax
+def test_completed_connection_keeps_its_meaning_without_supplier_history(
+    runtime: BoundaryRuntime,
+) -> None:
+    """Retain Cathy's established Play while retiring its finished dependencies.
+
+    Args:
+        runtime: Fresh seed-one game using the real selected-transition path.
+    """
+    # Remember the original focus and clue group before Alice supplies W2.
+    for action in (28, 4, 21, 45, 7):
+        runtime.advance(action)
+    focus_id = int(runtime.state.hand_card_ids[0, 2, 2])
+    white = (runtime.state.route_focus_card_id == focus_id) & (
+        runtime.state.route_identity_mask == 1 << 17
+    ) & (runtime.state.route_variant_bits != 0)
+    groups = set(runtime.state.route_group_id[white].tolist())
+    assert groups
+
+    # Completion and later unrelated actions keep the same current meaning.
+    for action in (6, 5, 33):
+        runtime.advance(action)
+        state = runtime.state
+        retained = (state.route_focus_card_id == focus_id) & (
+            state.route_variant_bits != 0
+        )
+        assert bool(jnp.any(retained))
+        assert set(state.route_group_id[retained].tolist()) == groups
+        assert bool(jnp.all(state.route_identity_mask[retained] == 1 << 17))
+        assert bool(jnp.all(
+            state.route_final_kind[retained] == hsm_types.RouteKind.PLAY
+        ))
+        for field, empty in (
+            ("route_prerequisite_count", 0), ("route_cursor", 0),
+            ("route_prerequisite_identity_masks", 0),
+            ("route_candidate_card_ids", -1), ("route_candidate_counts", 0),
+            ("route_candidate_indices", 0), ("route_prerequisite_kinds", 0),
+            ("route_prerequisite_owners", -1),
+        ):
+            assert bool(jnp.all(getattr(state, field)[retained] == empty)), field
+        card = runtime.inspect().snapshot["hands"][2]["cards"][2]
+        assert card["card_id"] == focus_id
+        assert card["meanings"]["good_touch"] == ["W3"]
+        assert card["meanings"]["play"] == ["W3"]
+        assert card["ready"]["play"] == ["W3"]
+        assert runtime.state is state
 
 
 def _exchange_hidden_card(runtime, seat, slot, identity):

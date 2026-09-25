@@ -8,28 +8,8 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
-from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import route_state
 from rl.conventions.h_group import route_store
-
-
-def _dependent_groups(bank):
-    """Select complete alternative groups containing an unfinished connection.
-
-    Args:
-        bank: Scalar observer bank with membership mapped to bit zero.
-
-    Returns:
-        Boolean flags for every sibling of an unfinished connection.
-    """
-    # Save and immediate Play siblings remain alternatives to their connection.
-    membership = bank.route_variant_bits != 0
-    pending = jnp.any(route_state.remaining_prerequisites(bank), axis=-1)
-    keys = group_choices.group_keys(bank)
-    dependent = mask_reductions.lookup(
-        keys, (membership & pending).astype(jnp.uint32), keys
-    )
-    return membership[0] & (dependent[0] != 0)
 
 
 def _observer_support(state, prepared, game, variant):
@@ -48,7 +28,9 @@ def _observer_support(state, prepared, game, variant):
     # owner's displayed notes omit it. Keep every complete explanation.
     bank = grouped_grounding.select_query_bank(state, game, variant)
     outer = state.variant_outer[game, variant]
-    forced = _dependent_groups(bank)
+    forced = group_choices.conditional_membership(
+        bank, bank.route_variant_bits != 0
+    )[0]
     empty = (
         jnp.zeros_like(bank.route_identity_mask[0]),
         jnp.zeros_like(bank.route_candidate_counts[0], dtype=jnp.uint8),

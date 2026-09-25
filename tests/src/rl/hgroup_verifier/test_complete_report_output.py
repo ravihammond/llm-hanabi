@@ -35,7 +35,7 @@ Ready to play: {Y5,G5} → {G5}
 Actions
 
 Clue 5 to Alice
-Play: {Y5,G5} → {G5}
+  Meaning: Play identities {Y5,G5} → {G5}
 
 ────────────────────────────────────────
 Turn 41 (boundary 40), Alice’s turn
@@ -52,10 +52,11 @@ Ready to play: {Y5,G5} → {G5}
 Actions
 
 Clue 5 to Bob
-Play: {G5,W5} → {W5}
+  Meaning: Play identities {G5,W5} → {W5}
 
 Clue Yellow to Cathy
-Side bad touch on Cathy’s card 1 (Y1): yes → no
+  Bad Touch:
+    Side: Card 1 (Y1) yes → no
 
 ────────────────────────────────────────────────────────────────────────────────
 PASS · seed 0 · 5 players · 0 differences

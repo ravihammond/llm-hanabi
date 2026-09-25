@@ -409,6 +409,8 @@ def advance_selected_registry(
     advanced = batching.select_lanes(failed, rollback, advanced).replace(
         capacity_overflow=overflow
     )
+    # Once evidence and rollback are settled, retain only current dependencies.
+    advanced = route_state.retire_completed_connections(advanced)
     advanced = observer_state.merge_variants(
         advanced, hsm_types.MAX_OBSERVER_VARIANTS
     )

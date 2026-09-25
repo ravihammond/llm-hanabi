@@ -510,9 +510,10 @@ def test_complete_choice_exhaustion_reports_overflow_without_partial_meanings():
 
 
 @pytest.mark.jax
-def test_cleanup_overflow_rolls_back_new_clue_meanings():
-    """Keep prior meanings when post-clue support exhausts its complete choices."""
-    # Ordinary clue inspection does not enumerate these old Finesse-only groups.
+def test_finesse_choice_overflow_preserves_existing_clue_meanings():
+    """Expose exhausted Finesse alternatives without changing retained meanings."""
+    # Nine independent Play-or-Finesse groups need 512 complete choices, so
+    # inspection must report overflow before a clue can install new meanings.
     machine, state, before = _shared_connector_boundary(9)
     pending = jnp.arange(state.route_prerequisite_kinds.shape[-1])[None, None]
     pending = pending < state.route_prerequisite_count[..., None]
@@ -525,11 +526,12 @@ def test_cleanup_overflow_rolls_back_new_clue_meanings():
     inspected = _profile_actions(
         state, before, jnp.asarray([[21]]), jnp.asarray([[True]]), machine.topology,
     )
-    assert inspected.result.follows.tolist() == [[True]]
-    assert inspected.result.capacity_overflow.tolist() == [[False]]
+    assert inspected.result.follows.tolist() == [[False]]
+    assert inspected.result.violations.tolist() == [[False]]
+    assert inspected.result.capacity_overflow.tolist() == [[True]]
     assert state.capacity_overflow.tolist() == [False]
 
-    # The accepted rank clue adds meanings before cleanup checks every old group.
+    # The physical clue is accepted, but incomplete interpretation cannot add facts.
     after = semantic_test_fixtures.after_clue(
         before, target=1, rank=1, next_player=1,
     )

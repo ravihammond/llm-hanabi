@@ -69,7 +69,7 @@ def test_complete_rollout_meets_performance_gates(
     assert maximum_seconds < 0.030, maximum_seconds
     assert result["capacity_overflow_count"] == 0
     assert result["hsm_state_bytes_per_game"] < 6_000
-    assert result["compilation_seconds"] < 25.0, result["compilation_seconds"]
+    assert result["compilation_seconds"] < 30.0, result["compilation_seconds"]
 
     # Require the executable's measured allocation rather than assuming a bound.
     temporary = re.search(

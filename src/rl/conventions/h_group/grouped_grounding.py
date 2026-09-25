@@ -191,7 +191,11 @@ def _route_support(state, frame_cards, support, physical, selected):
     supported = (
         stable[safe] & state.route_prerequisite_identity_masks[0, ..., None]
     ) != 0
-    active = route_state.remaining_prerequisites(state)[0] & selected[:, None]
+    # A connecting card cannot gain meaning from an impossible focus identity.
+    supported_routes = selected & (focus_masks != 0)
+    active = (
+        route_state.remaining_prerequisites(state)[0] & supported_routes[:, None]
+    )
     valid = retained & supported & (cards >= 0) & active[..., None]
     bits = jnp.left_shift(jnp.uint32(1), positions.astype(jnp.uint32))
     candidate_bits = mask_reductions.union(jnp.where(valid, bits, 0), axis=-1)

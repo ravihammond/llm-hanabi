@@ -141,19 +141,20 @@ def test_clue_preview_uses_the_same_passed_response_as_its_commit():
 
 
 @pytest.mark.jax
-def test_forced_red_response_preserves_emilys_white_interpretation():
-    """Let Cathy infer R3 without making Emily forget her supported W3 meaning."""
+def test_forced_red_response_preserves_emilys_unresolved_interpretation():
+    """Retain uncertainty when Emily sees no valid finesse explaining the play."""
     runtime = _response_boundary()
 
-    # Emily sees the white explanation before Alice makes the misleading play.
+    # Emily knows Cathy still considers both explanations before Alice responds.
     views, _ = semantic_test_fixtures.project_views(
         runtime.state, boundary_inspection.batch(runtime.authority),
         jnp.asarray([[7]]), runtime.topology, all_outer=True, variant_limit=32,
     )
     emily, _ = semantic_test_fixtures.observer_card_notes(views, 4)
-    assert int(emily[2, 2, hsm_types.CardNoteKind.PLAY]) == 1 << 17
+    assert int(emily[2, 2, hsm_types.CardNoteKind.PLAY]) == 4 | (1 << 17)
 
-    # The real card is W3, so this forced response can mislead Cathy alone.
+    # Emily sees W3, so the forced R2 play proves neither explanation to her.
+    # Cathy cannot see that contradiction and can infer R3 from the response.
     runtime.advance(7)
     views, _ = semantic_test_fixtures.project_views(
         runtime.state, boundary_inspection.batch(runtime.authority),
@@ -162,7 +163,7 @@ def test_forced_red_response_preserves_emilys_white_interpretation():
     emily, _ = semantic_test_fixtures.observer_card_notes(views, 4)
     cathy, _ = semantic_test_fixtures.observer_card_notes(views, 2)
     for meaning in (hsm_types.CardNoteKind.PLAY, hsm_types.CardNoteKind.GOOD_TOUCH):
-        assert int(emily[2, 2, meaning]) == 1 << 17
+        assert int(emily[2, 2, meaning]) == 4 | (1 << 17)
         assert int(cathy[2, 2, meaning]) == 1 << 2
 
 
@@ -287,6 +288,56 @@ def _with_connection_suppliers(state, response_kind):
         jnp.asarray([3, -1, 3, 9], dtype=jnp.int8)
     ).at[0, 2, 1, 0].set(jnp.int8(9))
     return state.replace(**fields)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("completed_connection", [False, True],
+                         ids=["direct_play", "completed_connection"])
+@pytest.mark.parametrize("observer", [0, 3], ids=["supplier", "outside_observer"])
+def test_ready_play_alternative_does_not_impose_its_siblings_finesse(
+    completed_connection, observer
+):
+    """Keep a recipient's possible finesse from becoming another owner's duty.
+
+    Args:
+        completed_connection: Whether W3 retains a finished W2 prerequisite.
+        observer: The supplier or another player modeling the supplier's hand.
+    """
+    # Keep one unresolved clue: Cathy may have R3 through Alice's R2 or W3.
+    machine, authority, state = _independent_connection_boundary(
+        hsm_types.RouteKind.PLAY
+    )
+    state = state.replace(
+        route_variant_bits=state.route_variant_bits.at[0, 2:].set(0),
+        good_touch_variant_bits=jnp.zeros_like(state.good_touch_variant_bits),
+    )
+    if completed_connection:
+        # White has already reached two, so its old supplier is no longer needed.
+        state = state.replace(
+            route_prerequisite_count=state.route_prerequisite_count.at[0, 1].set(1),
+            route_cursor=state.route_cursor.at[0, 1].set(1),
+            route_prerequisite_identity_masks=(
+                state.route_prerequisite_identity_masks.at[0, 1, 0].set(1 << 16)
+            ),
+            route_prerequisite_kinds=state.route_prerequisite_kinds.at[0, 1, 0].set(
+                int(hsm_types.RouteKind.PLAY)
+            ),
+        )
+
+    # Alice has not acted yet. Her own frame sees the W3 and excludes the R2 duty.
+    views, _ = semantic_test_fixtures.project_views(
+        state, authority, jnp.asarray([[0]], dtype=jnp.int32), machine.topology,
+        all_outer=True, variant_limit=state.variant_outer.shape[1],
+    )
+    assert bool(jnp.any((views.outer_observer == observer) & views.variant_active))
+    notes, ready = semantic_test_fixtures.observer_card_notes(views, observer)
+    assert int(notes[0, 3, hsm_types.CardNoteKind.FINESSE]) == 0
+    assert int(ready[0, 3, 2]) == 0
+
+    # Cathy still cannot see her three, so both explanations remain possible.
+    recipient, _ = semantic_test_fixtures.observer_card_notes(views, 2)
+    assert int(recipient[2, 2, hsm_types.CardNoteKind.PLAY]) == 4 | (1 << 17)
+    assert not bool(jnp.any(views.capacity_overflow))
 
 
 @pytest.mark.jax

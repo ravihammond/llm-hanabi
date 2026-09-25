@@ -4,7 +4,16 @@ from collections import OrderedDict
 import os
 
 from rl.hgroup_verifier.comparison import MISSING, format_value
-from rl.hsm_profiler.snapshot_vocabulary import MEANINGS, NOTE_LABELS
+from rl.hsm_profiler.snapshot_vocabulary import (
+    CLUE_CHECKS,
+    CLUE_MEANINGS,
+    DISCARD_CHECKS,
+    DISCARD_TARGETS,
+    MEANINGS,
+    NOTE_LABELS,
+    PLAY_CHECKS,
+    PLAY_ROUTES,
+)
 
 LIVE_COMMAND_COLOR = "94"
 ERROR_COLOR = "31"
@@ -23,11 +32,8 @@ BELIEF_LABELS = {
 BELIEF_LABELS[("meanings", "play")] = "Play meaning"
 BELIEF_LABELS[("ready", "play")] = "Ready to play"
 ACTION_IDENTITY_LABELS = {
-    "immediate_play": "Play",
+    **{identity: label for label, _, identity in CLUE_MEANINGS},
     "delayed_play": "Delayed Play",
-    "five_save": "5 Save",
-    "two_save": "2 Save",
-    "critical_save": "Critical Save",
 }
 REFERENCE_LABELS = {
     "focus": "Focus",
@@ -286,7 +292,9 @@ def identity_text(value: object) -> str:
     return literal(value)
 
 
-def card_label(hand, card, players, *, possessive=False) -> str | None:
+def card_label(
+    hand, card, players, *, possessive=False, relative_to=None
+) -> str | None:
     """Name a recorded card when its physical coordinates are available.
 
     Args:
@@ -294,6 +302,7 @@ def card_label(hand, card, players, *, possessive=False) -> str | None:
         card: Recorded stable identity, slot, and physical overlay.
         players: Number of named seats in the game.
         possessive: Whether to use a possessive owner in a sentence.
+        relative_to: Owner already identified by the action heading, if any.
 
     Returns:
         Readable card description, or None for incomplete evidence.
@@ -308,6 +317,8 @@ def card_label(hand, card, players, *, possessive=False) -> str | None:
         return None
     if not isinstance(card.get("physical_identity"), str):
         return None
+    if seat == relative_to:
+        return f"Card {slot} ({card['physical_identity']})"
     owner = player_names(players)[seat] + ("’s" if possessive else "")
     return f"{owner} card {slot} ({card['physical_identity']})"
 
@@ -442,13 +453,14 @@ def _valid_reference(value) -> bool:
     )
 
 
-def _reference_label(snapshot, reference, players) -> str | None:
+def _reference_label(snapshot, reference, players, relative_to=None) -> str | None:
     """Resolve a unique card using its owner, slot, and stable identifier.
 
     Args:
         snapshot: Boundary containing the referenced hand.
         reference: Valid card reference from that boundary.
         players: Number of named seats in the game.
+        relative_to: Owner already identified by the action heading, if any.
 
     Returns:
         Card label, or None when its physical identity is unavailable.
@@ -469,19 +481,28 @@ def _reference_label(snapshot, reference, players) -> str | None:
             if any(type(card.get(key)) is not int for key in ("card_id", "hand_slot")):
                 continue
             if all(card[key] == reference[key] for key in ("card_id", "hand_slot")):
-                matches.append(card_label(hand, card, players, possessive=True))
+                matches.append(
+                    card_label(
+                        hand,
+                        card,
+                        players,
+                        possessive=True,
+                        relative_to=relative_to,
+                    )
+                )
     return matches[0] if len(matches) == 1 else None
 
 
-def _reference_change(result, diagnostic) -> str | None:
+def _reference_change(result, diagnostic, recipient=None) -> tuple | None:
     """Describe a reference only when its card really enters or leaves the list.
 
     Args:
         result: Approved game and player metadata.
         diagnostic: Exact reference addition or removal.
+        recipient: Clue recipient whose name is already in the heading.
 
     Returns:
-        Readable membership change, or None when literal evidence is needed.
+        Card label and membership change, or None when literal evidence is needed.
     """
     # A removed array tail can still be present earlier after another card moves.
     mismatch = diagnostic.mismatch
@@ -503,11 +524,301 @@ def _reference_change(result, diagnostic) -> str | None:
     if reference in (after if removed else before):
         return None
     snapshot = lookup(result.game, parts[:2]) if removed else diagnostic.context
-    label = _reference_label(snapshot, reference, result.game["num_players"])
+    label = _reference_label(snapshot, reference, result.game["num_players"], recipient)
     if label is None:
         return None
     change = "yes → no" if removed else "no → yes"
-    return f"{REFERENCE_LABELS[parts[4]]} on {label}: {change}"
+    return label, change
+
+
+def _action_value(value) -> str:
+    """Keep literal types while displaying action Booleans as yes or no.
+
+    Args:
+        value: Recorded value, possibly the missing sentinel.
+
+    Returns:
+        A readable Boolean or the unchanged literal notation.
+    """
+    return ("yes" if value else "no") if type(value) is bool else literal(value)
+
+
+def _action_change(mismatch, formatter=_action_value) -> str:
+    """Format both sides of one recorded change using the same vocabulary.
+
+    Args:
+        mismatch: Original exact comparison evidence.
+        formatter: Value renderer shared by both sides.
+
+    Returns:
+        The approved value followed by the current value.
+    """
+    return f"{formatter(mismatch.expected)} → {formatter(mismatch.actual)}"
+
+
+def _action_facts(changes, fields) -> list[str]:
+    """Consume changed named facts in their presentation order.
+
+    Args:
+        changes: Remaining diagnostics indexed by relative field coordinates.
+        fields: Ordered pairs of human labels and snapshot field names.
+
+    Returns:
+        Compact labelled changes, omitting unchanged fields.
+    """
+    facts = []
+    for label, field in fields:
+        diagnostic = changes.pop((field,), None)
+        if diagnostic is not None:
+            facts.append(f"{label} {_action_change(diagnostic.mismatch)}")
+    return facts
+
+
+def _action_meanings(changes) -> list[str]:
+    """Keep each meaning beside its independently changed identity set.
+
+    Args:
+        changes: Remaining diagnostics indexed by relative field coordinates.
+
+    Returns:
+        Meaning changes in profiler order, including delayed Play separately.
+    """
+    identities = {}
+    parent = changes.get(("meaning_identities",))
+    if parent is not None:
+        # Sparse captures add or remove the whole object; retain absence per meaning.
+        before, after = parent.mismatch.expected, parent.mismatch.actual
+        records = [value for value in (before, after) if value is not MISSING]
+        if all(isinstance(value, dict) and value for value in records) and all(
+            key in ACTION_IDENTITY_LABELS for value in records for key in value
+        ):
+            for key in ACTION_IDENTITY_LABELS:
+                left = before.get(key, MISSING) if isinstance(before, dict) else MISSING
+                right = after.get(key, MISSING) if isinstance(after, dict) else MISSING
+                if left is not MISSING or right is not MISSING:
+                    identities[key] = f"{identity_text(left)} → {identity_text(right)}"
+            changes.pop(("meaning_identities",))
+    meanings = (
+        CLUE_MEANINGS[0],
+        ("Delayed Play", "delayed_play", "delayed_play"),
+        *CLUE_MEANINGS[1:],
+    )
+    rows = []
+    for label, field, key in meanings:
+        fact = changes.pop((f"{field}_meaning",), None)
+        identity = changes.pop(("meaning_identities", key), None)
+        detail = (
+            _action_change(identity.mismatch, identity_text)
+            if identity
+            else identities.get(key)
+        )
+        parts = [_action_change(fact.mismatch)] if fact else []
+        if detail is not None:
+            parts.append(f"identities {detail}")
+        if parts:
+            rows.append(f"{label} " + "; ".join(parts))
+    return rows
+
+
+def _reference_list(value, snapshot, players, recipient) -> str | None:
+    """Label a complete focus list only when every reference resolves exactly.
+
+    Args:
+        value: Recorded reference list or missing sentinel.
+        snapshot: Boundary supplying physical identities.
+        players: Number of named players.
+        recipient: Owner already identified by the action heading.
+
+    Returns:
+        All focus labels, none, absence, or None for literal fallback.
+    """
+    if value is MISSING:
+        return "<absent>"
+    if not isinstance(value, list) or not all(_valid_reference(item) for item in value):
+        return None
+    labels = [_reference_label(snapshot, item, players, recipient) for item in value]
+    if any(label is None for label in labels):
+        return None
+    return ", ".join(labels) if labels else "none"
+
+
+def _focus_coordinates_are_unambiguous(before, after) -> bool:
+    """Reject labels that would hide duplicate slots or replaced stable cards.
+
+    Args:
+        before: Validated approved focus list or missing sentinel.
+        after: Validated current focus list or missing sentinel.
+
+    Returns:
+        Whether owner and slot labels retain each referenced card's identity.
+    """
+    slots = {}
+    for references in (before, after):
+        if references is MISSING:
+            continue
+        current = {
+            (item["seat"], item["hand_slot"]): item["card_id"] for item in references
+        }
+        if len(current) != len(references):
+            return False
+        if any(slot in slots and slots[slot] != card for slot, card in current.items()):
+            return False
+        slots.update(current)
+    return True
+
+
+def _action_focus(result, coordinates, changes, recipient) -> list[str]:
+    """Describe the full focus transition without confusing list positions.
+
+    Args:
+        result: Approved and current boundary evidence.
+        coordinates: Original action record coordinates.
+        changes: Remaining relative action diagnostics.
+        recipient: Clue recipient already named in the heading.
+
+    Returns:
+        One focus change, or no row when literal evidence is needed.
+    """
+    fields = [path for path in changes if path and path[0] == "focus"]
+    if not fields:
+        return []
+    diagnostic = changes[fields[0]]
+    before = lookup(result.game, (*coordinates, "focus"))
+    after = lookup(diagnostic.context, (*coordinates[2:], "focus"))
+    approved = lookup(result.game, coordinates[:2])
+    left = _reference_list(before, approved, result.game["num_players"], recipient)
+    right = _reference_list(
+        after, diagnostic.context, result.game["num_players"], recipient
+    )
+    if left is None or right is None or left == right:
+        return []
+    # Matching physical labels must not conceal different stable cards.
+    if not _focus_coordinates_are_unambiguous(before, after):
+        return []
+    for path in fields:
+        changes.pop(path)
+    return [f"  Focus: {left} → {right}"]
+
+
+def _action_checks(changes) -> list[str]:
+    """Group independent rule results under the profiler's Checks heading.
+
+    Args:
+        changes: Remaining diagnostics indexed by relative field coordinates.
+
+    Returns:
+        Named rule changes without the internal Rules path prefix.
+    """
+    rows = []
+    for path, diagnostic in list(changes.items()):
+        if (
+            len(path) != 3
+            or path[0] != "rules"
+            or path[2] not in ("follows", "violations")
+        ):
+            continue
+        label = str(path[1]).replace("_", " ").title()
+        verdict = "follows" if path[2] == "follows" else "violates"
+        rows.append(f"{label}: {verdict} {_action_change(diagnostic.mismatch)}")
+        changes.pop(path)
+    return rows + _action_facts(changes, (*PLAY_CHECKS, *CLUE_CHECKS, *DISCARD_CHECKS))
+
+
+def _action_bad_touches(result, changes, recipient) -> list[str]:
+    """Pair an overall bad-focus change with matching affected-card evidence.
+
+    Args:
+        result: Approved and current evidence for resolving card references.
+        changes: Remaining relative action diagnostics.
+        recipient: Clue recipient already identified in the heading.
+
+    Returns:
+        Focus and side bad-touch changes, preserving independent transitions.
+    """
+    overall = changes.pop(("focus_bad_touch",), None)
+    focus, side = [], []
+    for path, diagnostic in list(changes.items()):
+        if not path or path[0] not in ("focus_bad_touch_cards", "side_bad_touch_cards"):
+            continue
+        change = _reference_change(result, diagnostic, recipient)
+        if change is not None:
+            (focus if path[0] == "focus_bad_touch_cards" else side).append(change)
+            changes.pop(path)
+    rows = []
+    if overall:
+        # Card membership can change independently of the aggregate bad-focus flag.
+        transition = _action_change(overall.mismatch)
+        matching = [label for label, change in focus if change == transition]
+        detail = " — " + ", ".join(matching) if matching else ""
+        rows.append(f"Focus: {transition}{detail}")
+        focus = [(label, change) for label, change in focus if change != transition]
+    rows.extend(f"Focus: {label} {change}" for label, change in focus)
+    rows.extend(f"Side: {label} {change}" for label, change in side)
+    return rows
+
+
+def _action_detail_lines(result, coordinates, diagnostics, action_id) -> list[str]:
+    """Arrange complete action differences in the profiler's familiar groups.
+
+    Args:
+        result: Verification result holding approved and current evidence.
+        coordinates: Original action catalogue coordinates.
+        diagnostics: Exact differences for this action only.
+        action_id: Canonical action being described by the heading.
+
+    Returns:
+        Indented action rows with literal fallbacks for unrecognized evidence.
+    """
+    from rl.conventions.h_group.game_topology import Topology
+
+    changes = {
+        item.mismatch.coordinates[len(coordinates) :]: item for item in diagnostics
+    }
+    topology = Topology.standard(result.game["num_players"])
+    recipient = None
+    if (
+        type(action_id) is int
+        and 2 * topology.hand_size <= action_id < topology.noop_action_id
+    ):
+        offset = (action_id - 2 * topology.hand_size) % (5 * (topology.num_players - 1))
+        recipient = (
+            (diagnostics[0].observer or 0) + offset // 5 + 1
+        ) % topology.num_players
+    rows = []
+    for label, field in (("Violation", "violations"), ("Follows", "follows")):
+        diagnostic = changes.pop((field,), None)
+        if diagnostic is not None:
+            rows.append(f"  {label}: {_action_change(diagnostic.mismatch)}")
+    rows.extend(_action_focus(result, coordinates, changes, recipient))
+    targets = _action_facts(changes, DISCARD_TARGETS)
+    if targets:
+        rows.append("  Target: " + ", ".join(targets))
+    meanings = _action_meanings(changes)
+    routes = _action_facts(changes, PLAY_ROUTES)
+    play_facts = _action_facts(changes, (("Good Touch", "good_touch_playable"),))
+    if play_facts:
+        meanings.append(", ".join(play_facts))
+    if meanings:
+        if len(meanings) == 1:
+            rows.append("  Meaning: " + meanings[0])
+        else:
+            rows.extend(["  Meaning:", *(f"    {meaning}" for meaning in meanings)])
+    if routes:
+        rows.append("  Play via: " + ", ".join(routes))
+    for heading, facts in (
+        ("Checks", _action_checks(changes)),
+        ("Bad Touch", _action_bad_touches(result, changes, recipient)),
+    ):
+        if facts:
+            rows.extend([f"  {heading}:", *(f"    {fact}" for fact in facts)])
+    labels = {
+        ("meaning_identities", key): value
+        for key, value in ACTION_IDENTITY_LABELS.items()
+    }
+    rows.extend(
+        "  " + difference_line(item, coordinates, labels) for item in changes.values()
+    )
+    return rows
 
 
 def _print_action_group(result, coordinates, diagnostics, stream) -> None:
@@ -531,13 +842,8 @@ def _print_action_group(result, coordinates, diagnostics, stream) -> None:
     if diagnostic.selected_action is not None:
         heading = "Selected action: " + heading
     print_error(heading, stream)
-    labels = {
-        ("meaning_identities", key): value
-        for key, value in ACTION_IDENTITY_LABELS.items()
-    }
-    for diagnostic in diagnostics:
-        line = _reference_change(result, diagnostic)
-        print_error(line or difference_line(diagnostic, coordinates, labels), stream)
+    for line in _action_detail_lines(result, coordinates, diagnostics, action_id):
+        print_error(line, stream)
     print(file=stream)
 
 

@@ -120,21 +120,30 @@ def _independent_duties(keys, required, candidates, hand):
     return jax.lax.fori_loop(0, hand.shape[-1], check, jnp.zeros_like(required))
 
 
-def _supported_focuses(state, views):
-    """Exclude focus alternatives that this observer's actor can rule out.
+def _supported_focuses(state, views, *, recipient=False):
+    """Read focus support in the actor's or the recipient's existing frame.
 
     Args:
         state: Original focused-card IDs and their conventional identity masks.
-        views: Original actor-frame support, hiding both relevant private hands.
+        views: Original actor and modeled-owner support for this observer.
+        recipient: Whether to read what each focus owner can infer instead.
 
     Returns:
         Focus-compatible explanation flags shaped [B, V, R].
     """
-    # A stored sibling is not an explanation when its focus is visibly impossible.
+    # Required duties use the actor's information; a recipient's tentative
+    # explanation must instead keep the recipient's own focus card hidden.
     focuses = state.route_focus_card_id[:, None]
-    supported = jnp.take_along_axis(
-        views.subject_identity_masks, jnp.maximum(focuses, 0), axis=2
-    )
+    if recipient:
+        supported = jnp.moveaxis(route_state.gather_card_values(
+            state.hand_card_ids,
+            jnp.moveaxis(views.semantic_identity_masks, 1, -1),
+            state.route_focus_card_id,
+        ), -1, 1)
+    else:
+        supported = jnp.take_along_axis(
+            views.subject_identity_masks, jnp.maximum(focuses, 0), axis=2
+        )
     return (focuses >= 0) & (
         (supported & state.route_identity_mask[:, None]) != 0
     )
@@ -148,8 +157,8 @@ def _ready_responses(state, views):
         views: Complete original observer cohort.
 
     Returns:
-        Memberships, ready prescriptions, finesse opportunities, current routes,
-        publicly playable identity masks, and observer-supported candidates.
+        Memberships, ready prescriptions, recipient-predicted opportunities,
+        current routes, playable identities, and observer-supported candidates.
     """
     # Read current prerequisites while they still refer to the original supplier.
     routes = route_state.current_routes(
@@ -169,9 +178,10 @@ def _ready_responses(state, views):
     ready = (routes.identity_mask != 0) & (
         (routes.identity_mask & ~playable[:, None]) == 0
     ) & (routes.owner == actor[:, None])
-    usable = membership & _supported_focuses(state, views)
-    usable &= ready[:, None] & (candidates >= 0)
-    opportunity = usable & (routes.kind[:, None] == int(hsm_types.RouteKind.FINESSE))
+    usable = membership & ready[:, None] & (candidates >= 0)
+    opportunity = usable & _supported_focuses(state, views, recipient=True)
+    opportunity &= routes.kind[:, None] == int(hsm_types.RouteKind.FINESSE)
+    usable &= _supported_focuses(state, views)
     return membership, usable, opportunity, routes, playable, candidates
 
 
@@ -186,8 +196,8 @@ def _response_evidence(state, views, action_kind, card_id, transition):
         transition: Accepted public event and revealed identity.
 
     Returns:
-        Membership, opportunity, demonstrated response, prescription support,
-        and independently established card playability.
+        Membership, recipient opportunity, demonstrated response, answered
+        opportunity, prescription support, and independent card playability.
     """
     # A successful play must reveal the identity on the original prescribed card.
     membership, usable, opportunity, routes, playable, candidates = _ready_responses(
@@ -201,10 +211,13 @@ def _response_evidence(state, views, action_kind, card_id, transition):
     supports = usable & selected & (
         routes.kind[:, None] >= int(hsm_types.RouteKind.PLAY)
     )
-    demonstrated = opportunity & selected & matches[:, None]
-    demonstrated &= transition.play_successful[:, None, None]
-    return membership, opportunity, demonstrated, supports, _independent_card_playable(
-        state, views, card_id, playable
+    answered = opportunity & selected & matches[:, None]
+    answered &= transition.play_successful[:, None, None]
+    # An observed answer is not a missed opportunity, even when the actor's
+    # information does not establish it as evidence for that clue explanation.
+    return (
+        membership, opportunity, answered & usable, answered, supports,
+        _independent_card_playable(state, views, card_id, playable),
     )
 
 
@@ -231,7 +244,7 @@ def passed_clue_state(state, views, response):
     )
 
 
-def _missed_responses(state, views, response, keys, opportunity, demonstrated):
+def _missed_responses(state, views, response, keys, opportunity, answered):
     """Reject only tentative instructions that truly passed their opportunity.
 
     Args:
@@ -240,17 +253,19 @@ def _missed_responses(state, views, response, keys, opportunity, demonstrated):
         response: Established response priority before filtering alternatives.
         keys: Original clue and focus keys shaped [B, R].
         opportunity: Ready ordinary finesse memberships shaped [B, V, R].
-        demonstrated: Successfully answered memberships with the same shape.
+        answered: Successfully answered memberships with the same shape.
 
     Returns:
         Tentative missed-response flags shaped [B, V, R].
     """
-    # A sibling that does not demand this response makes the clue tentative.
+    # Only an actor-supported sibling can make an established duty tentative.
+    # The recipient's uncertainty cannot excuse a duty the actor already knows.
     membership = observer_state.variant_membership(
         state.route_variant_bits, views.variant_active.shape[1]
     ) & views.variant_active[..., None]
     alternatives = _group_evidence(
-        keys, membership & _supported_focuses(state, views) & ~opportunity,
+        keys,
+        membership & _supported_focuses(state, views) & ~opportunity,
         views.outer_observer,
     )
     candidates = route_state.effective_candidate_cards(
@@ -273,7 +288,7 @@ def _missed_responses(state, views, response, keys, opportunity, demonstrated):
         keys, opportunity & ~alternatives, candidates, hand
     )
     tentative = (~established | alternatives) & ~independent & ~deferred
-    return opportunity & tentative & ~demonstrated
+    return opportunity & tentative & ~answered
 
 
 def _retain_explanations(state, membership, keep):
@@ -315,9 +330,10 @@ def resolve_responses(state, views, response, action_kind, card_id, transition):
         for any children needed to preserve the response's correlations.
     """
     # Both response directions use the same original clue grouping and evidence.
-    membership, opportunity, demonstrated, supports, independent_card = _response_evidence(
-        state, views, action_kind, card_id, transition
-    )
+    (
+        membership, opportunity, demonstrated, answered, supports,
+        independent_card,
+    ) = _response_evidence(state, views, action_kind, card_id, transition)
     keys = group_choices.group_keys(state)
     confirmed = _group_evidence(keys, demonstrated, views.outer_observer)
     enabled = transition.accepted & ~state.capacity_overflow
@@ -327,7 +343,7 @@ def resolve_responses(state, views, response, action_kind, card_id, transition):
         state, views, supports, needs_proof
     )
     missed = _missed_responses(
-        state, views, response, keys, opportunity, demonstrated
+        state, views, response, keys, opportunity, answered
     )
     compatible = supported & ~missed
 

@@ -551,10 +551,9 @@ def project_prepared_actions_with_cache(
         prepared.recipient, variant_limit,
         prepared_promises=prepared_promises, query_cache=query_cache,
     )
+    # Clue calculations use the same owner support as the projected meanings.
     gotten = route_state.effective_gotten(
-        state,
-        prepared.owner_gotten,
-        variant_limit,
+        state, prepared.owner_gotten,
         beliefs.card_notes.masks[..., int(hsm_types.CardNoteKind.FINESSE)],
     )
     views = hsm_types.SafeProjection(

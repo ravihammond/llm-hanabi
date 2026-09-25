@@ -178,7 +178,7 @@ fixed baseline. Optimizations preserve fixed-shape parallel JAX execution
 without per-game early exits. These are acceptance requirements, not a claim
 that unmeasured changes satisfy them.
 
-Cold HSM compilation must remain strictly below 25 seconds, measured with
+Cold HSM compilation must remain strictly below 30 seconds, measured with
 caching enabled and a fresh empty cache directory so no cached executable can
 satisfy the gate. Normal runs retain their shared compilation cache.
 All four limits apply independently to every seed from

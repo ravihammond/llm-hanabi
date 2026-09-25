@@ -200,7 +200,7 @@ def test_compact_report_places_the_command_beneath_its_boundary_heading():
         "",
     ]
     assert text.count("uv run hanabi-live") == 1
-    assert text.count("false → true") == 2
+    assert text.count("  Follows: no → yes") == 2
     assert result == original
 
 
@@ -251,7 +251,7 @@ def test_compact_report_groups_clues_in_recipient_turn_order():
         "Clue Green to Alice",
         "Clue 1 to Alice",
     ]
-    assert text.count("false → true") == 4
+    assert text.count("  Follows: no → yes") == 4
     assert result == original
 
 
@@ -310,7 +310,7 @@ def test_report_places_each_command_with_its_own_boundary_differences():
     second_heading = next(
         i for i, line in enumerate(lines) if line.startswith("Turn 1 (boundary 0)")
     )
-    differences = [i for i, line in enumerate(lines) if line.startswith("Follows:")]
+    differences = [i for i, line in enumerate(lines) if line.startswith("  Follows:")]
     assert first_heading < first_command < differences[0] < second_heading
     assert second_heading < second_command < differences[2]
     assert sum("uv run hanabi-live" in line for line in lines) == 2

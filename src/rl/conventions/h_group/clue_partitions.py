@@ -20,7 +20,6 @@ import jax.numpy as jnp
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_analysis
 from rl.conventions.h_group import connection_semantics
-from rl.conventions.h_group import established_connections
 from rl.conventions.h_group import good_touch_semantics
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
@@ -114,14 +113,14 @@ def _connection_predicates(
     """
     plan = analysis.connection_plan
     supported = (plan.identity_mask & pre.focus_visible_identity_mask[:, None]) != 0
-    # Established-only correlations are already retained by the shared group
-    # compiler. Mixed response plans still need their existing guard questions.
-    supported &= ~established_connections.only_established(plan)[:, None]
     masks = jnp.where(supported[..., None], plan.prerequisite_masks, jnp.uint32(0))
-    # Complete group choices already constrain a Prompt's original suppliers.
-    # Splitting their complement would invent a competing blind interpretation.
+    # Complete choices retain existing Play and Prompt suppliers, even in mixed
+    # chains. Their temporary requirements must not become permanent hand facts.
+    paired = (plan.prerequisite_kinds == int(hsm_types.RouteKind.PLAY)) | (
+        plan.prerequisite_kinds == int(hsm_types.RouteKind.PROMPT)
+    )
     masks = jnp.where(
-        plan.prerequisite_kinds == int(hsm_types.RouteKind.PROMPT), 0, masks
+        paired, 0, masks
     )
     identities = masks.reshape(masks.shape[0], -1)
     # A guard can establish a missing supplier, so ask about original positions
