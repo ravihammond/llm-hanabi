@@ -22,9 +22,7 @@ CODE_FILE_LINE_LIMIT = 800
 FILE_LENGTH_EXEMPT_DATA = {
     Path("uv.lock"),
 }
-APPROVED_GAMES_DIRECTORY = Path(
-    "tests/src/rl/hgroup_verifier/approved/games"
-)
+APPROVED_GAMES_DIRECTORY = Path("tests/src/rl/hgroup_verifier/approved/games")
 CALLABLE_LINE_LIMIT = 50
 EXECUTABLE_LINE_LIMIT = 500
 EXECUTABLE_STATEMENT_LIMIT = 10
@@ -173,7 +171,7 @@ class _CallableVisitor(ast.NodeVisitor):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         """Record an asynchronous callable and then inspect nested callables.
 
-        Args:
+        Argsn:
             node: Asynchronous function definition to record and traverse.
         """
 
