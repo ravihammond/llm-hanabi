@@ -305,7 +305,7 @@ def _print_error(result: GameResult, stream: TextIO) -> None:
         if result.completed is not None
         else "Verification incomplete"
     )
-    print(_color(f"ERROR  {title}", "31", stream), file=stream)
+    hgroup_report.print_error(f"ERROR  {title}", stream)
     if result.attempted_action is not None:
         players = result.game["num_players"]
         seat = result.attempted_boundary % players
@@ -316,9 +316,10 @@ def _print_error(result: GameResult, stream: TextIO) -> None:
             if result.completed == result.attempted_boundary
             else "Last advanced action"
         )
-        print(f"{label}: {name} — {action}", file=stream)
+        hgroup_report.print_error(f"{label}: {name} — {action}", stream)
     boundary = result.completed if result.completed is not None else "unavailable"
-    print(f"Last completed boundary: {boundary}\n{result.error}", file=stream)
+    hgroup_report.print_error(f"Last completed boundary: {boundary}", stream)
+    hgroup_report.print_error(result.error, stream)
 
 
 def _color(text: str, code: str, stream: TextIO) -> str:
@@ -361,7 +362,11 @@ def _print_game(result: GameResult, stream: TextIO) -> bool:
     """
     # Keep all differences visible; operational failures remain distinct from counts.
     failed = bool(result.differences or result.error)
-    status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
+    status = _color(
+        "FAIL" if failed else "PASS",
+        hgroup_report.ERROR_COLOR if failed else "32",
+        stream,
+    )
     seed = result.game.get("game_seed", "unavailable")
     players = result.game.get("num_players", "unavailable")
     print("─" * 80, file=stream)
@@ -390,7 +395,11 @@ def _print_summary(total, failed, differences, errors, stream):
         stream: Destination receiving the formatted report.
     """
     # Keep comparison failure counts distinct from operational replay errors.
-    status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
+    status = _color(
+        "FAIL" if failed else "PASS",
+        hgroup_report.ERROR_COLOR if failed else "32",
+        stream,
+    )
     print(
         f"{status}  {total - failed} games passed · {failed} failed · "
         f"{_difference_count(differences)} · {errors} replay errors",

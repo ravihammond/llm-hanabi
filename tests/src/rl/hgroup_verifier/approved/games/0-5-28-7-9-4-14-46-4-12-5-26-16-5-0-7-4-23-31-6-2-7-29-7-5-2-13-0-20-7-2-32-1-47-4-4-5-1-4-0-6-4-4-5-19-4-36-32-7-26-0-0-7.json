@@ -179660,11 +179660,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y5",
                   "G5"
                 ],
                 "play": [
-                  "Y5",
                   "G5"
                 ],
                 "prompt": [],
@@ -179676,7 +179674,6 @@
               },
               "ready": {
                 "play": [
-                  "Y5",
                   "G5"
                 ],
                 "prompt": [],
@@ -183164,7 +183161,6 @@
           "minimum_value": false,
           "meaning_identities": {
             "immediate_play": [
-              "Y5",
               "G5"
             ]
           }
@@ -184289,11 +184285,9 @@
               ],
               "meanings": {
                 "good_touch": [
-                  "Y5",
                   "G5"
                 ],
                 "play": [
-                  "Y5",
                   "G5"
                 ],
                 "prompt": [],
@@ -184305,7 +184299,6 @@
               },
               "ready": {
                 "play": [
-                  "Y5",
                   "G5"
                 ],
                 "prompt": [],
@@ -186582,13 +186575,7 @@
               "hand_slot": 2
             }
           ],
-          "side_bad_touch_cards": [
-            {
-              "card_id": 35,
-              "seat": 2,
-              "hand_slot": 1
-            }
-          ],
+          "side_bad_touch_cards": [],
           "known_playable": false,
           "focus_good_touch": false,
           "focus_bad_touch": true,
@@ -187825,7 +187812,6 @@
           "minimum_value": true,
           "meaning_identities": {
             "immediate_play": [
-              "G5",
               "W5"
             ],
             "five_save": [

@@ -1,7 +1,15 @@
+default_permissions = "standard"
+approval_policy = "never"
+
+[features]
+hooks = true
+
 [permissions.standard.filesystem.":workspace_roots"]
 "AGENTS.md" = "read"
 ".codex" = "read"
 "docs/h-group" = "read"
 "src/rl/hgroup_verifier" = "read"
 "tests/src/rl/hgroup_verifier" = "read"
+"tests/src/rl/hgroup_verifier/approved" = "read"
+"tests/obl/obl_train/conventions/h_group/approved" = "read"
 "src/llm_hanabi" = "deny"

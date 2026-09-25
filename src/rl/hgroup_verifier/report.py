@@ -7,6 +7,7 @@ from rl.hgroup_verifier.comparison import MISSING, format_value
 from rl.hsm_profiler.snapshot_vocabulary import MEANINGS, NOTE_LABELS
 
 LIVE_COMMAND_COLOR = "94"
+ERROR_COLOR = "31"
 REPRODUCTION_UNAVAILABLE = (
     "Reproduction unavailable: boundary exceeds the recorded prefix."
 )
@@ -50,6 +51,17 @@ def color(text: str, code: str, stream) -> str:
     # Enable terminal color only when the destination and environment permit it.
     enabled = stream.isatty() and "NO_COLOR" not in os.environ
     return f"\033[{code}m{text}\033[0m" if enabled else text
+
+
+def print_error(text: str, stream) -> None:
+    """Print difference or error text in red when the destination permits color.
+
+    Args:
+        text: Complete error heading or detail to display.
+        stream: Terminal or redirected destination receiving the report.
+    """
+    # All error paths share one color choice and the existing NO_COLOR handling.
+    print(color(text, ERROR_COLOR, stream), file=stream)
 
 
 def player_names(players: int) -> tuple[str, ...]:
@@ -342,14 +354,14 @@ def _print_card_group(result, context, diagnostics, stream) -> None:
     """
     # Name the recorded card before showing its changed meaning masks.
     coordinates, hand, card = context
-    print(card_label(hand, card, result.game["num_players"]), file=stream)
+    print_error(card_label(hand, card, result.game["num_players"]), stream)
     ranks = {field: index for index, field in enumerate(BELIEF_LABELS)}
     ordered = sorted(
         diagnostics,
         key=lambda item: ranks.get(item.mismatch.coordinates[6:], len(ranks)),
     )
     for diagnostic in ordered:
-        print(difference_line(diagnostic, coordinates, BELIEF_LABELS), file=stream)
+        print_error(difference_line(diagnostic, coordinates, BELIEF_LABELS), stream)
     print(file=stream)
 
 
@@ -518,14 +530,14 @@ def _print_action_group(result, coordinates, diagnostics, stream) -> None:
     )
     if diagnostic.selected_action is not None:
         heading = "Selected action: " + heading
-    print(heading, file=stream)
+    print_error(heading, stream)
     labels = {
         ("meaning_identities", key): value
         for key, value in ACTION_IDENTITY_LABELS.items()
     }
     for diagnostic in diagnostics:
         line = _reference_change(result, diagnostic)
-        print(line or difference_line(diagnostic, coordinates, labels), file=stream)
+        print_error(line or difference_line(diagnostic, coordinates, labels), stream)
     print(file=stream)
 
 
@@ -625,5 +637,5 @@ def _print_difference_rows(diagnostics, stream) -> None:
             if diagnostic.boundary is not None
             else ()
         )
-        print(difference_line(diagnostic, prefix), file=stream)
+        print_error(difference_line(diagnostic, prefix), stream)
     print(file=stream)
