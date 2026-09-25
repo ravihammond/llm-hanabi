@@ -10,10 +10,8 @@ import jax.numpy as jnp
 
 from rl.conventions.h_group import clue_routes
 from rl.conventions.h_group import copy_grounding
-from rl.conventions.h_group import group_choices
 from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import observer_state
 from rl.conventions.h_group import route_replacement
 from rl.conventions.h_group import route_store
 from rl.conventions.h_group import semantic_queries
@@ -265,7 +263,9 @@ def _repair_incoming_queries(
         result = grouped_grounding.repair_query_frame(
             selected, frame, literal, physical, unreachable, owner,
             forced_routes=forced & checking_meanings,
+            stop_after_first=~checking_meanings,
         )
+        # Touches need only existence; meanings still collect complete support.
         # Never use touch support as the witness or prerequisite for meanings.
         return (
             jnp.where(
@@ -280,7 +280,9 @@ def _repair_incoming_queries(
 
     # Ordinary touch feasibility is already exact without retained group repair.
     start = jnp.where(retained_conditional, jnp.int32(0), jnp.int32(1))
-    return jax.lax.fori_loop(start, 2, repair, initial)
+    # An empty incoming group adds no constraints beyond the completed touch proof.
+    end = 1 + jnp.any(forced & (bank.route_variant_bits[0] != 0)).astype(jnp.int32)
+    return jax.lax.fori_loop(start, end, repair, initial)
 
 
 def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditional, baseline):
@@ -301,11 +303,8 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
     # Ordinary clues retain the inexpensive matching calculation. Relationships
     # enter the same bounded complete-choice compiler used by retained notes.
     program = grounding.program
-    memberships = observer_state.variant_membership(
-        program.state.route_variant_bits, program.state.variant_outer.shape[1]
-    )
-    conditional = jnp.any(
-        group_choices.conditional_membership(program.state, memberships), axis=-1
+    conditional = semantic_queries.conditional_query_mask(
+        program, grounding.query_coordinates
     )
     owners = jnp.clip(pre.target_player, 0, pre.view.hand_card_ids.shape[1] - 1)
     cards = pre.view.hand_card_ids[jnp.arange(owners.size), owners]
@@ -315,9 +314,8 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         recipient.feasible & pre.active & (pre.action_kind >= 2)
         & (pre.target_player >= 0), recipient.matching,
     )
-    games, variants = queries.coordinates.T
     required = queries.feasible & (
-        conditional[games, variants] | jnp.any(analysis.connection_plan.valid, axis=-1)
+        conditional | jnp.any(analysis.connection_plan.valid, axis=-1)
     )
 
     def repair(row):
@@ -333,12 +331,11 @@ def accepted_meanings(pre, analysis, grounding, recipient, touches, unconditiona
         # identity; that Save cannot lend its assignment to the connection.
         query = jax.tree.map(lambda value: value[row], queries)
         plan = jax.tree.map(lambda value: value[row], analysis.connection_plan)
-        game, variant = query.coordinates
         return jax.lax.cond(
             required[row],
             lambda: _repair_incoming(
                 program, query, cards[row], touches[row], pre.focus_card_id[row],
-                unconditional[row], plan, baseline[1][row], conditional[game, variant],
+                unconditional[row], plan, baseline[1][row], conditional[row],
             ),
             lambda: (baseline[0][row], jnp.zeros_like(plan.identity_mask),
                      baseline[1][row], jnp.asarray(False)),

@@ -115,7 +115,9 @@ def _repair_literal_witness(pre, grounding, domains, applies):
     """
     # A non-clue leaves exact support unchanged. Positive useful minimums still
     # use the normal repair because seeding can choose a different valid witness.
-    feasible = pre.active & grounding.recipient_feasible
+    feasible = semantic_queries.ordinary_query_feasibility(
+        grounding, applies, pre.active & grounding.recipient_feasible
+    )
     reused = feasible & ~applies & jnp.all(
         grounding.recipient_promise_minimums == 0, axis=-1
     )

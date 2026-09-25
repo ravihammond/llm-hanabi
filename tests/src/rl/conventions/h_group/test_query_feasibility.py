@@ -10,7 +10,9 @@ import pytest
 
 from rl.conventions.h_group import copy_grounding
 from rl.conventions.h_group import group_choices
+from rl.conventions.h_group import grouped_grounding
 from rl.conventions.h_group import hsm_types
+from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import semantic_queries
 from tests.src.rl.conventions.h_group import test_grouped_omission_reuse as cases
 
@@ -86,4 +88,164 @@ def test_existential_queries_match_complete_support(scenario, monkeypatch):
             assert not bool(jnp.any(overflow))
     finally:
         # Each limit specialization must disappear before another test runs.
+        jax.clear_caches()
+
+
+@jax.jit
+def _repair_with_optional_witness_stop(program, queries, stop_after_first):
+    """Run the same compiled support kernel with either traversal requirement.
+
+    Args:
+        program: Shared complete conditional group constraints.
+        queries: Early, later, impossible, and disabled matching queries.
+        stop_after_first: Dynamic request for existence rather than support unions.
+
+    Returns:
+        Grouped support for each query, exhaustive unless early stopping is requested.
+    """
+    # Keep the flag dynamic so both modes exercise one compiled traversal body.
+    def repair(query):
+        """Repair one restricted frame without altering its original group choices.
+
+        Args:
+            query: Scalar owner-frame restriction and original matching witness.
+
+        Returns:
+            Supported complete choices, or just the first witness when requested.
+        """
+        # Reuse the production query geometry and preserve disabled feasibility.
+        game, variant = query.coordinates
+        bank = grouped_grounding.select_query_bank(program.state, game, variant)
+        frame = semantic_queries._query_frame(
+            bank, query.owner, query.domains, query.valid, query.capacities
+        )
+        literal = copy_grounding.GroundedDomains(
+            frame.domains, query.feasible[None, None, None],
+            query.matching[None, None, None],
+        )
+        return grouped_grounding.repair_query_frame(
+            bank, frame, literal, program.physical[game][None],
+            program.unreachable[game][None], query.owner,
+            stop_after_first=stop_after_first,
+        )
+
+    return jax.lax.map(repair, queries)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("scenario", ("alternatives", "overflow"))
+def test_dynamic_witness_stop_preserves_feasibility_and_exhaustive_support(
+    scenario, monkeypatch,
+):
+    """Stop existential checks without weakening capacity or full-support callers.
+
+    Args:
+        scenario: Ordinary complete alternatives or an oversized traversal plan.
+        monkeypatch: Fixture restricting capacity for the overflow case.
+    """
+    # Capacity belongs to the complete plan, even when its first choice succeeds.
+    if scenario == "overflow":
+        monkeypatch.setattr(group_choices, "MAX_COMBINATIONS", 1)
+    jax.clear_caches()
+    try:
+        program, query, baseline = _restricted_queries(scenario)
+        expected, overflow = semantic_queries.repair_queries(program, query, baseline)
+        first = _repair_with_optional_witness_stop(program, query, jnp.bool_(True))
+        complete = _repair_with_optional_witness_stop(program, query, jnp.bool_(False))
+        np.testing.assert_array_equal(first.grounding.feasible, expected.feasible)
+        np.testing.assert_array_equal(first.overflow, overflow)
+        np.testing.assert_array_equal(complete.grounding.identity_masks, expected.identity_masks)
+        np.testing.assert_array_equal(complete.grounding.feasible, expected.feasible)
+        np.testing.assert_array_equal(complete.overflow, overflow)
+        if scenario == "alternatives":
+            np.testing.assert_array_equal(first.grounding.feasible, (True, True, False, False))
+            assert int(jnp.count_nonzero(first.focus_masks[0])) == 1
+            assert int(jnp.count_nonzero(complete.focus_masks[0])) == 2
+            np.testing.assert_array_equal(first.focus_masks[1:], complete.focus_masks[1:])
+        else:
+            assert bool(first.overflow[0])
+            assert not bool(first.overflow[-1])
+            assert not bool(jnp.any(first.grounding.feasible))
+    finally:
+        # Restore the normal capacity specialization before another test starts.
+        jax.clear_caches()
+
+
+@jax.jit
+def _repair_empty_incoming_queries(program, queries):
+    """Compare empty incoming meanings with independent exact touch feasibility.
+
+    Args:
+        program: Original alternative routes with unused trailing storage.
+        queries: Early, later, impossible and disabled recipient restrictions.
+
+    Returns:
+        Incoming-query results and independent feasibility oracles for every row.
+    """
+    # Reserve the inactive final route as the empty unconditional meaning.
+    def repair(query):
+        """Check one empty incoming group against all retained alternatives.
+
+        Args:
+            query: Restricted recipient frame and original matching witness.
+
+        Returns:
+            Incoming support alongside exact independent touch feasibility.
+        """
+        # Both checks use the same original bank without adding any meaning.
+        game, variant = query.coordinates
+        bank = grouped_grounding.select_query_bank(program.state, game, variant)
+        frame = semantic_queries._query_frame(
+            bank, query.owner, query.domains, query.valid, query.capacities
+        )
+        literal = copy_grounding.GroundedDomains(
+            frame.domains, query.feasible[None, None, None],
+            query.matching[None, None, None],
+        )
+        retained = bank.route_identity_mask.shape[1] - 1
+        forced = jnp.arange(retained + 1) == retained
+        physical, unreachable = program.physical[game][None], program.unreachable[game][None]
+        incoming = prospective_groups._repair_incoming_queries(
+            bank, frame, literal, physical, unreachable, query.owner,
+            retained, forced, query.feasible, jnp.bool_(True),
+        )
+        expected = grouped_grounding.repair_query_frame(
+            bank, frame, literal, physical, unreachable, query.owner,
+            feasibility_only=True,
+        )
+        return incoming, expected
+
+    return jax.lax.map(repair, queries)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("scenario", ("alternatives", "overflow"))
+def test_empty_incoming_meanings_preserve_touch_feasibility(scenario, monkeypatch):
+    """Keep touch proof and complete-plan overflow when no meaning can be added.
+
+    Args:
+        scenario: Supported alternatives or a deliberately oversized group plan.
+        monkeypatch: Fixture selecting the complete traversal capacity.
+    """
+    # No incoming meaning may conceal a failed or incomplete retained-group proof.
+    if scenario == "overflow":
+        monkeypatch.setattr(group_choices, "MAX_COMBINATIONS", 1)
+    jax.clear_caches()
+    try:
+        program, queries, _ = _restricted_queries(scenario)
+        assert int(program.state.route_variant_bits[0, -1]) == 0
+        actual, expected = _repair_empty_incoming_queries(program, queries)
+        np.testing.assert_array_equal(actual[0], 0)
+        assert actual[1].shape == (4, 0)
+        np.testing.assert_array_equal(actual[2], expected[0])
+        np.testing.assert_array_equal(actual[3], expected[1])
+        assert not bool(actual[2][-1])
+        assert not bool(actual[3][-1])
+        if scenario == "alternatives":
+            np.testing.assert_array_equal(actual[2], (True, True, False, False))
+        else:
+            assert bool(actual[3][0])
+            assert not bool(actual[2][0])
+    finally:
+        # Do not leave the reduced capacity in compiled functions used later.
         jax.clear_caches()

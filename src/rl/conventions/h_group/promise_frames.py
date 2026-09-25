@@ -102,9 +102,13 @@ def _promise_capacity(
     )
     visible_cards = promised & outside[..., None]
     physical = physical_domains[:, None, None]
-    exact = physical[..., None] == hsm_types.IDENTITY_BITS
-    visible = jnp.sum(
-        visible_cards[..., None] & exact, axis=(3, 4), dtype=jnp.int8
+    # Contract card positions directly instead of expanding every frame by
+    # identity. At most 25 cards contribute, so signed-byte counts stay exact.
+    exact = (
+        physical_domains[..., None] == hsm_types.IDENTITY_BITS
+    ).astype(jnp.int8)
+    visible = jnp.einsum(
+        "bvmph,bphi->bvmi", visible_cards.astype(jnp.int8), exact
     )
 
     # A visible promise must agree with both its identity and the public board.

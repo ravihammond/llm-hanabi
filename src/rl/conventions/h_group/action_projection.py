@@ -33,6 +33,7 @@ from rl.conventions.h_group import play_semantics
 from rl.conventions.h_group import route_state
 
 from rl.conventions.h_group import early_game_semantics
+from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import recipient_grounding
 from rl.conventions.h_group import rule_hierarchy
 
@@ -43,10 +44,12 @@ class ClueContext(NamedTuple):
     Attributes:
         responses: Existing conditions settled by passing the actor's opportunity.
         good_touch: Good Touch facts calculated with those resolved connections.
+        clue_views: Repaired clue knowledge including settled conditional responses.
     """
 
     responses: conditional_finesse.ClueResponses
     good_touch: good_touch_semantics.GoodTouchContext
+    clue_views: hsm_types.SafeProjection | None = None
 
 
 def apply_clue_responses(views, responses):
@@ -83,9 +86,10 @@ def action_views(views, context, action_kind, action_width):
     Returns:
         Flattened views preserving original play and discard knowledge.
     """
-    # Only the two altered fields need selecting; assignment arrays stay shared.
+    # Every clue field comes from the same repaired bank and matching witnesses.
     base = _flatten_views(views, action_width)
-    clues = _flatten_views(apply_clue_responses(views, context.responses), action_width)
+    planned = _clue_boundary_views(views, context)
+    clues = _flatten_views(planned, action_width)
     is_clue = action_kind >= int(hsm_types.ActionKind.REVEAL_COLOR)
 
     def select(original, planned):
@@ -102,10 +106,24 @@ def action_views(views, context, action_kind, action_width):
         selector = is_clue.reshape(is_clue.shape + (1,) * (original.ndim - 1))
         return jnp.where(selector, planned, original)
 
-    return base.replace(
-        card_notes=jax.tree.map(select, base.card_notes, clues.card_notes),
-        gotten=select(base.gotten, clues.gotten),
-    )
+    # Mixed batches retain the original boundary for every non-clue action.
+    return jax.tree.map(select, base, clues)
+
+
+def _clue_boundary_views(views, context):
+    """Reuse the already settled clue boundary for every clue consumer.
+
+    Args:
+        views: Original boundary, used by callers without prepared clue views.
+        context: Shared responses and optional already-settled clue projection.
+
+    Returns:
+        Clue-only projection with conditional responses applied exactly once.
+    """
+    # Production context prepares this once; standalone callers share its fallback.
+    if context.clue_views is not None:
+        return context.clue_views
+    return apply_clue_responses(views, context.responses)
 
 
 def build_clue_pre(views, context, actions, legal_mask, actor_only):
@@ -122,13 +140,17 @@ def build_clue_pre(views, context, actions, legal_mask, actor_only):
         Action facts whose focus and views share the same clue consequences.
     """
     # Focus must see protected connections before choosing a newly touched card.
-    clue_views = apply_clue_responses(views, context.responses)
+    clue_views = _clue_boundary_views(views, context)
     pre = build_pre(clue_views, actions, legal_mask)
     pre = pre.replace(view=action_views(
         views, context, pre.action_kind, legal_mask.shape[1]
     ))
+    # Passing a response can remove clue variants without disabling ordinary plays.
+    active = jnp.broadcast_to(legal_mask[..., None], legal_mask.shape + (
+        views.variant_active.shape[1],
+    )).reshape(-1) & pre.view.variant_active
     giver = pre.view.outer_observer == pre.view.subject_player
-    return pre.replace(active=pre.active & (~jnp.asarray(actor_only) | giver))
+    return pre.replace(active=active & (~jnp.asarray(actor_only) | giver))
 
 
 def _empty_last_axis(value: jax.Array) -> jax.Array:
@@ -626,9 +648,66 @@ def action_grounding(
     return grounding.replace(**selected, program=views.grounding.program)
 
 
+def project_response_boundary(
+    state, prepared, *, all_outer=True,
+    variant_limit=hsm_types.MAX_OBSERVER_VARIANTS, query_cache=None,
+):
+    """Project original and prospective clue facts through one shared workspace.
+
+    Args:
+        state: Original convention bank before any response is interpreted.
+        prepared: Shared literal action preparation for this boundary.
+        all_outer: Whether every observer is enabled for this caller.
+        variant_limit: Number of stored observer rows to project.
+        query_cache: Reusable complete owner queries at this literal boundary.
+
+    Returns:
+        Latest exact cache and (original views, prospective views, action facts).
+    """
+    # Shape-only preparation lets both projections use the same compiled body.
+    project = functools.partial(
+        authority.project_prepared_actions_with_cache, prepared=prepared,
+        all_outer=all_outer, variant_limit=variant_limit,
+    )
+    shapes = jax.eval_shape(project, state, query_cache=query_cache)
+    empty_cache, (empty_views, _) = jax.tree.map(
+        lambda value: jnp.zeros(value.shape, value.dtype), shapes
+    )
+    cache = empty_cache if query_cache is None else query_cache
+
+    def advance(carry):
+        """Preserve original facts, then optionally project the passed response.
+
+        Args:
+            carry: Phase, current bank, cache, and the two projected boundaries.
+
+        Returns:
+            Completed original facts or a request for the prospective projection.
+        """
+        phase, bank, cache, original, _ = carry
+        cache, (views, _) = project(bank, query_cache=cache)
+        original = jax.tree.map(
+            lambda new, old: jnp.where(phase == 0, new, old), views, original
+        )
+        required = play_semantics.response_priority(views, views.subject_player[:, 0])
+        retained = finesse_resolution.passed_clue_state(bank, views, required)
+        changed = jnp.any(retained.route_variant_bits != bank.route_variant_bits)
+        changed |= jnp.any(retained.variant_outer != bank.variant_outer)
+        # Original obligations decide whether another projection is needed.
+        phase = jnp.where((phase == 0) & changed, jnp.int32(1), jnp.int32(2))
+        return phase, retained, cache, original, views
+
+    _, _, cache, original, planned = jax.lax.while_loop(
+        lambda carry: carry[0] < 2, advance,
+        (jnp.int32(0), state, cache, empty_views, empty_views),
+    )
+    return cache, (original, planned, prepared.actions)
+
+
 def boundary_context(
     views: hsm_types.SafeProjection,
     active: jax.Array | None = None,
+    *, clue_views=None,
 ) -> ClueContext:
     """Calculate resolved responses and Good Touch facts shared by all clues.
 
@@ -641,6 +720,8 @@ def boundary_context(
             V] and its retained subject and observer card assignments.
         active: Optional enabled context rows [B, V]. This overrides query
             activity without changing which observer alternatives remain live.
+        clue_views: Exact prospective projection after passing a response, or
+            None when the caller uses the original boundary for both purposes.
 
     Returns:
         Compact response masks on original boundary axes, and GoodTouchContext
@@ -648,20 +729,25 @@ def boundary_context(
     """
     # Resolve passable conditions before either focus or Good Touch reads gotten.
     required = play_semantics.response_priority(views, views.subject_player[:, 0])
+    planned = views if clue_views is None else clue_views
     responses = conditional_finesse.resolved_clue_responses(
-        views, required.required_finesse_card_ids
+        planned, required.required_finesse_card_ids
     )
-    boundary = flatten_boundary_views(apply_clue_responses(views, responses))
+    planned = apply_clue_responses(planned, responses)
+    boundary = flatten_boundary_views(planned)
     pre = _boundary_pre(boundary, views.subject_player.reshape(-1))
     # Refined selected queries can be disabled without deleting observer alternatives.
     if active is not None:
-        pre = pre.replace(active=active.reshape(-1))
+        pre = pre.replace(active=active.reshape(-1) & pre.active)
     good_touch = good_touch_semantics.good_touch_context(
         boundary, pre, variant_count=views.variant_active.shape[1]
     )
     # Carry hand-sized pending masks instead of copying the full condition bank.
     pending = responses.unresolved_masks.reshape(boundary.hand_card_ids.shape)
-    return ClueContext(responses, good_touch.replace(unresolved_response_masks=pending))
+    return ClueContext(
+        responses, good_touch.replace(unresolved_response_masks=pending),
+        without_report_details(planned),
+    )
 
 
 def expand_action_context(
@@ -749,10 +835,11 @@ def prepare_action_clues(
     # Keep unchanged boundary facts separate from the action's fresh proof.
     shape = legal_mask.shape + (views.variant_active.shape[1],)
     pre = build_clue_pre(views, context, actions, legal_mask, actor_only)
+    clue_views = _clue_boundary_views(views, context)
     context = expand_action_context(
         context.good_touch, views.variant_active.shape, legal_mask.shape[1]
     )
-    grounding = action_grounding(views, pre, legal_mask.shape)
+    grounding = action_grounding(clue_views, pre, legal_mask.shape)
     recipient, masks, overflow = recipient_grounding.prepare_literal_recipient(
         pre, grounding
     )
@@ -765,7 +852,7 @@ def prepare_action_clues(
         early_game_semantics.minimum_clue_value(pre, analysis), pre, shape
     )
     analysis, projection = condition_action_clues(
-        views,
+        clue_views,
         pre,
         analysis,
         legal_mask.shape,

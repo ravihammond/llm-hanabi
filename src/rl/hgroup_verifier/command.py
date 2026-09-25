@@ -1,18 +1,14 @@
 """Replay approved H-Group prefixes without changing their expectations."""
 
 import argparse
-from collections import Counter
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 import io
 import json
 from pathlib import Path
 import sys
-import traceback
 from typing import Any, TextIO
 from rl.hgroup_verifier import APPROVED_DIRECTORY, report as hgroup_report
-from rl.hgroup_verifier.source import JsonSource
-from rl.hgroup_verifier.verbose import print_verbose
 
 from rl.hgroup_verifier.comparison import (
     MISSING,
@@ -32,7 +28,6 @@ class Diagnostic:
     observer: int | None = None
     context: dict | None = None
     selected_action: int | None = None
-    selected_result: object = None
 
 
 @dataclass
@@ -42,10 +37,7 @@ class GameResult:
     name: str
     differences: list[Diagnostic] = field(default_factory=list)
     error: str | None = None
-    error_detail: str | None = None
     game: dict = field(default_factory=dict)
-    source: JsonSource | None = None
-    actual_header: dict = field(default_factory=dict)
     current_boundaries: dict = field(default_factory=dict)
     completed: int | None = None
     attempted_action: int | None = None
@@ -65,14 +57,14 @@ def _invalid_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
-def _read_game(path: Path) -> tuple[dict, str]:
+def _read_game(path: Path) -> dict:
     """Read literal expectations and validate only the inputs needed for replay.
 
     Args:
         path: Approved file opened strictly for reading.
 
     Returns:
-        The original decoded document and its unchanged source text.
+        The original decoded document with validated replay coordinates.
 
     Raises:
         ValueError: JSON or the required replay coordinates are malformed.
@@ -95,7 +87,7 @@ def _read_game(path: Path) -> tuple[dict, str]:
         raise ValueError("actions must be an ordered list of integer action IDs")
     if type(game.get("boundaries")) is not list:
         raise ValueError("boundaries must be a list of approved decision records")
-    return game, text
+    return game
 
 
 def _new_runtime(num_players: int, game_seed: int) -> Any:
@@ -144,7 +136,7 @@ def _record_differences(
         actual: Freshly generated value.
         path: Semantic field path within the approved document.
         boundary: Completed action count when comparing a decision record.
-        context: Actual boundary record for observer and verbose diagnostics.
+        context: Actual boundary record for observer and card diagnostics.
         selected_action: Canonical action ID when comparing a selected-step result.
     """
     # Store complete values; terminal formatting cannot change their interpretation.
@@ -158,7 +150,6 @@ def _record_differences(
             observer,
             context,
             selected_action,
-            actual if selected_action is not None else None,
         )
         for mismatch in compare_value(expected, actual, path)
     )
@@ -204,7 +195,7 @@ def _selected_path(boundary: Any, number: int, action_id: int) -> str:
             if isinstance(action, dict) and type(action.get("action_id")) is int:
                 if action["action_id"] == action_id:
                     return f"{parent}[{index}]"
-    # No approved record exists: the source link must explicitly identify its parent.
+    # No approved record exists, so retain the actual parent comparison path.
     return parent
 
 
@@ -228,7 +219,6 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         **game_identity(runtime),
         "actions": list(game["actions"]),
     }
-    result.actual_header = actual_header
     expected_header = {key: value for key, value in game.items() if key != "boundaries"}
     _record_differences(result, expected_header, actual_header, "")
     approved = game["boundaries"]
@@ -267,13 +257,12 @@ def _replay_game(game: dict, runtime: Any, result: GameResult) -> None:
         )
 
 
-def _verify_game(path: Path, runtimes: dict[int, Any], verbose: bool) -> GameResult:
+def _verify_game(path: Path, runtimes: dict[int, Any]) -> GameResult:
     """Verify one game without allowing its failure to stop the remaining corpus.
 
     Args:
         path: Approved game file.
         runtimes: One reusable runtime per player count for the entire suite.
-        verbose: Whether to retain a traceback for an operational failure.
 
     Returns:
         All completed comparisons and any later operational failure.
@@ -282,9 +271,8 @@ def _verify_game(path: Path, runtimes: dict[int, Any], verbose: bool) -> GameRes
     runtime = None
     try:
         # Only seed and topology configure actual generation; reset every new case.
-        game, source = _read_game(path)
+        game = _read_game(path)
         result.game = game
-        result.source = JsonSource(path, source) if verbose else None
         players, seed = game["num_players"], game["game_seed"]
         if players in runtimes:
             runtime = runtimes[players]
@@ -300,16 +288,14 @@ def _verify_game(path: Path, runtimes: dict[int, Any], verbose: bool) -> GameRes
             f" at boundary {result.completed}" if result.completed is not None else ""
         )
         result.error = f"{type(error).__name__}{location}: {error}"
-        result.error_detail = traceback.format_exc() if verbose else None
     return result
 
 
-def _print_error(result: GameResult, verbose: bool, stream: TextIO) -> None:
+def _print_error(result: GameResult, stream: TextIO) -> None:
     """Explain incomplete replay separately from convention classifications.
 
     Args:
         result: Verification result containing recorded and current replay evidence.
-        verbose: Whether detailed replay errors are requested.
         stream: Destination receiving the formatted report.
     """
 
@@ -333,15 +319,6 @@ def _print_error(result: GameResult, verbose: bool, stream: TextIO) -> None:
         print(f"{label}: {name} — {action}", file=stream)
     boundary = result.completed if result.completed is not None else "unavailable"
     print(f"Last completed boundary: {boundary}\n{result.error}", file=stream)
-    if verbose:
-        print(result.error_detail, file=stream)
-        if result.completed is not None and not any(
-            item.boundary == result.completed for item in result.differences
-        ):
-            from rl.hgroup_verifier.verbose import history, reproduction
-
-            history(result, result.completed, stream)
-            reproduction(result, result.completed, stream)
 
 
 def _color(text: str, code: str, stream: TextIO) -> str:
@@ -372,12 +349,11 @@ def _difference_count(count: int) -> str:
     return f"{count} difference{'s' if count != 1 else ''}"
 
 
-def _print_game(result: GameResult, verbose: bool, stream: TextIO) -> bool:
+def _print_game(result: GameResult, stream: TextIO) -> bool:
     """Report one completed game and whether it failed verification.
 
     Args:
         result: Differences and operational error for this game.
-        verbose: Whether to include source assertions, profiler context, and tracebacks.
         stream: Destination for the professional, concise result display.
 
     Returns:
@@ -386,68 +362,51 @@ def _print_game(result: GameResult, verbose: bool, stream: TextIO) -> bool:
     # Keep all differences visible; operational failures remain distinct from counts.
     failed = bool(result.differences or result.error)
     status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
-    count = len(result.differences)
-    suffix = f" — {_difference_count(count)}" if failed else ""
-    print(f"{status}  {result.name}{suffix}", file=stream)
-    if not verbose:
-        hgroup_report.print_compact(result, stream)
-    if verbose:
-        print_verbose(result, stream)
+    seed = result.game.get("game_seed", "unavailable")
+    players = result.game.get("num_players", "unavailable")
+    print("─" * 80, file=stream)
+    print(
+        f"{status} · seed {seed} · {players} players · "
+        f"{_difference_count(len(result.differences))}",
+        file=stream,
+    )
+    print(result.name, file=stream)
+    hgroup_report.print_compact(result, stream)
     if result.error:
-        _print_error(result, verbose, stream)
+        _print_error(result, stream)
+    if not result.differences:
+        print(file=stream)
     return failed
 
 
-def _print_summary(total, failed, differences, categories, errors, verbose, stream):
-    """Show exact suite totals in the requested compact or assertion-runner layout.
+def _print_summary(total, failed, differences, errors, stream):
+    """Show complete suite totals on one concise line.
 
     Args:
         total: Total number of approved games examined.
         failed: Number of games that failed verification.
-        differences: Total number of exact value differences.
-        categories: Counts indexed by exact difference category.
+        differences: Total number of exact field mismatches.
         errors: Number of replay errors.
-        verbose: Whether detailed replay errors are requested.
         stream: Destination receiving the formatted report.
     """
-
-    # Preserve the suite totals while selecting the requested report layout.
+    # Keep comparison failure counts distinct from operational replay errors.
     status = _color("FAIL" if failed else "PASS", "31" if failed else "32", stream)
-    counts = " · ".join(
-        f"{categories[name]} {name.lower()}"
-        for name in ("ADDED", "REMOVED", "CHANGED", "TYPE")
+    print(
+        f"{status}  {total - failed} games passed · {failed} failed · "
+        f"{_difference_count(differences)} · {errors} replay errors",
+        file=stream,
     )
-    print(hgroup_report.SEPARATOR, file=stream)
-    if verbose:
-        outcome = "Verification failed" if failed else "Verification passed"
-        print(f"{status}  {outcome}\n", file=stream)
-        print(
-            f"Games          {total} total · {total - failed} passed · {failed} failed",
-            file=stream,
-        )
-        print(f"Differences    {differences} total · {counts}", file=stream)
-        print(
-            f"Replay errors  {errors}\nExit code      {int(bool(failed))}", file=stream
-        )
-    else:
-        print(
-            f"{status}  {total - failed} passed · {failed} failed · {_difference_count(differences)} · {errors} replay errors",
-            file=stream,
-        )
-        print(f"      {counts}", file=stream)
 
 
 def run_suite(
     directory: Path,
     *,
-    verbose: bool = False,
     stream: TextIO | None = None,
 ) -> int:
     """Verify each approved game while retaining compiled runtime operations.
 
     Args:
         directory: Directory containing the approved game JSON files.
-        verbose: Whether to include surrounding values and replay error details.
         stream: Terminal or redirected destination for concise diagnostics.
 
     Returns:
@@ -460,17 +419,14 @@ def run_suite(
         print("0 approved games — no reviewed coverage yet", file=stream)
         return 0
     runtimes = {}
-    print("H-Group verification\n" + hgroup_report.SEPARATOR, file=stream)
     failed = mismatches = 0
-    categories = Counter()
     errors = 0
     for path in games:
-        result = _verify_game(path, runtimes, verbose)
-        failed += _print_game(result, verbose, stream)
+        result = _verify_game(path, runtimes)
+        failed += _print_game(result, stream)
         mismatches += len(result.differences)
-        categories.update(item.mismatch.category for item in result.differences)
         errors += bool(result.error)
-    _print_summary(len(games), failed, mismatches, categories, errors, verbose, stream)
+    _print_summary(len(games), failed, mismatches, errors, stream)
     return int(bool(failed))
 
 
@@ -485,9 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     """
     # Verification deliberately has no output-file, update, or approval option.
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verbose", action="store_true")
-    args = parser.parse_args(argv)
-    return run_suite(GAMES_DIRECTORY, verbose=args.verbose)
+    parser.parse_args(argv)
+    return run_suite(GAMES_DIRECTORY)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ import jax
 import jax.numpy as jnp
 
 from rl.conventions.h_group import action_projection
-from rl.conventions.h_group import authority as authority_lib
 from rl.conventions.h_group import clue_promises
 from rl.conventions.h_group import discard_semantics
 from rl.conventions.h_group import early_game_semantics
@@ -62,16 +61,15 @@ def prepare_boundary(state, prepared, legal, initial, query_cache=None):
         Full views and the context computed for exactly these restrictions.
     """
     # Original and refined requests use this same complete projection callsite.
-    query_cache, (views, _) = authority_lib.project_prepared_actions_with_cache(
-        state, prepared, all_outer=True, prepared_promises=None,
-        query_cache=query_cache,
+    query_cache, (views, clue_views, _) = action_projection.project_response_boundary(
+        state, prepared, query_cache=query_cache,
     )
     # Context needs the actor's boundary facts, independently of the selected target.
     context = action_projection.boundary_context(
-        views, active=views.variant_active & (initial | legal[:, None])
+        views, active=views.variant_active & (initial | legal[:, None]),
+        clue_views=clue_views,
     )
-    # Selected actions consume Trash notes, while only profiler reports read the
-    # underlying comparisons. Action queries retain their conclusions only.
+    # Preserve original response evidence independently of the prospective clue.
     views = action_projection.without_report_details(views)
     return BoundaryFacts(views, context, query_cache)
 

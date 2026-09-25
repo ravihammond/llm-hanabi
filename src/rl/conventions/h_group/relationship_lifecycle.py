@@ -334,48 +334,6 @@ def _advance_stored_routes(
     return route_store.clear_route_rows(changed, ended)
 
 
-def _effective_candidate_cards(
-    state: hsm_types.HSMState, effective_indices: jax.Array
-) -> jax.Array:
-    """Read the current Route card for each observer interpretation.
-
-    Take the candidate list at each Route's current required step and select the
-    index chosen in each observer view. Use the focus card instead when the
-    Route has no required steps left.
-
-    Args:
-        state: Batched state containing candidate lists, cursors, and focuses.
-        effective_indices: Candidate indices shaped [B, V, R], clipped to the
-            candidate axis before gathering.
-
-    Returns:
-        Stable Card IDs shaped [B, V, R]. Pending Routes use the effective
-        candidate of their current stage; completed Routes use the focus.
-        Route membership and feasibility are not masked here.
-    """
-    # Read each interpretation's supported current card by stable ID.
-    cursor = jnp.clip(
-        state.route_cursor.astype(jnp.int32),
-        0,
-        hsm_types.MAX_PREREQUISITES - 1,
-    )
-    candidates = jnp.take_along_axis(
-        state.route_candidate_card_ids, cursor[..., None, None], axis=2, mode="clip"
-    )[..., 0, :]
-    candidates = jnp.broadcast_to(
-        candidates[:, None], effective_indices.shape + (candidates.shape[2],)
-    )
-    selected = jnp.take_along_axis(
-        candidates,
-        jnp.clip(effective_indices, 0, candidates.shape[3] - 1)[..., None],
-        axis=3, mode="clip",
-    )[..., 0]
-    pending = state.route_cursor < state.route_prerequisite_count
-    return jnp.where(
-        pending[:, None], selected, state.route_focus_card_id[:, None]
-    )
-
-
 def _variant_route_events(
     state: hsm_types.HSMState,
     routes: route_state.CurrentRoutes,
@@ -411,7 +369,7 @@ def _variant_route_events(
     selected = (
         action_kind[:, None, None] == int(hsm_types.ActionKind.PLAY)
     ) & (
-        _effective_candidate_cards(state, effective_indices)
+        route_state.effective_candidate_cards(state, effective_indices)
         == card_id[:, None, None]
     )
     safe_identity = jnp.clip(

@@ -645,15 +645,30 @@ def _reduce_observer_variants(
     members = active[:, :, None] & active[:, None, :] & same_outer
     overlap = _observer_variant_overlap(view, variant_count)
 
-    visible = own_receiver[:, :, None] | overlap.reshape(
-        overlap.shape + trailing
+    def reduce_destination(destination):
+        """Combine source variants for one destination's visible hand facts.
+
+        Args:
+            destination: Variant index whose combined facts are requested.
+
+        Returns:
+            Reduced facts for this destination across each game/action group.
+        """
+        # Keep the same visibility rule while materializing only a few rows.
+        visible = own_receiver[:, destination, None] | overlap[
+            :, destination
+        ].reshape(outer.shape + trailing)
+        mask = members[:, destination].reshape(outer.shape + trailing) & visible
+        return reduction(
+            jnp.where(mask, grouped, jnp.asarray(empty, values.dtype)), axis=1
+        )
+
+    # Four destinations share a vectorized pass without a full pairwise payload.
+    result = jax.lax.map(
+        reduce_destination, jnp.arange(variant_count),
+        batch_size=min(4, variant_count),
     )
-    mask = members.reshape(members.shape + trailing) & visible
-    result = reduction(
-        jnp.where(mask, grouped[:, None], jnp.asarray(empty, values.dtype)),
-        axis=2,
-    )
-    return result.reshape(values.shape)
+    return jnp.moveaxis(result, 0, 1).reshape(values.shape)
 
 
 def agreed_actor_proof_masks(view, pre, context, masks):

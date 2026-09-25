@@ -50,7 +50,7 @@ def test_replay_failure_preserves_earlier_mismatches_and_continues(
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
     assert failed.stem in text and healthy.stem in text
-    assert "grounded" in text and "Y2" in text and "R1" in text
+    assert "Grounded" in text and "Y2" in text and "R1" in text
     assert "99" in text and "illegal" in text.lower()
     assert "PASS" in text.upper()
     assert calls == [(2, 0)]
@@ -88,15 +88,15 @@ def test_invalid_expectations_fail_without_skipping_the_next_game(
     output = io.StringIO()
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
-    assert f"FAIL  {failed.name}" in text
-    assert f"PASS  {healthy.name}" in text
-    assert "1 passed" in text and "1 failed" in text
+    assert f"\n{failed.name}\n" in text
+    if problem == "malformed":
+        assert "FAIL · seed unavailable · unavailable players · 0 differences" in text
+    assert f"PASS · seed 1 · 2 players · 0 differences\n{healthy.name}" in text
+    assert "1 games passed" in text and "1 failed" in text
     assert failed.read_bytes() == before
 
 
-def test_verbose_replay_error_explains_failure_and_continues(
-    tmp_path, monkeypatch
-) -> None:
+def test_replay_error_explains_failure_and_continues(tmp_path, monkeypatch) -> None:
     """Include useful failure details while a later game still succeeds.
 
     Args:
@@ -111,13 +111,15 @@ def test_verbose_replay_error_explains_failure_and_continues(
     healthy = cases.write_game(tmp_path, seed=1)
 
     output = io.StringIO()
-    assert verify.run_suite(tmp_path, verbose=True, stream=output) == 1
+    assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
     assert failed.name in text
     assert "RuntimeError" in text and "synthetic engine failure" in text
     assert "boundary 0" in text
-    assert "Traceback" in text
-    assert f"PASS  {healthy.name}" in text
+    assert "Traceback" not in text
+    assert "Attempted: Alice — Unavailable action (98)" in text
+    assert "Last completed boundary: 0" in text
+    assert f"PASS · seed 1 · 2 players · 0 differences\n{healthy.name}" in text
 
 
 def test_trajectories_share_a_runtime_without_creating_or_changing_files(
@@ -142,8 +144,9 @@ def test_trajectories_share_a_runtime_without_creating_or_changing_files(
     output = io.StringIO()
     assert verify.run_suite(tmp_path, stream=output) == 0
     text = output.getvalue()
-    assert f"PASS  {first.name}" in text and f"PASS  {second.name}" in text
-    assert "2 passed" in text and "0 differences" in text
+    assert f"0 differences\n{first.name}" in text
+    assert f"0 differences\n{second.name}" in text
+    assert "2 games passed" in text and "0 differences" in text
     assert calls == [(2, 0)]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
@@ -172,7 +175,7 @@ def test_semantic_mismatches_continue_through_later_boundaries_and_games(
     output = io.StringIO()
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
-    assert "Boundary 0" in text and "Boundary 2" in text
-    assert "grounded" in text and "meanings.play" in text
-    assert f"PASS  {healthy.name}" in text
-    assert "1 passed · 1 failed · 2 differences" in text
+    assert "Turn 1 (boundary 0)" in text and "Turn 3 (boundary 2)" in text
+    assert "Grounded" in text and "Play meaning" in text
+    assert f"PASS · seed 1 · 2 players · 0 differences\n{healthy.name}" in text
+    assert "1 games passed · 1 failed · 2 differences" in text

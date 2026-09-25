@@ -25,6 +25,7 @@ from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import mask_reductions
 from rl.conventions.h_group import prospective_groups
 from rl.conventions.h_group import recipient_grounding
+from rl.conventions.h_group import semantic_queries
 
 MAX_SEMANTIC_GROUPS = clue_meaning_groups.MAX_SEMANTIC_GROUPS
 
@@ -253,6 +254,13 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
         Supported unconditional identities and independent touch feasibility.
     """
 
+    # Conditional clues replace both baseline answers; keep their exact input
+    # witness intact in the caller and disable only this unused ordinary work.
+    applies = pre.active & (pre.action_kind >= 2) & (pre.target_player >= 0)
+    recipient = recipient._replace(feasible=semantic_queries.ordinary_query_feasibility(
+        grounding, applies, recipient.feasible
+    ))
+
     def repair():
         """Repair the unconditional union and the independent useful touches.
 
@@ -285,7 +293,9 @@ def _ordinary_meaning_support(pre, grounding, recipient, touches, unconditional)
 
     # With no added obligation, even positive minima retain the proven feasibility.
     # Actual touches decide this guard; retained trust can outlive action activity.
-    changed = jnp.any(unconditional != 0) | jnp.any(touches != 0)
+    changed = jnp.any(recipient.feasible & (unconditional != 0)) | jnp.any(
+        recipient.feasible[:, None] & (touches != 0)
+    )
     return jax.lax.cond(
         changed, repair, lambda: (jnp.zeros_like(unconditional), recipient.feasible)
     )

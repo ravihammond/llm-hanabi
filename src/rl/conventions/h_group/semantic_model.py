@@ -726,13 +726,13 @@ def _classify_action_matrix(
         prepared_boundary = authority_lib.prepare_action_boundary(
             state, authority_state, action_ids, topology
         )
-    views, actions = authority_lib.project_prepared_actions(
-        state,
-        prepared_boundary,
-        all_outer=all_outer,
+    _, (views, clue_views, actions) = action_projection.project_response_boundary(
+        state, prepared_boundary, all_outer=all_outer,
         variant_limit=variant_limit,
     )
-    context = _boundary_facts(views, action_projection.boundary_context(views))
+    context = _boundary_facts(views, action_projection.boundary_context(
+        views, clue_views=clue_views,
+    ))
     # A failed boundary proof cannot authorize any action from partial support.
     overflow = context.clue_context.good_touch.capacity_overflow
     views = views.replace(capacity_overflow=(

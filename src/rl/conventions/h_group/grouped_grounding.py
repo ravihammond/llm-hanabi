@@ -110,7 +110,7 @@ def prepare_query_bank(state, game, variant):
 def repair_query_frame(
     bank, frame, literal, physical, unreachable, owner, *,
     omitted_card_id=None, forced_routes=None, project_duplicate_trash=False,
-    feasibility_only=False,
+    feasibility_only=False, supporting_routes=None, stop_after_first=False,
 ):
     """Repair one canonical scalar query through the shared matching boundary.
 
@@ -126,10 +126,15 @@ def repair_query_frame(
         forced_routes: Optional full-width mask separating incoming alternatives.
         project_duplicate_trash: Static request for additional useful support.
         feasibility_only: Static request for existence instead of support unions.
+        supporting_routes: Optional prescriptions of the observed response. A
+            complete choice must contain at least one of these prescriptions.
+        stop_after_first: Dynamic existence-only request using the ordinary result
+            shape. True returns the first witness, not exhaustive support masks.
 
     Returns:
         GroupedSupport by default, or (feasible, overflow) Boolean scalars when
-        feasibility_only is true. Both modes check the complete plan's capacity.
+        feasibility_only is true. Response queries return (GroupedSupport,
+        first_witness_groups). Every mode checks the complete plan's capacity.
     """
     # Normalize metadata and discard unused witness fields before specializing.
     target = jnp.int32(-2) if omitted_card_id is None else jnp.asarray(
@@ -149,6 +154,8 @@ def repair_query_frame(
         bank, geometry, witness, physical, unreachable, jnp.asarray(owner, jnp.int32),
         target, forced, project_duplicate_trash=project_duplicate_trash,
         feasibility_only=feasibility_only,
+        supporting_routes=supporting_routes,
+        stop_after_first=stop_after_first,
     )
     # Support callers retain every published witness; existence needs no union.
     return result if feasibility_only else jax.lax.optimization_barrier(result)
@@ -376,12 +383,88 @@ def _union_choice(accumulated, repaired, focus, candidates, useful):
     )
 
 
+def _union_response(accumulated, repaired, focus, candidates, selected, supports, keys):
+    """Remember which first responding group can explain a complete choice.
+
+    Args:
+        accumulated: Ordinary support and feasible first-witness group flags.
+        repaired: Complete matching result after applying the response filter.
+        focus: Supported focus identities for this complete choice.
+        candidates: Supported original candidate positions for this choice.
+        selected: Route alternatives chosen together.
+        supports: Original prescriptions of the successful response.
+        keys: Original clue-group keys for each route.
+
+    Returns:
+        Unioned support and feasible first-witness groups on original route rows.
+    """
+    # Ordering the witnesses partitions the event without a Cartesian expansion.
+    normal, witnesses = accumulated
+    first = jnp.min(jnp.where(selected & supports, keys, jnp.iinfo(jnp.int32).max))
+    feasible = repaired.feasible[0, 0, 0]
+    witnesses |= supports & (keys == first) & feasible
+    return _union_choice(normal, repaired, focus, candidates, None), witnesses
+
+
+def _repair_combination(
+    index, accumulated, *, state, grid, literal, physical, unreachable, owner,
+    omitted_card_id, project_duplicate_trash, feasibility_only, supporting_routes,
+    plan,
+):
+    """Compile one complete explanation and add only its compatible support.
+
+    Args:
+        index: Complete combination number in the bounded traversal.
+        accumulated: Support from previously repaired combinations.
+        state: Original one-observer constraint bank.
+        grid: Original singleton matching geometry.
+        literal: Original support and matching witness.
+        physical: Exact hand identities outside the hidden frame.
+        unreachable: Publicly unusable identity masks.
+        owner: Absolute modeled-owner seat.
+        omitted_card_id: Optional target exempt from its own promises.
+        project_duplicate_trash: Whether additional useful support is needed.
+        feasibility_only: Whether one complete witness suffices.
+        supporting_routes: Optional prescriptions explaining a public response.
+        plan: Prepared complete group and candidate choices.
+
+    Returns:
+        Accumulated ordinary or response support, or this choice's feasibility.
+    """
+    # All groups share one matching, including every remaining supplier.
+    selected, local = group_choices.decode_choice(state, plan, index)
+    repaired, useful = _repair_choice(
+        state, grid, literal, physical, unreachable, owner, selected, local,
+        omitted_card_id, project_duplicate_trash and not feasibility_only,
+    )
+    if supporting_routes is not None:
+        explains = jnp.any(selected & supporting_routes)
+        repaired = repaired._replace(
+            identity_masks=jnp.where(explains, repaired.identity_masks, 0),
+            feasible=repaired.feasible & explains,
+        )
+    if feasibility_only:
+        return repaired.feasible[0, 0, 0]
+
+    # Response evidence keeps its group correlation as well as route marginals.
+    focus, candidates = _route_support(
+        state, plan.frame_cards, repaired.identity_masks[0, 0, 0], physical[0], selected,
+    )
+    if supporting_routes is not None:
+        return _union_response(
+            accumulated, repaired, focus, candidates, selected,
+            supporting_routes, plan.keys,
+        )
+    return _union_choice(accumulated, repaired, focus, candidates, useful)
+
+
 @functools.partial(
     jax.jit, static_argnames=("project_duplicate_trash", "feasibility_only")
 )
 def _repair_frame(
     state, grid, literal, physical, unreachable, owner, omitted_card_id,
     forced_choices, *, project_duplicate_trash, feasibility_only=False,
+    supporting_routes=None, stop_after_first=False,
 ):
     """Stream complete conditional combinations through the existing matcher.
 
@@ -397,10 +480,15 @@ def _repair_frame(
             complete alternatives even without an established Play stage.
         project_duplicate_trash: Static additional-useful-support specialization.
         feasibility_only: Static request to stop at the first feasible choice.
+        supporting_routes: Optional response prescriptions requiring a witness
+            in each retained complete explanation.
+        stop_after_first: Dynamic request for a first witness in the ordinary
+            support shape; only feasibility and overflow are complete in this mode.
 
     Returns:
-        GroupedSupport, or Boolean (feasible, overflow) for existence queries.
-        Traversal overflow clears support and feasibility in either mode.
+        GroupedSupport, Boolean (feasible, overflow) for existence queries, or
+        (GroupedSupport, first_witness_groups) for response queries. Traversal
+        overflow clears support and feasibility in every mode.
     """
     # Use original literal support to avoid inheriting a rejected alternative's
     # restrictions before this frame has selected its own complete explanation.
@@ -414,30 +502,13 @@ def _repair_frame(
     )
     overflow = plan.overflow & literal.feasible[0, 0, 0]
 
-    def repair(index, accumulated):
-        """Compile and accumulate the next complete group combination.
-
-        Args:
-            index: Complete combination number within the bounded traversal.
-            accumulated: Support from previously repaired combinations.
-
-        Returns:
-            Exact accumulated support, or the current choice's feasibility.
-        """
-        # Each matching sees all groups together, including their useful copies.
-        selected, local = group_choices.decode_choice(state, plan, index)
-
-        repaired, useful = _repair_choice(
-            state, grid, literal, physical, unreachable, owner, selected, local,
-            omitted_card_id, project_duplicate_trash and not feasibility_only,
-        )
-        if feasibility_only:
-            return repaired.feasible[0, 0, 0]
-        focus, candidates = _route_support(
-            state, frame_cards, repaired.identity_masks[0, 0, 0],
-            physical[0], selected,
-        )
-        return _union_choice(accumulated, repaired, focus, candidates, useful)
+    repair = functools.partial(
+        _repair_combination, state=state, grid=grid, literal=literal,
+        physical=physical, unreachable=unreachable, owner=owner,
+        omitted_card_id=omitted_card_id, project_duplicate_trash=project_duplicate_trash,
+        feasibility_only=feasibility_only, supporting_routes=supporting_routes,
+        plan=plan,
+    )
 
     enabled = literal.feasible[0, 0, 0] & ~plan.overflow
     count = jnp.where(enabled, plan.count, 0)
@@ -452,9 +523,55 @@ def _repair_frame(
     empty = _empty_support(literal, state, project_duplicate_trash)._replace(
         overflow=overflow
     )
-    return jax.lax.fori_loop(
-        0, count, repair, empty
+    if supporting_routes is not None:
+        empty = (empty, jnp.zeros_like(supporting_routes))
+    return _collect_support(
+        repair, empty, count, stop_after_first, supporting_routes is not None
     )
+
+
+def _collect_support(repair, empty, count, stop_after_first, response_query):
+    """Share one traversal body between existence and exhaustive support requests.
+
+    Args:
+        repair: Existing complete-choice compiler and matching callback.
+        empty: Empty ordinary or response support, including capacity status.
+        count: Complete plan size, already zeroed for disabled or oversized plans.
+        stop_after_first: Whether this query needs only one complete witness.
+        response_query: Static indication that support also carries response groups.
+
+    Returns:
+        Exhaustive support, or first-witness support for an existence-only request.
+    """
+    # Capacity has already been checked for the entire plan before this loop.
+    def pending(carry):
+        """Continue until support is complete or an existence witness is found.
+
+        Args:
+            carry: Next choice index and accumulated matching support.
+
+        Returns:
+            Whether another complete choice must be visited.
+        """
+        # Only callers explicitly asking for existence may stop on success.
+        index, support = carry
+        ordinary = support[0] if response_query else support
+        return (index < count) & ~(stop_after_first & ordinary.grounding.feasible)
+
+    def advance(carry):
+        """Accumulate the next complete choice using the unchanged shared matcher.
+
+        Args:
+            carry: Next choice index and accumulated matching support.
+
+        Returns:
+            Following choice index and support including this choice.
+        """
+        # Preserve the original traversal order and representative matching seed.
+        index, support = carry
+        return index + 1, repair(index, support)
+
+    return jax.lax.while_loop(pending, advance, (jnp.int32(0), empty))[1]
 
 
 def _ordinary_owner_support(bank, geometry, original, physical):

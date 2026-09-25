@@ -69,6 +69,47 @@ class MatchingQuery(NamedTuple):
     matching: jax.Array
 
 
+def conditional_query_mask(program, coordinates):
+    """Identify original query rows that require complete retained group repair.
+
+    Args:
+        program: Shared retained constraint bank, or None for ordinary matching.
+        coordinates: Original game and observer indices shaped [..., 2].
+
+    Returns:
+        Conditional-group flags with the query coordinates' leading shape.
+    """
+    # All query consumers use the same original memberships and dependency rule.
+    if program is None:
+        return jnp.zeros(coordinates.shape[:-1], jnp.bool_)
+    state = program.state
+    memberships = observer_state.variant_membership(
+        state.route_variant_bits, state.variant_outer.shape[1]
+    )
+    conditional = jnp.any(
+        group_choices.conditional_membership(state, memberships), axis=-1
+    )
+    return conditional[coordinates[..., 0], coordinates[..., 1]]
+
+
+def ordinary_query_feasibility(grounding, applies, feasible):
+    """Skip an ordinary baseline only where exact group repair replaces it.
+
+    Args:
+        grounding: Original shared program and query coordinates.
+        applies: Rows whose consumer replaces the entire ordinary baseline.
+        feasible: Original baseline feasibility, before any work is skipped.
+
+    Returns:
+        Feasibility enabling only baseline results that their consumer will use.
+    """
+    # The original query and its witness remain untouched for complete repair.
+    if grounding.program is None:
+        return feasible
+    conditional = conditional_query_mask(grounding.program, grounding.query_coordinates)
+    return feasible & ~(applies & conditional)
+
+
 def _repair_query(program, query, *, feasibility_only=False):
     """Repair one restricted frame through every retained explanation.
 
@@ -124,12 +165,7 @@ def repair_queries(program, query, baseline, *, feasibility_only=False):
     ordinary = jax.tree.map(
         lambda value: value.reshape((size,) + value.shape[len(shape):]), ordinary
     )
-    memberships = observer_state.variant_membership(
-        program.state.route_variant_bits, program.state.variant_outer.shape[1]
-    )
-    conditional = jnp.any(
-        group_choices.conditional_membership(program.state, memberships), axis=-1
-    )
+    required = conditional_query_mask(program, flattened.coordinates) & flattened.feasible
 
     def repair(row):
         """Visit an enabled original frame without expanding its Route bank.
@@ -142,16 +178,15 @@ def repair_queries(program, query, baseline, *, feasibility_only=False):
         """
         # Native membership flags are shared across all action/query dimensions.
         selected = jax.tree.map(lambda value: value[row], flattened)
-        game, variant = selected.coordinates
         unchanged = jax.tree.map(lambda value: value[row], ordinary)
         return jax.lax.cond(
-            conditional[game, variant] & selected.feasible,
+            required[row],
             lambda: _repair_query(program, selected, feasibility_only=feasibility_only),
             lambda: (unchanged, jnp.asarray(False)),
         )
 
     repaired = jax.lax.cond(
-        jnp.any(conditional),
+        jnp.any(required),
         lambda: jax.lax.map(repair, jnp.arange(size)),
         lambda: (ordinary, jnp.zeros((size,), dtype=jnp.bool_)),
     )

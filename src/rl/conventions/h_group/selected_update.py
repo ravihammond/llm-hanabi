@@ -20,6 +20,7 @@ import jax.numpy as jnp
 from rl.conventions.h_group import authority
 from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_update
+from rl.conventions.h_group import finesse_resolution
 from rl.conventions.h_group import game_topology
 from rl.conventions.h_group import hsm_types
 from rl.conventions.h_group import observer_state
@@ -276,9 +277,10 @@ def _apply_following_views(
     flat_outer = flat_pre.view.outer_observer.astype(jnp.int32)
     flat_batch = jnp.repeat(jnp.arange(batch_size, dtype=jnp.int32), variants)
     valid_outer = (flat_outer >= 0) & (flat_outer < topology.num_players)
-    flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active
+    retained = (state.variant_outer[:, :variants] >= 0).reshape(-1)
+    flat_follows = selected_follows[flat_batch] & valid_outer & flat_pre.active & retained
     flat_accepted = (
-        selected_accepted[flat_batch] & valid_outer & flat_pre.active
+        selected_accepted[flat_batch] & valid_outer & flat_pre.active & retained
     )
     clue_projection = work.variants.clue_projection
     follows = flat_follows.reshape(batch_size, variants)
@@ -468,8 +470,12 @@ def prepare_selected_clue_state(
         accepted[:, None], work.views.variant_active.shape
     ).reshape(-1)
     clues = accepted_rows & pre.active & (pre.action_kind >= 2)
+    # Resolve the original cohort before new clue guards can create child rows.
+    passed = finesse_resolution.passed_clue_state(state, work.views, work.response)
+    applies = jnp.any(clues.reshape(work.views.variant_active.shape), axis=1)
+    original = batching.select_lanes(applies, passed, state)
     prepared, _ = clue_update.retain_literal_clue_knowledge(
-        _retain_live_variants(state, work),
+        _retain_live_variants(original, work),
         pre,
         work.variants.clue_projection,
         clues,
@@ -482,7 +488,9 @@ def selected_lifecycle(
     state: hsm_types.HSMState,
     work: semantic_model.ClassificationWork,
     transition: object,
-) -> tuple[hsm_types.HSMState, hsm_types.PreAction]:
+    *,
+    resolve_response: bool = True,
+) -> tuple[hsm_types.HSMState, hsm_types.PreAction, jax.Array]:
     """Advance existing Routes and Early Game for the selected action.
 
     Read the common actor and action fields from the first interpretation in
@@ -495,12 +503,15 @@ def selected_lifecycle(
         work: Selected-action classification with shape [B, 1, V], including
             effective candidates and feasible variant flags.
         transition: Public consequences of that selected authority step.
+        resolve_response: Whether this is the original cohort's response proof.
+            False advances an already prepared clue bank without proving again.
 
     Returns:
-        A tuple (lifecycle_state, selected_pre). lifecycle_state removes
+        A tuple (lifecycle_state, selected_pre, parents). lifecycle_state removes
         infeasible variants and updates Route lifecycle and Early Game.
         selected_pre is a PreAction with [B] rows gathered from variant zero
         for its variant-independent action fields; its view need not be active.
+        parents maps response children to their original evidence rows.
     """
     # Reuse classification's observer facts for the real transition.
     batch_size = state.hand_card_ids.shape[0]
@@ -511,18 +522,69 @@ def selected_lifecycle(
         work.shape[2],
     )
     working = _retain_live_variants(state, work)
+    parents = jnp.broadcast_to(
+        jnp.arange(work.shape[2]), (batch_size, work.shape[2])
+    )
+    # Resolve once, before public progress or clue refinement changes the cohort.
+    if resolve_response:
+        working, parents = finesse_resolution.resolve_responses(
+            working, work.views, work.response,
+            selected_pre.action_kind, selected_pre.card_id, transition,
+        )
     lifecycle = relationship_lifecycle.advance_route_lifecycle(
         working,
         selected_pre.actor,
         selected_pre.action_kind,
         selected_pre.card_id,
         transition,
-        work.views.effective_route_indices,
-        work.views.variant_active,
-        work.response,
+        _response_parent_values(work.views.effective_route_indices, parents),
+        _response_parent_values(work.views.variant_active, parents)
+        & (working.variant_outer[:, :work.shape[2]] >= 0),
+        jax.tree.map(lambda value: _response_parent_values(value, parents), work.response),
     )
     lifecycle = advance_early_game(lifecycle, transition)
-    return lifecycle, selected_pre
+    return lifecycle, selected_pre, parents
+
+
+def _response_parent_values(values, parents):
+    """Read original observer evidence for each retained response child.
+
+    Args:
+        values: Original boundary evidence with leading game and variant axes.
+        parents: Original parent row for each current observer variant.
+
+    Returns:
+        Evidence in the new row order, preserving each child's original proof.
+    """
+    # Children inherit evidence from their exact parent, not merely its observer.
+    return values[jnp.arange(parents.shape[0])[:, None], parents]
+
+
+def _meaning_lifecycle(state, work, transition, original_lifecycle, original_parents):
+    """Reuse original card responses while preserving prepared clue guards.
+
+    Args:
+        state: Prepared or refined bank aligned with the current evidence.
+        work: Current selected-action evidence on this bank's observer rows.
+        transition: Accepted public action and revealed identity.
+        original_lifecycle: Original response and lifecycle result, or None.
+        original_parents: Original response-child mapping when reusing lifecycle.
+
+    Returns:
+        Lifecycle state, selected action, and corresponding evidence-parent rows.
+    """
+    # Standalone callers still resolve their original response here.
+    if original_lifecycle is None:
+        return selected_lifecycle(state, work, transition)
+
+    # Clues retain their freshly prepared guards and need only public progress.
+    lifecycle, selected_pre, parents = selected_lifecycle(
+        state, work, transition, resolve_response=False
+    )
+    cards = selected_pre.action_kind < int(hsm_types.ActionKind.REVEAL_COLOR)
+    lifecycle = batching.select_lanes(cards, original_lifecycle, lifecycle)
+    parents = jnp.where(cards[:, None], original_parents, parents)
+    return lifecycle, selected_pre, parents
 
 
 def advance_selected_meanings(
@@ -531,6 +593,9 @@ def advance_selected_meanings(
     transition: object,
     topology: game_topology.Topology,
     variant_limit: int,
+    *,
+    original_lifecycle: hsm_types.HSMState | None = None,
+    original_parents: jax.Array | None = None,
 ) -> tuple[hsm_types.HSMState, jax.Array, jax.Array]:
     """Apply selected-action meanings and record any capacity failure.
 
@@ -545,6 +610,11 @@ def advance_selected_meanings(
         transition: Public consequences of the actual selected action.
         topology: Static game geometry matching work and state.
         variant_limit: Number V of observer frames in the reveal projection.
+        original_lifecycle: Optional original response result to reuse for card
+            actions; clue banks already passed the original response before
+            their literal guards were prepared.
+        original_parents: Original response-child mapping, required when
+            original_lifecycle is supplied.
 
     Returns:
         A tuple (semantic_state, actor, allocation_failed). actor is int32 [B]
@@ -555,7 +625,9 @@ def advance_selected_meanings(
         overflow. Hand registry advancement and resets are handled separately.
     """
     # Retain trusted meanings and roll back incomplete allocations.
-    lifecycle, selected_pre = selected_lifecycle(state, work, transition)
+    lifecycle, selected_pre, parents = _meaning_lifecycle(
+        state, work, transition, original_lifecycle, original_parents
+    )
     actor = selected_pre.actor.astype(jnp.int32)
     outer_overflow = _overflow_by_outer(work, topology.num_players)
     semantic = _apply_following_views(
@@ -571,7 +643,9 @@ def advance_selected_meanings(
         removed_slot=transition.removed_slot,
         revealed_identity=transition.revealed_identity,
         accepted=transition.accepted,
-        observer_domains=work.views.grounding.observer_domains,
+        observer_domains=_response_parent_values(
+            work.views.grounding.observer_domains, parents
+        ),
         variant_limit=variant_limit,
     )
     allocation_failed = (

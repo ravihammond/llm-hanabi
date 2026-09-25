@@ -124,7 +124,7 @@ def test_malformed_games_fail_individually_without_stopping_discovery(
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
     assert "first.json" in text and "second.json" in text
-    assert "0 passed · 2 failed · 0 differences" in text
+    assert "0 games passed · 2 failed · 0 differences" in text
 
 
 @pytest.mark.jax
@@ -157,15 +157,16 @@ def test_seeded_round_trip_catches_layout_semantic_and_selected_regressions(
     output = io.StringIO()
     assert verify.run_suite(tmp_path, stream=output) == 1
     text = output.getvalue()
-    assert "PASS  0-2-5.json" in text and "FAIL  0-2-6.json" in text
+    assert "PASS · seed 0 · 2 players · 0 differences\n0-2-5.json" in text
+    assert "FAIL · seed 0 · 2 players · 5 differences\n0-2-6.json" in text
     for field in (
-        "deck_order",
-        "seat_order",
-        "meanings.play",
-        "selected.follows",
+        "Deck order",
+        "Seat order",
+        "Play meaning",
+        "Selected action:",
     ):
         assert field in text
-    assert "seat 0" in text
-    assert "1 passed · 1 failed · 5 differences" in text
+    assert "Alice’s turn" in text
+    assert "1 games passed · 1 failed · 5 differences" in text
     assert calls == [(2, 0)]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before

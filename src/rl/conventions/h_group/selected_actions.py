@@ -22,7 +22,6 @@ from rl.conventions.h_group import batching
 from rl.conventions.h_group import clue_partition_search
 from rl.conventions.h_group import clue_partitions
 from rl.conventions.h_group import hsm_types
-from rl.conventions.h_group import grouped_query_cache
 from rl.conventions.h_group import selected_evaluation
 from rl.conventions.h_group import selected_update
 from rl.conventions.h_group import semantic_model
@@ -45,6 +44,20 @@ class PlanningProjection(NamedTuple):
     valid: object
 
 
+class PhysicalPlan(NamedTuple):
+    """Keep packed guards with their original parent and child validity positions.
+
+    Attributes:
+        guards: Consumed guard rows shaped [B, MAX_OBSERVER_VARIANTS, H].
+        valid: Original parent and child positions shaped [B, V, 32].
+        failed: Original per-game failures, preserved without their unused guards.
+    """
+
+    guards: object
+    valid: object
+    failed: object
+
+
 class SelectedCarry(NamedTuple):
     """Keep bounded selected-planning state without rich evaluated evidence."""
 
@@ -52,7 +65,6 @@ class SelectedCarry(NamedTuple):
     query_state: object
     inputs: object
     physical: object
-    streamed: object
     packed: object
     changed: object
     memberships: object
@@ -63,10 +75,53 @@ class SelectedCarry(NamedTuple):
     trust: object
     semantic: object
     lifecycle: object
+    response_parents: object
     baseline_failed: object
     failed: object
     actor: object
-    query_cache: object
+
+
+def _compact_physical(plan, selected):
+    """Store only guards that the completed physical plan will allocate.
+
+    Args:
+        plan: Completed physical children indexed by original parent and child.
+        selected: Parents consumed by the packed allocation, shaped [B, V].
+
+    Returns:
+        At most 32 guards per game, original validity positions, and failures.
+    """
+    # Search has already charged every child to capacity. Failed or unused
+    # plans never allocate children, so their guard payload need not survive.
+    valid = plan.valid & selected[..., None] & ~plan.failed[:, None, None]
+    batch = valid.shape[0]
+    flat = valid.reshape(batch, -1)
+    positions = jnp.cumsum(flat, axis=-1, dtype=jnp.int32) - 1
+    capacity = hsm_types.MAX_OBSERVER_VARIANTS
+    positions = jnp.where(flat, positions, capacity)
+    guards = jnp.zeros((batch, capacity, plan.guards.shape[-1]), plan.guards.dtype)
+    guards = guards.at[jnp.arange(batch)[:, None], positions].set(
+        plan.guards.reshape(batch, -1, plan.guards.shape[-1]), mode="drop"
+    )
+    return PhysicalPlan(guards, valid, plan.failed)
+
+
+def _expand_physical(plan):
+    """Restore physical guards at their unchanged parent and child positions.
+
+    Args:
+        plan: Packed physical guard payload and original validity positions.
+
+    Returns:
+        The existing child-plan interface consumed by shared allocation helpers.
+    """
+    # Stable prefix positions preserve duplicate guards and child ordering.
+    batch = plan.valid.shape[0]
+    positions = jnp.cumsum(plan.valid.reshape(batch, -1), axis=-1) - 1
+    guards = plan.guards[jnp.arange(batch)[:, None], jnp.maximum(positions, 0)]
+    guards = guards.reshape(plan.valid.shape + (plan.guards.shape[-1],))
+    guards = jnp.where(plan.valid[..., None], guards, jnp.uint32(0))
+    return clue_partitions._ChildPlan(guards, plan.valid, plan.failed)
 
 
 def _planning_views(views):
@@ -150,19 +205,44 @@ def _query_failed(evidence, result, accepted):
     return accepted & result.follows[:, 0] & jnp.any(overflow, axis=-1)
 
 
+def _observer_responses(work):
+    """Save established duties by observer before clue refinement changes rows.
+
+    Args:
+        work: Original complete classification and observer response priorities.
+
+    Returns:
+        Response priorities indexed by physical observer seat instead of variant.
+    """
+    # Established duties already agree across each observer's complete cohort.
+    outer = work.views.outer_observer
+    players = jnp.arange(work.views.hand_card_ids.shape[2])
+    rows = jnp.arange(outer.shape[1])
+    first = jnp.min(jnp.where(
+        outer[:, None] == players[None, :, None], rows, outer.shape[1] - 1,
+    ), axis=-1)
+    batch = jnp.arange(outer.shape[0])[:, None]
+    return jax.tree.map(lambda value: value[batch, first], work.response)
+
+
 def _selected_work(evidence, result, response):
     """Present fresh meaning evidence to update helpers without unused rule data.
 
     Args:
         evidence: Fresh evidence for exactly the state being committed.
         result: Original classification, never re-decided during refinement.
-        response: Original response-priority rows, retained without remapping.
+        response: Original cohort-established duties indexed by observer seat.
 
     Returns:
         Ephemeral ClassificationWork containing only fields read by updates.
     """
     # Final update helpers never inspect rule arrays, discard facts, or value.
     batch, variants = evidence.views.variant_active.shape
+    # A refined child keeps its observer's original duties, regardless of its slot.
+    observers = jnp.maximum(evidence.views.outer_observer, 0)
+    response = jax.tree.map(
+        lambda value: value[jnp.arange(batch)[:, None], observers], response
+    )
     variant = semantic_model._VariantWork(
         evidence.pre, evidence.analysis, evidence.projection, None, None, None
     )
@@ -236,10 +316,11 @@ def _initialize_carry(
     changed = jnp.any(selected, axis=-1)
     independent = clue_partitions._single_parent_outers(inputs)
     current, request = _initialize_search(inputs, selected & independent[:, None])
-    physical = clue_partitions._ChildPlan(
-        current.plan.guards, current.plan.valid, current.plan.overflow
+    physical = PhysicalPlan(
+        jnp.zeros_like(current.plan.guards[:, 0]),
+        jnp.zeros_like(current.plan.valid), current.plan.overflow,
     )
-    lifecycle, selected_pre = selected_update.selected_lifecycle(
+    lifecycle, selected_pre, response_parents = selected_update.selected_lifecycle(
         state, work, transition
     )
     literal_failed = prepared.capacity_overflow & ~state.capacity_overflow
@@ -254,21 +335,20 @@ def _initialize_carry(
         prepared,
         inputs,
         physical,
-        physical,
         jnp.zeros_like(changed),
         changed,
         jnp.zeros_like(physical.valid, dtype=jnp.uint32),
         current,
         request,
         work.result,
-        work.response,
+        _observer_responses(work),
         work.variants.clue_projection.good_touch_trusted,
         baseline,
         lifecycle,
+        response_parents,
         baseline_failed,
         baseline_failed,
         actor,
-        evaluation.query_cache,
     )
 
 
@@ -287,10 +367,14 @@ def _finish_packed(carry, meaning, rollback_state):
     refined, failed = clue_partitions._finish_packed_refinement(
         meaning,
         inputs=carry.inputs,
-        physical=carry.physical,
+        physical=_expand_physical(carry.physical),
         packed=carry.packed,
         memberships=carry.memberships,
-        streamed=carry.streamed,
+        streamed=clue_partitions._ChildPlan(
+            carry.search.plan.guards,
+            carry.search.plan.valid,
+            carry.search.plan.overflow,
+        ),
         rollback_state=rollback_state,
     )
     final = jnp.any(carry.changed & ~failed)
@@ -314,20 +398,24 @@ def _finish_streamed(carry, rollback_state):
     # With no streamed games, preserve the original physical-plan fallback.
     guards, valid, _, failed = clue_partition_search.result(carry.search)
     streamed = clue_partitions._ChildPlan(guards, valid, failed)
+    physical = _expand_physical(carry.physical)
     remaining = carry.inputs.selected & ~carry.packed[:, None]
     streamed = jax.lax.cond(
-        jnp.any(remaining), lambda: streamed, lambda: carry.physical
+        jnp.any(remaining), lambda: streamed, lambda: physical
     )
     scratch, memberships = clue_partitions._allocate_children(
         carry.inputs.state,
-        carry.physical,
+        physical,
         carry.inputs.selected & carry.packed[:, None],
     )
     carry = carry._replace(
         phase=jnp.int32(PACKED),
         query_state=scratch,
         memberships=memberships,
-        streamed=streamed,
+        # Search is exhausted; reuse its plan storage for the final result.
+        search=carry.search._replace(plan=carry.search.plan._replace(
+            guards=streamed.guards, valid=streamed.valid, overflow=streamed.failed
+        )),
     )
     empty = jnp.zeros_like(carry.inputs.selected)
     return jax.lax.cond(
@@ -357,7 +445,7 @@ def _finish_physical(carry):
     current, request = _initialize_search(carry.inputs, remaining)
     return carry._replace(
         phase=jnp.int32(STREAMED),
-        physical=physical,
+        physical=_compact_physical(physical, carry.inputs.selected & packed[:, None]),
         packed=packed,
         search=current,
         request=request,
@@ -584,7 +672,9 @@ def _advance_meanings_if_needed(carry, evidence, transition, topology, first, fi
         query = jax.lax.cond(first, lambda: carry.semantic, lambda: carry.query_state)
         work = _selected_work(evidence, carry.result, carry.response)
         return selected_update.advance_selected_meanings(
-            query, work, transition, topology, work.shape[2]
+            query, work, transition, topology, work.shape[2],
+            original_lifecycle=carry.lifecycle,
+            original_parents=carry.response_parents,
         )
 
     semantic, actor, failed = jax.lax.cond(
@@ -638,8 +728,7 @@ def _initial_schedule(inputs, topology):
         Initial selected scheduler with shaped, empty refinement progress.
     """
     # Abstract templates establish shapes without executing an extra proof.
-    # Solver results belong only to this immutable action boundary.
-    query_cache = grouped_query_cache.empty_cache(inputs.state)
+    # Each evaluation owns its original-to-prospective projection cache.
     trust = jnp.zeros((inputs.state.variant_outer.size,), dtype=jnp.bool_)
     candidates = selected_evaluation.ActionQuery(
         inputs.facts, inputs.candidates, inputs.candidate_legal
@@ -647,7 +736,7 @@ def _initial_schedule(inputs, topology):
     abstract = jax.eval_shape(
         functools.partial(selected_evaluation.evaluate_query, topology=topology),
         inputs.state, inputs.prepared, trust, inputs.actions, inputs.legal[:, 0],
-        jnp.bool_(True), candidates, query_cache=query_cache,
+        jnp.bool_(True), candidates,
     )
     template = jax.eval_shape(
         functools.partial(_initialize_carry, topology=topology),
@@ -656,7 +745,6 @@ def _initial_schedule(inputs, topology):
     )
     return _empty_tree(template)._replace(
         phase=jnp.int32(INITIAL), query_state=inputs.state, trust=trust,
-        query_cache=query_cache,
     )
 
 
@@ -680,17 +768,13 @@ def _evaluate_visit(current, inputs, topology):
     evaluation = selected_evaluation.evaluate_query(
         current.query_state, inputs.prepared, current.trust, inputs.actions,
         legal, initial, candidates, topology=topology,
-        query_cache=current.query_cache,
     )
-    # Meaning consumers change planning state without reading the solver cache.
-    updated = _consume_evaluation(
-        current._replace(query_cache=None), evaluation._replace(query_cache=None),
+    # Cache reuse ends with this evaluation, before its action evidence is consumed.
+    return _consume_evaluation(
+        current, evaluation._replace(query_cache=None),
         inputs.state, inputs.authority, inputs.actions, inputs.legal,
         inputs.transition, topology,
     )
-
-    # Each subsequent phase may reuse these exact queries, never its rich views.
-    return updated._replace(query_cache=evaluation.query_cache)
 
 
 def _visit_schedule(current, inputs, topology):
@@ -720,9 +804,8 @@ def _visit_schedule(current, inputs, topology):
         current.phase == PHYSICAL, physical,
         lambda: _evaluate_visit(current, inputs, topology),
     )
-    # Physical search leaves the cache unchanged, so keep it outside its loop.
-    sought = _seek_query(updated._replace(query_cache=None), inputs.state)
-    return sought._replace(query_cache=updated.query_cache)
+    # Continue only with the bounded planning progress retained by this visit.
+    return _seek_query(updated, inputs.state)
 
 
 def _run_selected(
